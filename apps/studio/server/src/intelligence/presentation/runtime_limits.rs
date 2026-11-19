@@ -31,7 +31,6 @@ pub(crate) fn canonical(request: &Value, session: &str) -> bool {
 }
 
 async fn eligible(
-    state: &AppState,
     conn: &mut PgConnection,
     context: &ExecutionContext,
     conversation: &conversations::Conversation,
@@ -40,7 +39,6 @@ async fn eligible(
     if conversation.application_id != "system-agent"
         || conversation.native_external_grant.is_some()
         || context.external_grant_id.is_some()
-        || state.authz.external_grant_id().is_some()
         || context.organization_id != conversation.org
         || context.conversation_id != Some(conversation.id)
         || !conversation
@@ -50,14 +48,37 @@ async fn eligible(
     {
         return Ok(false);
     }
+    // An MCP connection may review its owner's ordinary Discovery budget. Its
+    // project-scoped authorization still applies to every retained source;
+    // externally hosted native sessions above retain their separate boundary.
     let ordinary: bool = sqlx::query_scalar("SELECT c.application_id='system-agent' AND c.harness_session_id=$3 AND c.application_revision IS NOT DISTINCT FROM $4 AND c.thread_id IS NOT DISTINCT FROM $5 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 FOR SHARE OF c")
         .bind(conversation.id).bind(conversation.org).bind(&conversation.session).bind(&conversation.application_revision).bind(conversation.thread)
         .fetch_optional(&mut *conn).await?.unwrap_or(false);
     Ok(ordinary)
 }
 
-/// Only initial review of an ordinary budget request may use current policy with an old
-/// immutable emitting witness. Existing input rows never call this rebinding seam.
+/// An existing ordinary budget request may be reviewed under current authority.
+/// Its immutable witness remains unchanged; source, audience, respondent and
+/// target checks still run when the input is read and submitted.
+pub(super) async fn current_policy_review(
+    conn: &mut PgConnection,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    request: &Value,
+) -> AppResult<bool> {
+    if !eligible(conn, context, conversation, request).await? {
+        return Ok(false);
+    }
+    let current: i64 =
+        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
+            .bind(context.organization_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(current == context.policy_revision)
+}
+
+/// Initial capture may use current policy with an old immutable emitting witness.
+/// Existing input rows retain their captured revision and never call this seam.
 pub(super) async fn rebind_initial_review(
     state: &AppState,
     conn: &mut PgConnection,
@@ -84,7 +105,7 @@ pub(super) async fn rebind_initial_review(
         return Ok(false);
     }
     crate::intelligence::coordination::authorize(state, conn, context, target, "read").await?;
-    if !eligible(state, conn, context, conversation, request).await? {
+    if !eligible(conn, context, conversation, request).await? {
         return Ok(false);
     }
     let version: i64 =
@@ -110,7 +131,7 @@ pub(super) async fn capture(
     conversation: &conversations::Conversation,
     request: &Value,
 ) -> AppResult<Value> {
-    if !eligible(state, conn, context, conversation, request).await? {
+    if !eligible(conn, context, conversation, request).await? {
         if request["kind"] == "session-limit" {
             return Err(AppError::Forbidden);
         }
@@ -144,7 +165,7 @@ pub(super) async fn valid(
     request: &Value,
     snapshot: &Value,
 ) -> AppResult<bool> {
-    if !eligible(state, conn, context, conversation, request).await? {
+    if !eligible(conn, context, conversation, request).await? {
         if request["kind"] == "session-limit" {
             return Ok(false);
         }

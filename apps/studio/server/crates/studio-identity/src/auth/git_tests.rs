@@ -315,7 +315,9 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         let (mut config, verifier_task) = verifier(true).await;
         config.organization = Some(org);
         let mut tx = pool.begin().await?;
-        state.authz.grant_invited_member_in_tx(&mut tx, org, user).await?;
+        // A member who can read but holds no Git action (the Contributor tier includes Git).
+        crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','invitation' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&mut *tx).await?;
         tx.commit().await?;
         assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(false));
         let read = headers("GET", "/git/team/app.git/info/refs?service=git-upload-pack");

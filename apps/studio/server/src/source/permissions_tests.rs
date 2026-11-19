@@ -170,7 +170,24 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .unwrap();
         assert_eq!(pending["canReview"], can_review);
         assert_eq!(pending["canApprove"], can_approve);
+        assert_eq!(
+            pending["canReject"], can_review,
+            "rejecting takes Write Git"
+        );
     }
+    assert!(matches!(
+        reject(
+            State(state.clone()),
+            reader,
+            Path((org, project, format!("submission:{submission}"))),
+            Json(rejection::RejectInput {
+                operation_id: Uuid::new_v4(),
+                head_sha: head.clone(),
+            })
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     for user in [reader, writer, administrator] {
         assert!(matches!(
             submissions::approve(
@@ -206,7 +223,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .bind(deny_role).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(merger.user_id).bind(deny_role).execute(&pool).await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization administrator'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Admin'")
         .bind(Uuid::new_v4()).bind(org).bind(merger.user_id).execute(&pool).await?;
     assert!(matches!(
         submissions::approve(

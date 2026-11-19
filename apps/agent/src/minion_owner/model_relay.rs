@@ -1,50 +1,81 @@
 //! Owner-side model transport; all provider credentials remain in the trusted broker.
+use super::{drain::Drain, placement::Placement};
 use crate::{
     model_broker::Config,
     model_relay::{INPUT_LIMIT, OUTPUT_LIMIT, Request},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{sync::Arc, time::Duration};
 
-pub(super) async fn run(
-    base: &str,
-    broker: Arc<Config>,
-    system_url: &str,
-    identity: &system_identity::ServiceClient,
-    binding: uuid::Uuid,
-    generation: i64,
-) {
-    let Ok(http) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .pool_max_idle_per_host(1)
-        .build()
-    else {
+/// A hosted model call in progress at sandbox access. Dropping it ends the hold.
+pub(super) type ModelCallHold = Box<dyn Send>;
+
+/// Sandbox access as the model relay uses it: the service every response passes through.
+#[async_trait::async_trait]
+pub(super) trait ModelCalls: Send + Sync {
+    /// Tells sandbox access that one hosted model call is in progress, so a stop of
+    /// sandbox access waits for the call. See [`Placement::hold_model_call`].
+    async fn hold(&self) -> Result<Option<ModelCallHold>>;
+}
+
+#[async_trait::async_trait]
+impl ModelCalls for Arc<dyn Placement> {
+    async fn hold(&self) -> Result<Option<ModelCallHold>> {
+        self.hold_model_call().await
+    }
+}
+
+/// Where one sandbox's model relay sends its requests, and what a stop waits for.
+pub(super) struct Relay<'a> {
+    /// The owner-local tunnel to the sandbox's guest relay.
+    pub base: &'a str,
+    pub broker: Arc<Config>,
+    pub system_url: &'a str,
+    pub identity: &'a system_identity::ServiceClient,
+    pub binding: uuid::Uuid,
+    pub generation: i64,
+    /// Sandbox access, which carries every response and is told of each call in progress.
+    pub access: &'a dyn ModelCalls,
+    pub drain: &'a Drain,
+}
+
+pub(super) async fn run(relay: Relay<'_>) {
+    let (Ok(http), Ok(uploads)) = (client(1), client(0)) else {
         return;
     };
     // These connections share the sandbox's bounded OpenShell relay slots
     // with callbacks, transcript streams, and ordinary agent requests.
-    let workers = (0..2).map(|_| {
-        worker(
-            base, &broker, system_url, identity, binding, generation, &http,
-        )
-    });
+    let workers = (0..2).map(|_| worker(&relay, &http, &uploads));
     futures::future::join_all(workers).await;
 }
 
-async fn worker(
-    base: &str,
-    broker: &Config,
-    system_url: &str,
-    identity: &system_identity::ServiceClient,
-    binding: uuid::Uuid,
-    generation: i64,
-    http: &reqwest::Client,
-) {
+/// A client for the guest relay that keeps at most `idle` connections for reuse.
+///
+/// Each connection is one tunnel stream. A stream stays open while the owner keeps its
+/// token current (`openshell::stream_renewal`), but a sandbox access older than that
+/// ends a stream when the token that opened it expires, up to 300 seconds later. A poll
+/// that loses its connection polls again, so polls reuse one. A response upload that
+/// loses its connection loses a model call that cannot be sent again, so uploads reuse
+/// none (`idle` 0): each opens a new stream, with a token that has most of its lifetime
+/// left (`ServiceClient::stream_token`).
+fn client(idle: usize) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .pool_max_idle_per_host(idle)
+        .build()
+}
+
+async fn worker(relay: &Relay<'_>, http: &reqwest::Client, uploads: &reqwest::Client) {
+    // A stop of the owner waits for this worker while it has a call in hand (`drain`).
+    let Some(_running) = relay.drain.worker() else {
+        return;
+    };
+    let base = relay.base;
     let mut retry_seconds = 1u64;
     loop {
-        let request = async {
+        let poll = async {
             let response = http
                 .get(format!("{base}/_model/next"))
                 .timeout(Duration::from_secs(25))
@@ -56,8 +87,13 @@ async fn worker(
             ensure!(response.status().is_success(), "model relay poll rejected");
             let body = crate::system_relay::read_body(response, 2 * INPUT_LIMIT + 4096).await?;
             Ok::<Option<Request>, anyhow::Error>(Some(serde_json::from_slice(&body)?))
-        }
-        .await;
+        };
+        // A request the poll already has is served: the sandbox handed it over.
+        let request = tokio::select! {
+            biased;
+            request = poll => request,
+            () = relay.drain.stopping() => return,
+        };
         let request = match request {
             Ok(Some(request)) => request,
             Ok(None) => {
@@ -65,30 +101,63 @@ async fn worker(
                 continue;
             }
             Err(error) => {
-                tracing::warn!(%error, retry_seconds, "model relay poll unavailable");
-                tokio::time::sleep(Duration::from_secs(retry_seconds)).await;
+                // One failed poll is expected every few minutes: sandbox access ends the
+                // poll's tunnel stream when the stream's token expires.
+                if retry_seconds == 1 {
+                    tracing::debug!(%error, "model relay poll ended; polling again");
+                } else {
+                    tracing::warn!(%error, retry_seconds, "model relay poll unavailable");
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(retry_seconds)) => {}
+                    () = relay.drain.stopping() => return,
+                }
                 retry_seconds = (retry_seconds * 2).min(30);
                 continue;
             }
         };
         retry_seconds = 1;
         let id = request.id;
-        let result = match authorize(
+        let (held, result) = match authorize(
             http,
-            system_url,
-            identity,
-            binding,
-            generation,
+            relay.system_url,
+            relay.identity,
+            relay.binding,
+            relay.generation,
             &request.permit,
         )
         .await
         {
-            Ok(()) => forward(http, base, broker, request).await,
-            Err(error) => Err(Failure::before_send(error)),
+            Ok(()) => forward_held(relay.access, http, uploads, base, &relay.broker, request).await,
+            Err(error) => (None, Err(Failure::before_send(error))),
         };
         if let Err(failure) = result {
             fail(http, base, id, failure).await;
         }
+        // The sandbox has the response or the failure: the call is no longer in progress.
+        drop(held);
+    }
+}
+
+/// Forwards one authorized request while sandbox access is told the call is in
+/// progress, so a stop of sandbox access waits for the response to reach the sandbox.
+/// Returns the hold with the outcome: the caller keeps it until the sandbox has its
+/// answer. When sandbox access is stopping or does not answer, the response could not
+/// reach the sandbox, so nothing is sent to the broker.
+async fn forward_held(
+    access: &dyn ModelCalls,
+    http: &reqwest::Client,
+    uploads: &reqwest::Client,
+    base: &str,
+    broker: &Config,
+    request: Request,
+) -> (Option<ModelCallHold>, Result<(), Failure>) {
+    match access.hold().await {
+        Ok(held) => {
+            let result = forward(http, uploads, base, broker, request).await;
+            (held, result)
+        }
+        Err(error) => (None, Err(Failure::NotSent(error))),
     }
 }
 
@@ -184,8 +253,43 @@ async fn fail(http: &reqwest::Client, base: &str, id: uuid::Uuid, failure: Failu
         .await;
 }
 
+/// Probes in a row that may go unanswered before the owner stops waiting for the broker.
+/// Each takes up to 3 seconds, one second apart.
+const UNANSWERED_PROBES: u32 = 5;
+
+/// Resolves when the guest no longer waits for request `id`: with the guest's own answer,
+/// or after [`UNANSWERED_PROBES`] probes in a row got none. One unanswered probe says
+/// nothing about the consumer: sandbox access ends the probe's tunnel stream when the
+/// stream's token expires, and the next probe opens a new one.
+async fn consumer_gone(http: &reqwest::Client, base: &str, id: uuid::Uuid) -> &'static str {
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    let mut unanswered = 0;
+    loop {
+        timer.tick().await;
+        let probe = http
+            .get(format!("{base}/_model/pending/{id}"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+        match probe {
+            Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => unanswered = 0,
+            Ok(_) => return "model consumer disconnected before headers",
+            Err(_) => {
+                unanswered += 1;
+                if unanswered >= UNANSWERED_PROBES {
+                    return "sandbox did not answer while the model broker was called";
+                }
+            }
+        }
+    }
+}
+
 async fn forward(
     http: &reqwest::Client,
+    uploads: &reqwest::Client,
     base: &str,
     broker: &Config,
     request: Request,
@@ -217,23 +321,6 @@ async fn forward(
         .body(request.body)
         .timeout(Duration::from_secs(30 * 60))
         .send();
-    let cancelled = async {
-        let mut timer = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(1),
-            Duration::from_secs(1),
-        );
-        loop {
-            timer.tick().await;
-            let active = http
-                .get(format!("{base}/_model/pending/{id}"))
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await;
-            if !active.is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT) {
-                break;
-            }
-        }
-    };
     // Only a connection never made proves the broker did not receive the request.
     let response = tokio::select! {
         response = upstream => response.map_err(|error| if error.is_connect() {
@@ -241,53 +328,90 @@ async fn forward(
         } else {
             Failure::Uncertain(error.into())
         })?,
-        () = cancelled => return Err(Failure::Uncertain(anyhow::anyhow!(
-            "model consumer disconnected before headers"
-        ))),
+        reason = consumer_gone(http, base, id) => return Err(Failure::Uncertain(anyhow::anyhow!(reason))),
     };
-    async {
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .context("model response content type")?;
-        ensure!(
-            matches!(content_type, "text/event-stream" | "application/json"),
-            "unsupported model response"
-        );
-        let content_type = content_type.to_owned();
-        use futures::TryStreamExt;
-        let mut total = 0usize;
-        let stream = response
-            .bytes_stream()
-            .map_err(std::io::Error::other)
-            .and_then(move |bytes| {
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .filter(|v| matches!(*v, "text/event-stream" | "application/json"))
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::Uncertain(anyhow::anyhow!("unsupported model response")))?;
+    // The broker's side of the relayed body: the bytes it gave and the error that ended
+    // it, if any. An upload that fails with no error here was ended on the sandbox side.
+    let started = std::time::Instant::now();
+    let relayed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let broker_error = Arc::new(std::sync::Mutex::new(None::<String>));
+    let ended = {
+        let slot = broker_error.clone();
+        move |error: String| {
+            slot.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert(error);
+        }
+    };
+    use futures::TryStreamExt;
+    let stream = response
+        .bytes_stream()
+        .map_err({
+            let ended = ended.clone();
+            move |error| {
+                ended(format!("the model broker ended the response body: {error}"));
+                std::io::Error::other(error)
+            }
+        })
+        .and_then({
+            let relayed = relayed.clone();
+            move |bytes| {
+                let total = relayed.load(std::sync::atomic::Ordering::Relaxed);
                 let valid = bytes.len() <= OUTPUT_LIMIT.saturating_sub(total);
-                total = total.saturating_add(bytes.len());
+                relayed.store(
+                    total.saturating_add(bytes.len()),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if !valid {
+                    ended("the model response is larger than the relay limit".to_owned());
+                }
                 futures::future::ready(if valid {
                     Ok(bytes)
                 } else {
                     Err(std::io::Error::other("model response too large"))
                 })
-            });
-        let response = http
-            .post(format!("{base}/_model/reply/{id}"))
-            .header("x-model-status", status.to_string())
-            .header("content-type", content_type)
-            .body(reqwest::Body::wrap_stream(stream))
-            .timeout(Duration::from_secs(30 * 60))
-            .send()
-            .await?;
-        ensure!(
-            response.status().is_success(),
-            "guest model consumer disconnected"
-        );
-        Ok(())
-    }
-    .await
-    .map_err(Failure::Uncertain)
+            }
+        });
+    let upload = uploads
+        .post(format!("{base}/_model/reply/{id}"))
+        .header("x-model-status", status.to_string())
+        .header("content-type", content_type)
+        .body(reqwest::Body::wrap_stream(stream))
+        .timeout(Duration::from_secs(30 * 60))
+        .send()
+        .await;
+    let broker_error = broker_error
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    // Which hop ended a response that was under way, after how long and how many bytes.
+    // The guest's model client only sees a body that broke off.
+    let cause = match (upload, broker_error) {
+        (Ok(response), None) if response.status().is_success() => return Ok(()),
+        (_, Some(broker)) => broker,
+        (Ok(response), None) => format!(
+            "the guest relay answered {}: its model consumer stopped reading",
+            response.status().as_u16()
+        ),
+        (Err(error), None) => format!(
+            "the connection to the guest relay through the sandbox tunnel ended: {:#}",
+            anyhow::Error::from(error)
+        ),
+    };
+    Err(Failure::Uncertain(anyhow::anyhow!(
+        "model response interrupted after {} ms and {} bytes: {cause}",
+        started.elapsed().as_millis(),
+        relayed.load(std::sync::atomic::Ordering::Relaxed),
+    )))
 }
 
 #[cfg(test)]
@@ -334,9 +458,15 @@ mod tests {
             permit,
             body: "{}".into(),
         };
-        forward(&reqwest::Client::new(), &guest.uri(), &config, request)
-            .await
-            .unwrap();
+        forward(
+            &reqwest::Client::new(),
+            &reqwest::Client::new(),
+            &guest.uri(),
+            &config,
+            request,
+        )
+        .await
+        .unwrap();
         let replies = guest.received_requests().await.unwrap();
         assert_eq!(replies[0].body, b"data: first\n\ndata: [DONE]\n\n");
         assert!(!replies[0].headers.contains_key("authorization"));
@@ -352,9 +482,15 @@ mod tests {
             body: "{}".into(),
         };
         assert!(
-            forward(&reqwest::Client::new(), &guest.uri(), &config, hostile)
-                .await
-                .is_err()
+            forward(
+                &reqwest::Client::new(),
+                &reqwest::Client::new(),
+                &guest.uri(),
+                &config,
+                hostile
+            )
+            .await
+            .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
     }
@@ -382,7 +518,13 @@ mod tests {
         };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            forward(&reqwest::Client::new(), &guest.uri(), &config, request),
+            forward(
+                &reqwest::Client::new(),
+                &reqwest::Client::new(),
+                &guest.uri(),
+                &config,
+                request,
+            ),
         )
         .await;
         assert!(
@@ -536,7 +678,17 @@ mod tests {
                 let url = guest.url.clone();
                 async move {
                     let http = reqwest::Client::new();
-                    worker(&url, &config, &studio, &identity, binding, 1, &http).await;
+                    let relay = Relay {
+                        base: &url,
+                        broker: Arc::new(config),
+                        system_url: &studio,
+                        identity: &identity,
+                        binding,
+                        generation: 1,
+                        access: &Access::default(),
+                        drain: &Drain::default(),
+                    };
+                    worker(&relay, &http, &http).await;
                 }
             });
             let (status, _) = tokio::time::timeout(Duration::from_secs(10), guest.consumer)
@@ -641,7 +793,7 @@ mod tests {
                 .unwrap();
             let id = request.id;
             let config = Config::plain(url, "a".repeat(64));
-            let failure = forward(&http, &guest.url, &config, request)
+            let failure = forward(&http, &http, &guest.url, &config, request)
                 .await
                 .unwrap_err();
             fail(&http, &guest.url, id, failure).await;
@@ -650,6 +802,347 @@ mod tests {
         }
         assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
         broker.abort();
+    }
+
+    /// A guest relay that counts its connections. It answers every request 204 on a
+    /// kept-alive connection, except that the first `silent` probes of a pending request
+    /// get their connection closed with no answer, as when sandbox access ends the
+    /// probe's tunnel stream, and an upload is cut off after its first bytes while
+    /// `cuts_uploads` is set.
+    struct CountingGuest {
+        url: String,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        serve: tokio::task::JoinHandle<()>,
+    }
+    async fn counting_guest(silent: usize, cuts_uploads: bool) -> CountingGuest {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let serve = tokio::spawn({
+            let connections = connections.clone();
+            async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let probes = probes.clone();
+                    tokio::spawn(async move {
+                        let mut seen = Vec::new();
+                        let mut buffer = [0u8; 4096];
+                        loop {
+                            let Ok(read @ 1..) = socket.read(&mut buffer).await else {
+                                return;
+                            };
+                            seen.extend_from_slice(&buffer[..read]);
+                            let text = String::from_utf8_lossy(&seen).into_owned();
+                            let Some(head) = text.find("\r\n\r\n") else {
+                                continue;
+                            };
+                            let upload = text.starts_with("POST");
+                            if upload && cuts_uploads && text.len() > head + 4 {
+                                return;
+                            }
+                            if upload && !text.ends_with("0\r\n\r\n") {
+                                continue;
+                            }
+                            if text.starts_with("GET /_model/pending")
+                                && probes.fetch_add(1, Ordering::SeqCst) < silent
+                            {
+                                return;
+                            }
+                            let answer = "HTTP/1.1 204 No Content\r\n\r\n";
+                            if socket.write_all(answer.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            seen.clear();
+                        }
+                    });
+                }
+            }
+        });
+        CountingGuest {
+            url,
+            connections,
+            serve,
+        }
+    }
+    /// Sandbox access as the relay sees it: it gives a hold for each call, or refuses
+    /// as a stopping service does. `open` counts the holds not yet dropped.
+    #[derive(Default)]
+    struct Access {
+        stopping: bool,
+        taken: Arc<std::sync::atomic::AtomicUsize>,
+        open: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    struct Open(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    #[async_trait::async_trait]
+    impl ModelCalls for Access {
+        async fn hold(&self) -> Result<Option<ModelCallHold>> {
+            use std::sync::atomic::Ordering;
+            ensure!(!self.stopping, "OpenShell access is stopping");
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            self.open.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(Box::new(Open(self.open.clone()))))
+        }
+    }
+
+    /// A stop of sandbox access waits for the calls it was told of. The owner tells it
+    /// before the broker has the request, and keeps telling it until the caller lets go.
+    #[tokio::test]
+    async fn sandbox_access_is_told_of_a_call_from_before_the_broker_has_it() {
+        use std::sync::atomic::Ordering;
+        let broker = answering_broker(Duration::from_millis(400)).await;
+        let guest = counting_guest(0, false).await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        let access = Access::default();
+        let open = access.open.clone();
+        // While the broker is working on the call, the hold is open.
+        let observed = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            open.load(Ordering::SeqCst)
+        });
+        let (held, result) = forward_held(
+            &access,
+            &http,
+            &uploads,
+            &guest.url,
+            &config,
+            relayed(uuid::Uuid::new_v4()),
+        )
+        .await;
+        result.expect("the response was relayed");
+        assert_eq!(observed.await.unwrap(), 1, "held while the broker worked");
+        assert_eq!(access.taken.load(Ordering::SeqCst), 1);
+        assert_eq!(access.open.load(Ordering::SeqCst), 1, "held until dropped");
+        drop(held);
+        assert_eq!(access.open.load(Ordering::SeqCst), 0);
+        guest.serve.abort();
+    }
+
+    /// A stopping sandbox access could not carry the response, and the call could not
+    /// be sent again. So the broker gets nothing, and the sandbox reads "not sent"
+    /// (503), which its agent waits out.
+    #[tokio::test]
+    async fn a_call_is_not_sent_while_sandbox_access_is_stopping() {
+        let broker = answering_broker(Duration::ZERO).await;
+        let guest = guest_with_pending_request().await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let http = reqwest::Client::new();
+        let polled = http
+            .get(format!("{}/_model/next", guest.url))
+            .send()
+            .await
+            .unwrap();
+        let request: Request = polled.json().await.unwrap();
+        let id = request.id;
+        let access = Access {
+            stopping: true,
+            ..Access::default()
+        };
+        let (held, result) =
+            forward_held(&access, &http, &http, &guest.url, &config, request).await;
+        assert!(held.is_none());
+        let failure = result.expect_err("a stopping sandbox access gives no hold");
+        assert!(matches!(failure, Failure::NotSent(_)), "{failure:?}");
+        fail(&http, &guest.url, id, failure).await;
+        let (status, _) = guest.consumer.await.unwrap();
+        assert_eq!(status, 503);
+        assert!(broker.received_requests().await.unwrap().is_empty());
+        guest.serve.abort();
+    }
+
+    /// A stop of the owner: a worker waiting for a request leaves at once, and a worker
+    /// that has a request carries it to its answer first. No new request is taken.
+    #[tokio::test]
+    async fn a_stop_waits_for_the_request_in_hand_and_takes_no_new_one() {
+        let binding = uuid::Uuid::new_v4();
+        // Studio takes two seconds to refuse the binding: the worker has the request
+        // in hand all that time.
+        let studio = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(403).set_delay(Duration::from_secs(2)))
+            .mount(&studio)
+            .await;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let client = system_identity::ServiceClient::load(&identity.path).unwrap();
+        let broker = MockServer::start().await;
+        let guest = guest_with_pending_request().await;
+        let drain = Drain::default();
+        let workers = tokio::spawn({
+            let (url, studio, drain) = (guest.url.clone(), studio.uri(), drain.clone());
+            let config = Arc::new(Config::plain(broker.uri(), "a".repeat(64)));
+            async move {
+                run(Relay {
+                    base: &url,
+                    broker: config,
+                    system_url: &studio,
+                    identity: &client,
+                    binding,
+                    generation: 1,
+                    access: &Access::default(),
+                    drain: &drain,
+                })
+                .await;
+            }
+        });
+        // One worker takes the pending request; the other keeps polling.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while studio.received_requests().await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a worker took the request");
+        let started = std::time::Instant::now();
+        let unfinished = drain.finish(Duration::from_secs(20)).await;
+        assert_eq!(
+            unfinished.model_calls, 0,
+            "the request in hand was carried to its answer"
+        );
+        assert!(
+            started.elapsed() > Duration::from_secs(1),
+            "the stop did not wait for the request in hand"
+        );
+        let (status, _) = tokio::time::timeout(Duration::from_millis(500), guest.consumer)
+            .await
+            .expect("the sandbox had its answer when the stop ended")
+            .unwrap();
+        assert_eq!(status, 403);
+        tokio::time::timeout(Duration::from_secs(1), workers)
+            .await
+            .expect("both workers ended")
+            .unwrap();
+        // A request the sandbox queues now stays there for the next owner process.
+        let late = reqwest::Client::new()
+            .post(format!("{}/openai/v1/responses", guest.url))
+            .bearer_auth("p".repeat(64))
+            .json(&serde_json::json!({}))
+            .timeout(Duration::from_millis(500))
+            .send()
+            .await;
+        assert!(late.is_err_and(|error| error.is_timeout()));
+        guest.serve.abort();
+    }
+
+    fn relayed(id: uuid::Uuid) -> Request {
+        Request {
+            id,
+            path: "/openai/v1/responses".into(),
+            permit: "p".repeat(64),
+            body: "{}".into(),
+        }
+    }
+    async fn answering_broker(delay: Duration) -> MockServer {
+        let broker = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/openai/v1/responses"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+            )
+            .mount(&broker)
+            .await;
+        broker
+    }
+
+    /// An older sandbox access ends a tunnel stream when the token that opened it
+    /// expires. A response upload must not ride a connection the polls opened minutes
+    /// ago: each upload opens its own, while polls keep reusing one.
+    #[tokio::test]
+    async fn each_response_upload_opens_its_own_connection() {
+        use std::sync::atomic::Ordering;
+        let broker = answering_broker(Duration::ZERO).await;
+        let guest = counting_guest(0, false).await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        for _ in 0..2 {
+            let polled = http
+                .get(format!("{}/_model/next", guest.url))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(polled.status(), 204);
+        }
+        assert_eq!(guest.connections.load(Ordering::SeqCst), 1, "polls share");
+        for uploaded in 1..=2 {
+            forward(
+                &http,
+                &uploads,
+                &guest.url,
+                &config,
+                relayed(uuid::Uuid::new_v4()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(guest.connections.load(Ordering::SeqCst), 1 + uploaded);
+        }
+        guest.serve.abort();
+    }
+
+    /// A probe that gets no answer says nothing about the consumer, so the call the
+    /// broker is working on is kept. Only the guest's own answer, or no answer at all
+    /// for several probes in a row, stops it.
+    #[tokio::test]
+    async fn an_unanswered_probe_does_not_stop_the_call() {
+        let broker = answering_broker(Duration::from_millis(2500)).await;
+        let guest = counting_guest(2, false).await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        forward(
+            &http,
+            &uploads,
+            &guest.url,
+            &config,
+            relayed(uuid::Uuid::new_v4()),
+        )
+        .await
+        .expect("the response was relayed after two unanswered probes");
+        assert_eq!(broker.received_requests().await.unwrap().len(), 1);
+        guest.serve.abort();
+    }
+
+    /// The failure of a response that was under way names the hop that ended it.
+    #[tokio::test]
+    async fn an_interrupted_response_names_the_hop_that_ended_it() {
+        use crate::model_broker::stream_fixture::{Ending, broker};
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        let (dropping, _) = broker(Ending::Drops).await;
+        let whole = answering_broker(Duration::ZERO).await;
+        for (broker, cuts_uploads, hop) in [
+            (dropping, false, "the model broker ended the response body"),
+            (whole.uri(), true, "through the sandbox tunnel ended"),
+        ] {
+            let guest = counting_guest(0, cuts_uploads).await;
+            let config = Config::plain(broker, "a".repeat(64));
+            let failure = forward(
+                &http,
+                &uploads,
+                &guest.url,
+                &config,
+                relayed(uuid::Uuid::new_v4()),
+            )
+            .await
+            .unwrap_err();
+            let Failure::Uncertain(error) = failure else {
+                panic!("an interrupted response has an unknown outcome: {failure:?}");
+            };
+            let message = format!("{error:#}");
+            assert!(
+                message.starts_with("model response interrupted after ") && message.contains(hop),
+                "{message}"
+            );
+            guest.serve.abort();
+        }
     }
 
     /// After the broker's response headers the relayed call is under way. A body that
@@ -685,7 +1178,8 @@ mod tests {
                         }
                         let request: Request = next.json().await.unwrap();
                         let id = request.id;
-                        if let Err(failure) = forward(&http, &guest, &config, request).await {
+                        if let Err(failure) = forward(&http, &http, &guest, &config, request).await
+                        {
                             fail(&http, &guest, id, failure).await;
                         }
                     }

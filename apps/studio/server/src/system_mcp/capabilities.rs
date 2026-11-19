@@ -30,6 +30,9 @@ pub async fn rewrite_results(request: Request, next: Next) -> Response {
     let Ok(bytes) = to_bytes(body, BODY_MAX_BYTES).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
+    if let Some(trace) = request_trace(&parts) {
+        trace.request(&bytes);
+    }
     let rewrite = rewrite_for(&bytes);
     let response = next
         .run(Request::from_parts(parts, Body::from(bytes)))
@@ -50,6 +53,10 @@ pub async fn rewrite_results(request: Request, next: Next) -> Response {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     Response::from_parts(parts, Body::from(rewrite_body(&bytes, rewrite)))
+}
+
+fn request_trace(parts: &axum::http::request::Parts) -> Option<&super::telemetry::Trace> {
+    parts.extensions.get()
 }
 
 /// How a request's result is rewritten, and the largest JSON response buffered for it: `None`

@@ -14,6 +14,8 @@ mod delivery_runtime {
 mod guidance_tests;
 
 fn main() {
+    // Before anything starts a runtime: one worker for each CPU this process may use.
+    system_agent::parallelism::bound_runtime();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
@@ -35,6 +37,10 @@ fn main() {
                 std::process::exit(1);
             }
             return;
+        }
+        // The built-in coding session hosts its own loop; the other harnesses exec a CLI.
+        Some("coding-exec") if arguments.get(1).map(String::as_str) == Some("native") => {
+            std::process::exit(system_agent::native_coding::main(&arguments[2..]))
         }
         Some("coding-exec") => {
             if let Err(error) = system_agent::coding_auth::main(&arguments[1..]) {
@@ -76,18 +82,12 @@ fn main() {
                 return;
             }
             Ok(false) => {}
-            Err(error) => {
-                eprintln!("System startup configuration failed: {error}");
-                std::process::exit(2);
-            }
+            Err(error) => startup_failed(&format!("System startup configuration failed: {error}")),
         }
     }
     let role = match selected_role(starts_runtime) {
         Ok(role) => role,
-        Err(error) => {
-            eprintln!("System agent role configuration failed: {error}");
-            std::process::exit(2);
-        }
+        Err(error) => startup_failed(&format!("System agent role configuration failed: {error}")),
     };
     if starts_runtime {
         let validation = system_agent::minion::validate_startup()
@@ -113,8 +113,7 @@ fn main() {
                 system_agent::channels::observations::validate_spool().map(|_| ())
             });
         if let Err(error) = validation {
-            eprintln!("System startup configuration failed: {error}");
-            std::process::exit(2);
+            startup_failed(&format!("System startup configuration failed: {error}"));
         }
     }
     match role {
@@ -126,6 +125,19 @@ fn main() {
             delivery_runtime::main()
         }
     }
+}
+
+/// Ends a start that cannot run. The sandbox entry names a file for the message
+/// (`SYSTEM_AGENT_START_FAILURE`), so the lifecycle owner reports this cause at once
+/// instead of waiting out its readiness wait for an agent that never serves.
+fn startup_failed(message: &str) -> ! {
+    eprintln!("{message}");
+    if let Some(path) = std::env::var_os("SYSTEM_AGENT_START_FAILURE")
+        && let Err(error) = std::fs::write(&path, message)
+    {
+        eprintln!("recording the startup failure failed: {error}");
+    }
+    std::process::exit(2);
 }
 
 fn selected_role(starts_runtime: bool) -> anyhow::Result<runtime_role::Role> {
@@ -241,9 +253,17 @@ mod delivery_tests {
                 module.logical_path
             );
         }
-        // The minion runs journaled shell commands (#507) but never file tools, child agents,
-        // web fetches or Chief's catalog.
-        for prohibited in ["agent", "read_file", "write_file", "web_fetch", "system"] {
+        // The minion has no shell, file tools, child agents, web fetches or Chief's catalog:
+        // the coding session does all the work on the code. Foundry, 12 November 2026: a
+        // minion told not to work in its shell spent 18 of 26 model calls there.
+        for prohibited in [
+            "bash",
+            "agent",
+            "read_file",
+            "write_file",
+            "web_fetch",
+            "system",
+        ] {
             let path = format!("tools/{prohibited}.rs");
             assert!(
                 !node

@@ -220,6 +220,47 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
                 .await?
         );
     }
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Budget review','budget-review')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE resources SET project_id=$1 WHERE id=ANY($2)")
+        .bind(project)
+        .bind(vec![id, source, work, target])
+        .execute(&mut *tx)
+        .await?;
+    let mcp = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(org, project, Uuid::new_v4())),
+        ..state.clone()
+    };
+    assert!(
+        runtime_limits::valid(&mcp, &mut tx, &context, &conversation, &request, &snapshot).await?,
+        "A project-scoped MCP client can review its ordinary Discovery budget"
+    );
+    let other_project = AppState {
+        authz: std::sync::Arc::new(
+            state
+                .authz
+                .within_project(org, Uuid::new_v4(), Uuid::new_v4()),
+        ),
+        ..state.clone()
+    };
+    assert!(
+        !runtime_limits::valid(
+            &other_project,
+            &mut tx,
+            &context,
+            &conversation,
+            &request,
+            &snapshot
+        )
+        .await?,
+        "Budget review cannot escape the connector's project"
+    );
     let mut external = context.clone();
     external.external_grant_id = Some(Uuid::new_v4());
     assert!(
@@ -257,6 +298,16 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         input_reason_in_connection(state, &mut tx, &stale, &conversation, &row).await?,
         Some("The session or authority changed.")
     );
+    // An ordinary owner question survives unrelated policy changes too, while
+    // approval requests and stale contexts retain their review boundary.
+    let question = json!({"requestId":"ordinary-question","kind":"question","prompt":"Ask the teammate?","action":{"kind":"tool-call","toolName":"ask_question","callId":"ordinary-question","input":{}},"allowFreeform":true});
+    assert!(current_question_review(&mut tx, &context, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &stale, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &other, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &external, &conversation, &question).await?);
+    let mut approval = question.clone();
+    approval["kind"] = json!("approval");
+    assert!(!current_question_review(&mut tx, &context, &conversation, &approval).await?);
     let mut audience = context.clone();
     audience.audience.push(outsider);
     assert!(
@@ -293,7 +344,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     );
     tx.rollback().await?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(Uuid::new_v4()).bind(org).bind(source).bind(actor).execute(&mut *tx).await?;
     assert!(
         !runtime_limits::valid(state, &mut tx, &context, &conversation, &request, &snapshot)
@@ -320,10 +371,35 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     let later = inputs_for(state, actor, id).await?;
     assert_eq!(later.len(), 1);
     assert_eq!(
-        later[0]["canReply"], false,
-        "A captured review never auto-refreshes its policy"
+        later[0]["canReply"], true,
+        "An unchanged budget prompt remains answerable under freshly checked authority"
     );
-    assert_eq!(later[0]["policyRevision"], context.policy_revision);
+    assert_eq!(
+        later[0]["policyRevision"], context.policy_revision,
+        "The original captured authority remains an immutable witness"
+    );
+    let mut current = browser_context(state, actor, org, Some(target)).await?;
+    current.conversation_id = Some(id);
+    let mut tx = state.pool.begin().await?;
+    let ordinary_row = sqlx::query("SELECT (jsonb_populate_record(NULL::intelligence_native_inputs,to_jsonb(i)||jsonb_build_object('native_request',$2::jsonb,'source_snapshot',$3::jsonb))).* FROM intelligence_native_inputs i WHERE conversation_id=$1")
+        .bind(id).bind(&question)
+        .bind(json!([{"sourceId":source,"sourceVersion":1}]))
+        .fetch_one(&mut *tx).await?;
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &current, &conversation, &ordinary_row).await?,
+        None,
+        "The original owner can answer an unchanged question after unrelated policy changes"
+    );
+    sqlx::query("UPDATE resources SET version=version+1 WHERE id=$1")
+        .bind(source)
+        .execute(&mut *tx)
+        .await?;
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &current, &conversation, &ordinary_row).await?,
+        Some("A source changed or is no longer accessible."),
+        "Question answers still require the exact reviewed source versions"
+    );
+    tx.rollback().await?;
     unsafe {
         match prior {
             Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),

@@ -150,10 +150,26 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
     }
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2)")
+        .bind(grant.project_id)
+        .bind(grant.org_id)
+        .execute(&pool)
+        .await?;
 
-    // The agent runs a tool, then answers after the first live read's lease has ended.
+    // A cold workspace becomes ready inside the same call, then the agent answers.
     let agent = harness.clone();
+    let ready_pool = pool.clone();
+    let route = format!("{runtime}/sandboxes/test/");
     let turn = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
+            .bind(grant.project_id)
+            .execute(&ready_pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)")
+            .bind(Uuid::new_v4()).bind(grant.project_id).bind(route)
+            .execute(&ready_pool).await.unwrap();
         let session = received(&agent, 1).await;
         // Mid-turn work happens while the ask is reading the session live.
         while agent.live_reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -184,6 +200,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     turn.await?;
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["result"], json!({"text":"Ship on Friday."}));
+    assert!(reports.contains(&Some("Chief is starting.".into())));
     assert!(
         elapsed < Duration::from_secs(3),
         "answered as the turn settled: {elapsed:?}"
@@ -256,4 +273,755 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_ne!(result["invocationId"], json!(invocation.to_string()));
     server.abort();
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
+async fn postgres_discovery_completed_cancel_noop_and_active_refusals() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("discovery_permissions", ownership_boundaries).await
+}
+
+async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let state = AppState {
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool: pool.clone(),
+        config: Arc::new(config()),
+    };
+    let owner = member(&state).await?;
+    let mut connections = Vec::new();
+    for role in [Some("Read only"), Some("Read only"), None] {
+        let actor = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Discovery member')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(owner.org_id)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(role) = role {
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id)
+                .bind(actor).bind(role).execute(&mut *tx).await?;
+        }
+        let grant = Grant {
+            id: Uuid::new_v4(),
+            actor_id: actor,
+            ..owner.clone()
+        };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Discovery member',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id)
+            .bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        connections.push(grant);
+    }
+    let viewer = &connections[0];
+    let stranger = &connections[1];
+    let unreadable = &connections[2];
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    // SAFETY: database smokes run one at a time; Environment restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({owner.org_id.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let invoke = |grant: &Grant, operation: &'static str, args: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            perform(&state, guard, &grant, operation, &args).await
+        }
+    };
+    let first = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-create","message":"Plan the launch."}),
+    )
+    .await?;
+    harness.emit(
+        "session-1",
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    let first = invoke(
+        viewer,
+        "chief.get",
+        json!({"invocationId":first["invocationId"]}),
+    )
+    .await?;
+    assert_eq!(first["status"], "completed", "{first}");
+    assert_eq!(first["result"]["text"], "Echo: Plan the launch.");
+    let invocation: Uuid = first["invocationId"].as_str().unwrap().parse()?;
+    let stored: (Uuid, bool) = sqlx::query_as("SELECT c.creator_id,r.private FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1")
+        .bind(invocation).fetch_one(&pool).await?;
+    assert_eq!(stored, (viewer.actor_id, true));
+    let continued = invoke(viewer, "chief.start", json!({"idempotencyKey":"viewer-continue","message":"Continue the launch.","continueInvocationId":invocation})).await?;
+    assert_eq!(continued["invocationId"], first["invocationId"]);
+    harness.emit(
+        "session-1",
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    let continued = invoke(viewer, "chief.get", json!({"invocationId":invocation})).await?;
+    assert_eq!(continued["status"], "completed", "{continued}");
+    assert_eq!(continued["result"]["text"], "Echo: Continue the launch.");
+    assert_eq!(harness.created.lock().unwrap().len(), 1);
+    assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    let sent: Vec<String> = sqlx::query_scalar("SELECT request->>'text' FROM backend_operations WHERE resource_id=$1 AND actor_id=$2 AND action='agent_message' AND state='complete' ORDER BY request->>'text'")
+        .bind(invocation).bind(viewer.actor_id).fetch_all(&pool).await?;
+    assert_eq!(sent, vec!["Continue the launch.", "Plan the launch."]);
+
+    harness
+        .scripted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-running","message":"Wait for my answer."}),
+    )
+    .await?;
+    assert_eq!(running["status"], "working", "{running}");
+    let running_id: Uuid = running["invocationId"].as_str().unwrap().parse()?;
+    let delivery = harness.events("session-2")[0]["meta"]["deliveryIds"].clone();
+    harness.emit("session-2", json!({"type":"input.requested","meta":{"id":"viewer-question","deliveryIds":delivery},"data":{"requests":[{"requestId":"launch-date","kind":"question","prompt":"When should we launch?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"launch-date","input":{}}}]}}));
+    let waiting = invoke(viewer, "chief.get", json!({"invocationId":running_id})).await?;
+    assert_eq!(waiting["status"], "input_required", "{waiting}");
+    assert_eq!(
+        waiting["inputRequests"]["launch-date"]["prompt"],
+        "When should we launch?"
+    );
+    let active = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-active","message":"Keep working."}),
+    )
+    .await?;
+    assert_eq!(active["status"], "working", "{active}");
+    let active_id: Uuid = active["invocationId"].as_str().unwrap().parse()?;
+    let snapshot = "SELECT jsonb_build_object('conversations',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM agent_conversations c),'operations',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.org_id,o.actor_id,o.operation_id) FROM backend_operations o),'inputs',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM intelligence_native_inputs i),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.conversation_id,e.generation,e.harness_index) FROM conversation_events e),'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r))";
+
+    for (label, grant, operation, args, expected) in [
+        (
+            "owner read",
+            viewer,
+            "chief.get",
+            json!({"invocationId":invocation}),
+            None,
+        ),
+        (
+            "owner completed cancellation noop",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":invocation}),
+            None,
+        ),
+        (
+            "unreadable create",
+            unreadable,
+            "chief.start",
+            json!({"idempotencyKey":"unreadable-create","message":"Plan the launch."}),
+            Some("forbidden"),
+        ),
+        (
+            "foreign continuation",
+            stranger,
+            "chief.start",
+            json!({"idempotencyKey":"foreign-continue","message":"Continue the launch.","continueInvocationId":invocation}),
+            Some("not_found"),
+        ),
+        (
+            "foreign requests",
+            stranger,
+            "chief.get",
+            json!({"invocationId":running_id}),
+            Some("not_found"),
+        ),
+        (
+            "foreign request",
+            stranger,
+            "chief.get",
+            json!({"invocationId":running_id,"requestId":"launch-date"}),
+            Some("not_found"),
+        ),
+        (
+            "foreign response",
+            stranger,
+            "chief.update",
+            json!({"invocationId":running_id,"responses":[{"requestId":"launch-date","text":"Friday"}]}),
+            Some("not_found"),
+        ),
+        (
+            "foreign cancel",
+            stranger,
+            "chief.cancel",
+            json!({"invocationId":invocation}),
+            Some("not_found"),
+        ),
+        (
+            "owner pending-input cancel",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":running_id}),
+            Some("conflict"),
+        ),
+        (
+            "owner running cancel",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":active_id}),
+            Some("conflict"),
+        ),
+    ] {
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let messages = harness.messages.lock().unwrap().len();
+        let result = invoke(grant, operation, args).await;
+        match expected {
+            None => {
+                let result = result?;
+                assert_eq!(result["invocationId"], json!(invocation), "{label}");
+                assert_eq!(result["status"], "completed", "{label}");
+                assert_eq!(
+                    result, continued,
+                    "{label} changed the completed invocation"
+                );
+            }
+            Some(expected) => {
+                assert!(
+                    matches!(
+                        (&result, expected),
+                        (Err(AppError::Forbidden), "forbidden")
+                            | (Err(AppError::NotFound), "not_found")
+                            | (Err(AppError::Conflict(_)), "conflict")
+                    ),
+                    "{label}: {result:?}"
+                );
+            }
+        }
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(after, before, "{label} changed stored state");
+        assert_eq!(harness.messages.lock().unwrap().len(), messages, "{label}");
+    }
+    // After the sessions end, the recovery for an answer they never received holds: a new ask
+    // with the question and the answer in its body opens a new session.
+    harness.end_sessions();
+    let created = harness.created.lock().unwrap().len();
+    let fresh = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-after-ended","message":"When should we launch? Friday."}),
+    )
+    .await?;
+    assert_eq!(
+        harness.created.lock().unwrap().len(),
+        created + 1,
+        "{fresh}"
+    );
+    server.abort();
+    Ok(())
+}
+
+/// The words of every start-up ask below.
+const STARTUP_ASK: &str = "Say hello and tell me what you can see.";
+
+/// A member whose project's team workspace is starting, and the harness its route reaches
+/// once it is up.
+struct Startup {
+    state: AppState,
+    grant: Grant,
+    harness: Harness,
+    route: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn startup(pool: &sqlx::PgPool) -> anyhow::Result<Startup> {
+    let state = AppState {
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool: pool.clone(),
+        config: Arc::new(config()),
+    };
+    let grant = member(&state).await?;
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    // SAFETY: database smokes run one at a time; Environment restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({grant.org_id.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase) VALUES($1,$2,'starting')")
+        .bind(grant.project_id)
+        .bind(grant.org_id)
+        .execute(pool)
+        .await?;
+    Ok(Startup {
+        state,
+        grant,
+        harness,
+        route: format!("{runtime}/sandboxes/test/"),
+        server,
+    })
+}
+
+impl Startup {
+    /// `create discovery?key=<key>` with a short hold, as a bot sends it.
+    async fn create(&self, key: &str) -> AppResult<Value> {
+        let guard = agent_access::operation_guard(&self.state, self.grant.id).await?;
+        call(
+            &self.state,
+            guard,
+            &self.grant,
+            "chief.start",
+            &json!({"message":STARTUP_ASK,"idempotencyKey":key}),
+            Duration::from_millis(1500),
+            |_, _| async {},
+        )
+        .await
+    }
+
+    /// `read discovery/<invocationId>` through the live connection.
+    async fn read(&self, invocation: &Value) -> AppResult<Value> {
+        let guard = agent_access::operation_guard(&self.state, self.grant.id).await?;
+        perform(
+            &self.state,
+            guard,
+            &self.grant,
+            "chief.get",
+            &json!({ "invocationId": invocation }),
+        )
+        .await
+    }
+
+    /// The workspace's first generation comes up with an active route.
+    async fn up(&self) -> anyhow::Result<()> {
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1,start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
+            .bind(self.grant.project_id)
+            .execute(&self.state.pool)
+            .await?;
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)")
+            .bind(Uuid::new_v4()).bind(self.grant.project_id).bind(&self.route)
+            .execute(&self.state.pool).await?;
+        Ok(())
+    }
+
+    /// Messages carrying the ask that reached the agent.
+    fn sent(&self) -> Vec<Value> {
+        self.harness
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.to_string().contains(STARTUP_ASK))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The create a bot sends right after the instance is Ready must be accepted, not refused.
+fn accepted(asked: AppResult<Value>) -> Value {
+    match asked {
+        Ok(value) => {
+            assert_eq!(value["status"], "working", "{value}");
+            value
+        }
+        Err(error) => panic!("a create while Chief's workspace starts must be accepted: {error}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_ask_during_startup_is_sent_once_the_workspace_is_up() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_sent", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-sent").await);
+        // Read during start-up answers from Studio's records, never a 503.
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "working", "{read}");
+        assert!(
+            read["progress"]["summary"]
+                .as_str()
+                .is_some_and(|line| line.starts_with("Chief's workspace is starting.")),
+            "{read}"
+        );
+        assert!(s.sent().is_empty(), "nothing reaches a starting workspace");
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1, "sent once the route is active");
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1);
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_ne!(read["status"], "failed", "{read}");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_the_same_key_during_startup_is_one_ask_sent_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_once", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let first = accepted(s.create("startup-once").await);
+        let again = accepted(s.create("startup-once").await);
+        assert_eq!(again["invocationId"], first["invocationId"]);
+        s.up().await?;
+        // A repeat create races the dispatcher's send.
+        let (repeat, dispatched) = tokio::join!(
+            s.create("startup-once"),
+            crate::integrations::dispatch_chief_message(&s.state)
+        );
+        dispatched?;
+        assert_eq!(repeat?["invocationId"], first["invocationId"]);
+        crate::integrations::dispatch_chief_message(&s.state).await?;
+        let after = s.create("startup-once").await?;
+        assert_eq!(after["invocationId"], first["invocationId"]);
+        assert_eq!(s.sent().len(), 1, "one key is delivered at most once");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_ask_whose_workspace_never_starts_fails_and_is_never_sent() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("startup_ask_never_up", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-never").await);
+        sqlx::query("UPDATE team_workspaces SET phase='requested',start_failure_class='capacity',start_retry_at=NULL WHERE project_id=$1")
+            .bind(s.grant.project_id)
+            .execute(&pool)
+            .await?;
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "failed", "{read}");
+        assert_eq!(read["error"]["reason"], "workspace_start_failed", "{read}");
+        assert!(
+            read["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("Chief's workspace could not start.")),
+            "{read}"
+        );
+        // A failed ask stays failed: not sent when the workspace recovers, not queued again.
+        s.up().await?;
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        let repeat = s.create("startup-never").await?;
+        assert_eq!(repeat["invocationId"], asked["invocationId"]);
+        assert_eq!(repeat["status"], "failed", "{repeat}");
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert!(s.sent().is_empty());
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_revoked_connection_ask_during_startup_is_not_sent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_revoked", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-revoked").await);
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+            .bind(s.grant.id)
+            .execute(&pool)
+            .await?;
+        s.up().await?;
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert!(s.sent().is_empty(), "a revoked connection's ask is not sent");
+        // What the ask records, as the member's own read in Studio would show it.
+        let read = execute(
+            &s.state,
+            &s.grant,
+            "chief.get",
+            &json!({ "invocationId": asked["invocationId"] }),
+        )
+        .await?;
+        assert_eq!(read["status"], "failed", "{read}");
+        assert_eq!(read["error"]["reason"], "not_delivered", "{read}");
+        assert_eq!(
+            read["error"]["message"],
+            "Studio could not deliver this ask to Chief."
+        );
+        assert_eq!(
+            read["error"]["recovery"],
+            "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator."
+        );
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_ask_queued_for_an_hour_fails_and_is_never_sent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_hour", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-hour").await);
+        sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{queuedAt}',to_jsonb(now()-interval '61 minutes')) WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        s.up().await?;
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert!(s.sent().is_empty(), "an ask past its hour is not sent");
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "failed", "{read}");
+        assert_eq!(
+            read["error"]["message"],
+            "Chief's workspace did not start within an hour, so this ask was not sent."
+        );
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_queued_ask_reaches_chief_as_the_bots_words() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_source", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        accepted(s.create("startup-source").await);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        let sent = s.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]["context"]
+                .to_string()
+                .contains("an external agent acting for the member"),
+            "{}",
+            sent[0]
+        );
+        let captured: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM memory_dream_owners WHERE owner_id=$1")
+                .bind(s.grant.actor_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(captured, 0, "a bot's ask is not the member's own words");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_ask_whose_delivery_is_uncertain_is_not_queued_as_unsent() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("startup_ask_uncertain", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        accepted(s.create("startup-uncertain").await);
+        // Another attempt with the same key sent it and never learned whether it arrived.
+        sqlx::query("UPDATE backend_operations SET state='unknown',request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let args = json!({"message":STARTUP_ASK,"idempotencyKey":"startup-uncertain"});
+        let scoped = super::scoped_state(&s.state, &s.grant);
+        let queued = super::chief::queue(&scoped, &s.grant, &args).await?;
+        assert!(queued.is_none(), "nothing was queued, so the ask does not read working: {queued:?}");
+        let row: (String, bool) = sqlx::query_as("SELECT state,request ? 'browserAdmission' FROM backend_operations WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(row, ("unknown".to_owned(), false), "an uncertain delivery stays uncertain");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+/// What a bot reads while Studio still owns its queued ask: the start-up answer, never an
+/// offer to deliver it now.
+fn reads_as_starting(read: &Value) {
+    assert_eq!(read["status"], "working", "{read}");
+    assert_eq!(
+        read["progress"]["summary"],
+        "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+        "{read}"
+    );
+    assert_eq!(
+        read["progress"]["stalled"],
+        json!({
+            "reason": "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+            "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
+        }),
+        "{read}"
+    );
+    assert!(!read.to_string().contains("deliver it now"), "{read}");
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_queued_ask_reads_as_starting_while_studio_sends_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_sending", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-sending").await);
+        // The dispatcher's attempt holds the row while the workspace still refuses it.
+        sqlx::query("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        reads_as_starting(&s.read(&asked["invocationId"]).await?);
+        // An attempt that never learned whether the ask arrived; the dispatcher sends it again.
+        sqlx::query("UPDATE backend_operations SET state='unknown',lease_until=NULL WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        reads_as_starting(&s.read(&asked["invocationId"]).await?);
+        assert!(s.sent().is_empty());
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_unconfirmed_ask_studio_never_queued_is_redelivered_by_the_same_key()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_redeliver", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-redeliver").await);
+        // A direct attempt with this key sent it and never learned whether it arrived.
+        sqlx::query("UPDATE backend_operations SET state='unknown',lease_until=NULL,request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "working", "{read}");
+        assert_eq!(
+            read["progress"]["stalled"]["reason"],
+            "Delivery to Chief is not confirmed yet, for example after a restart.",
+            "{read}"
+        );
+        assert!(
+            read["progress"]["stalled"]["recovery"]
+                .as_str()
+                .is_some_and(|r| r.contains("same path, key and body to deliver it now")),
+            "{read}"
+        );
+        // What that recovery promises: the same key delivers it, once.
+        s.up().await?;
+        let again = s.create("startup-redeliver").await?;
+        assert_eq!(again["invocationId"], asked["invocationId"]);
+        assert_eq!(s.sent().len(), 1, "{again}");
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1);
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_stranded_ask_is_queued_by_the_same_key() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_stranded", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-stranded").await);
+        // An earlier create's row stayed `pending` and was never queued.
+        sqlx::query("UPDATE backend_operations SET request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let again = accepted(s.create("startup-stranded").await);
+        assert_eq!(again["invocationId"], asked["invocationId"]);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1, "sent once the route is active");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+/// A direct send that Chief's starting workspace refused stays `pending` for another
+/// attempt with its key, and nothing retries it: the conversation is idle, so it still
+/// moves to the organization's current owner.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_refused_direct_send_leaves_the_conversation_free_to_move() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("startup_direct_refused", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        accepted(s.create("startup-direct").await);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        let conversation: Uuid = sqlx::query_scalar("SELECT resource_id FROM backend_operations WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        // The workspace starts again, and a direct send reaches it meanwhile.
+        sqlx::query("UPDATE team_workspaces SET phase='starting' WHERE project_id=$1")
+            .bind(s.grant.project_id)
+            .execute(&pool)
+            .await?;
+        let scoped = super::scoped_state(&s.state, &s.grant);
+        let refused = crate::integrations::conversations::send_system(
+            &scoped,
+            s.grant.actor_id,
+            conversation,
+            "direct-while-starting",
+            "Check the build.",
+        )
+        .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(crate::team_work::workspace::is_starting),
+            "{refused:?}"
+        );
+        let left: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id='direct-while-starting'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(left, "pending");
+        // Idle, on an owner the organization no longer runs.
+        sqlx::query("UPDATE agent_conversations SET runtime_url='http://127.0.0.1:17316/',application_revision='source:retained' WHERE id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE conversation_sessions SET last_activity_at=now()-interval '1 hour' WHERE conversation_id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            crate::integrations::current_owner::move_idle(&s.state).await?,
+            1
+        );
+        s.server.abort();
+        Ok(())
+    })
+    .await
 }

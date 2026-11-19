@@ -34,8 +34,12 @@ pub(crate) struct Harness {
     pub scripted: Arc<AtomicBool>,
     /// Lose one accepted message response while retaining its delivery receipt.
     pub lose_next_response: Arc<AtomicBool>,
+    /// Accept one message and never run it, as a session does whose run no worker claims.
+    pub swallow_next: Arc<AtomicBool>,
     /// The active workspace accepts only its configured execution revision.
     pub required_revision: Arc<Mutex<Option<String>>>,
+    /// A temporary response while a retained session is unavailable.
+    pub stream_status: Arc<Mutex<Option<StatusCode>>>,
     /// Live (unbounded) reads opened, to observe reconnects across lease ends.
     pub live_reads: Arc<AtomicUsize>,
     /// Bounded (catch-up) reads served.
@@ -134,6 +138,9 @@ async fn message(
         )
             .into_response();
     };
+    if harness.swallow_next.swap(false, Ordering::SeqCst) {
+        return Json(json!({"sessionId":session,"accepted":true})).into_response();
+    }
     let mut messages = harness.messages.lock().unwrap();
     if body["deliveryId"].is_string()
         && messages
@@ -211,7 +218,14 @@ async fn stream(
     State(harness): State<Harness>,
     Path(session): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
+    if !revision_matches(&harness, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(status) = *harness.stream_status.lock().unwrap() {
+        return status.into_response();
+    }
     let sessions = harness.sessions.lock().unwrap();
     let Some(events) = sessions.get(&session) else {
         return (
@@ -282,16 +296,19 @@ fn live_body(harness: Harness, session: String, start: usize) -> Body {
 pub(crate) struct Environment(Vec<(&'static str, Option<String>)>);
 impl Environment {
     pub(crate) fn capture() -> Self {
+        Self::keys(&[
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "STUDIO_HARNESS_URL",
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+        ])
+    }
+    /// Restores exactly `keys` when dropped.
+    pub(crate) fn keys(keys: &[&'static str]) -> Self {
         Self(
-            [
-                "STUDIO_ORGANIZATION_EXECUTION_JSON",
-                "STUDIO_HARNESS_SERVICE_SECRET",
-                "STUDIO_HARNESS_URL",
-                "STUDIO_BACKEND_CREDENTIALS_JSON",
-            ]
-            .into_iter()
-            .map(|key| (key, std::env::var(key).ok()))
-            .collect(),
+            keys.iter()
+                .map(|&key| (key, std::env::var(key).ok()))
+                .collect(),
         )
     }
 }

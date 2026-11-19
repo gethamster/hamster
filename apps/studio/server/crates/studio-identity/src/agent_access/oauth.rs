@@ -23,12 +23,16 @@ impl AuthorizationRequest {
     pub(super) async fn validate(&self, state: &AppState) -> AppResult<registration::Client> {
         let client = registration::find(state, &self.client_id)
             .await?
-            .ok_or_else(|| AppError::Invalid("Unknown agent OAuth client.".into()))?;
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Studio does not recognize this agent app. Start again from the agent.".into(),
+                )
+            })?;
         if self.response_type != "code"
             || self.code_challenge_method != "S256"
             || self.code_challenge.len() != 43
             || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
-            || !client.redirect_uris.contains(&self.redirect_uri)
+            || !client.allows_redirect(&self.redirect_uri)
             || self.state.as_ref().is_some_and(|s| s.len() > 2048)
             // `scope` is not checked: clients such as ChatGPT also ask for `openid email
             // offline_access`. RFC 6749 §3.3 lets the server grant less than requested, and
@@ -39,7 +43,8 @@ impl AuthorizationRequest {
                 .is_some_and(|r| *r != state.config.agent_mcp_url())
         {
             return Err(AppError::Invalid(
-                "Invalid agent authorization request.".into(),
+                "Studio cannot accept this agent sign-in request. Start again from the agent."
+                    .into(),
             ));
         }
         Ok(client)
@@ -47,8 +52,11 @@ impl AuthorizationRequest {
     /// The client's redirect with this response, its `state`, and the RFC 9207 `iss`, so a
     /// client talking to several authorization servers can tell which one answered.
     fn redirect(&self, issuer: &str, key: &str, value: &str) -> AppResult<String> {
-        let mut url = url::Url::parse(&self.redirect_uri)
-            .map_err(|_| AppError::Invalid("Invalid redirect.".into()))?;
+        let mut url = url::Url::parse(&self.redirect_uri).map_err(|_| {
+            AppError::Invalid(
+                "Studio does not allow this redirect address. Start again from the agent.".into(),
+            )
+        })?;
         url.query_pairs_mut().append_pair(key, value);
         if let Some(state) = &self.state {
             url.query_pairs_mut().append_pair("state", state);
@@ -70,6 +78,7 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
     });
     if registration::open() {
         metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
+        metadata["client_id_metadata_document_supported"] = json!(true);
     }
     Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(metadata)).into_response())
 }
@@ -78,6 +87,9 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
 pub(super) struct Consent {
     pub request: AuthorizationRequest,
     pub project_id: Option<Uuid>,
+    /// Further projects of the same organization the connection also covers.
+    #[serde(default)]
+    pub also_project_ids: Vec<Uuid>,
     pub approve: bool,
 }
 pub(super) async fn authorize(
@@ -115,6 +127,7 @@ pub(super) async fn authorize(
         )
         .await?;
     connections::insert(&mut tx, &grant, &client.name, None).await?;
+    connections::cover(&state, &mut tx, &grant, &input.also_project_ids).await?;
     sqlx::query("DELETE FROM agent_authorization_codes WHERE expires_at<=now()")
         .execute(&mut *tx)
         .await?;
@@ -146,8 +159,11 @@ pub(super) async fn token(
     if input.grant_type != "authorization_code" {
         return Ok(oauth_error("unsupported_grant_type"));
     }
-    let client = registration::find(&state, &input.client_id).await?;
-    if client.is_none_or(|c| !c.redirect_uris.contains(&input.redirect_uri)) {
+    let client = match registration::find(&state, &input.client_id).await {
+        Err(AppError::Invalid(_)) => None,
+        found => found?,
+    };
+    if client.is_none_or(|c| !c.allows_redirect(&input.redirect_uri)) {
         return Ok(oauth_error("invalid_client"));
     }
     if input.code.len() != 43
@@ -286,6 +302,7 @@ pub(super) mod tests {
             metadata["authorization_endpoint"],
             "https://studio.example/oauth/authorize"
         );
+        assert_eq!(metadata["client_id_metadata_document_supported"], true);
         Ok(())
     }
 }

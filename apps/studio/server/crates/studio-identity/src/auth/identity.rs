@@ -1,5 +1,9 @@
 //! Headless identity-provider transport and provider-independent session authority.
 use super::*;
+#[path = "identity_join.rs"]
+mod join;
+#[path = "identity_signin.rs"]
+mod signin;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use reqwest::Method as HttpMethod;
 use std::{env, path::PathBuf, sync::LazyLock, time::Duration};
@@ -15,8 +19,33 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 });
 
 /// What a person signing in is told when Zitadel could not complete it for now.
-const SIGN_IN_TRY_AGAIN: &str =
-    "The identity service could not complete sign-in. Please try again.";
+const SIGN_IN_TRY_AGAIN: &str = "Sign-in did not finish. Try again in a few minutes.";
+/// The identity service refused a request, or Studio refused one it cannot answer safely.
+const IDENTITY_REQUEST_REJECTED: &str =
+    "Identity request was rejected. Check the supplied information.";
+/// The profile of an identity Studio creates for a person. The identity service needs a
+/// family name, and without a display name it joins given and family name; the display
+/// name is set to the name as typed, so "Member" never shows after it.
+pub(super) fn member_profile(name: &str) -> Value {
+    json!({"givenName": name, "familyName": "Member", "displayName": name})
+}
+/// The name of a person Studio creates an identity for: the name given, without surrounding
+/// spaces, or else the part of their email address before the `@`. Sign-up and invitations
+/// both name a person by it.
+pub fn member_name<'a>(name: Option<&'a str>, email: &'a str) -> &'a str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email))
+}
+/// The methods that let a person sign in on their own: the identity service's own rule for
+/// whether a user may still be invited (`UserV2InviteWriteModel.CreationAllowed` counts only
+/// password, passkey and provider link). Second factors (TOTP, U2F, one-time SMS or email
+/// codes, recovery codes) are listed beside them but cannot start a sign-in.
+const PRIMARY_SIGN_IN_METHODS: [&str; 3] = [
+    "AUTHENTICATION_METHOD_TYPE_PASSWORD",
+    "AUTHENTICATION_METHOD_TYPE_PASSKEY",
+    "AUTHENTICATION_METHOD_TYPE_IDP",
+];
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -66,6 +95,64 @@ impl IdentityConfig {
             setup_token_file: env::var_os("STUDIO_IDENTITY_SETUP_TOKEN_FILE").map(Into::into),
         }))
     }
+
+    fn permits_owner_setup(&self) -> bool {
+        !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
+    }
+}
+
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider, so Supabuild cannot create a new account. Invite the email address of an existing account, or enable local authentication.";
+
+fn local_authentication_allowed(policy: &Value) -> bool {
+    policy["allowLocalAuthentication"]
+        .as_bool()
+        .or_else(|| policy["allowUsernamePassword"].as_bool())
+        .unwrap_or(false)
+}
+/// What `retire_former_owners` removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetiredOwners {
+    /// Installation authority rows (`identity_administrators`).
+    pub installation_authority: i64,
+    /// Grants with source `bootstrap`.
+    pub bootstrap_grants: i64,
+}
+/// Centrally provisioned hosted instances retain only their bootstrap owner's
+/// installation authority. Operator-commissioned recovery administrators remain
+/// authoritative while setup is configured and no bootstrap owner is configured.
+/// Where the account site sets roles (`role_sync`), the same people also lose every
+/// grant with source `bootstrap`, in every organization of the instance.
+pub async fn retire_former_owners(
+    pool: &sqlx::PgPool,
+    config: &IdentityConfig,
+    role_sync: bool,
+) -> AppResult<RetiredOwners> {
+    if !config.hosted {
+        return Ok(RetiredOwners::default());
+    }
+    let retire = "WITH former AS (SELECT id,user_id FROM external_identities \
+            WHERE issuer=$1 AND subject IS DISTINCT FROM $2 AND NOT ($3 AND recovery)), \
+        bootstrap AS (DELETE FROM authz_grants g USING former f \
+            WHERE $4 AND g.subject_type='user' AND g.subject_id=f.user_id \
+            AND g.source='bootstrap' RETURNING g.org_id), \
+        changed AS (UPDATE organizations SET auth_revision=auth_revision+1 \
+            WHERE id IN (SELECT org_id FROM bootstrap) RETURNING id,auth_revision), \
+        invalidated AS (INSERT INTO authz_invalidation_outbox(org_id,revision) \
+            SELECT id,auth_revision FROM changed), \
+        authority AS (DELETE FROM identity_administrators a USING former f \
+            WHERE a.identity_id=f.id RETURNING a.identity_id) \
+        SELECT (SELECT count(*) FROM authority),(SELECT count(*) FROM bootstrap)";
+    let (installation_authority, bootstrap_grants) = sqlx::query_as(retire)
+        .bind(&config.issuer)
+        .bind(config.bootstrap_subject.as_deref())
+        .bind(config.permits_owner_setup())
+        .bind(role_sync)
+        .fetch_one(pool)
+        .await?;
+    Ok(RetiredOwners {
+        installation_authority,
+        bootstrap_grants,
+    })
 }
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.
@@ -76,6 +163,34 @@ pub async fn installation_admin(
 ) -> AppResult<bool> {
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
     Ok(allowed)
+}
+/// Whether `actor`, an active user, holds the installation's identity administrator binding,
+/// without the browser session `installation_admin` checks: an agent connection acts as its
+/// person with none.
+pub async fn installation_administrator(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<bool> {
+    let Some(config) = IdentityConfig::from_env()? else {
+        return Ok(false);
+    };
+    let held = "SELECT EXISTS(SELECT 1 FROM identity_administrators a \
+        JOIN external_identities e ON e.id=a.identity_id JOIN users u ON u.id=e.user_id \
+        WHERE e.user_id=$1 AND e.issuer=$2 AND u.active)";
+    Ok(sqlx::query_scalar(held)
+        .bind(actor)
+        .bind(config.issuer)
+        .fetch_one(pool)
+        .await?)
+}
+/// Refuse a session that did not sign in within the last five minutes, as
+/// changing identity security or the installation's GitHub App requires.
+pub async fn require_recent_authentication(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+) -> AppResult<()> {
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(user.session_id).bind(user.user_id).fetch_one(pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(())
 }
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
@@ -107,7 +222,137 @@ enum IdentityRequestKind {
     PasswordLogin,
     PasswordSignup,
     ExternalCreation,
+    EmailProvider,
+    /// A password set with a reset link's code.
+    PasswordReset,
+    /// An emailed invitation's code being verified.
+    InviteCode,
+    /// The password write that follows a verified, and so spent, invitation code.
+    InvitePassword,
 }
+
+/// The identity service's answer when no email provider is active. A caller without
+/// permission also gets a 404, so only this detail id means "no mail".
+const NO_ACTIVE_EMAIL_PROVIDER: &str = "QUERY-fwofw";
+const ACTIVE_EMAIL_PROVIDER: &str = "EMAIL_PROVIDER_ACTIVE";
+
+fn has_error_detail(bytes: &[u8], matches_id: impl FnMut(&str) -> bool) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    error["details"].as_array().is_some_and(|details| {
+        details
+            .iter()
+            .filter_map(|detail| detail["id"].as_str())
+            .any(matches_id)
+    })
+}
+
+fn names_existing_account(bytes: &[u8]) -> bool {
+    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let message = error["message"].as_str().unwrap_or_default();
+    message.to_lowercase().contains("already exists")
+}
+
+/// The identity service's ids for a reset code it will not take: wrong (`CODE-woT0xc`),
+/// expired (`CODE-QvUQ4P`), or spent or never issued (`COMMAND-2M9fs`).
+const DEAD_RESET_CODE: [&str; 3] = ["CODE-woT0xc", "CODE-QvUQ4P", "COMMAND-2M9fs"];
+
+fn names_dead_reset_code(bytes: &[u8]) -> bool {
+    has_error_detail(bytes, |id| DEAD_RESET_CODE.contains(&id))
+}
+
+/// The identity service's one id for an invitation code it will not take, whether wrong, used
+/// or expired (`VerifyInviteCodeSetPassword`).
+const DEAD_INVITE_CODE: &str = "COMMAND-Wgn4q";
+
+fn signup_rejection(bytes: &[u8]) -> String {
+    let reason = password_rejection(bytes);
+    if reason.starts_with("The new password ") {
+        return reason;
+    }
+    "Could not create this account. Check your email and the password requirements.".into()
+}
+
+/// What the identity service says while it cannot answer: transport failure, 429 or 5xx.
+const SIGN_IN_UNAVAILABLE: &str = "Sign-in is unavailable. Try again in a few minutes.";
+
+/// Only the identity service's "no active provider" answer means no mail. While it cannot
+/// answer, the check is an outage, as the sign-in policy read reports one; any other refusal,
+/// such as a caller without permission, is the request refused.
+fn email_provider_failure(status: u16, bytes: &[u8]) -> AppError {
+    if status == StatusCode::NOT_FOUND.as_u16()
+        && has_error_detail(bytes, |id| id == NO_ACTIVE_EMAIL_PROVIDER)
+    {
+        return AppError::NotFound;
+    }
+    let (classification, error) = match status {
+        429 | 500.. => (
+            "unavailable",
+            AppError::Unavailable(SIGN_IN_UNAVAILABLE.into()),
+        ),
+        _ => (
+            "refused",
+            AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()),
+        ),
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Identity email provider check failed"
+    );
+    error
+}
+
+/// Once its code is spent, an invitation's link is dead whatever stopped the password write.
+/// The warning tells a refusal (a misconfigured service account, a policy) from an outage;
+/// `status` is absent when no answer came back.
+fn invite_password_failure(status: Option<u16>) -> AppError {
+    let classification = match status {
+        Some(429 | 500..) | None => "unavailable",
+        Some(_) => "refused",
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Invitation password write failed after its code was spent"
+    );
+    AppError::InvitationLinkDead
+}
+
+/// What the identity service's refusal of a `kind` request means for its caller.
+fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
+    use IdentityRequestKind as Kind;
+    match (kind, status) {
+        (Kind::InvitePassword, _) => invite_password_failure(Some(status)),
+        (Kind::EmailProvider, _) => email_provider_failure(status, bytes),
+        (Kind::PasswordReset, 400 | 409) if names_dead_reset_code(bytes) => AppError::ResetCodeDead,
+        (Kind::InviteCode, 400 | 409) if has_error_detail(bytes, |id| id == DEAD_INVITE_CODE) => {
+            AppError::InvitationLinkDead
+        }
+        (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
+            AppError::Conflict("Sign in to your existing account to connect this provider.".into())
+        }
+        (Kind::PasswordLogin, 400 | 403 | 404) => {
+            AppError::Invalid("The email or password is incorrect.".into())
+        }
+        (Kind::PasswordLogin, _) => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
+        (_, 401) => AppError::Unauthorized,
+        (_, 403) => AppError::Forbidden,
+        (_, 404) => AppError::NotFound,
+        (Kind::PasswordChange, 400 | 409) => AppError::Invalid(password_rejection(bytes)),
+        (Kind::PasswordSignup, 400 | 409) => AppError::Invalid(signup_rejection(bytes)),
+        (_, 400 | 409) => AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()),
+        _ => AppError::Unavailable(SIGN_IN_UNAVAILABLE.into()),
+    }
+}
+
+const PASSWORD_TOO_SHORT: &str =
+    "The new password is too short. Follow the password requirements below.";
+const PASSWORD_NEEDS_LOWERCASE: &str = "The new password must contain a lowercase letter.";
+const PASSWORD_NEEDS_UPPERCASE: &str = "The new password must contain an uppercase letter.";
+const PASSWORD_NEEDS_NUMBER: &str = "The new password must contain a number.";
+const PASSWORD_NEEDS_SYMBOL: &str = "The new password must contain a symbol.";
 
 fn password_rejection(bytes: &[u8]) -> String {
     let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
@@ -121,31 +366,40 @@ fn password_rejection(bytes: &[u8]) -> String {
     }
     let message = error["message"].as_str().unwrap_or("");
     let safe = [
-        (
-            "Password is too short",
-            "The new password is too short. Follow the password requirements below.",
-        ),
-        (
-            "Password must contain upper case",
-            "The new password must contain an uppercase letter.",
-        ),
-        (
-            "Password must contain lower case",
-            "The new password must contain a lowercase letter.",
-        ),
-        (
-            "Password must contain number",
-            "The new password must contain a number.",
-        ),
-        (
-            "Password must contain symbol",
-            "The new password must contain a symbol.",
-        ),
+        ("Password is too short", PASSWORD_TOO_SHORT),
+        ("Password must contain upper case", PASSWORD_NEEDS_UPPERCASE),
+        ("Password must contain lower case", PASSWORD_NEEDS_LOWERCASE),
+        ("Password must contain number", PASSWORD_NEEDS_NUMBER),
+        ("Password must contain symbol", PASSWORD_NEEDS_SYMBOL),
     ];
     safe.iter().find(|(prefix, _)| message.starts_with(prefix))
         .map(|(_, display)| (*display).to_owned())
         .unwrap_or_else(|| "The password could not be changed. Check your current password and the password requirements below.".into())
 }
+
+fn password_complexity_rejection(bytes: &[u8]) -> Option<&'static str> {
+    let error: Value = serde_json::from_slice(bytes).ok()?;
+    let message = error["message"].as_str()?;
+    let (_, id) = message.rsplit_once('(')?;
+    match id.strip_suffix(')')? {
+        "DOMAIN-HuJf6" | "COMMA-HuJf6" => Some(PASSWORD_TOO_SHORT),
+        "DOMAIN-co3Xw" | "COMMA-co3Xw" => Some(PASSWORD_NEEDS_LOWERCASE),
+        "DOMAIN-VoaRj" | "COMMA-VoaRj" => Some(PASSWORD_NEEDS_UPPERCASE),
+        "DOMAIN-ZBv4H" | "COMMA-ZBv4H" => Some(PASSWORD_NEEDS_NUMBER),
+        "DOMAIN-ZDLwA" | "COMMA-ZDLwA" => Some(PASSWORD_NEEDS_SYMBOL),
+        _ => None,
+    }
+}
+
+fn authenticator_code_rejection(bytes: &[u8]) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    error["message"]
+        .as_str()
+        .is_some_and(|message| message.ends_with("(EVENT-8isk2)"))
+}
+
 impl ZitadelClient {
     pub fn for_state(_state: &AppState) -> AppResult<Self> {
         Self::new(
@@ -159,9 +413,72 @@ impl ZitadelClient {
             config,
             client: HTTP
                 .as_ref()
-                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?
+                .map_err(|_| {
+                    AppError::Unavailable(
+                        "Sign-in is unavailable. Try again in a few minutes.".into(),
+                    )
+                })?
                 .clone(),
         })
+    }
+
+    async fn login_policy(&self) -> AppResult<Value> {
+        self.request(
+            HttpMethod::GET,
+            &format!(
+                "/v2/settings/login?ctx.orgId={}",
+                segment(&self.config.org_id)?
+            ),
+            None,
+        )
+        .await
+    }
+
+    /// Whether the identity service lets an invited person set a local password.
+    pub async fn local_passwords_allowed(&self) -> AppResult<bool> {
+        let policy = self.login_policy().await?;
+        Ok(local_authentication_allowed(&policy["settings"]))
+    }
+
+    /// How long the identity service's invite codes live, in seconds: a mailed invitation
+    /// expires when its code does. A failed or unreadable answer is the request's failure.
+    pub async fn invite_code_lifetime(&self) -> AppResult<i64> {
+        let path = "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE";
+        let generator = self.request(HttpMethod::GET, path, None).await?;
+        generator["secretGenerator"]["expiry"]
+            .as_str()
+            .and_then(|expiry| expiry.strip_suffix('s'))
+            .and_then(|seconds| seconds.parse::<f64>().ok())
+            .filter(|seconds| *seconds > 0.0)
+            .map(|seconds| seconds as i64)
+            .ok_or_else(|| AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()))
+    }
+
+    /// Whether the identity service has an active email provider, so an invite code it sends
+    /// reaches the invitee. Without one it still accepts the send and drops the mail, so this
+    /// is asked first. Only its "no active provider" answer means no mail; any other failure
+    /// is an error, so nothing is created on a guess.
+    pub async fn email_delivery(&self) -> AppResult<bool> {
+        let provider = match self
+            .send_typed(
+                HttpMethod::GET,
+                "/admin/v1/email",
+                None,
+                true,
+                IdentityRequestKind::EmailProvider,
+            )
+            .await
+        {
+            Ok(provider) => provider,
+            Err(AppError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let config = &provider["config"];
+        let configured = config["smtp"].is_object() || config["http"].is_object();
+        if config["state"] == ACTIVE_EMAIL_PROVIDER && configured {
+            return Ok(true);
+        }
+        Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()))
     }
     pub async fn service_token(&self) -> AppResult<String> {
         self.service_token_for(None).await
@@ -174,9 +491,10 @@ impl ZitadelClient {
                 OnceLock::new();
             let key = tokio::fs::read_to_string(path)
                 .await
-                .map_err(|_| AppError::Unavailable("Identity signing key unavailable.".into()))?;
-            let key: Value = serde_json::from_str(&key)
-                .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
+                .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
+            let key: Value = serde_json::from_str(&key).map_err(|_| {
+                AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into())
+            })?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
             let cache_key = format!(
@@ -199,9 +517,13 @@ impl ZitadelClient {
                 &header,
                 &json!({"iss":user,"sub":user,"aud":self.config.issuer,"iat":now,"exp":now+60}),
                 &jsonwebtoken::EncodingKey::from_rsa_pem(value_string(&key, "/key")?.as_bytes())
-                    .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?,
+                    .map_err(|_| {
+                        AppError::Unavailable(
+                            "Sign-in is unavailable. Try again in a few minutes.".into(),
+                        )
+                    })?,
             )
-            .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
             let scope = match audience {
@@ -278,10 +600,12 @@ impl ZitadelClient {
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
-            .map_err(|_| AppError::Unavailable("Identity credential unavailable.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
         let t = t.trim();
         if t.len() < 20 || t.bytes().any(|b| b.is_ascii_whitespace()) {
-            return Err(AppError::Unavailable("Identity credential invalid.".into()));
+            return Err(AppError::Unavailable(
+                "Sign-in is unavailable. Try again in a few minutes.".into(),
+            ));
         }
         Ok(t.into())
     }
@@ -315,6 +639,19 @@ impl ZitadelClient {
         )
         .await
     }
+    /// Sets `subject`'s password with a reset link's code; a dead code is
+    /// [`AppError::ResetCodeDead`].
+    async fn reset_password(&self, subject: &str, code: &str, password: &str) -> AppResult<Value> {
+        let new = json!({"password": password, "changeRequired": false});
+        self.send_typed(
+            HttpMethod::POST,
+            &format!("/v2/users/{subject}/password"),
+            Some(json!({"newPassword": new, "verificationCode": code})),
+            true,
+            IdentityRequestKind::PasswordReset,
+        )
+        .await
+    }
     pub async fn password_configured(&self, subject: &str) -> AppResult<bool> {
         self.authentication_method_configured(
             subject,
@@ -337,16 +674,35 @@ impl ZitadelClient {
         method: &str,
         unavailable: &str,
     ) -> AppResult<bool> {
-        let methods = self
+        let methods = self.authentication_methods(subject, unavailable).await?;
+        Ok(methods.iter().any(|m| m.as_str() == Some(method)))
+    }
+    /// Whether `subject` can sign in on their own yet: a password, passkey or provider link.
+    /// An identity without one, even with second factors, is an invitation not yet accepted.
+    pub async fn has_primary_sign_in_method(&self, subject: &str) -> AppResult<bool> {
+        let unavailable = "Sign-in is unavailable. Try again in a few minutes.";
+        let methods = self.authentication_methods(subject, unavailable).await?;
+        Ok(methods.iter().any(|method| {
+            method
+                .as_str()
+                .is_some_and(|method| PRIMARY_SIGN_IN_METHODS.contains(&method))
+        }))
+    }
+    async fn authentication_methods(
+        &self,
+        subject: &str,
+        unavailable: &str,
+    ) -> AppResult<Vec<Value>> {
+        let mut methods = self
             .request(
                 HttpMethod::GET,
                 &format!("/v2/users/{}/authentication_methods", segment(subject)?),
                 None,
             )
             .await?;
-        match methods.get("authMethodTypes") {
-            None => Ok(false),
-            Some(Value::Array(methods)) => Ok(methods.iter().any(|m| m.as_str() == Some(method))),
+        match methods.get_mut("authMethodTypes").map(Value::take) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(methods)) => Ok(methods),
             _ => Err(AppError::Unavailable(unavailable.into())),
         }
     }
@@ -372,21 +728,138 @@ impl ZitadelClient {
             _ => Err(unavailable()),
         }
     }
+    // The session API only treats loginName as a username, so resolve email first.
     pub async fn authenticate_password(&self, login: &str, password: &str) -> AppResult<Value> {
+        let subject = self
+            .resolve_login(login)
+            .await?
+            .ok_or_else(|| AppError::Invalid("The email or password is incorrect.".into()))?;
         self.send_typed(
             HttpMethod::POST,
             "/v2/sessions",
-            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":"3600s"})),
+            Some(json!({"checks":{"user":{"userId":subject},"password":{"password":password}},"lifetime":super::identity_sessions::LIFETIME})),
             true,
             IdentityRequestKind::PasswordLogin,
         ).await
     }
+    async fn resolve_login(&self, login: &str) -> AppResult<Option<String>> {
+        let users = self
+            .request(
+                HttpMethod::POST,
+                "/v2/users",
+                Some(json!({
+                    "queries": [
+                        {"orQuery": {"queries": [
+                            {"userNameQuery": {"userName": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},
+                            {"emailQuery": {"emailAddress": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}}
+                        ]}},
+                        {"organizationIdQuery": {"organizationId": self.config.org_id}}
+                    ],
+                    "query": {"limit": 2}
+                })),
+            )
+            .await?;
+        let rows = users["result"].as_array().cloned().unwrap_or_default();
+        if rows.len() != 1 {
+            return Ok(None);
+        }
+        rows[0]["userId"]
+            .as_str()
+            .or(rows[0]["id"].as_str())
+            .map(segment)
+            .transpose()
+    }
+    /// The identity in this organization whose email is `email`, matched on the email field
+    /// alone: a username equal to the address is someone else's login, not this mailbox. More
+    /// than one holder is refused rather than guessed between.
+    pub(super) async fn find_by_email(&self, email: &str) -> AppResult<Option<String>> {
+        let by_email = json!({
+            "emailAddress": email,
+            "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE",
+        });
+        let search = json!({
+            "queries": [
+                {"emailQuery": by_email},
+                {"organizationIdQuery": {"organizationId": self.config.org_id}}
+            ],
+            "query": {"limit": 2}
+        });
+        let users = self
+            .request(HttpMethod::POST, "/v2/users", Some(search))
+            .await?;
+        let rows = users["result"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let row = match rows {
+            [] => return Ok(None),
+            [row] => row,
+            _ => return Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into())),
+        };
+        let stored = row.pointer("/human/email/email").and_then(Value::as_str);
+        if !stored.is_some_and(|stored| stored.eq_ignore_ascii_case(email)) {
+            return Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()));
+        }
+        row["userId"]
+            .as_str()
+            .or(row["id"].as_str())
+            .map(segment)
+            .transpose()
+    }
+    async fn request_password_reset(&self, login: &str, public_origin: &str) -> AppResult<()> {
+        if let Some(id) = self.resolve_login(login).await? {
+            self.request(
+                HttpMethod::POST,
+                &format!("/v2/users/{id}/password_reset"),
+                Some(json!({"sendLink": {"urlTemplate": format!("{public_origin}/#reset={{{{.UserID}}}}:{{{{.Code}}}}")}})),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    /// Have the identity service email `subject` its invite code, linked on this instance's own
+    /// address in the shape `/auth/recovery/finish` accepts. The code never reaches Studio.
+    pub async fn email_invite_code(&self, subject: &str, public_origin: &str) -> AppResult<()> {
+        let link = format!("{public_origin}/#invite={{{{.UserID}}}}:{{{{.Code}}}}");
+        let send = json!({"urlTemplate": link, "applicationName": instance_name()});
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/invite_code", segment(subject)?),
+            Some(json!({ "sendCode": send })),
+        )
+        .await?;
+        Ok(())
+    }
+    /// Have the identity service email `subject`, at the address it holds, a link to this
+    /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
+    /// sends it as a passkey registration link whose text reads as the invitation (see
+    /// `invitation_mail`); its own registration code is not part of the link and Studio never
+    /// uses it. The address's verified status is not touched. Only the mailbox receives the
+    /// token.
+    pub async fn email_join_link(
+        &self,
+        subject: &str,
+        public_origin: &str,
+        token: &str,
+    ) -> AppResult<()> {
+        super::invitation_mail::ensure_text(self, &instance_name()).await?;
+        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/passkeys/registration_link", segment(subject)?),
+            Some(json!({"sendLink": {"urlTemplate": link}})),
+        )
+        .await?;
+        Ok(())
+    }
     pub async fn password_policy(&self) -> AppResult<Value> {
         let value = self
-            .request(
+            .send_typed(
                 HttpMethod::GET,
                 "/management/v1/policies/password/complexity",
                 None,
+                true,
+                IdentityRequestKind::General,
             )
             .await?;
         let policy = &value["policy"];
@@ -423,7 +896,7 @@ impl ZitadelClient {
             .create_password_account(json!({
                 "username": email,
                 "organization": {"orgId": self.config.org_id},
-                "profile": {"givenName": name, "familyName": "Member"},
+                "profile": member_profile(name),
                 "email": {"email": email, "isVerified": true},
                 "password": {"password": password, "changeRequired": false},
             }))
@@ -469,7 +942,9 @@ impl ZitadelClient {
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
-            return Err(AppError::Invalid("Invalid identity resource.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot read this sign-in request. Start sign-in again.".into(),
+            ));
         }
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
         let mut req = self
@@ -487,77 +962,40 @@ impl ZitadelClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let mut r = req
-            .send()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity service is unavailable.".into()))?;
+        let mut r = req.send().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })?;
         let status = r.status();
         let mut bytes = Vec::new();
-        while let Some(chunk) = r
-            .chunk()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity response unavailable.".into()))?
-        {
+        while let Some(chunk) = r.chunk().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })? {
             if bytes.len() + chunk.len() > 524288 {
                 return Err(AppError::Unavailable(
-                    "Identity response exceeds limit.".into(),
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
-            if matches!(kind, IdentityRequestKind::ExternalCreation)
-                && matches!(status.as_u16(), 400 | 409)
-                && serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| {
-                        v["message"]
-                            .as_str()
-                            .map(|m| m.to_lowercase().contains("already exists"))
-                    })
-                    .unwrap_or(false)
+            use IdentityRequestKind as Kind;
+            if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
+                return Err(AppError::AuthenticatorCode);
+            }
+            if matches!(status.as_u16(), 400 | 409)
+                && !matches!(kind, Kind::PasswordLogin | Kind::InvitePassword)
+                && let Some(message) = password_complexity_rejection(&bytes)
             {
-                return Err(AppError::Conflict(
-                    "Sign in to your existing account to connect this provider.".into(),
-                ));
+                return Err(AppError::PasswordPolicy(message.into()));
             }
-            if matches!(kind, IdentityRequestKind::PasswordLogin) {
-                return Err(match status.as_u16() {
-                    400 | 403 | 404 => {
-                        AppError::Invalid("The email or password is incorrect.".into())
-                    }
-                    _ => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
-                });
-            }
-            return Err(match status.as_u16() {
-                401 => AppError::Unauthorized,
-                403 => AppError::Forbidden,
-                404 => AppError::NotFound,
-                400 | 409 => AppError::Invalid(match kind {
-                    IdentityRequestKind::PasswordChange => password_rejection(&bytes),
-                    IdentityRequestKind::PasswordSignup => {
-                        let reason = password_rejection(&bytes);
-                        if reason.starts_with("The new password ") {
-                            reason
-                        } else {
-                            "Could not create this account. Check your email and the password requirements.".into()
-                        }
-                    }
-                    IdentityRequestKind::PasswordLogin => {
-                        "The email or password is incorrect.".into()
-                    }
-                    IdentityRequestKind::General | IdentityRequestKind::ExternalCreation => {
-                        "Identity request was rejected. Check the supplied information.".into()
-                    }
-                }),
-                _ => AppError::Unavailable("Identity service is unavailable.".into()),
-            });
+            return Err(identity_failure(kind, status.as_u16(), &bytes));
         }
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| AppError::Unavailable("Invalid identity response.".into()))
+            serde_json::from_slice(&bytes).map_err(|_| {
+                AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+            })
         }
     }
     pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
@@ -806,6 +1244,7 @@ impl ZitadelClient {
             None,
         )
         .await
+        .map_err(super::identity_sessions::provider_error)
     }
 }
 /// Whom a Zitadel token request serves, which decides how a failed TLS handshake reads.
@@ -872,7 +1311,9 @@ pub fn segment(s: &str) -> AppResult<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        Err(AppError::Invalid("Invalid identity identifier.".into()))
+        Err(AppError::Invalid(
+            "Studio cannot read this sign-in request. Start sign-in again.".into(),
+        ))
     } else {
         Ok(s.into())
     }
@@ -918,6 +1359,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/mfa/enroll", post(mfa_enroll))
         .route("/auth/recovery/start", post(recovery_start))
         .route("/auth/recovery/finish", post(recovery_finish))
+        .route("/auth/join", post(join::hold))
         .route("/auth/providers/{id}", post(provider_begin))
         .route("/auth/providers/callback", get(provider_callback))
 }
@@ -926,6 +1368,13 @@ async fn signup_password_policy(State(s): State<AppState>) -> AppResult<Json<Val
         .password_policy()
         .await
         .map(Json)
+}
+/// The name this instance shows on its sign-in page and in the invitations it emails.
+fn instance_name() -> String {
+    studio_core::env::var("STUDIO_DISPLAY_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Studio".into())
 }
 async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Response> {
     let config = IdentityConfig::from_env()?;
@@ -950,9 +1399,26 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
         );
     }
     let local = super::local::options(&s).await?;
+    let methods = if let Some(config) = &config {
+        let z = ZitadelClient::new(config.clone())?;
+        let policy = z.login_policy().await?;
+        let recovery: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities e JOIN users u ON u.id=e.user_id WHERE e.issuer=$1 AND e.recovery AND u.active)")
+            .bind(&config.issuer).fetch_one(&s.pool).await?;
+        if !policy["settings"]["allowExternalIdp"]
+            .as_bool()
+            .unwrap_or(false)
+        {
+            providers.clear();
+        }
+        signin::methods(&policy["settings"], recovery)
+    } else {
+        json!({"password":false,"passkey":false})
+    };
+    let another_account = cookie(&h, &cookie_name(&s, super::ANOTHER_ACCOUNT_HINT)).is_ok();
+    let instance_name = instance_name();
     let mut r = response(
         StatusCode::OK,
-        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+        json!({"instance":{"name":instance_name,"origin":s.config.public_origin},"methods":methods,"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local,"useAnotherAccount":another_account}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     Ok(r)
@@ -964,6 +1430,7 @@ struct LoginInput {
     password: String,
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
 }
 async fn password_login(
     State(s): State<AppState>,
@@ -972,21 +1439,27 @@ async fn password_login(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
-        return Err(AppError::Invalid("Credentials exceed limits.".into()));
+        return Err(AppError::Invalid(
+            "The email or password is too long. Enter a shorter one.".into(),
+        ));
     }
+    let return_path = signin::return_path(i.return_path.as_deref())?;
     let z = ZitadelClient::for_state(&s)?;
     let v = z
         .authenticate_password(&email_address(&i.login_name)?, &i.password)
         .await?;
-    complete(
-        &s,
-        &z,
-        value_string(&v, "/sessionId")?,
-        value_string(&v, "/sessionToken")?,
-        i.auth_request.as_deref(),
-        &i.login_token,
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            value_string(&v, "/sessionId")?,
+            value_string(&v, "/sessionToken")?,
+            i.auth_request.as_deref(),
+            &i.login_token,
+            Destination::Given(return_path),
+        )
+        .await,
     )
-    .await
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1019,17 +1492,12 @@ fn email_address(value: &str) -> AppResult<String> {
     Ok(value.to_lowercase())
 }
 async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<Response> {
-    if z.config.hosted {
+    if !z.config.permits_owner_setup() {
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
-    let name = i
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email));
-    if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
+    let name = member_name(i.name.as_deref(), &email);
+    if name.chars().count() > 200 || i.password.is_empty() || i.password.len() > 1024 {
         return Err(AppError::Invalid("Enter an email and password.".into()));
     }
     // Only the first owner receives installation authority. Later signups own
@@ -1043,22 +1511,26 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     )
     .fetch_one(&mut *tx)
     .await?;
+    if z.config.hosted && !first {
+        return Err(AppError::Forbidden);
+    }
     if first && let Some(path) = &z.config.setup_token_file {
         let secret = tokio::fs::read_to_string(path)
             .await
             .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
-        if hash(secret.trim())
-            .as_bytes()
-            .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
-            .unwrap_u8()
-            != 1
+        if secret.trim().is_empty()
+            || hash(secret.trim())
+                .as_bytes()
+                .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
+                .unwrap_u8()
+                != 1
         {
             return Err(AppError::Forbidden);
         }
     } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
     }
-    let created=z.create_password_account(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":name,"familyName":"Member"},"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}})).await?;
+    let created=z.create_password_account(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(name),"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}})).await?;
     let subject = value_string(&created, "/userId")?;
     let user = ensure_identity(
         &mut tx,
@@ -1066,7 +1538,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         subject,
         name,
         Some(&email),
-        false,
+        z.config.hosted,
     )
     .await?;
     let org = if first {
@@ -1081,7 +1553,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     complete(
         s,
         z,
@@ -1099,6 +1571,7 @@ struct PasskeyBegin {
     login_name: Option<String>,
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
 }
 async fn passkey_begin(
     State(s): State<AppState>,
@@ -1106,16 +1579,23 @@ async fn passkey_begin(
     Json(i): Json<PasskeyBegin>,
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
+    let return_path = signin::return_path(i.return_path.as_deref())?;
+    let z = ZitadelClient::for_state(&s)?;
     let checks = match (i.user_id.as_deref(), i.login_name.as_deref()) {
         (Some(id), None) => {
             segment(id)?;
             json!({"user": {"userId": id}})
         }
-        (None, Some(email)) => json!({"user": {"loginName": email_address(email)?}}),
+        (None, Some(email)) => {
+            let subject = z
+                .resolve_login(&email_address(email)?)
+                .await?
+                .ok_or(AppError::Unauthorized)?;
+            json!({"user": {"userId": subject}})
+        }
         (None, None) => json!({}),
         _ => return Err(AppError::Invalid("Choose one sign-in account.".into())),
     };
-    let z = ZitadelClient::for_state(&s)?;
     let domain = url::Url::parse(&s.config.public_origin)
         .map_err(|_| AppError::Unauthorized)?
         .host_str()
@@ -1126,7 +1606,7 @@ async fn passkey_begin(
     sqlx::query("DELETE FROM identity_login_flows WHERE expires_at<=now()")
         .execute(&s.pool)
         .await?;
-    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).execute(&s.pool).await?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
         json!({"flowId":flow,"expiresIn":300,"publicKey":v.pointer("/challenges/webAuthN/publicKeyCredentialRequestOptions").cloned().unwrap_or_else(||v["challenges"]["webAuthN"].clone())}),
@@ -1148,16 +1628,19 @@ async fn passkey_finish(
     let z = ZitadelClient::for_state(&s)?;
     let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = flow.get("provider_session_id");
-    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":"3600s"}))).await?;
-    complete(
-        &s,
-        &z,
-        &id,
-        value_string(&v, "/sessionToken")?,
-        flow.get::<Option<String>, _>("auth_request").as_deref(),
-        &i.login_token,
+    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            &id,
+            value_string(&v, "/sessionToken")?,
+            flow.get::<Option<String>, _>("auth_request").as_deref(),
+            &i.login_token,
+            Destination::Given(flow.get::<Option<String>, _>("return_path").as_deref()),
+        )
+        .await,
     )
-    .await
 }
 pub(super) async fn ensure_identity(
     conn: &mut sqlx::PgConnection,
@@ -1191,6 +1674,10 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
+/// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
+/// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
+const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
+    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1199,6 +1686,61 @@ pub(super) async fn complete(
     auth_request: Option<&str>,
     login_token: &str,
 ) -> AppResult<Response> {
+    complete_at(
+        s,
+        z,
+        session_id,
+        session_token,
+        auth_request,
+        login_token,
+        Destination::Given(None),
+    )
+    .await
+}
+/// Where a completed sign-in sends the browser.
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Given(Option<&'a str>),
+    /// The live destination this browser's sign-in saved, spent by the transaction that
+    /// issues its session or records its second-factor flow.
+    Pending,
+}
+impl<'a> Destination<'a> {
+    async fn take(
+        self,
+        tx: &mut sqlx::PgConnection,
+        login_token: &str,
+    ) -> AppResult<Option<std::borrow::Cow<'a, str>>> {
+        let path: Option<String> = match self {
+            Self::Given(path) => return Ok(path.map(std::borrow::Cow::Borrowed)),
+            Self::Pending => {
+                sqlx::query_scalar(
+                    "DELETE FROM browser_logins \
+                     WHERE binding_hash = $1 AND expires_at > now() AND return_path IS NOT NULL \
+                     RETURNING return_path",
+                )
+                .bind(hash(login_token))
+                .fetch_optional(tx)
+                .await?
+            }
+        };
+
+        signin::return_path(path.as_deref())?;
+        Ok(path.map(std::borrow::Cow::Owned))
+    }
+}
+async fn complete_at(
+    s: &AppState,
+    z: &ZitadelClient,
+    session_id: &str,
+    session_token: &str,
+    auth_request: Option<&str>,
+    login_token: &str,
+    destination: Destination<'_>,
+) -> AppResult<Response> {
+    if let Destination::Given(path) = destination {
+        signin::return_path(path)?;
+    }
     let result = z.get_session(session_id).await?;
     let session = &result["session"];
     if session["expirationDate"]
@@ -1213,7 +1755,7 @@ pub(super) async fn complete(
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
         .ok_or(AppError::Unauthorized)?
         .timestamp()
-        .min(chrono::Utc::now().timestamp() + 3600);
+        .min(chrono::Utc::now().timestamp() + super::identity_sessions::LIFETIME_SECONDS);
     let sub = value_string(session, "/factors/user/id")?;
     let password = session.pointer("/factors/password").is_some();
     let passkey = session.pointer("/factors/webAuthN").is_some();
@@ -1222,24 +1764,9 @@ pub(super) async fn complete(
         return Err(AppError::Unauthorized);
     }
     let designated_recovery:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2 AND recovery)").bind(&z.config.issuer).bind(sub).fetch_one(&s.pool).await?;
-    let policy = z
-        .request(
-            HttpMethod::GET,
-            &format!(
-                "/v2/settings/login?ctx.orgId={}",
-                segment(&z.config.org_id)?
-            ),
-            None,
-        )
-        .await?;
-    let policy = &policy["settings"];
-    if !external
-        && !designated_recovery
-        && !policy["allowLocalAuthentication"]
-            .as_bool()
-            .or_else(|| policy["allowUsernamePassword"].as_bool())
-            .unwrap_or(false)
-    {
+    let login_policy = z.login_policy().await?;
+    let policy = &login_policy["settings"];
+    if !external && !designated_recovery && !local_authentication_allowed(policy) {
         return Err(AppError::Forbidden);
     }
     if external && !policy["allowExternalIdp"].as_bool().unwrap_or(false) {
@@ -1265,10 +1792,26 @@ pub(super) async fn complete(
         && session.pointer("/factors/totp").is_none()
     {
         let flow = random()?;
-        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).execute(&s.pool).await?;
+        let mut tx = s.pool.begin().await?;
+        let return_path = destination.take(&mut tx, login_token).await?;
+        sqlx::query(
+            "INSERT INTO identity_login_flows \
+             (id_hash, binding_hash, provider_session_id, provider_session_token, \
+              auth_request, return_path) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(hash(&flow))
+        .bind(hash(login_token))
+        .bind(session_id)
+        .bind(session_token)
+        .bind(auth_request)
+        .bind(return_path.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(response(
             StatusCode::ACCEPTED,
-            json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300}),
+            json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300,"returnPath":return_path}),
         ));
     }
     let u = z
@@ -1299,6 +1842,9 @@ pub(super) async fn complete(
         }
     }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
+    // A proof-required invitation admits only with the mailed join token this browser holds
+    // for this account. The transaction below matches it again and deletes what it admits.
+    let carried = join::carried_token(s, z, login_token, sub).await?;
 
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
@@ -1312,11 +1858,15 @@ pub(super) async fn complete(
     .fetch_optional(&mut *tx)
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
-    if z.config.hosted && !external && !recovery {
-        return Err(AppError::Forbidden);
-    }
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
+    let invitations =
+        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = sqlx::query(&invitations)
+        .bind(&z.config.issuer)
+        .bind(sub)
+        .bind(&carried)
+        .fetch_all(&mut *tx)
+        .await?;
     let new_local_account = !z.config.hosted
         && known.is_none()
         && !bootstrap
@@ -1363,18 +1913,22 @@ pub(super) async fn complete(
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+    let mut admitted = Vec::new();
     for inv in invitations {
-        let org = inv.get::<Uuid, _>("org_id");
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(org)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        s.authz
-            .grant_invited_member_in_tx(&mut tx, org, user)
-            .await?;
+        if admit_invited(s, &mut tx, &inv, user).await? {
+            admitted.push(inv.get::<Uuid, _>("id"));
+        }
     }
-    sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;
+    // An invitation whose organization still holds the person suspended stays pending.
+    sqlx::query(&format!(
+        "DELETE FROM identity_invitations WHERE {ADMITTING} AND id=ANY($4)"
+    ))
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(&carried)
+    .bind(&admitted)
+    .execute(&mut *tx)
+    .await?;
     let active: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)")
             .bind(user)
@@ -1392,9 +1946,30 @@ pub(super) async fn complete(
     let token = random()?;
     let csrf = random()?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at,authentication_time) SELECT $1,$2,$3,$4,$5,to_timestamp($9),id,$6,now(),now() FROM external_identities WHERE user_id=$2 AND issuer=$7 AND subject=$8")
-      .bind(id).bind(user).bind(hash(&token)).bind(csrf).bind(if recovery{"recovery"}else{"oidc"}).bind(session_id).bind(&z.config.issuer).bind(sub).bind(expires as f64).execute(&s.pool).await?;
-    let mut r = response(StatusCode::OK, json!({"userId":user}));
+    let mut tx = s.pool.begin().await?;
+    let return_path = destination.take(&mut tx, login_token).await?;
+    sqlx::query(
+        "INSERT INTO browser_sessions \
+         (id, user_id, session_hash, csrf_token, login_kind, expires_at, identity_id, \
+          provider_session_id, provider_verified_at, authentication_time) \
+         SELECT $1, $2, $3, $4, $5, to_timestamp($9), id, $6, now(), now() \
+         FROM external_identities WHERE user_id = $2 AND issuer = $7 AND subject = $8",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(hash(&token))
+    .bind(csrf)
+    .bind(if recovery { "recovery" } else { "oidc" })
+    .bind(session_id)
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(expires as f64)
+    .execute(&mut *tx)
+    .await?;
+    let mut r = response(
+        StatusCode::OK,
+        json!({"userId":user,"redirectUrl":return_path}),
+    );
     set_cookie(
         s,
         &mut r,
@@ -1402,7 +1977,43 @@ pub(super) async fn complete(
         &token,
         expires - chrono::Utc::now().timestamp(),
     )?;
+    tx.commit().await?;
     Ok(r)
+}
+/// Admits `user` to the invitation's organization and answers whether they are an active
+/// member there now: already active, restored, or newly added. A membership suspended
+/// before the invitation was issued is restored as its sender would restore it from People;
+/// a sender who may not leaves the suspension in place, and the log says why.
+async fn admit_invited(
+    s: &AppState,
+    tx: &mut sqlx::PgConnection,
+    invitation: &sqlx::postgres::PgRow,
+    user: Uuid,
+) -> AppResult<bool> {
+    let id = invitation.get::<Uuid, _>("id");
+    let org = invitation.get::<Uuid, _>("org_id");
+    let sender = invitation.get::<Uuid, _>("invited_by");
+    let restore = crate::authz::restore_invited_in_tx(s, tx, id, sender, org, user).await?;
+    if let crate::authz::InvitedRestore::Refused(reason) = restore {
+        tracing::warn!(
+            organization = %org,
+            invitation = %id,
+            reason,
+            "Invitation did not restore a suspended member"
+        );
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    Ok(sqlx::query_scalar(active)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?)
 }
 async fn finish_auth_request(
     z: &ZitadelClient,
@@ -1442,7 +2053,9 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
     if row.get::<String, _>("issuer") != z.config.issuer {
         return Ok(false);
     }
-    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject")).await?;
+    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject"))
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if tenant_role != super::tenant_roles::CurrentRole::Unmanaged {
         let mut tx = s.pool.begin().await?;
         super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
@@ -1465,7 +2078,8 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
             &format!("/v2/users/{}", segment(&row.get::<String, _>("subject"))?),
             None,
         )
-        .await?;
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE") {
         return Ok(false);
     }
@@ -1482,7 +2096,7 @@ pub(super) async fn provider_session_valid(
 ) -> AppResult<bool> {
     let result = match z.get_session(id).await {
         Ok(result) => result,
-        Err(AppError::NotFound | AppError::Unauthorized | AppError::Forbidden) => return Ok(false),
+        Err(AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
     Ok(result
@@ -1586,11 +2200,52 @@ pub async fn oidc_login(
 pub async fn oidc_callback(
     s: &AppState,
     h: &HeaderMap,
+    code: Option<&str>,
+    state: Option<&str>,
+    error: Option<&str>,
+) -> AppResult<Response> {
+    let Some(state) = state.filter(|value| value.len() == 43) else {
+        return signin::failure(None, "expired");
+    };
+    let Ok(binding) = cookie(h, &cookie_name(s, "login")) else {
+        return signin::failure(None, "expired");
+    };
+    let return_path = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT return_path FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2",
+    )
+    .bind(hash(state))
+    .bind(hash(&binding))
+    .fetch_optional(&s.pool)
+    .await?
+    .flatten();
+    if error.is_some() {
+        let removed = sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now()")
+            .bind(hash(state)).bind(hash(&binding)).execute(&s.pool).await?.rows_affected();
+        return signin::failure(
+            return_path.as_deref(),
+            if removed > 0 { "cancelled" } else { "expired" },
+        );
+    }
+    let result = match code.filter(|value| !value.is_empty() && value.len() <= 4096) {
+        Some(code) => oidc_callback_inner(s, h, code, state).await,
+        None => Err(AppError::LoginExpired),
+    };
+    match result {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            tracing::warn!(%error, "Instance sign-in did not finish");
+            signin::failure(return_path.as_deref(), signin::error_code(&error))
+        }
+    }
+}
+async fn oidc_callback_inner(
+    s: &AppState,
+    h: &HeaderMap,
     code: &str,
     state: &str,
 ) -> AppResult<Response> {
     let binding = cookie(h, &cookie_name(s, "login"))?;
-    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier,return_path").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::Unauthorized)?;
+    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier,return_path").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let return_path: Option<String> = row.get("return_path");
     let z = ZitadelClient::for_state(s)?;
     let mut form = vec![
@@ -1638,27 +2293,21 @@ pub async fn oidc_callback(
     {
         return Err(AppError::Unauthorized);
     }
-    let completed = complete(s, &z, provider_session, "", None, &binding).await?;
-    let successful = completed.status() == StatusCode::OK;
-    let mut response = redirect_completion(completed).await?;
-    if successful {
-        let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
-        // Checked again on the way out: only a consent or preview path is ever a destination.
-        let target = match continuation {
-            Some(request) => Some(format!("/auth/continue?request={request}")),
-            None => return_path
-                .as_deref()
-                .and_then(sign_in_return)
-                .map(str::to_owned),
-        };
-        if let Some(target) = target {
-            response.headers_mut().insert(
-                header::LOCATION,
-                target.parse().map_err(|_| AppError::Unauthorized)?,
-            );
-        }
-    }
-    Ok(response)
+    let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
+    let return_path = continuation
+        .map(|request| format!("/auth/continue?request={request}"))
+        .or(return_path);
+    let completed = complete_at(
+        s,
+        &z,
+        provider_session,
+        "",
+        None,
+        &binding,
+        Destination::Given(return_path.as_deref()),
+    )
+    .await?;
+    redirect_completion(completed).await
 }
 
 pub(super) async fn take_continuation(
@@ -1675,6 +2324,9 @@ pub(super) async fn take_continuation(
 struct ProviderBegin {
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
+    #[serde(default)]
+    use_another_account: bool,
 }
 async fn provider_begin(
     State(s): State<AppState>,
@@ -1683,6 +2335,7 @@ async fn provider_begin(
     Json(i): Json<ProviderBegin>,
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
+    let return_path = signin::return_path(i.return_path.as_deref())?;
     let z = ZitadelClient::for_state(&s)?;
     segment(&id)?;
     let known: bool =
@@ -1705,10 +2358,12 @@ async fn provider_begin(
             Some(json!({"idpId":id,"urls":{"successUrl":success,"failureUrl":success}})),
         )
         .await?;
-    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,'','',$3)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).execute(&s.pool).await?;
+    let redirect_url =
+        signin::provider_redirect(value_string(&v, "/authUrl")?, i.use_another_account)?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,'','',$3,$4)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
-        json!({"redirectUrl":value_string(&v,"/authUrl")?}),
+        json!({"redirectUrl":redirect_url}),
     ))
 }
 #[derive(Deserialize)]
@@ -1728,13 +2383,28 @@ async fn provider_callback(
     h: HeaderMap,
     Query(i): Query<ProviderCallback>,
 ) -> AppResult<Response> {
+    let Ok(binding) = cookie(&h, &cookie_name(&s, "login")) else {
+        return signin::failure(None, "expired");
+    };
+    let return_path = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT return_path FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2",
+    )
+    .bind(hash(&i.flow))
+    .bind(hash(&binding))
+    .fetch_optional(&s.pool)
+    .await?
+    .flatten();
+    let cancelled = i.error.is_some();
     match provider_callback_inner(&s, h, i).await {
         Ok(response) => Ok(response),
-        Err(AppError::Conflict(_)) => {
-            Ok(axum::response::Redirect::to("/?identityError=existingAccount").into_response())
-        }
-        Err(_) => {
-            Ok(axum::response::Redirect::to("/?identityError=providerSignIn").into_response())
+        Err(error) => {
+            tracing::warn!(%error, "Provider sign-in did not finish");
+            let code = if cancelled && !matches!(error, AppError::LoginExpired) {
+                "cancelled"
+            } else {
+                signin::error_code(&error)
+            };
+            signin::failure(return_path.as_deref(), code)
         }
     }
 }
@@ -1743,11 +2413,12 @@ async fn provider_callback_inner(
     h: HeaderMap,
     i: ProviderCallback,
 ) -> AppResult<Response> {
+    let binding = cookie(&h, &cookie_name(s, "login"))?;
+    let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request,return_path").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     if i.error.is_some() {
         return Err(AppError::Unauthorized);
     }
-    let binding = cookie(&h, &cookie_name(s, "login"))?;
-    let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
+    let return_path: Option<String> = row.get("return_path");
     let id =
         i.id.as_deref()
             .or(i.idp_intent_id.as_deref())
@@ -1784,13 +2455,14 @@ async fn provider_callback_inner(
         .inspect_err(|_| {
             tracing::warn!(stage = "provider-session", "Provider sign-in failed");
         })?;
-    let r = complete(
+    let r = complete_at(
         s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
         row.get::<Option<String>, _>("auth_request").as_deref(),
         &binding,
+        Destination::Given(return_path.as_deref()),
     )
     .await
     .inspect_err(|_| {
@@ -1805,7 +2477,7 @@ async fn external_session(
     token: &str,
     newly_created: bool,
 ) -> AppResult<Value> {
-    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":"3600s"});
+    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":super::identity_sessions::LIFETIME});
     // CreateUser may precede the provider's user read projection. Retry only its
     // explicit not-found response; creation, other subjects and other errors stay final.
     let mut remaining = if newly_created { 4 } else { 0 };
@@ -1906,15 +2578,16 @@ async fn redirect_completion(r: Response) -> AppResult<Response> {
     let target = if let Some(url) = result["redirectUrl"].as_str() {
         url.to_owned()
     } else if status == StatusCode::ACCEPTED {
-        format!(
-            "/?mfa={}{}",
+        let mut target = signin::destination(
+            result["returnPath"].as_str(),
+            "mfa",
             result["flowId"].as_str().ok_or(AppError::Unauthorized)?,
-            if result["mfaEnrollmentRequired"] == true {
-                "&enroll=1"
-            } else {
-                ""
-            }
-        )
+        )?;
+        if result["mfaEnrollmentRequired"] == true {
+            let fragment = target.find('#').unwrap_or(target.len());
+            target.insert_str(fragment, "&enroll=1");
+        }
+        target
     } else {
         "/".into()
     };
@@ -1971,15 +2644,18 @@ async fn mfa_finish(
         .bind(hash(&i.login_token))
         .execute(&s.pool)
         .await?;
-    complete(
-        &s,
-        &z,
-        &id,
-        value_string(&v, "/sessionToken")?,
-        row.get::<Option<String>, _>("auth_request").as_deref(),
-        &i.login_token,
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            &id,
+            value_string(&v, "/sessionToken")?,
+            row.get::<Option<String>, _>("auth_request").as_deref(),
+            &i.login_token,
+            Destination::Given(row.get::<Option<String>, _>("return_path").as_deref()),
+        )
+        .await,
     )
-    .await
 }
 
 #[derive(Deserialize)]
@@ -1995,16 +2671,11 @@ async fn recovery_start(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
-    let users=z.request(HttpMethod::POST,"/v2/users",Some(json!({"queries":[{"userNameQuery":{"userName":i.login_name,"method":"TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},{"organizationIdQuery":{"organizationId":z.config.org_id}}],"query":{"limit":2}}))).await?;
-    let rows = users["result"].as_array().cloned().unwrap_or_default();
-    if rows.len() == 1
-        && let Some(id) = rows[0]["userId"].as_str().or(rows[0]["id"].as_str())
-    {
-        z.request(HttpMethod::POST,&format!("/v2/users/{}/password_reset",segment(id)?),Some(json!({"sendLink":{"urlTemplate":format!("{}/#reset={{{{.UserID}}}}:{{{{.Code}}}}",s.config.public_origin)}}))).await?;
-    }
+    z.request_password_reset(&i.login_name, &s.config.public_origin)
+        .await?;
     Ok(response(
         StatusCode::OK,
-        json!({"message":"If the account exists, a recovery link has been sent."}),
+        json!({"message":"Check your email."}),
     ))
 }
 #[derive(Deserialize)]
@@ -2015,7 +2686,11 @@ struct RecoveryFinish {
     password: String,
     login_token: String,
     email_code: Option<String>,
+    /// `code` is the identity service's emailed invite code, not a reset code.
+    #[serde(default)]
+    invite: bool,
 }
+
 /// A completed recovery proves the member's address, as an invitation does: its reset code
 /// was emailed there or issued by an identity administrator. An invitation link carries its
 /// own email code; a recovery link does not, and an invitation's email code can expire before
@@ -2036,6 +2711,73 @@ async fn verify_recovered_email(
     super::email_verification::verify_with_issued_code(z, id).await?;
     Ok(())
 }
+/// The rule an invitation's first password misses, in the words the identity service's own
+/// refusal maps to, or `None` when it meets the policy (byte length, then ASCII classes).
+fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'static str> {
+    let min_length = policy["minLength"].as_u64().unwrap_or(0);
+    if (password.len() as u64) < min_length {
+        return Some(PASSWORD_TOO_SHORT);
+    }
+    let classes: [(&str, fn(&u8) -> bool, &'static str); 4] = [
+        (
+            "hasLowercase",
+            u8::is_ascii_lowercase,
+            PASSWORD_NEEDS_LOWERCASE,
+        ),
+        (
+            "hasUppercase",
+            u8::is_ascii_uppercase,
+            PASSWORD_NEEDS_UPPERCASE,
+        ),
+        ("hasNumber", u8::is_ascii_digit, PASSWORD_NEEDS_NUMBER),
+        (
+            "hasSymbol",
+            |byte| !byte.is_ascii_alphanumeric(),
+            PASSWORD_NEEDS_SYMBOL,
+        ),
+    ];
+    let missing = classes.into_iter().find(|(field, satisfies, _)| {
+        policy[*field] == true && !password.bytes().any(|byte| satisfies(&byte))
+    });
+    missing.map(|(_, _, refusal)| refusal)
+}
+/// An instance's emailed invitation. Verifying its code spends it and verifies the address,
+/// then the first password is set with the service account's authority in a second call.
+/// The service's API takes the code and the password only in separate calls (its combined
+/// command is reached only from its own login pages), so the policy is checked here first.
+/// A failed policy read or a password that misses a current requirement spends nothing.
+async fn accept_invite_code(
+    z: &ZitadelClient,
+    id: &str,
+    code: &str,
+    password: &str,
+) -> AppResult<()> {
+    let policy = z.password_policy().await?;
+    if let Some(refusal) = invitation_password_refusal(&policy, password) {
+        return Err(AppError::PasswordPolicy(refusal.into()));
+    }
+    z.send_typed(
+        HttpMethod::POST,
+        &format!("/v2/users/{id}/invite_code/verify"),
+        Some(json!({"verificationCode": code})),
+        true,
+        IdentityRequestKind::InviteCode,
+    )
+    .await?;
+    z.send_typed(
+        HttpMethod::POST,
+        &format!("/v2/users/{id}/password"),
+        Some(json!({"newPassword": {"password": password, "changeRequired": false}})),
+        true,
+        IdentityRequestKind::InvitePassword,
+    )
+    .await
+    .map_err(|error| match error {
+        AppError::InvitationLinkDead => error,
+        _ => invite_password_failure(None),
+    })?;
+    Ok(())
+}
 async fn recovery_finish(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -2044,35 +2786,75 @@ async fn recovery_finish(
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
-    z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
-    verify_recovered_email(&z, &id, i.email_code).await?;
-    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
-    let result = complete(
+    if i.invite {
+        // Studio mails every invite code for an invitation of its own; once that invitation
+        // is revoked, expired or consumed, its code admits nobody.
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
+             AND NOT proof_required AND revoked_at IS NULL \
+             AND (expires_at IS NULL OR expires_at>now()))",
+        )
+        .bind(&z.config.issuer)
+        .bind(&i.subject)
+        .fetch_one(&s.pool)
+        .await?;
+        if !pending {
+            return Err(AppError::InvitationLinkDead);
+        }
+        accept_invite_code(&z, &id, &i.code, &i.password).await?;
+    } else {
+        z.reset_password(&id, &i.code, &i.password).await?;
+        // The password is changed and the code spent: a failure of the email check here, or
+        // of the recovery audit entry below, does not fail the reset. A failure to create
+        // the session, including the sign-in audit entry inside that step, still answers
+        // with its error.
+        if let Err(error) = verify_recovered_email(&z, &id, i.email_code).await {
+            tracing::warn!(%error, "Email not verified after a completed password reset");
+        }
+    }
+    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
+    // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
+    // as an agent's approval, holds a pending destination; it returns there once.
+    let result = complete_at(
         &s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
         None,
         &i.login_token,
+        Destination::Pending,
     )
     .await;
-    if let Some(user) = sqlx::query_scalar::<_, Uuid>(
+    if let Err(error) = audit_recovery(&s, &z, &i.subject, result.is_ok()).await {
+        tracing::warn!(%error, "Audit entry for a completed recovery not written");
+    }
+    signin::response(result)
+}
+/// Records a finished recovery for the Studio user `subject` signs in as, if there is one.
+async fn audit_recovery(
+    s: &AppState,
+    z: &ZitadelClient,
+    subject: &str,
+    signed_in: bool,
+) -> AppResult<()> {
+    let user = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM external_identities WHERE issuer=$1 AND subject=$2",
     )
     .bind(&z.config.issuer)
-    .bind(&i.subject)
+    .bind(subject)
     .fetch_optional(&s.pool)
-    .await?
-    {
-        audit_identity(
-            &s,
-            user,
-            "identity.recovery.complete",
-            json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
-        )
-        .await?;
-    }
-    result
+    .await?;
+    let Some(user) = user else {
+        return Ok(());
+    };
+    let outcome = if signed_in { "success" } else { "failure" };
+    audit_identity(
+        s,
+        user,
+        "identity.recovery.complete",
+        json!({"outcome": outcome}),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -2535,6 +3317,15 @@ mod creation_tests {
         Ok(())
     }
     #[test]
+    fn a_person_without_a_given_name_is_named_by_their_address() {
+        let email = "cloak+1119@example.test";
+        for missing in [None, Some(""), Some("   ")] {
+            assert_eq!(member_name(missing, email), "cloak+1119", "{missing:?}");
+        }
+        assert_eq!(member_name(Some("Ada Lovelace"), email), "Ada Lovelace");
+        assert_eq!(member_name(Some("  Ada  "), email), "Ada");
+    }
+    #[test]
     fn federation_fills_missing_display_names_without_changing_identity_authority() {
         let human = json!({"profile":{"displayName":"External fixture"},"email":{"email":"fixture@example.test","isVerified":false},"idpLinks":[{"idpId":"exact-provider","userId":"exact-subject"}]});
         let (path, created) = external_creation(
@@ -2632,7 +3423,7 @@ mod recovery_email_tests {
                 seen.lock().unwrap().push(format!("{method} {} {body}", uri.path()));
                 match (method.as_str(), uri.path()) {
                     ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})).into_response(),
-                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
+                    ("POST", "/v2/users/member/email/send") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
                     ("POST", "/v2/users/member/email/verify") if body.contains("expired") => (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is expired"}))).into_response(),
                     _ => Json(json!({})).into_response(),
                 }
@@ -2667,7 +3458,7 @@ mod recovery_email_tests {
         let calls = calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3);
         assert!(
-            calls[1].starts_with("POST /v2/users/member/email/resend")
+            calls[1].starts_with("POST /v2/users/member/email/send")
                 && calls[1].contains("returnCode")
         );
         assert!(

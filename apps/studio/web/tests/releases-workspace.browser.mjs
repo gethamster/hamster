@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -10,6 +11,7 @@ const page=await browser.newPage({viewport:{width:1440,height:1100}});
 page.setDefaultTimeout(10000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+const painted=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 const initial='a'.repeat(40), advanced='b'.repeat(40), merged='c'.repeat(40);
 const patch='@@ -1,3 +1,3 @@\n-export const title = "Settings";\n+export const title = "Releases";\n export const ready = true;';
 const ready={id:'github:42:8',provider:'github',title:'Bring release review into the workspace',repositoryId:'42',repository:'example/studio',branch:'release-review',baseBranch:'main',headSha:initial,baseSha:'d'.repeat(40),url:'https://github.com/example/studio/pull/8',author:'Casey',state:'pending',blockers:[],canReview:true,canApprove:true,checks:[{name:'Browser checks',state:'passed'},{name:'Source isolation',state:'passed'}],files:[{path:'src/Releases.tsx',status:'modified',additions:1,deletions:1,patch},{path:'src/release-state.ts',status:'added',additions:2,deletions:0,patch:'@@ -0,0 +1,2 @@\n+export const reviewed = true;\n+export const merged = false;'}]};
@@ -19,7 +21,7 @@ let changes=[ready,blocked,ongoing];
 const recorded={...ready,id:'submission:recorded',provider:'our_git',title:'Saved source review'};
 const initialDiscovery=Promise.withResolvers();
 let holdDiscovery=true;
-let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github';
+let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github', detailFailure=false, inspectFailure=false;
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
 const reads = { changes: 0, source: 0, builds: 0, details: 0, tracks: 0 };
@@ -40,6 +42,7 @@ await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Ow
 await page.route('**/projects/*/source',route=>reply(route,{provider:sourceProvider}));
 await page.route('**/source/our-git/imports**',route=>{
  if(route.request().method()==='POST'){importedApprovals.push(route.request().postDataJSON());return reply(route,{})}
+ if(inspectFailure)return reply(route,{error:'That commit isn’t in the imported history.'},404);
  return reply(route,{repositoryId:'42',baseSha:'d'.repeat(40),commitSha:initial,treeSha:'e'.repeat(40),diff:patch});
 });
 await page.route('**/projects/*/releases**',async route=>{
@@ -49,9 +52,10 @@ await page.route('**/projects/*/releases**',async route=>{
  if(path.endsWith('/changes')) {
   if(url.searchParams.get('recorded')==='true')return reply(route,{changes:holdDiscovery?[recorded]:[]});
   if(holdDiscovery)await initialDiscovery.promise;
-  return changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
+  return changesFailure===403?reply(route,{error:'You no longer have access to this project’s releases.'},403):changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
  }
  if(path.includes('/changes/')) {
+  if(detailFailure&&route.request().method()==='GET')return reply(route,{error:'The change could not be read right now.'},503);
   const id=path.split('/changes/')[1].replace(/\/(approve|review)$/,'');
   const change=changes.find(item=>item.id===id);
   if(path.endsWith('/review')) {
@@ -69,7 +73,7 @@ await page.route('**/projects/*/releases**',async route=>{
  if(path.includes('/builds/'))return reply(route,{build:{id:path.split('/builds/')[1],state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}},result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}]}},publications:[{id:'publish-1',state:'failed',failure_code:'destination_unavailable'}],actions:[{id:'deploy-1',phase:'deployment',state:'queued',attempt:1,failure_code:null}]});
  return reply(route,{available:true,configuration:{mode:'publish',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'42',branch:'main'}},builds:['f','e'].map(value=>({id:value.repeat(64),state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}})),source:{provider:'github',repositoryId:'42',name:'example/studio',branch:'main'}});
 });
-await page.route('**/api/v1/system/releases',route=>tracksMode==='denied'?reply(route,{error:'Installation administrator access is required.'},403):reply(route,tracksMode==='empty'?{available:false,installed:null}:{available:true,policy:'automatic',observedAt:'2026-11-06T06:00:00Z',tracks,candidates:[{id:'6'.repeat(64),source:'developer-preview',destination:'early-release',state:'pending',reason:'Waiting for the published component receipt.'}],history:[{id:'7'.repeat(64),source:'early-release',destination:'general-release',state:'published',at:'2026-11-06T04:30:00Z'}],installed:{track:'general-release',releaseId:'system-0.1.49',manifestDigest:'9'.repeat(64)}}));
+await page.route('**/api/v1/system/releases',route=>tracksMode==='denied'?reply(route,{error:'Installation administrator access is required.'},403):tracksMode==='failing'?reply(route,{error:'System tracks are temporarily unavailable.'},503):reply(route,tracksMode==='empty'?{available:false,installed:null}:{available:true,policy:'automatic',observedAt:'2026-11-06T06:00:00Z',tracks,candidates:[{id:'6'.repeat(64),source:'developer-preview',destination:'early-release',state:'pending',reason:'Waiting for the published component receipt.'}],history:[{id:'7'.repeat(64),source:'early-release',destination:'general-release',state:'published',at:'2026-11-06T04:30:00Z'}],installed:{track:'general-release',releaseId:'system-0.1.49',manifestDigest:'9'.repeat(64)}}));
 try {
  const base=server.resolvedUrls.local[0];
  await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
@@ -150,6 +154,10 @@ try {
  await page.getByText('The required signing check failed.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0);
  await page.getByRole('button',{name:'Close review',exact:true}).click();
+ await page.evaluate(()=>{window.location.hash='#releases?project=project-1&change=github%3A42%3Amissing'});
+ await page.getByRole('alert').filter({hasText:'Change not found.'}).waitFor();
+ await page.getByText('Review unavailable.',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.getByRole('button',{name:/Bring release review/}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
  await page.getByRole('button',{name:/src\/release-state.ts/}).click();
@@ -164,14 +172,26 @@ try {
  await refreshedQueue;
  await page.getByRole('heading',{name:ready.title,exact:true}).waitFor();
  assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
+ detailFailure=true;
+ const failedLatest=page.waitForResponse(response=>response.url().includes('/changes/')&&response.status()===503);
+ await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
+ await failedLatest;
+ await toastWith(page, 'The change could not be read right now.').waitFor();
+ assert.equal(await page.getByRole('alert').filter({hasText:'The change could not be read right now.'}).count(),0,'a failed Review latest revision toasts and leaves no inline alert');
+ assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'a failed Review latest revision keeps the reviewed head on screen');
+ detailFailure=false;
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByText('The pull request head changed. Review the current revision.',{exact:true}).waitFor();
+ await toastWith(page, 'The pull request head changed. Review the current revision.').waitFor();
+ assert.equal(await page.getByRole('alert').filter({hasText:'The pull request head changed.'}).count(),0,'a failed action toasts and leaves no inline alert');
  assert.equal(approvals[0].headSha,initial,'approve binds to the viewed revision, not the newer list revision');
  await page.reload();
  await page.getByRole('heading',{name:'Newer queue title',exact:true}).waitFor();
  approveMode='uncertain';
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByText('The merge response was interrupted. Retry this operation.',{exact:true}).waitFor();
+ const uncertainMerge=page.getByRole('alert').filter({hasText:'The merge response was interrupted. Retry this operation.'});
+ await uncertainMerge.waitFor();
+ await painted();
+ assert.equal(await toastWith(page, 'The merge response was interrupted.').count(),0,'an uncertain merge stays inline and does not toast');
  await page.reload();
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
@@ -211,6 +231,15 @@ try {
  tracks[2].components.push(component('retired-service','0.1.0','8'));
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Removed since General release',{exact:true}).waitFor();
+ tracksMode='failing';
+ const failedTracks=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/system/releases'&&response.status()===503);
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await failedTracks;
+ await painted();
+ assert.equal(await page.getByText('System tracks are temporarily unavailable.',{exact:true}).count(),0,'a failed poll over loaded tracks shows nothing');
+ assert.equal(await toastWith(page, 'System tracks are temporarily unavailable.').count(),0,'a failed tracks poll does not toast');
+ assert.equal(await page.getByRole('table',{name:'Track components',exact:true}).count(),1,'a failed poll keeps the loaded tracks');
+ tracksMode='ready';
  await page.screenshot({path:'/tmp/release-workspace-tracks.png',fullPage:true,animations:'disabled'});
  await page.emulateMedia({colorScheme:'dark'});
  await page.waitForFunction(()=>document.documentElement.classList.contains('dark'));
@@ -225,10 +254,26 @@ try {
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
  changesFailure=true;
+ const failedPoll=page.waitForResponse(response=>response.url().endsWith('/releases/changes')&&response.status()===503);
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
- await page.getByText('Source is temporarily unavailable.',{exact:true}).waitFor();
+ await failedPoll;
+ await painted();
+ assert.equal(await page.getByText('Source is temporarily unavailable.',{exact:true}).count(),0,'a failed poll over a loaded queue shows nothing');
+ assert.equal(await toastWith(page, 'Source is temporarily unavailable.').count(),0,'a failed poll over a loaded queue does not toast');
  assert.equal(await page.getByRole('button',{name:/Publish signed release artifacts/}).count(),1,'a failed refresh retains the last good queue');
+ changesFailure=403;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await page.getByRole('alert').filter({hasText:'You no longer have access to this project’s releases.'}).waitFor();
+ assert.equal(await page.getByRole('button',{name:/Publish signed release artifacts/}).count(),0,'an access refusal on a poll replaces the queue');
+ changesFailure=true;
+ await page.reload();
+ const firstLoadFailure=page.getByRole('alert').filter({hasText:'Source is temporarily unavailable.'});
+ await firstLoadFailure.waitFor();
+ assert.equal(await page.getByText('No source changes to review.',{exact:true}).count(),0,'a first-load failure stands in place of the queue');
  changesFailure=false;
+ await firstLoadFailure.getByRole('button',{name:'Try again',exact:true}).click();
+ await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
+ assert.equal(await firstLoadFailure.count(),0,'a good load clears the first-load failure');
  sourceProvider='our_git';
  const available={...ready,id:'thread:available',provider:'our_git',state:'available',title:'Prepare a source revision',canApprove:false,headSha:advanced};
  changes=[available];
@@ -236,16 +281,44 @@ try {
  await page.getByRole('button',{name:'Review imported source',exact:true}).click();
  await page.getByRole('heading',{name:'Review imported source',exact:true}).waitFor();
  assert.equal(await page.getByRole('textbox',{name:'Search changes',exact:true}).count(),0);
+ const inspectForm=page.locator('form',{has:page.getByRole('button',{name:'Review imported revision',exact:true})});
+ inspectFailure=true;
+ await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
+ const inspectError=inspectForm.getByRole('alert').filter({hasText:'That commit isn’t in the imported history.'});
+ await inspectError.waitFor();
+ assert.equal(await inspectForm.getAttribute('aria-describedby'),await inspectError.getAttribute('id'),'the lookup failure is linked to its form');
+ await painted();
+ assert.equal(await toastWith(page, 'That commit isn’t in the imported history.').count(),0,'a failed lookup stays under its field and does not toast');
+ inspectFailure=false;
  await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
  await page.getByRole('button',{name:'Approve imported revision',exact:true}).click();
- await page.getByText('Imported revision approved: '+initial,{exact:true}).waitFor();
+ await toastWith(page, 'Imported revision approved: '+initial).waitFor();
  assert.equal(importedApprovals[0].commitSha,initial);
  await page.getByRole('button',{name:'Close imported source review',exact:true}).click();
  await page.getByRole('button',{name:/Prepare a source revision/}).click();
- await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
+ changesFailure=true;
+ const failedReload=page.waitForResponse(response=>response.url().endsWith('/releases/changes')&&response.status()===503);
+ await page.getByRole('button',{name:'Accept',exact:true}).click();
+ await failedReload;
+ const acceptedReload=toastWith(page, 'Accepted, but the latest changes could not be loaded. Refresh to see them.');
+ await acceptedReload.waitFor();
+ assert.equal(await acceptedReload.getAttribute('data-type'),'warning','a failed reload after Accept warns rather than errors');
+ assert.match(await acceptedReload.locator('[data-description]').innerText(),/Source is temporarily unavailable\./,'the reload warning keeps the server’s reason');
+ changesFailure=false;
  await page.getByRole('button',{name:'Approve and merge',exact:true}).waitFor();
  assert.equal(preparedHead,advanced);
  assert.match(page.url(),/change=submission%3Aprepared/);
+ approveMode='stale';
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ const staleToast=page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:'The pull request head changed. Review the current revision.'});
+ await staleToast.waitFor();
+ approveMode='complete';
+ const approved=page.waitForResponse(response=>response.url().endsWith('/approve')&&response.status()===200);
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ await approved;
+ await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ // Dismissal must land well before the toast's own 4-second timer would remove it.
+ await staleToast.waitFor({state:'detached',timeout:2000});
  await page.getByRole('button',{name:'Close review',exact:true}).click();
 
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
@@ -260,6 +333,64 @@ try {
  tracksMode='empty';
  await page.getByRole('button',{name:'Try again',exact:true}).click();
  await page.getByText('System tracks aren’t connected to this installation.',{exact:true}).waitFor();
+ const saved={changes,tracksMode,sourceProvider};
+ changes=[ready,blocked,ongoing];tracksMode='ready';sourceProvider='github';
+ const repositories=[{repositoryId:'42',name:'example/studio'},{repositoryId:'43',name:'example/other'}];
+ const overview=async route=>{
+  const path=decodeURIComponent(new URL(route.request().url()).pathname);
+  if(!path.endsWith('/projects/project-1/releases'))return route.fallback();
+  return reply(route,{available:true,repositories,configuration:{mode:'publish',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'42',branch:'main'}},builds:[{id:'f'.repeat(64),state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}}],source:{provider:'github',repositoryId:'42',name:'example/studio',branch:'main'}});
+ };
+ await page.route('**/projects/*/releases**',overview);
+ await page.goto(`${base}tests/managed-releases.html`);
+ await page.evaluate(()=>localStorage.setItem('studio:releases:project-1:builds',JSON.stringify({repository:'42'})));
+ await page.goto(`${base}tests/managed-releases.html#releases?project=project-1&view=builds&repository=42`);
+ await page.reload();
+ // Base UI keeps a deselected panel mounted, inert and marked data-ending-style until its exit
+ // completes in the next frame, before paint; wait for that end state, not for the tab alone.
+ const shown=async(tab,hash)=>{
+  await page.waitForFunction(([name])=>{
+   const selected=[...document.querySelectorAll('[role="tab"]')].find(item=>item.textContent===name);
+   if(selected?.getAttribute('aria-selected')!=='true')return false;
+   const visible=[...document.querySelectorAll('[role="tabpanel"]')].filter(panel=>!panel.hidden&&panel.getClientRects().length);
+   return visible.every(panel=>panel.getAttribute('aria-labelledby')===selected.id);
+  },[tab]);
+  assert.equal(await page.locator('[role="tabpanel"]:visible').count(),1,`${tab} is the only visible view`);
+  assert.equal(await page.locator('[role="tabpanel"]:visible').getAttribute('aria-labelledby'),await page.getByRole('tab',{name:tab,exact:true}).getAttribute('id'),`${tab}’s own panel is the visible one`);
+  assert.match(await page.evaluate(()=>window.location.hash),hash,`${tab} keeps its hash`);
+ };
+ await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).waitFor();
+ await shown('Builds',/view=builds&repository=42/);
+ await page.getByRole('tab',{name:'Changes',exact:true}).click();
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).waitFor();
+ await page.waitForTimeout(500);
+ await shown('Changes',/^#releases\?project=project-1$/);
+ await page.getByRole('tab',{name:'Builds',exact:true}).click();
+ await shown('Builds',/view=builds&repository=42/);
+ await page.waitForTimeout(500);
+ await shown('Builds',/view=builds&repository=42/);
+ await page.getByRole('tab',{name:'Tracks',exact:true}).click();
+ await page.getByRole('table',{name:'Track components',exact:true}).waitFor();
+ await page.waitForTimeout(500);
+ await shown('Tracks',/view=tracks/);
+ await page.goBack();
+ await shown('Builds',/view=builds&repository=42/);
+ await page.goBack();
+ await shown('Changes',/^#releases\?project=project-1$/);
+ await page.goForward();
+ await shown('Builds',/view=builds&repository=42/);
+ const historyLength=await page.evaluate(()=>history.length);
+ await page.waitForTimeout(5500);
+ assert.equal(await page.evaluate(()=>history.length),historyLength,'polling does not rewrite the hash');
+ await shown('Builds',/view=builds&repository=42/);
+ await page.getByRole('tab',{name:'Tracks',exact:true}).click();
+ await page.getByRole('table',{name:'Track components',exact:true}).waitFor();
+ await page.reload();
+ await shown('Tracks',/view=tracks/);
+ await page.unroute('**/projects/*/releases**',overview);
+ await page.evaluate(()=>localStorage.removeItem('studio:releases:project-1:builds'));
+ ({changes,tracksMode,sourceProvider}=saved);
+ console.log('Release tabs: clicks, Back/Forward, remembered repository and reload keep the visible tab on the hash.');
  gitMember=true;
  changes=[{...ready,id:'submission:member-review',provider:'our_git',title:'Git member review'}];
  await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);

@@ -23,10 +23,20 @@ struct Prepare {
 const DOCUMENTS: usize = 6;
 const PROPOSALS: usize = 8;
 const WORK: usize = 6;
+/// Characters of a required record's body shown beside its path. Required guidance is
+/// text the agent must apply, so it comes inline: a model call to read a record costs far
+/// more than its excerpt does in the calls that follow. Supporting material is the
+/// opposite case and is a reference (`reference`).
+///
+/// Foundry, 11 November 2026: one package was 42 KB and was sent again with each of the
+/// 20 model calls that followed. Its nine required records were all other deliveries'
+/// scopes (16.5 KB), and five suggested documents came in full (8.5 KB).
 const EXCERPT: usize = 1200;
 /// Excerpt budget shared by all required records. Excerpts shorten to fit it; the
 /// records themselves are never dropped (ADR 0010).
 const REQUIRED_EXCERPTS: usize = 24_000;
+/// Characters of an open question shown; the thread has the whole question.
+const QUESTION: usize = 400;
 const MAX_SEEDS: usize = 20;
 const REQUEST_LIMIT: usize = 8000;
 /// A hit is relevant when it scores near the best match and above a floor, so an
@@ -47,15 +57,38 @@ fn excerpt(graph: &Graph, id: Uuid, limit: usize) -> String {
     text
 }
 
-fn entry(graph: &Graph, id: Uuid, score: Option<f64>, limit: usize) -> Value {
+/// A required record: where it is, its rationale, the start of its body and the digest
+/// of its content, which says whether guidance changed since a delivery was bound.
+fn entry(graph: &Graph, id: Uuid, limit: usize) -> Value {
     let mut value = graph.summary(id);
     value["excerpt"] = json!(excerpt(graph, id, limit));
     value["rationale"] = json!(graph.rationale(id));
     value["contentSha256"] = json!(digest(graph.nodes[&id].content.as_bytes()));
+    value
+}
+
+/// Supporting material is a reference: where the record is and why it is listed. It
+/// is context, never guidance, so its text is read from its path only when wanted.
+fn reference(graph: &Graph, id: Uuid, score: Option<f64>) -> Value {
+    let mut value = graph.summary(id);
     if let Some(score) = score {
         value["score"] = json!((score * 1000.0).round() / 1000.0);
     }
     value
+}
+
+/// Whether a record the request matches by its words starts the closure of required
+/// guidance. Decisions and methods never do by relevance alone, and a term only when the
+/// request names it as a whole phrase. A scope does not either: it is the work order of
+/// one delivery and is guidance for the work bound to it (an explicit seed), not for
+/// another request that shares its words. Every delivery adds an accepted scope, so
+/// scopes matched by relevance grew the package with each delivery.
+fn seeds_by_relevance(kind: &str, standing: &str) -> bool {
+    !kind.eq_ignore_ascii_case("decision")
+        && !okf::is_scope(kind)
+        && !okf::is_method_like(kind)
+        && !okf::is_term(kind)
+        && matches!(standing, "accepted" | "reference")
 }
 
 fn kind(graph: &Graph, id: Uuid) -> String {
@@ -130,8 +163,8 @@ pub(super) async fn prepare(
         .filter(|(_, score)| *score >= FLOOR && *score >= top * RELATIVE)
         .collect();
     let request_terms: BTreeSet<String> = graph::tokens(&input.request).into_iter().collect();
-    // Explicit seeds first; then relevant work documents (features, scopes, notes) the
-    // request matches. Decisions and methods are never seeds by relevance alone.
+    // Explicit seeds first; then relevant work documents (features, notes) the request
+    // matches. See `seeds_by_relevance` for what never seeds by relevance alone.
     let mut seeds: Vec<selection::Seed> = input
         .seeds
         .iter()
@@ -141,14 +174,7 @@ pub(super) async fn prepare(
         })
         .collect();
     for (id, score) in &relevant {
-        let standing = graph.standing(*id);
-        let kind = kind(&graph, *id);
-        // Terms seed only when the request names them as a whole phrase (below), never
-        // because their definition shares a word with the request.
-        if kind != "decision"
-            && !okf::is_method_like(&kind)
-            && !okf::is_term(&kind)
-            && matches!(standing, "accepted" | "reference")
+        if seeds_by_relevance(&kind(&graph, *id), graph.standing(*id))
             && !seeds.iter().any(|s| s.id == *id)
         {
             seeds.push(selection::Seed {
@@ -171,7 +197,7 @@ pub(super) async fn prepare(
     let required_count = (selected.required.len() + selected.methods.len()).max(1);
     let per_item = (REQUIRED_EXCERPTS / required_count).clamp(160, EXCERPT);
     let render = |(id, reasons): &(Uuid, Vec<Value>)| {
-        let mut value = entry(&graph, *id, None, per_item);
+        let mut value = entry(&graph, *id, per_item);
         value["why"] = json!(reasons);
         value
     };
@@ -200,33 +226,55 @@ pub(super) async fn prepare(
         .chain(&selected.methods)
         .map(|r| r.0)
         .collect();
-    let (proposals, omitted_proposals) = ranked(
-        relevant
-            .iter()
-            .filter(|(id, _)| graph.status(*id) == Some(Status::Proposed)),
-        PROPOSALS,
-        |id, s| entry(&graph, id, Some(s), EXCERPT),
-    );
+    // Explicit scope and binding relationships remain relevant even when lexical
+    // ranking favors another document. Proposals are context, never guidance.
+    let mut proposals = Vec::new();
+    let mut proposal_ids = BTreeSet::new();
+    for (id, why) in selected
+        .scoped_proposals
+        .iter()
+        .chain(&selected.pending_constraints)
+    {
+        if proposal_ids.insert(*id) {
+            let mut value = reference(&graph, *id, None);
+            value["why"] = json!([why]);
+            proposals.push(value);
+        }
+    }
+    for (id, score) in &relevant {
+        if graph.status(*id) == Some(Status::Proposed) && proposal_ids.insert(*id) {
+            proposals.push(reference(&graph, *id, Some(*score)));
+        }
+    }
+    let omitted_proposals = proposals.len().saturating_sub(PROPOSALS);
+    proposals.truncate(PROPOSALS);
     // Relevant accepted records that are not required are suggestions, labelled so.
+    // Another delivery's scope is neither: it is counted, and found by search when wanted.
+    let other_scopes = relevant
+        .iter()
+        .filter(|(id, _)| {
+            !required.contains(id)
+                && okf::is_scope(&kind(&graph, *id))
+                && matches!(graph.standing(*id), "reference" | "accepted")
+        })
+        .count();
     let (documents, omitted_documents) = ranked(
         relevant.iter().filter(|(id, _)| {
+            let kind = kind(&graph, *id);
             !required.contains(id)
-                && !okf::is_method_like(&kind(&graph, *id))
+                && !okf::is_scope(&kind)
+                && !okf::is_method_like(&kind)
                 && matches!(graph.standing(*id), "reference" | "accepted")
         }),
         DOCUMENTS,
-        |id, s| entry(&graph, id, Some(s), EXCERPT),
+        |id, s| reference(&graph, id, Some(s)),
     );
     let (historical, omitted_historical) = ranked(
         relevant
             .iter()
             .filter(|(id, _)| graph.standing(*id) == "historical"),
         DOCUMENTS,
-        |id, s| {
-            let mut value = graph.summary(id);
-            value["score"] = json!((s * 1000.0).round() / 1000.0);
-            value
-        },
+        |id, s| reference(&graph, id, Some(s)),
     );
     let mut selection_report = json!({
         "complete": selected.complete(),
@@ -237,7 +285,7 @@ pub(super) async fn prepare(
         "excludedMethods": reasoned(&graph, &selected.excluded_methods),
         "requiredCount": selected.required.len() + selected.methods.len(),
         "excerptChars": per_item,
-        "omitted": {"openProposals": omitted_proposals, "documents": omitted_documents, "historical": omitted_historical},
+        "omitted": {"openProposals": omitted_proposals, "documents": omitted_documents, "historical": omitted_historical, "otherScopes": other_scopes},
         "relations": {
             "binding": selection::BINDING,
             "inverseBinding": selection::INVERSE_BINDING,
@@ -268,13 +316,13 @@ pub(super) async fn prepare(
             continue;
         }
         let question: String = row.get("question");
-        if overlap(
-            &request_terms,
-            &format!("{question} {}", row.get::<String, _>("title")),
-        ) > 0
-        {
-            open_questions
-                .push(json!({"id":row.get::<Uuid,_>("id"),"threadId":thread,"question":question}));
+        let title: String = row.get("title");
+        if overlap(&request_terms, &format!("{question} {title}")) > 0 {
+            let shown: String = question.chars().take(QUESTION).collect();
+            open_questions.push(
+                json!({"id":row.get::<Uuid,_>("id"),"threadId":thread,"thread":title,
+                "truncated":shown.len() < question.len(),"question":shown}),
+            );
         }
     }
     let work = sqlx::query(&format!("SELECT t.id,t.title,t.brief,w.state,w.scope_binding FROM team_work w JOIN workspace_threads t ON t.id=w.thread_id WHERE w.project_id=$1 AND w.state NOT IN {} ORDER BY w.updated_at DESC LIMIT 100", crate::team_work::ENDED))
@@ -312,7 +360,7 @@ pub(super) async fn prepare(
         "historical": historical,
         "openQuestions": open_questions,
         "relatedWork": related,
-        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.",
+        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals, documents and historical records are context, not guidance, and are listed by path without their text. Every record gives its path: read it in full only when its excerpt or title is not enough.",
     });
     if !input.terms.is_empty() {
         if input.terms.len() > 64 {
@@ -456,4 +504,26 @@ pub(crate) async fn bind(
         binding["vocabulary"] = json!(pins("vocabulary"));
     }
     Ok(binding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_or_a_decision_does_not_seed_guidance_because_its_words_match() {
+        // Work documents the request is about seed the closure of required guidance.
+        assert!(seeds_by_relevance("feature", "accepted"));
+        assert!(seeds_by_relevance("note", "reference"));
+        // Another delivery's scope shares words with a request; it is not guidance for it.
+        assert!(!seeds_by_relevance("scope", "accepted"));
+        assert!(!seeds_by_relevance("Scope", "accepted"));
+        assert!(!seeds_by_relevance("decision", "accepted"));
+        assert!(!seeds_by_relevance("method", "accepted"));
+        assert!(!seeds_by_relevance("lesson", "accepted"));
+        assert!(!seeds_by_relevance("term", "accepted"));
+        // A proposed or historical document never does.
+        assert!(!seeds_by_relevance("feature", "proposed"));
+        assert!(!seeds_by_relevance("feature", "historical"));
+    }
 }

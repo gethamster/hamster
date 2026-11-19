@@ -36,7 +36,7 @@ async fn library(State(state): State<AppState>, user: CurrentUser) -> AppResult<
 }
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     import_legacy(&state.pool, user.user_id).await?;
-    let rows=sqlx::query("SELECT * FROM provider_connections p WHERE tenant_id=$1 AND library_id<>'our-git' AND (scope='instance' OR (scope='personal' AND owner_user_id=$2) OR (scope='organization' AND EXISTS(SELECT 1 FROM memberships WHERE org_id=p.org_id AND user_id=$2 AND active))) AND state<>'revoked' ORDER BY created_at,id")
+    let rows=sqlx::query("SELECT * FROM provider_connections p WHERE tenant_id=$1 AND library_id NOT IN ('our-git','tailcat','dagger') AND (scope='instance' OR (scope='personal' AND owner_user_id=$2) OR (scope='organization' AND EXISTS(SELECT 1 FROM memberships WHERE org_id=p.org_id AND user_id=$2 AND active))) AND state<>'revoked' ORDER BY created_at,id")
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
     let mut connections = Vec::new();
     for row in rows {
@@ -66,14 +66,19 @@ async fn change(
         .fetch_optional(&state.pool)
         .await?
         .ok_or(AppError::NotFound)?;
-    if row.get::<String, _>("library_id") == "our-git" {
+    if matches!(
+        row.get::<String, _>("library_id").as_str(),
+        "our-git" | "tailcat" | "dagger"
+    ) {
         return Err(AppError::Forbidden);
     }
     if !repository::can_manage(&state, &user, &row).await? {
         return Err(AppError::Forbidden);
     }
     if row.get::<i64, _>("revision") != args.revision {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     match args.action.as_str() {
         "select" if row.get::<String, _>("state") == "active" => {

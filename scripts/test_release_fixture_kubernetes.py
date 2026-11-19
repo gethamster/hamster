@@ -140,6 +140,23 @@ class KubernetesTests(unittest.TestCase):
             cluster.token()
         self.assertFalse(any('secret' in command for command in self.calls))
 
+    def test_studio_without_a_proxy_container_is_covered_by_its_nginx_init_step(self):
+        studio = self.pod('studio-abc', [('studio', 'studio')])
+        image = self.context['entry']['components']['nginx']['artifacts'][kube.TARGET]['uri'][6:]
+        studio['spec']['initContainers'] = [dict(name='runtime-identity-files', image=image)]
+        studio['status']['initContainerStatuses'] = [dict(name='runtime-identity-files',
+            imageID='registry/image@sha256:' + self.digests['nginx'], state=dict(terminated=dict(exitCode=0)))]
+        self.pods[1] = studio
+        cluster = self.cluster()
+        with mock.patch.object(base, 'run', side_effect=self.command):
+            cluster.verify_release()
+        studio['status']['initContainerStatuses'][0]['imageID'] = 'wrong'
+        with mock.patch.object(base, 'run', side_effect=self.command), self.assertRaisesRegex(ValueError, 'Init container'):
+            cluster.verify_release()
+        studio['spec']['initContainers'] = []
+        with mock.patch.object(base, 'run', side_effect=self.command), self.assertRaisesRegex(ValueError, 'coverage'):
+            cluster.verify_release()
+
     def test_index_child_matches_only_with_original_root_spec_and_cached_proof(self):
         cluster = self.cluster()
         child = 'e' * 64

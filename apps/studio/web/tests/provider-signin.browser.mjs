@@ -2,33 +2,59 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import refusals from '../src/model-refusals.json' with { type: 'json' };
+import { toastWith } from './toasts.mjs';
 
 // Hosted Claude sign-in: the member pastes the code from Claude's page back into Studio.
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
 const page = await context.newPage();
 page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 const method = { id: 'subscription', name: 'Subscription', instruction: '', fields: [], flow: 'oauth' };
 const library = [
   { id: 'claude-code', name: 'Claude', category: 'Subscription', slot: 'claude-code', methods: [method] },
   { id: 'codex', name: 'Codex', category: 'Subscription', slot: 'codex', methods: [method] },
+  { id: 'openrouter', name: 'OpenRouter', category: 'API', slot: 'model', methods: [{ id: 'key', name: 'API key', flow: 'credentials', instruction: '', fields: [{ id: 'key', label: 'API key', secret: true, required: true, defaultValue: '' }] }] },
 ];
 const link = state => `https://claude.com/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=${state}`;
 const codes = [];
 const cancelled = [];
 let status = 'pending';
+let connections = [];
+const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
+let transportConfigured = false;
+let settingsUnavailable = false;
+let connectFailure = '';
+let providersFailure = null;
 await context.route('https://claude.com/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Claude</p>' }));
 await context.route('**/api/**', route => reply(route, []));
 // Later routes win: the attempt-status pattern also matches `oauth/start`, so it goes first.
 await context.route(/\/api\/v1\/providers\/oauth\/[\w-]+$/, route => reply(route, { status }));
 await context.route('**/auth/session', route => reply(route, { user: { id: 'member', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }], projects: [] }));
 await context.route('**/api/v1/provider-library', route => reply(route, { providers: library, canManageInstance: false }));
-await context.route('**/api/v1/providers', route => reply(route, { connections: [], canManageInstance: false }));
+await context.route('**/api/v1/providers', route => {
+  if (route.request().method() === 'POST') {
+    if (connectFailure) return reply(route, { error: connectFailure }, 422);
+    const input = route.request().postDataJSON();
+    connections = [{ id: 'personal-key', libraryId: input.libraryId, method: input.method, name: input.name, scope: input.scope, state: 'active', selected: true, configuration: {}, revision: 1, canManage: true }];
+    return reply(route, connections[0]);
+  }
+  if (providersFailure) return reply(route, { error: providersFailure.error }, providersFailure.status);
+  return reply(route, { connections, canManageInstance: false });
+});
+await context.route('**/api/v1/models/settings', route => settingsUnavailable
+  ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Model settings unavailable' }) })
+  : reply(route, {
+    defaults: [], unusable: [], canManageInstance: false, installationDefault: null,
+    connections: connections.map(connection => ({ ...connection, usable: transportConfigured,
+      ...(!transportConfigured ? { unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage } : {}),
+    })),
+  }));
 await context.route('**/api/v1/providers/oauth/start', route => {
   const { libraryId } = route.request().postDataJSON();
   return reply(route, libraryId === 'codex'
@@ -46,6 +72,11 @@ await context.route('**/api/v1/providers/oauth/*/code', route => {
   status = 'connected';
   return reply(route, { status: 'pending' });
 });
+await context.route('**/api/v1/providers/personal-key', route => {
+  const revoked = { ...connections[0], state: 'revoked' };
+  connections = [];
+  return reply(route, revoked);
+});
 try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/providers`);
   const providers = page.getByRole('region', { name: 'Providers', exact: true });
@@ -57,12 +88,29 @@ try {
   };
   const paste = providers.getByRole('textbox', { name: 'Paste the code from Claude', exact: true });
   const openSignIn = providers.getByRole('link', { name: 'Open sign-in', exact: true });
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const pollProviders = async expected => {
+    const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/providers' && response.request().method() === 'GET' && response.status() === expected);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await response;
+    await frames();
+  };
 
   // A device-code sign-in shows its code and takes nothing back.
   await choose('Codex');
   await providers.getByText('ABCD-1234', { exact: true }).waitFor();
   assert.equal(await providers.getByRole('textbox', { name: /Paste the code/ }).count(), 0);
   assert.equal(await providers.getByRole('button', { name: 'Continue', exact: true }).count(), 0);
+  await providers.getByRole('button', { name: 'Copy code', exact: true }).click();
+  await providers.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'ABCD-1234');
+  // Once sign-in finishes, saving to the workspace shows its own stage and can't be cancelled.
+  status = 'saving';
+  await providers.getByRole('status').filter({ hasText: 'Signed in with Codex. Saving to your workspace…' }).waitFor();
+  assert.ok(await providers.getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
+  assert.equal(await openSignIn.count(), 0);
+  status = 'pending';
+  await providers.getByRole('status').filter({ hasText: 'Finish signing in with Codex.' }).waitFor();
   await providers.getByRole('button', { name: 'Cancel', exact: true }).click();
   await providers.getByRole('button', { name: 'Sign in with Codex', exact: true }).waitFor();
   await providers.getByRole('button', { name: 'Back to providers' }).click();
@@ -81,6 +129,81 @@ try {
   await paste.press('Enter');
   await providers.getByRole('button', { name: 'Add provider' }).waitFor();
   assert.deepEqual(codes, ['bad#one', 'good#two']);
+  await providers.getByRole('button', { name: 'Add provider' }).click();
+  await providers.getByRole('group', { name: 'Provider library' }).getByRole('button', { name: /^OpenRouter/ }).click();
+  await providers.getByLabel('API key', { exact: true }).fill('fixture-key');
+  // A failed connect shows the server's reason at the form and keeps what was typed.
+  connectFailure = 'OpenRouter rejected that API key.';
+  await providers.getByRole('button', { name: 'Connect', exact: true }).click();
+  await providers.getByRole('alert').filter({ hasText: 'OpenRouter rejected that API key.' }).waitFor();
+  assert.equal(await toastWith(page, 'OpenRouter rejected that API key.').count(), 0, 'a failed connect is not toasted');
+  assert.equal(await providers.getByLabel('API key', { exact: true }).inputValue(), 'fixture-key');
+  connectFailure = '';
+  await providers.getByRole('button', { name: 'Connect', exact: true }).click();
+  await providers.getByText(transportMessage, { exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByRole('alert').count(), 0, 'credential storage succeeds even without hosted transport');
+  transportConfigured = true;
+  await page.reload();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByText(transportMessage, { exact: true }).count(), 0, 'configured transport has no unavailable notice');
+  transportConfigured = false;
+  await page.reload();
+  await providers.getByText(transportMessage, { exact: true }).waitFor();
+  settingsUnavailable = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await providers.getByText(transportMessage, { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await providers.getByRole('alert').count(), 0, 'advisory eligibility failure must not show an alert');
+  assert.equal(await providers.getByText('Provider transport unavailable', { exact: true }).count(), 0, 'advisory eligibility failure clears stale notices');
+  assert.ok(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).isVisible(), 'eligibility failure must not hide connected providers');
+  assert.ok(await providers.getByRole('button', { name: 'Add provider', exact: true }).isEnabled(), 'eligibility failure must not block provider management');
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).click();
+  await providers.getByRole('button', { name: 'Save', exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Back to providers', exact: true }).click();
+  // A poll that fails while providers are on screen shows nothing and keeps them.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await pollProviders(503);
+  assert.ok(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).isVisible(), 'a failed poll keeps the last providers');
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a failed poll shows no inline alert');
+  assert.equal(await toastWith(page, 'Provider status is unavailable.').count(), 0, 'a failed poll shows no toast');
+  // A poll that loses access shows the refusal in place of the providers and closes an open form.
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).click();
+  await providers.getByRole('button', { name: 'Save', exact: true }).waitFor();
+  providersFailure = { status: 403, error: 'You no longer have access to these providers.' };
+  await pollProviders(403);
+  await providers.getByRole('alert').filter({ hasText: 'You no longer have access to these providers.' }).waitFor();
+  assert.equal(await providers.getByRole('button', { name: 'Save', exact: true }).count(), 0, 'a refused poll closes the open form');
+  assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'a refused poll drops the stale providers');
+  assert.equal(await toastWith(page, 'You no longer have access to these providers.').count(), 0, 'a refusal is not toasted');
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'a refused poll offers no Try again');
+  // A later transient poll failure keeps the refusal and brings back no Try again.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await pollProviders(503);
+  assert.ok(await providers.getByRole('alert').filter({ hasText: 'You no longer have access to these providers.' }).isVisible(), 'a transient failure keeps the refusal');
+  assert.equal(await providers.getByText('Provider status is unavailable.', { exact: true }).count(), 0, 'a transient failure does not replace the refusal');
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'a transient failure after a refusal offers no Try again');
+  // A first load that fails shows the reason in place, and Try again loads the providers.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await page.reload();
+  await providers.getByRole('alert').filter({ hasText: 'Provider status is unavailable.' }).waitFor();
+  assert.equal(await toastWith(page, 'Provider status is unavailable.').count(), 0, 'a first-load failure is not toasted');
+  providersFailure = null;
+  await providers.getByRole('button', { name: 'Try again', exact: true }).click();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a successful retry clears the load failure');
+  // A disconnect that succeeds while the reload fails shows the provider gone and warns that the list may be stale, not that the disconnect failed.
+  await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await providers.getByText('Disconnect OpenRouter? You cannot undo this.', { exact: true }).waitFor();
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  const providersReload = toastWith(page, 'Changes saved, but the latest providers could not be loaded. Refresh the page.');
+  await providersReload.waitFor();
+  assert.equal(await providersReload.locator('[data-description]').innerText(), 'Provider status is unavailable.', 'the reload warning carries the server sentence');
+  await providers.getByText('No providers connected', { exact: true }).waitFor();
+  assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'the disconnected provider is gone');
+  assert.equal(await toastWith(page, 'Could not refresh provider status.').count(), 0, 'a reload failure is not reported as a failed disconnect');
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a reload failure after a disconnect leaves no inline alert');
+  providersFailure = null;
   assert.deepEqual(errors, []);
   console.log('provider sign-in browser test passed');
 } finally {

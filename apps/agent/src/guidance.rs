@@ -107,17 +107,58 @@ pub async fn resolve(
     let Some(auth) = auth else {
         return Ok(DynamicSkillResult::None);
     };
-    let Some((client, context)) = admitted_client(auth, session).await? else {
+    definitions(&package(auth, session).await?)
+}
+
+/// [`resolve`] for a dynamic definition. Adam evaluates a definition before every model
+/// call. The package is read from Studio once for each opening turn and kept in the
+/// definition's memo, so the model calls of one turn share it, as they did when the
+/// package was resolved at `turn.started`. Root admission runs with that read, once for
+/// each turn; before the first turn nothing is admitted, as at `session.started`.
+pub async fn resolve_for_turn(
+    ctx: &adam::DynamicResolveContext,
+) -> anyhow::Result<DynamicSkillResult> {
+    let Some(auth) = ctx.session.auth.current.clone() else {
         return Ok(DynamicSkillResult::None);
+    };
+    let turn = ctx.turn.as_ref().map(|turn| turn.id.clone());
+    let key = json!({"lookup": "system.guidance-package", "turn": turn});
+    let session = ctx.session.id.clone();
+    let package = ctx
+        .memo
+        .get_or_init(key, move |_| async move {
+            if turn.is_some() {
+                crate::capabilities::admit_root_turn(&auth, &session).await;
+            }
+            package(&auth, &session)
+                .await
+                .map_err(|error| adam::BoxError::from(error.to_string()))
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    definitions(&package)
+}
+
+/// Studio's guidance package for this session, or null when the session is not admitted
+/// or may not read one.
+async fn package(auth: &SessionAuthContext, session: &str) -> anyhow::Result<serde_json::Value> {
+    let Some((client, context)) = admitted_client(auth, session).await? else {
+        return Ok(serde_json::Value::Null);
     };
     if !context
         .capabilities
         .iter()
         .any(|cap| cap == "guidance.package")
     {
+        return Ok(serde_json::Value::Null);
+    }
+    client.execute("guidance.package", json!({})).await
+}
+
+fn definitions(result: &serde_json::Value) -> anyhow::Result<DynamicSkillResult> {
+    if result.is_null() {
         return Ok(DynamicSkillResult::None);
     }
-    let result = client.execute("guidance.package", json!({})).await?;
     let items = result["items"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("Invalid guidance package"))?;

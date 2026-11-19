@@ -84,7 +84,7 @@ async fn fixture(state: &AppState, issuer: &str) -> anyhow::Result<Fixture> {
         .bind(project).bind(org).bind(actor).bind(thread).bind(conversation).execute(&mut *tx).await?;
     state
         .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader, "Editor")
+        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader)
         .await?;
     state
         .authz
@@ -384,6 +384,34 @@ async fn refuses_unrecorded_or_failed_validation(
         }
         other => panic!("missing toolchain completed: {other:?}"),
     }
+    // A run that passed on uncommitted changes validates no delivered code.
+    let generation: i64 =
+        sqlx::query_scalar("SELECT generation FROM team_delivery_bindings WHERE id=$1")
+            .bind(binding)
+            .fetch_one(&state.pool)
+            .await?;
+    let dirty = json!({"operationId":"pytest-dirty","generation":generation,"command":["python3","-m","pytest","-q"],
+        "exitCode":0,"missingToolchain":null,
+        "revisions":{"/sandbox/app":{"commit":commit,"dirty":true}},
+        "environment":{"toolchain":"/usr/bin/python3","toolchainVersion":"Python 3.12.3","os":"Ubuntu 24.04"},
+        "outputTail":"12 passed","startedAt":1_800_000_000,"finishedAt":1_800_000_009,"_minionBinding":binding});
+    super::super::native(state, context, "team.validation", dirty).await?;
+    match super::super::native(
+        state,
+        context,
+        "team.complete",
+        complete(json!(["pytest-dirty"])),
+    )
+    .await
+    {
+        Err(AppError::Conflict(message)) => {
+            assert!(
+                message.contains("uncommitted changes in /sandbox/app"),
+                "{message}"
+            )
+        }
+        other => panic!("run on uncommitted changes completed: {other:?}"),
+    }
     record(
         state,
         context,
@@ -436,7 +464,7 @@ async fn refuses_unrecorded_or_failed_validation(
     )
     .await?;
     assert_ne!(status["state"], "completed");
-    assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(2));
+    assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(3));
     Ok(())
 }
 
@@ -458,5 +486,124 @@ fn the_pull_request_is_the_summary_link_to_a_project_repository() {
         "",
     ] {
         assert_eq!(pull_request(other, &repositories), None, "{other}");
+    }
+}
+
+/// With tenant role sync on, `team.complete` never re-reads the owner's tenant role inside
+/// its transaction, which holds the organization row a role sync takes. The provider answers
+/// the owner with no grant while their own grants keep their access, so no role read ever
+/// marks them fresh: a re-read inside the transaction would wait on its own row.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_completion_never_rechecks_the_owner_role_in_its_transaction() -> anyhow::Result<()>
+{
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("delivery_result_role", 8).await?;
+    let pool = scratch.pool();
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "delivery-result-role-test".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: Some("isolated-result-test-service-secret-long-enough".into()),
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let outcome = completes_with_role_sync(&state, identity.issuer()).await;
+    scratch.drop().await?;
+    outcome
+}
+
+async fn completes_with_role_sync(state: &AppState, issuer: &str) -> anyhow::Result<()> {
+    use super::super::owner_lapse_tests::{
+        BLOCKED_SESSIONS, OWNER_SUBJECT, OwnerRole, serve_roles,
+    };
+    let Fixture {
+        context,
+        binding,
+        org,
+        ..
+    } = fixture(state, issuer).await?;
+    record(
+        state,
+        &context,
+        binding,
+        "role-check",
+        json!(0),
+        Value::Null,
+        &"a".repeat(40),
+    )
+    .await?;
+    let _provider = serve_roles(
+        &state.pool,
+        org,
+        &[(context.actor_id, OWNER_SUBJECT)],
+        OwnerRole::Absent,
+    )
+    .await?;
+    let mut request = tokio::spawn({
+        let (state, context) = (state.clone(), context.clone());
+        let args = json!({"operationId":"complete-role-sync","summary":"137 * 29 = 3973","validationRuns":["role-check"],"_minionBinding":binding});
+        async move { super::super::native(&state, &context, "team.complete", args).await }
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(10), &mut request).await {
+        Ok(completed) => {
+            completed??;
+            Ok(())
+        }
+        Err(_) => {
+            let sessions: Vec<(i32, String, String, String, String, Vec<i32>)> =
+                sqlx::query_as(BLOCKED_SESSIONS)
+                    .fetch_all(&state.pool)
+                    .await?;
+            // Release the completion's transaction and the role sync that waits on it, so
+            // the schema can be dropped.
+            sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND (state='idle in transaction' OR wait_event_type='Lock')")
+                .execute(&state.pool)
+                .await?;
+            request.abort();
+            anyhow::bail!("team.complete waited on its own organization row: {sessions:?}")
+        }
+    }
+}
+
+#[test]
+fn delivered_reads_the_optional_title_and_repositories() {
+    // An agent that sends neither completes as before.
+    assert_eq!(
+        delivered(&json!({})).unwrap(),
+        json!({"title": null, "details": null, "repositories": []})
+    );
+    let args = json!({"title": " Open todo counter ", "details": "Shows N left.", "repositories": [
+        {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+        {"name": "api", "branch": "threads/a", "commit": "0123456"},
+    ]});
+    assert_eq!(
+        delivered(&args).unwrap(),
+        json!({"title": "Open todo counter", "details": "Shows N left.", "repositories": [
+            {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+            {"name": "api", "branch": "threads/a", "commit": "0123456", "pullRequest": null},
+        ]})
+    );
+    for bad in [
+        json!({"title": "two\nlines"}),
+        json!({"title": "x".repeat(121)}),
+        json!({"details": "x".repeat(4001)}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "not-hex"}]}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "0123456", "pullRequest": "http://x"}]}),
+        json!({"repositories": [{"branch": "b", "commit": "0123456"}]}),
+    ] {
+        assert!(delivered(&bad).is_err(), "{bad}");
     }
 }

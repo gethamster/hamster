@@ -1,4 +1,4 @@
-const views = new Set(["traces", "metrics", "incidents", "issues", "inference"]);
+const views = new Set(["traces", "metrics", "incidents", "issues", "inference", "alerts", "errors"]);
 const routeFields = ["project", "start", "end", "scope", "environment", "span", "service", "aggregation", "attribute", "attribute_value", "group_by"];
 
 export function isSignalsHash(hash) {

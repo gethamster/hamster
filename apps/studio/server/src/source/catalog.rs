@@ -1,6 +1,7 @@
 //! The Our Git repositories this installation's enrollment credential can see,
 //! so an administrator picks one instead of typing its name. Listing grants no
-//! more than "Connect with installation access", which accepts any of them.
+//! more than "Connect with installation access", which accepts any of them except
+//! those under another organization's own owner.
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -43,6 +44,10 @@ pub(super) async fn list(
     }
     let mut repositories = Vec::new();
     for owner in owners {
+        // Another organization's repositories are not this organization's to connect.
+        if super::our_git::owned_by_another_organization(&owner, org) {
+            continue;
+        }
         let names: Vec<String> = catalog.get(&format!("services/api/owners/{owner}")).await?;
         if repositories.len() + names.len() > MAX_REPOSITORIES
             || !names.iter().all(|name| valid_name(name))

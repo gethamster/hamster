@@ -136,6 +136,13 @@ mod tests {
         async fn sandbox(&self, _: &Authority, _: &str) -> Result<Option<Sandbox>> {
             unimplemented!()
         }
+        async fn admit_create(
+            &self,
+            _: &Authority,
+            _: &Create<'_>,
+        ) -> Result<crate::minion_owner::placement::Admitted> {
+            anyhow::bail!("tunnel fixture does not support sandbox admission")
+        }
         async fn create(&self, _: &Authority, _: &Create<'_>) -> Result<Sandbox> {
             unimplemented!()
         }

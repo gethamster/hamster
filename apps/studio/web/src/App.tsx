@@ -1,15 +1,15 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
-import { singleFlight } from "./single-flight.mjs";
+import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
+import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
@@ -18,7 +18,10 @@ import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
+import { FirstProject } from "./FirstProject";
 import { Detail } from "./ThreadDetail";
+import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,6 +34,10 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
+import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
+import { trackThreadRequest } from "./thread-requests.mjs";
+import { preferenceSaved } from "./run-action";
+import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type UncertainScope } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -46,8 +53,10 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
+const threadScope = (threadId: string): UncertainScope => ({ kind: "thread", threadId });
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
 
 function RetainedPage({ active, children }: { active: boolean; children: ReactNode }) {
@@ -59,7 +68,7 @@ function RetainedPage({ active, children }: { active: boolean; children: ReactNo
 }
 
 function conversationResource(node: ConversationNode | undefined): string {
-  if (!node) throw new Error("This thread is no longer available.");
+  if (!node) throw new Error("This thread is no longer available. Choose another thread.");
   if (node.object?.kind === "artifact") return node.object.recordId;
   if (node.object) return node.ownerId;
   return node.id;
@@ -115,7 +124,14 @@ function WorkspaceApp() {
   const [loading,setLoading] = useState(true);
   const [loaded,setLoaded] = useState(false);
   const [pending,setPending] = useState(false);
-  const [notice,setNotice] = useState("");
+  // The list's failed read, said in the list area: a refusal (which also clears the rows, wherever they came from), or any failure
+  // while nothing is listed. "Try again" restarts the poll (`listAttempt`); a good poll clears it.
+  const [listFailure,setListFailure] = useState<{message:string;refused:boolean}|null>(null);
+  const [listAttempt,setListAttempt] = useState(0);
+  // The open thread's failed read that shows in place of it: a refusal, or any failure while nothing of it is shown. `route` is the read's `activityRoute`.
+  const [readFailure,setReadFailure] = useState<{route:string;message:string;refused:boolean}|null>(null);
+  // The uncertain outcomes of no-form actions, by scope and action (`thread-action.tsx`).
+  const uncertain = useUncertainLines();
   const [navigationKey,setNavigationKey] = useState(0);
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState<string[]>([]);
@@ -124,17 +140,28 @@ function WorkspaceApp() {
   const [creating,setCreating] = useState(false);
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
+  const chiefActive=section==="System";
+  const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  const [createdProjectId, setCreatedProjectId] = useState("");
+  useEffect(() => {
+    if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
+    setProjectId(createdProjectId);
+    setCreatedProjectId("");
+    setSection("System");
+    window.location.hash = "system";
+  }, [createdProjectId, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
     releasesRoute(window.location.hash)?.projectId || "");
   const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
     pageRoutes.current = { context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" };
@@ -167,56 +194,85 @@ function WorkspaceApp() {
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
-  const listPreferenceFeedback = useActionFeedback();
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
   function changeListPreference(patch:{type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
-    if(!saveThreadListPreference(()=>userStorage,next)) listPreferenceFeedback("Display preferences could not be saved.");
+    preferenceSaved(saveThreadListPreference(()=>userStorage,next), "prefs:list-display", "Display preferences could not be saved.");
   }
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
   useEffect(()=>{
     // The tab's last first page shows at once; the first fetch replaces it.
     loadedRef.current=false;
-    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);createdRef.current=[];
+    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);setListFailure(null);createdRef.current=[];
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
-    // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
-    if(!orgId||(!threadsActive&&loadedRef.current))return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
-      try {
-        const issued=createdRef.current.length;
-        // A poll refreshes every loaded thread, within the server's page limit.
-        const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
-        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
-        const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(!controller.signal.aborted){
-          const beyond=itemsRef.current.length>limit;
-          setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
-          if(!beyond)setNextCursor(cursor);
-          loadedRef.current=true;setLoading(false);setLoaded(true);
-        }
-      } catch(error){if(!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
+    // Chief consumes live summaries only while structured child references are visible.
+    if(!orgId||(!summariesActive&&loadedRef.current))return;
+    return pollActivity({
+      live:summariesActive,
+      generation:signal=>{
+        // A response belongs to the organization it was read for.
+        const scope=orgId;
+        return async()=>{
+          const poll=uncertain.listPollIssued();
+          try {
+            const issued=createdRef.current.length;
+            // A poll refreshes every loaded thread, within the server's page limit.
+            const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
+            const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal});
+            const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
+            if(!signal.aborted){
+              const previous=itemsRef.current, beyond=previous.length>limit;
+              const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
+              observeList(acceptedThreadObservations(previous,polled),scope,polled);
+              itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
+              if(!beyond)setNextCursor(cursor);
+              loadedRef.current=true;setLoading(false);setLoaded(true);setListFailure(null);
+              uncertain.listPolled(poll);
+            }
+          } catch(error){
+            if(signal.aborted)return;
+            threadActivity.failList(error,scope);setLoading(false);
+            failedList(error,false);
+          }
+        };
+      },
+      // Inactive summaries still populate the list once, even from a hidden tab.
+      begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-    void refresh();
-    const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    return ()=>{controller.abort();window.clearInterval(timer);};
-  },[orgId,threadsActive]);
-  async function loadMore(){
+  },[orgId,threadsActive,chiefActive,summariesActive,listAttempt]);
+  /** A failed read of the list, by the house rule: a refusal replaces the rows (and the tab's cached copy) with its reason; with
+   * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
+   * as out of date) and one they started toasts. Resolves whether it toasted. */
+  function failedList(error:unknown,started:boolean){
+    const outcome=failedReadOutcome(error,{shown:itemsRef.current.length>0,started});
+    if(outcome==="refused"){itemsRef.current=[];setItems([]);setNextCursor(null);writeCachedList(listCache,orgId,[]);}
+    if(outcome==="refused"||outcome==="in-place")setListFailure({message:userMessage(error),refused:outcome==="refused"});
+    return outcome==="toast";
+  }
+  /** `started`: the person pressed Load more, so its failure toasts over the list; a load the list started itself says nothing; a refusal replaces the list. */
+  async function loadMore(started=false){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
     setLoadingMore(true);
+    const scope=orgId;
     try{
       const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
       if(generation!==organizationGeneration.current)return;
-      setItems(previous=>[...previous,...response.threads.filter(item=>!previous.some(value=>value.id===item.id))]);
+      const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
+      observeList(accepted,scope,response.threads);
+      itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current)setNotice((error as Error).message);}
-    finally{setLoadingMore(false);}
+      toast.dismiss("threads:load-more");
+    }catch(error){
+      if(generation!==organizationGeneration.current)return;
+      threadActivity.failList(error,scope);
+      if(failedList(error,started))toast.error(userMessage(error),{id:"threads:load-more"});
+    }finally{setLoadingMore(false);}
   }
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
@@ -251,28 +307,33 @@ function WorkspaceApp() {
   // A detail read for another thread (or none open) is dropped before it is shown.
   if(detail&&detail.id!==openId)setDetail(openId?detailCache.current.get(openId)??null:null);
   if(!detail&&openId&&detailCache.current.has(openId))setDetail(detailCache.current.get(openId)!);
+  // Leaving a thread leaves its uncertain lines behind: they are said only while the person is on it.
+  const [linesThread,setLinesThread] = useState<string|null>(openId);
+  if(linesThread!==openId){setLinesThread(openId);uncertain.onThread(openId);}
   // A link to a thread beyond the loaded pages, a search or a filter loads further pages, so
   // each covers every thread as one whole list did.
   const narrowed=!!query.trim()||filter.length>0||listPreference.type!=="all"&&!(Array.isArray(listPreference.type)&&!listPreference.type.length);
   useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
+  const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
+  const threadActivity = useThreadActivityStatus(thread, orgId);
+  function activityRootPresentations(graph:ConversationNode[],rows:ThreadSummary[]){
+    return conversationRows(graph,rows,session.user.id)
+      .filter(row=>row.id===row.ownerId&&row.parentId===null)
+      .map(row=>({row,node:graph.find(node=>node.id===row.id)!,owner:rows.find(owner=>owner.id===row.ownerId)!}));
+  }
+  function observeList(rows:ThreadSummary[],scope:string,returnedRawRows:ThreadSummary[]){
+    threadActivity.observeList(activityRootPresentations(reconcileConversations([],rows),rows),scope,returnedRawRows);
+  }
+  const activityPresentations=useMemo(()=>activityRootPresentations(conversations,items),[conversations,items,session.user.id]);
+  function getThreadActivity(id:string){
+    const presentation=activityPresentations.find(presentation=>presentation.owner.id===id);
+    return presentation?threadActivity.listStatus(presentation):threadActivity.missingListStatus(id);
+  }
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
-  useEffect(()=>{
-    if(!threadsActive||!openId)return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
-      try {
-        const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(!controller.signal.aborted)setNotice((error as Error).message);}
-    });
-    void refresh();
-    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{controller.abort();window.clearInterval(timer);};
-  },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
@@ -302,37 +363,58 @@ function WorkspaceApp() {
   const projectThreadIds = new Set(items.filter(inProject).map(item => item.id));
   const availablePins=pins.filter(target=>target.section==="Threads"&&projectThreadIds.has(target.threadId)&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
-  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
     const node=conversationForRecord(conversations,ownerId,kind,id);
-    if(!node){setNotice("This object is not available.");return;}
+    if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
     openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
   }
-  async function pin(target:PinTarget){
+  /** Pins or unpins `target` from `scope` (the open thread's header, or the pins), as a no-form action of that scope. */
+  async function pin(target:PinTarget,scope:UncertainScope){
     const node=conversations.find(node=>node.id===target.id);
     const id=node?.ownerId||target.threadId;
-    try{await dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{});}
-    catch(error){setNotice((error as Error).message);}
+    await uncertain.run(scope,()=>dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{}),{toastId:"threads:pin"});
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
+  /** A read of a thread settles its sent messages whose copy it holds, before a merge may keep
+   * an older detail (see `observeThreadRead`). */
+  function settleSent(next:ThreadDetail){
+    for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id);
+  }
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
-   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
+   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins.
+   * A thread that is not open takes it into its cached detail, which is what shows when it opens
+   * again: in the same step as a sent message's bubble may end, so no detail that can be shown
+   * lacks a copy the bubble stood for. */
   function applyThread(next:ThreadDetail,opening=false){
+    threadActivity.observe(next);
+    const cached=detailCache.current.get(next.id);
+    if(cached)detailCache.current.set(next.id,newerThread(cached,next));
+    settleSent(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
   }
-  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+  /** The version a command on the thread expects: the newer of its list row and its open detail. */
+  function commandVersion(id:string){
     const listedThread=itemsRef.current.find(item=>item.id===id);
     const open=detailRef.current?.id===id?detailRef.current:undefined;
     const current=open&&listedThread?newerThread<{version:number}>(listedThread,open):open||listedThread;
+    return current?.version;
+  }
+  /** Applies a command's answer, issued just now; a refusal marks the activity read failed, and a 409 re-reads the thread. */
+  async function applied(id:string,sent:Promise<ThreadDetail>):Promise<ThreadDetail>{
     try{
-      const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
+      const next=await trackThreadRequest(id,sent);
       applyThread(next);return next;
     }catch(error){
-      if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
+      threadActivity.fail(id,error);
+      if(error instanceof ApiError&&error.status===409)applyThread(await trackThreadRequest(id,request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`)));
       throw error;
     }
+  }
+  function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+    return applied(id,apiCommand(id,commandVersion(id),action,payload));
   }
   const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
@@ -346,6 +428,9 @@ function WorkspaceApp() {
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(){setNativeRecordId(null);setIdea("");setCreateError("");history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  // One request to start a thread keeps its operation ID until it succeeds, so trying it again after an
+  // unknown outcome returns the thread the first attempt created; a changed request gets a new ID.
+  const createOperation = useRef<{request:string;id:string}|null>(null);
   async function create(attachmentIds:string[]=[]){
     if(pending)return;
     const generation = organizationGeneration.current;
@@ -353,11 +438,15 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const body={orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,...(attachmentIds.length?{attachmentIds}:{})};
+      const request=JSON.stringify(body);
+      if(createOperation.current?.request!==request)createOperation.current={request,id:operationId()};
+      const next=await post<ThreadDetail>("/api/v1/threads",{...body,operationId:createOperation.current.id});createOperation.current=null;if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
-    catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
+    catch(error){if(generation === organizationGeneration.current)setCreateError(userMessage(error));}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
   return (
+    <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
       <SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} />
       <WorkspaceNavigation
@@ -378,7 +467,7 @@ function WorkspaceApp() {
           setCreating(false);
           setRecordTarget(null);
           setIdea("");
-          setNotice("");
+          uncertain.clear();
           setQuery("");
           setSection("Threads");
           history.replaceState(null, "", window.location.pathname);
@@ -423,23 +512,16 @@ function WorkspaceApp() {
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
-        onUnpin={pin}
+        onUnpin={target => void pin(target, { kind: "pins" })}
       />
-      {notice && (
-        <div className="storage-notice" role="status">
-          {notice}
-          <Button variant="ghost" size="sm" onClick={() => setNotice("")}>
-            Dismiss
-          </Button>
-        </div>
-      )}
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
+        {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items.filter(inProject)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel
@@ -471,12 +553,15 @@ function WorkspaceApp() {
               {rows.map(t => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
+                const owner=items.find(item=>item.id===t.ownerId);
+                const root=t.id===t.ownerId&&t.parentId===null;
+                const activity=root&&owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                 return (
                   <ListRow key={t.id}
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
-                    trailing={t.status}
+                    trailing={activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
                     onClick={() => openThread(t.id)}
                   />
                 );
@@ -486,11 +571,12 @@ function WorkspaceApp() {
               {!recordGroup && visibleNativeRecords.length > 0 && <section className="thread-list-group">
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
-              {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+              {intelligence.error&&<EmptyList role="alert" message={intelligence.error} />}
+              {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
-              {nextCursor && <LoadMore busy={loadingMore} onLoad={() => void loadMore()} />}
-              {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
-              {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
+              {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
+              {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
+              {loaded && !listFailure && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
                 : <EmptyList message="No threads yet." action={{ label: "New thread", disabled: !orgId, onClick: () => startThread() }} />)}
             </div>
@@ -498,7 +584,26 @@ function WorkspaceApp() {
         )}
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
-        </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
+        </>:<InPlaceOfThread role="status" message="This record is unavailable." onBack={backToThreads}/>)}
+        {/* The open thread is read whether or not its row is in the loaded list. */}
+        {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
+          onRead={(next, ticket) => {
+            threadActivity.observe(next);
+            settleSent(next);
+            setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
+            setReadFailure(null);
+            toast.dismiss("threads:open-read");
+            uncertain.threadRead(next.id, ticket);
+          }}
+          onFailure={(id, error, started) => {
+            threadActivity.fail(id, error);
+            // The read made on opening the thread is the person's: over a cached detail its failure toasts, once. The polls that
+            // follow say nothing over the thread; a refusal, or a failure with nothing of it shown, takes its place.
+            const outcome = failedReadOutcome(error, { shown: detailRef.current?.id === id, started });
+            if (outcome === "toast") toast.error(userMessage(error), { id: "threads:open-read" });
+            else if (outcome !== "silent") setReadFailure({ route: activityRoute, message: userMessage(error), refused: outcome === "refused" });
+          }}
+        />}
         {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
             {creating ? (
@@ -510,8 +615,12 @@ function WorkspaceApp() {
                 disabled={pending || !orgId}
                 target={orgId ? {orgId, ...(projectId ? {projectId} : {})} : null}
               />
+            ) : readFailure?.route === activityRoute && (readFailure.refused || !thread) ? (
+              <InPlaceOfThread role="alert" message={readFailure.message} onBack={backToThreads} />
             ) : thread ? (
+              <ThreadScopeContext.Provider value={threadScope(thread.id)}>
               <Detail
+                activity={threadActivity.status}
                 key={conversation!.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
@@ -533,8 +642,19 @@ function WorkspaceApp() {
                   const discussion = next.discussions?.at(-1);
                   if (discussion) openThread(discussion.id);
                 }}
-                onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
-                onRetryMessage={async message => applyThread(await resendCommand(thread.id,message))}
+                onMessage={(text, files) => {
+                  const resource=conversationResource(conversation);
+                  const sent=sendThreadMessage(thread.id,conversation!.id,{text,files,resourceId:resource!==thread.id?resource:undefined,expectedVersion:commandVersion(thread.id)});
+                  return sent&&applied(thread.id,sent);
+                }}
+                onResend={() => {
+                  const sent=retryThreadMessage(thread.id,conversation!.id);
+                  return sent&&applied(thread.id,sent);
+                }}
+                onRetryMessage={async message => {
+                  try { applyThread(await trackThreadRequest(thread.id,resendCommand(thread.id,message))); }
+                  catch (error) { threadActivity.fail(thread.id,error); throw error; }
+                }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}
@@ -543,35 +663,43 @@ function WorkspaceApp() {
                   (p) => p.section === "Threads" && p.id === (conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id),
                 )}
                 togglePin={() =>
-                  pin({
+                  void pin({
                     section: "Threads",
                     threadId: conversation!.id,
                     id: conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id,
                     title: conversation!.object && conversation!.object.kind!=="artifact"?thread.title:conversation!.title,
-                  })
+                  }, threadScope(thread.id))
                 }
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
+              </ThreadScopeContext.Provider>
             ) : (
               <LoadingPulse label="Loading thread…" />
             )}
           </section>
         )}
+        </>}
       </PageShell>
     </div>
+    </UncertainLinesContext.Provider>
   );
 }
 
-/** Loads the next page as it nears the viewport; the button also loads it directly. */
-function LoadMore({busy,onLoad}:{busy:boolean;onLoad:()=>void}) {
+/** What stands in place of a thread or record that cannot be shown, with the way back to the list. */
+function InPlaceOfThread({message,role,onBack}:{message:string;role:"alert"|"status";onBack:()=>void}) {
+  return <PageContent><p role={role}>{message}</p><Button variant="ghost" onClick={onBack}>Back to threads</Button></PageContent>;
+}
+
+/** Loads the next page as it nears the viewport; the button also loads it directly (`started`: the person pressed it). */
+function LoadMore({busy,onLoad}:{busy:boolean;onLoad:(started:boolean)=>void}) {
   const ref=useRef<HTMLButtonElement>(null);
   const load=useRef(onLoad); load.current=onLoad;
   useEffect(()=>{
     const element=ref.current;
     if(!element||typeof IntersectionObserver==="undefined")return;
-    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current();},{rootMargin:"400px"});
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current(false);},{rootMargin:"400px"});
     observer.observe(element);
     return ()=>observer.disconnect();
   },[]);
-  return <Button ref={ref} variant="ghost" onClick={onLoad} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
+  return <Button ref={ref} variant="ghost" onClick={()=>onLoad(true)} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
 }

@@ -146,6 +146,20 @@ class CliArchiveTests(unittest.TestCase):
         self.assertFalse(any(call.args[0] in ('cargo', 'rustc') for call in commands.call_args_list))
         self.assertFalse(any(call.args[0][0] in ('cargo', 'rustc') for call in executed.call_args_list))
 
+    def test_studio_archive_names_its_source_revision_beside_the_executable(self):
+        app = self.root / 'app'
+        (app / 'apps/studio/web/dist').mkdir(parents=True)
+        (app / 'apps/studio/server/crates/studio-db/migrations').mkdir(parents=True)
+        (self.root / 'studio').write_bytes(b'studio')
+        (self.root / 'LICENSE').write_text('license')
+        archive = self.root / 'studio.tar.gz'
+        PACKAGE.studio_archive(archive, self.root / 'studio', 'a' * 40, app, self.root / 'LICENSE')
+        with tarfile.open(archive) as members:
+            self.assertEqual(members.extractfile('bin/studio.revision').read(), b'a' * 40 + b'\n')
+            self.assertEqual(members.extractfile('bin/studio').read(), b'studio')
+        with self.assertRaisesRegex(ValueError, 'Studio source commit'):
+            PACKAGE.studio_archive(self.root / 'other.tar.gz', self.root / 'studio', '', app, self.root / 'LICENSE')
+
     def test_release_version_override_does_not_change_source_metadata(self):
         directory = self.repo / 'distribution'
         directory.mkdir()

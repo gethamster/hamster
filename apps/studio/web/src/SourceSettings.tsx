@@ -1,4 +1,5 @@
-import { Field, formClass } from './admin/AdminControls';
+import {repositoryLabel} from './repository-label.mjs';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
 import {GitHubProject} from './GitHubSettings';
@@ -12,11 +13,14 @@ import {SettingsStatus} from './components/SettingsSection';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { runAction } from './run-action';
+import {SourceExports,kindLabel,kinds,type ExportKind,type SourceExportState} from './SourceExport';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
 type Connected = {repositoryId:string;fullName:string;displayName?:string;baseBranch:string};
-type Source = {provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string}[]};
+type Source = {exportAvailable?:boolean;exports?:SourceExportState[];provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string}[]};
 type Available = {repositories:{fullName:string}[]};
 const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Our Git'};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
@@ -27,39 +31,46 @@ export function SourceSettings(props:ProjectSettingsProps) {
  </ProjectSettings>;
 }
 
+/** A project with no repository yet opens on Our Git where this installation can create one: GitHub is a choice, not a requirement. */
+const firstView=(source:Source):Provider=>source.provider==='github'&&!source.repositories.length&&!!source.ourGitAvailable&&!!source.ourGitCreationAvailable?'our_git':source.provider;
+
 /** A project uses one source provider. Open on its current provider. */
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
- const refresh=async()=>{const next=await request<Source>(path(orgId,projectId));setSource(next);return next;};
- useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError((e as Error).message)});return()=>control.abort()},[orgId,projectId]);
+ /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
+ const refresh=async(report?:(failure:unknown)=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.(e);return false}};
+ useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
  if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
  return <div className="grid gap-5">
-  <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
+  {/* An installation without Our Git has one provider, so it offers no choice. */}
+  {(source.ourGitAvailable||active==='our_git')&&<div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>}
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={refresh}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
+  {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
  </div>;
 }
 
-function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:()=>Promise<Source>}) {
- const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'create'|null>(null);
- const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [operation,setOperation]=useState(()=>crypto.randomUUID());
+function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
+ const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'create'|'import'|null>(null);
+ const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
+ const [hostKind,setHostKind]=useState<ExportKind>('github');const [remote,setRemote]=useState('');const [keepUpdated,setKeepUpdated]=useState(true);
  const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
  const [editing,setEditing]=useState(false);
  // A retried enrollment of the same repository and branch keeps its operation identity.
  const operations=useRef(new Map<string,string>());
  const enrollment=!!data.ourGitAvailable&&!!data.ourGitEnrollmentAvailable;
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
-  request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError((e as Error).message)});
+  request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
   return()=>control.abort()},[org,project,enrollment]);
- async function act(run:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await run()}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ async function act(run:()=>Promise<void>,id?:string){setBusy(true);setError('');setNotice('');try{await runAction(run,{toastId:id,onFormError:setError})}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});
-  await refresh();
+  await refresh(failure=>reloadWarning('source settings','source:reload',failure));
   setNotice('Repository connected.');
  }
  async function enroll(fullName:string,baseBranch:string,operationId:string){
@@ -81,15 +92,25 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
    }
   }
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
-  await refresh();
+  await refresh(failure=>reloadWarning('source settings','source:reload',failure));
   setEditing(false);
-  setNotice('Repositories saved.');
  }
  async function createRepository(input:Creation){
   try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
-  catch(error){await refresh().catch(()=>{});throw error;}
+  catch(error){await refresh();throw error;}
  }
- function openForm(next:'create'){setForm(next);setEditing(false);setName('');setBranch('main');setOperation(crypto.randomUUID());}
+ // The copy succeeds even when keeping the other host updated fails; that failure shows after the repository is connected.
+ async function importRepository(){
+  const from={kind:hostKind,remote:remote.trim(),token};
+  let repositoryId:string;
+  try{repositoryId=(await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify({operationId:operation,name,baseBranch:branch,from})})).repositoryId}
+  catch(error){await refresh();throw error;}
+  let exportError='';
+  if(data.exportAvailable&&keepUpdated){try{await request(path(org,project)+'/our-git/repositories/'+repositoryId+'/export',{method:'PUT',body:JSON.stringify(from)})}catch(e){exportError=userMessage(e)}}
+  await choose(repositoryId);setToken('');setRemote('');setForm(null);setOperation(crypto.randomUUID());setNotice('Repository imported.');
+  if(exportError)setError(exportError);
+ }
+ function openForm(next:'create'|'import'){setForm(next);setHostKind('github');setRemote('');setKeepUpdated(true);setEditing(false);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  if(!data.ourGitAvailable)return <SettingsStatus label="Our Git" description="Not configured" />;
  const current=data.provider==='our_git'?data.repositories:[];
  // Connected repositories (by name, with the branch they were connected on) and the rest the installation can see.
@@ -99,18 +120,29 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
   {listError&&<p role="alert" className="text-sm text-destructive">{listError}</p>}
   <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
-   meta={current.length?current.map(repo=>`${repo.fullName}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
+   meta={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
    actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
    {editing&&<RepositoryPicker legend="Our Git repositories" busy={busy} repositories={choices}
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
-  {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
-  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}</div>
+  {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
+  {data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
+  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}</div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></div>
+  </form>}
+  {form==='import'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
+   <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={hostKind} onChange={value=>{setHostKind(value as ExportKind);setOperation(crypto.randomUUID())}} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
+   <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
+   <p className="text-sm text-muted-foreground">Studio copies this branch into a new Our Git repository. The token needs read access. Studio does not keep it unless you keep the other host updated.</p>
+   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keepUpdated} onChange={e=>setKeepUpdated(e.target.checked)} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
+   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></div>
   </form>}
  </div>;
 }

@@ -10,6 +10,116 @@ pub struct Aggregate {
     pub max_output_bytes: i64,
     pub window_seconds: i64,
 }
+// The built-in coding budget, used when the policy has no `coding` block. These are
+// placeholders pending a cost decision; change them only with that decision.
+/// Calls one thread's built-in coding session may make per coding window.
+pub const CODING_MAX_CALLS: i32 = 300;
+/// The output token limit of one coding call, under the broker's 64,000 ceiling.
+pub const CODING_MAX_OUTPUT_TOKENS: i64 = 16_384;
+/// How long a thread's coding window lasts.
+pub const CODING_DURATION_SECONDS: i64 = 3600;
+/// Coding calls every thread of the instance may make per aggregate window.
+pub const CODING_AGGREGATE_MAX_CALLS: i64 = 3000;
+/// The coding count's share of the instance's aggregate window. It has no window length
+/// of its own: it counts the coding calls of the instance's current aggregate window.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct CodingAggregate {
+    pub max_calls: i64,
+}
+impl Default for CodingAggregate {
+    fn default() -> Self {
+        Self {
+            max_calls: CODING_AGGREGATE_MAX_CALLS,
+        }
+    }
+}
+/// The hard ceilings of one interactive window's bytes (the table's checks).
+pub const WINDOW_INPUT_CEILING: i64 = 67_108_864;
+pub const WINDOW_OUTPUT_CEILING: i64 = 16_777_216;
+/// The hard ceilings of one aggregate window's bytes (the table's checks).
+pub const AGGREGATE_INPUT_CEILING: i64 = 1_073_741_824;
+pub const AGGREGATE_OUTPUT_CEILING: i64 = 268_435_456;
+/// The budget of a delivery thread's built-in coding session (`class: "coding"` on a
+/// reservation), counted apart from the conversation's own budget. `max_input_bytes` and
+/// `max_output_bytes` are per-call limits and default to the policy's own. The coding
+/// window and the coding aggregate count hold the per-call limit times their call limit,
+/// within the hard ceilings; see `docs/model-studio-admission.md`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Coding {
+    pub max_calls: i32,
+    pub max_output_tokens: i64,
+    pub duration_seconds: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_input_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<i64>,
+    pub aggregate: CodingAggregate,
+}
+impl Default for Coding {
+    fn default() -> Self {
+        Self {
+            max_calls: CODING_MAX_CALLS,
+            max_output_tokens: CODING_MAX_OUTPUT_TOKENS,
+            duration_seconds: CODING_DURATION_SECONDS,
+            max_input_bytes: None,
+            max_output_bytes: None,
+            aggregate: CodingAggregate::default(),
+        }
+    }
+}
+impl Coding {
+    fn valid(&self) -> bool {
+        (1..=1000).contains(&self.max_calls)
+            && (1..=64_000).contains(&self.max_output_tokens)
+            && (60..=3600).contains(&self.duration_seconds)
+            && self
+                .max_input_bytes
+                .is_none_or(|n| (1024..=WINDOW_INPUT_CEILING).contains(&n))
+            && self
+                .max_output_bytes
+                .is_none_or(|n| (1024..=WINDOW_OUTPUT_CEILING).contains(&n))
+            && (1..=10_000).contains(&self.aggregate.max_calls)
+    }
+}
+/// The coding budget with every limit resolved against its policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodingLimits {
+    pub max_calls: i32,
+    pub max_output_tokens: i64,
+    pub duration_seconds: i64,
+    /// One call's input and output bytes.
+    pub call_input_bytes: i64,
+    pub call_output_bytes: i64,
+    pub aggregate_max_calls: i64,
+}
+impl CodingLimits {
+    /// A coding window's bytes: the per-call limits times its calls, within the ceilings.
+    pub fn window_bytes(&self) -> (i64, i64) {
+        scaled(
+            self,
+            i64::from(self.max_calls),
+            WINDOW_INPUT_CEILING,
+            WINDOW_OUTPUT_CEILING,
+        )
+    }
+    /// The instance's coding bytes in an aggregate window that allows `calls` coding calls.
+    pub fn aggregate_bytes(&self, calls: i64) -> (i64, i64) {
+        scaled(
+            self,
+            calls,
+            AGGREGATE_INPUT_CEILING,
+            AGGREGATE_OUTPUT_CEILING,
+        )
+    }
+}
+fn scaled(limits: &CodingLimits, calls: i64, input: i64, output: i64) -> (i64, i64) {
+    (
+        limits.call_input_bytes.saturating_mul(calls).min(input),
+        limits.call_output_bytes.saturating_mul(calls).min(output),
+    )
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -19,8 +129,27 @@ pub struct Policy {
     pub max_output_bytes: i64,
     pub max_output_tokens: i64,
     pub duration_seconds: i64,
+    /// Optional: without it the coding budget is the built-in default ([`Coding::default`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding: Option<Coding>,
 }
 impl Policy {
+    /// The coding budget: the policy's `coding` block, or the built-in default.
+    pub fn coding(&self) -> Coding {
+        self.coding.clone().unwrap_or_default()
+    }
+    /// The coding budget's limits, with per-call bytes defaulting to this policy's.
+    pub fn coding_limits(&self) -> CodingLimits {
+        let coding = self.coding();
+        CodingLimits {
+            max_calls: coding.max_calls,
+            max_output_tokens: coding.max_output_tokens,
+            duration_seconds: coding.duration_seconds,
+            call_input_bytes: coding.max_input_bytes.unwrap_or(self.max_input_bytes),
+            call_output_bytes: coding.max_output_bytes.unwrap_or(self.max_output_bytes),
+            aggregate_max_calls: coding.aggregate.max_calls,
+        }
+    }
     pub fn validate(&self) -> AppResult<()> {
         if !(1..=10_000).contains(&self.aggregate.max_calls)
             || !(1024..=1_073_741_824).contains(&self.aggregate.max_input_bytes)
@@ -31,6 +160,7 @@ impl Policy {
             || !(1024..=16_777_216).contains(&self.max_output_bytes)
             || !(1..=65_536).contains(&self.max_output_tokens)
             || !(60..=3600).contains(&self.duration_seconds)
+            || !self.coding().valid()
         {
             return Err(AppError::Invalid(
                 "A finite hosted model policy is required.".into(),
@@ -101,8 +231,11 @@ pub fn from_env() -> AppResult<Option<Config>> {
             "Hosted model configuration must be complete.".into(),
         ));
     };
-    let policy = serde_json::from_str(&policy)
-        .map_err(|_| AppError::Invalid("Invalid hosted model policy.".into()))?;
+    let policy = serde_json::from_str(&policy).map_err(|_| {
+        AppError::Invalid(
+            "Studio cannot use the hosted model limits. Ask an administrator to check them.".into(),
+        )
+    })?;
     if crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .as_ref()

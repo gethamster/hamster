@@ -300,6 +300,8 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         (work / 'identity').mkdir()
         copy_plain(upstream_archive, work / 'identity/source.tar.gz')
     env = environment(cache, jobs)
+    if component == 'studio':
+        env['GIT_SHA'] = commit
     tool_commands = {'python':[python,'--version']}
     if component in ('studio', 'system-helper', 'agent', 'releases'): tool_commands['rustc'] = ['rustc','--version']
     if component == 'signals': tool_commands['go'] = ['go','version']

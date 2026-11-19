@@ -128,11 +128,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(editor)
         .execute(&mut *tx)
         .await?;
-    // Invited members read, edit, create and execute work; they cannot approve.
-    state
-        .authz
-        .grant_invited_member_in_tx(&mut tx, org, editor)
-        .await?;
+    // Contributors can approve, so this member holds a custom role that does everything a
+    // Contributor does except approve.
+    let no_approve = Uuid::new_v4();
+    let actions: Vec<&str> = crate::authz::ACTIONS
+        .iter()
+        .copied()
+        .filter(|a| !["approve", "manage_access", "manage_org", "delegate"].contains(a))
+        .collect();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor without approve',$3)")
+        .bind(no_approve).bind(org).bind(actions).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+        .bind(Uuid::new_v4()).bind(org).bind(editor).bind(no_approve).execute(&mut *tx).await?;
     let project = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Product','product')")
         .bind(project)
@@ -190,6 +197,77 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
     assert_eq!(started["replayed"], json!(false), "{started}");
+    // Chief gets the thread's real Studio link, so it never has to compose one.
+    assert_eq!(
+        started["studioUrl"],
+        json!(format!("{}/#thread={thread}", state.config.origin())),
+        "{started}"
+    );
+    // The delivery is shared with the project, while its originating Chief ask is private.
+    state.authz.check(editor, org, thread, "read").await?;
+    state.authz.check(editor, org, thread, "comment").await?;
+    assert!(
+        state
+            .authz
+            .check(
+                editor,
+                org,
+                approver
+                    .context
+                    .conversation_id
+                    .expect("Chief conversation"),
+                "read"
+            )
+            .await
+            .is_err()
+    );
+    let (private, parent): (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT private,parent_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!private);
+    assert_eq!(parent, Some(project));
+
+    // Existing native deliveries converge to the same audience without exposing Chief.
+    sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    assert!(
+        state
+            .authz
+            .check(editor, org, thread, "read")
+            .await
+            .is_err()
+    );
+    assert!(share_existing_delivery(&state).await?);
+    state.authz.check(editor, org, thread, "read").await?;
+    assert!(
+        state
+            .authz
+            .check(
+                editor,
+                org,
+                approver.context.conversation_id.unwrap(),
+                "read"
+            )
+            .await
+            .is_err()
+    );
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(!share_existing_delivery(&state).await?);
+    assert_eq!(
+        version,
+        sqlx::query_scalar::<_, i64>("SELECT version FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?
+    );
+
     let binding = &started["scopeBinding"];
     let scope: Uuid = serde_json::from_value(binding["scope"]["fileId"].clone())?;
     let path = binding["scope"]["path"].as_str().unwrap_or_default();

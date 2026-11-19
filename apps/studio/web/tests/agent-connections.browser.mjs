@@ -1,0 +1,251 @@
+// UI fixtures only: Settings → Agents (list poll, row actions, webhook) and a conversation's connection requests.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { noToast, toastWith } from './toasts.mjs';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+page.setDefaultTimeout(15000);
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+const alertWith = text => page.getByRole('alert').filter({ hasText: text });
+// Lets the response just awaited reach the screen.
+const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const responded = (path, status) => page.waitForResponse(response => new URL(response.url()).pathname === path && response.status() === status);
+const listPath = '/api/v1/agent-connections';
+// The list polls every 10 seconds.
+const poll = () => page.clock.runFor(10_000);
+
+const connection = {
+  id: 'agent-1', clientId: 'other', label: 'Fixture agent', orgId: 'org-1', projectId: 'project-1', projectName: 'Example project', alsoProjects: [],
+  createdAt: '2026-11-01T00:00:00Z', expiresAt: '2026-12-01T00:00:00Z', lastUsedAt: null, status: 'connected',
+};
+const listed = { connections: [connection], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] };
+let list = { status: 500, body: { error: 'Fixture list failure' } };
+let revokeReply = { status: 200, body: {} };
+let webhookRead = { status: 403, body: { error: 'Fixture webhook read refused' } };
+let webhookSave = { status: 400, body: { error: 'The receiver refused the test event.' } };
+
+await page.route('**/api/**', route => reply(route, []));
+await page.route('**/auth/session', route => reply(route, {
+  user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
+  organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
+}));
+await page.route('**/api/v1/agent-connections', route => {
+  if (route.request().method() !== 'POST') return reply(route, list.body, list.status);
+  list = { status: 403, body: { error: 'You no longer have access to these agent connections.' } };
+  return reply(route, { connection: { ...connection, id: 'agent-2', label: 'Bot', status: 'pending' }, token: 'agent-token-1' });
+});
+await page.route('**/api/v1/agent-connections/agent-1', route => route.request().method() === 'DELETE' ? reply(route, revokeReply.body, revokeReply.status) : reply(route, {}));
+await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.request().method() === 'PUT' ? reply(route, webhookSave.body, webhookSave.status)
+  : route.request().method() === 'DELETE' ? reply(route, { error: 'Fixture webhook remove failure' }, 409) : reply(route, webhookRead.body, webhookRead.status));
+
+let outbound = { status: 200, body: { requests: [{ id: 'out-1', label: 'Example service', credentialOwnerId: 'owner', state: 'verified', verified: true, challengeUrl: '/api/v1/outbound-connections/out-1/challenge' }] } };
+// `outboundGate`/`challengeGate`: while set, the matching request waits for it, so a test can hold it.
+let outboundGate = null, challengeGate = null;
+await page.route('**/api/v1/conversations/conversation-1/outbound-connections', async route => { if (outboundGate) await outboundGate.promise; return reply(route, outbound.body, outbound.status); });
+let challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
+const challenges = [];
+await page.route('**/api/v1/outbound-connections/out-1/challenge', async route => {
+  challenges.push(route.request().postDataJSON());
+  if (challengeGate) await challengeGate.promise;
+  return reply(route, challenge.body, challenge.status);
+});
+const gate = () => { let open; const promise = new Promise(resolve => { open = resolve; }); return { promise, open }; };
+
+try {
+  // A first load that fails shows its reason in place of the list, with Try again.
+  await page.clock.install();
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/agents`);
+  const agents = page.locator('section[aria-label="Agent connections"]');
+  await agents.getByRole('alert').filter({ hasText: 'Fixture list failure' }).waitFor();
+  assert.equal(await toastWith(page, 'Fixture list failure').count(), 0, 'A failed first load stays in place, not in a toast.');
+  list = { status: 200, body: listed };
+  await agents.getByRole('button', { name: 'Try again', exact: true }).click();
+  const row = agents.getByText('Fixture agent', { exact: true });
+  await row.waitFor();
+  assert.equal(await alertWith('Fixture list failure').count(), 0);
+
+  // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
+  list = { status: 500, body: { error: 'Fixture list reload failure' } };
+  await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
+  const reloadWarning = toastWith(page, 'Changes saved, but the latest agent connections could not be loaded. Refresh the page.');
+  await reloadWarning.waitFor();
+  assert.equal(await reloadWarning.getAttribute('data-type'), 'warning', 'A failed reload after a revoke warns; it is not an error.');
+  assert.equal(await row.count(), 0, 'The revoked row leaves the list although the reload failed.');
+  assert.equal(await toastWith(page, 'Fixture list reload failure').filter({ hasNotText: 'Changes saved' }).count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
+  list = { status: 200, body: listed };
+  await poll();
+  await row.waitFor();
+
+  // A failed row action toasts and leaves no inline alert.
+  revokeReply = { status: 409, body: { error: 'Fixture revoke failure' } };
+  await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
+  const revokeFailed = toastWith(page, 'Couldn\'t revoke Fixture agent: Fixture revoke failure');
+  await revokeFailed.waitFor();
+  assert.equal(await alertWith('Fixture revoke failure').count(), 0, 'A failed revoke leaves no inline alert.');
+
+  // A later successful revoke dismisses that error at once: with the clock held, the toast's own 4 s cannot have run out.
+  revokeReply = { status: 200, body: {} };
+  const reloadedAfterRevoke = responded(listPath, 200);
+  await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
+  await reloadedAfterRevoke;
+  await revokeFailed.and(page.locator('[data-removed="true"]')).waitFor({ state: 'attached' });
+  await row.waitFor();
+
+  // Opening the webhook reads it first: a failed read, even a refusal, toasts; the panel stays closed and the list stays.
+  const webhook = page.getByRole('group', { name: 'Event webhook', exact: true });
+  await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
+  await toastWith(page, 'Fixture webhook read refused').waitFor();
+  assert.equal(await webhook.count(), 0, 'A failed webhook read opens no panel.');
+  assert.equal(await row.isVisible(), true, 'A refused webhook read keeps the list.');
+  assert.equal(await alertWith('Fixture webhook read refused').count(), 0, 'A refused webhook read replaces nothing.');
+  webhookRead = { status: 200, body: { webhook: null } };
+  await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
+
+  // The webhook form shows the receiver's rejection at the form; a saved webhook says when it was last delivered, with no toast.
+  await webhook.getByLabel('Webhook URL', { exact: true }).fill('https://hooks.example.test/studio');
+  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await webhook.getByRole('alert').filter({ hasText: 'The receiver refused the test event.' }).waitFor();
+  assert.equal(await toastWith(page, 'The receiver refused the test event.').count(), 0, 'A rejected webhook save stays at the form, not in a toast.');
+  webhookSave = { status: 200, body: { webhook: { host: 'hooks.example.test', authorization: false, events: ['thread.updated'], lastDeliveryAt: '2026-11-04T09:24:00Z', lastDeliveryError: null } } };
+  const saved = responded('/api/v1/agent-connections/agent-1/webhook', 200);
+  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await saved;
+  await webhook.getByText('Last delivered', { exact: false }).waitFor();
+  await settle();
+  assert.equal(await alertWith('The receiver refused the test event.').count(), 0, 'A saved webhook clears the earlier rejection.');
+  assert.equal(await toastWith(page, 'Test event accepted').count(), 0, 'A saved webhook is said once, by its delivery line.');
+  // Remove submits no field: its failure toasts and leaves no inline alert.
+  await webhook.getByRole('button', { name: 'Remove webhook', exact: true }).click();
+  await webhook.getByRole('region', { name: 'Remove webhook', exact: true }).getByRole('button', { name: 'Remove webhook', exact: true }).click();
+  await toastWith(page, 'Fixture webhook remove failure').waitFor();
+  assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
+  await webhook.getByRole('button', { name: 'Close', exact: true }).click();
+
+  // A poll that fails while the list is on screen shows nothing and keeps the list.
+  list = { status: 500, body: { error: 'Fixture poll failure' } };
+  const polled = responded(listPath, 500);
+  await poll();
+  await polled;
+  await settle();
+  assert.equal(await row.isVisible(), true, 'A failed poll keeps the last good list.');
+  assert.equal(await alertWith('Fixture poll failure').count(), 0, 'A failed poll shows no inline message.');
+  assert.equal(await toastWith(page, 'Fixture poll failure').count(), 0, 'A failed poll never toasts.');
+
+  // A poll that loses access drops the list and shows the refusal in its place.
+  list = { status: 403, body: { error: 'You no longer have access to these agent connections.' } };
+  await poll();
+  await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
+  assert.equal(await row.count(), 0, 'A refused poll drops the stale list.');
+  assert.equal(await toastWith(page, 'You no longer have access').count(), 0, 'A refused poll stays in place, not in a toast.');
+  assert.equal(await agents.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'A refused poll offers no Try again: a retry cannot pass.');
+
+  // A later failure that is not a refusal keeps the refusal on screen.
+  list = { status: 500, body: { error: 'Fixture poll failure' } };
+  const failedAfterRefusal = responded(listPath, 500);
+  await poll();
+  await failedAfterRefusal;
+  await settle();
+  assert.equal(await alertWith('You no longer have access to these agent connections.').count(), 1, 'A later failure keeps the refusal.');
+
+  // A once-shown token stays beside a refusal of the reload after Create token, and still copies.
+  list = { status: 200, body: listed };
+  await poll();
+  await row.waitFor();
+  await agents.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await agents.getByLabel('Name', { exact: true }).fill('Bot');
+  await agents.getByRole('button', { name: 'Create token', exact: true }).click();
+  await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
+  const token = agents.getByRole('group', { name: 'New access token', exact: true });
+  assert.equal(await token.isVisible(), true, 'The token stays beside the refusal.');
+  assert.equal(await token.getByText(listed.mcpUrl, { exact: true }).isVisible(), true, 'Its address stays with it.');
+  await token.getByRole('button', { name: 'Copy token', exact: true }).click();
+  await token.getByRole('button', { name: 'Token copied', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'agent-token-1');
+  // Cancel stays available beside the refusal, so the setup can be closed; opening it again waits for a good load.
+  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await token.waitFor({ state: 'detached' });
+  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
+
+  // Connection requests: a failed revoke toasts; a failed reload keeps the list; a refused reload replaces it.
+  await page.goto(`${server.resolvedUrls.local[0]}tests/connection-requests.html`);
+  const requests = page.getByRole('list', { name: 'Connection requests', exact: true });
+  const service = requests.getByText('Example service', { exact: true });
+  await service.waitFor();
+  // A revoke whose outcome is not known closes the confirmation and says so in its row, never in a toast. A read of the
+  // requests sent while the revoke was in flight, answered after its outcome, leaves the line.
+  challenge = { status: 503, body: { error: 'The revoke may have gone through. Reload before revoking again.' } };
+  challengeGate = gate();
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  const revokeSent = page.waitForRequest(request => request.url().endsWith('/api/v1/outbound-connections/out-1/challenge'));
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await revokeSent;
+  outboundGate = gate();
+  const earlyRead = page.waitForRequest(request => request.url().endsWith('/api/v1/conversations/conversation-1/outbound-connections'));
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await earlyRead;
+  const revokeUncertain = requests.getByRole('listitem').filter({ hasText: 'Example service' }).locator('.uncertain-line[role="alert"]').filter({ hasText: challenge.body.error });
+  challengeGate.open(); challengeGate = null;
+  await revokeUncertain.waitFor();
+  const earlyAnswer = responded('/api/v1/conversations/conversation-1/outbound-connections', 200);
+  outboundGate.open(); outboundGate = null;
+  await earlyAnswer;
+  await settle();
+  assert.equal(await revokeUncertain.count(), 1, 'A read sent before the revoke’s outcome leaves its line.');
+  assert.equal(await page.getByRole('region', { name: 'Revoke Example service', exact: true }).count(), 0, 'A revoke whose outcome is not known closes its confirmation.');
+  await noToast(page, 'A revoke whose outcome is not known shows inline, not in a toast');
+  challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await toastWith(page, 'Fixture revoke refused').waitFor();
+  assert.equal(await revokeUncertain.count(), 0, 'The next revoke clears the line about the last one.');
+  assert.equal(challenges.length, 2, 'The revoke was tried again');
+  assert.equal(challenges[1].operationId, challenges[0].operationId, 'A revoke tried again after an unknown outcome keeps its operation id.');
+  assert.equal(await alertWith('Fixture revoke refused').count(), 0, 'A failed revoke leaves no inline alert.');
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+  // The next read sent after an unknown outcome clears its line.
+  challenge = { status: 503, body: { error: 'The revoke may have gone through. Reload before revoking again.' } };
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await revokeUncertain.waitFor();
+  assert.equal(challenges[2].operationId, challenges[0].operationId, 'Every retry of the same revoke keeps its operation id.');
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await revokeUncertain.waitFor({ state: 'detached' });
+
+  outbound = { status: 500, body: { error: 'Fixture reload failure' } };
+  const reloaded = responded('/api/v1/conversations/conversation-1/outbound-connections', 500);
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await reloaded;
+  await settle();
+  assert.equal(await service.isVisible(), true, 'A failed reload keeps the listed connections.');
+  assert.equal(await alertWith('Fixture reload failure').count(), 0, 'A failed reload shows no inline message.');
+  assert.equal(await toastWith(page, 'Fixture reload failure').count(), 0, 'A failed reload never toasts.');
+
+  outbound = { status: 403, body: { error: 'You no longer have access to this conversation.' } };
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await requests.getByRole('alert').filter({ hasText: 'You no longer have access to this conversation.' }).waitFor();
+  assert.equal(await service.count(), 0, 'A refused reload drops the stale connections.');
+  assert.equal(await toastWith(page, 'You no longer have access').count(), 0, 'A refused reload stays in place, not in a toast.');
+
+  outbound = { status: 500, body: { error: 'Fixture reload failure' } };
+  const failedAfterOutboundRefusal = responded('/api/v1/conversations/conversation-1/outbound-connections', 500);
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await failedAfterOutboundRefusal;
+  await settle();
+  assert.equal(await alertWith('You no longer have access to this conversation.').count(), 1, 'A later failure keeps the refusal.');
+
+  assert.deepEqual(errors, []);
+  console.log('PASS Agents settings and connection requests: action failures toast, a failed reload after a revoke warns and keeps the revoke, a failed webhook read toasts, the webhook form rejects at the form, failed polls keep data, refusals replace the list and stay, first-load failure keeps Try again');
+} finally {
+  await browser.close();
+  await server.close();
+}

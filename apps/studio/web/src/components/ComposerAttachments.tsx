@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
 import { FileText, X } from "lucide-react";
 import { uploadAttachment, type AttachmentTarget } from "../api";
+import type { MessageAttachment } from "./MessageAttachments";
 import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, typeLabel } from "../attachments.mjs";
 import "./composer-attachments.css";
+import { userMessage } from "../api-errors.mjs";
 
 export type ComposerAttachment = {
   key: string;
@@ -91,6 +93,13 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
     setState(current => current.key === key ? { key, items: change(current.items) } : current);
   const patch = (key: string, chip: string, value: Partial<ComposerAttachment>) =>
     update(key, list => list.map(item => item.key === chip ? { ...item, ...value } : item));
+  /** Counts `size` bytes of `chip` against the message's budget, or says why they don't fit. */
+  const admit = (key: string, chip: string, name: string, size: number) => {
+    const sizes = committed(key);
+    const over = budgetError(name, size, [...sizes.values()].reduce((total, bytes) => total + bytes, 0));
+    if (!over) sizes.set(chip, size);
+    return over;
+  };
 
   async function attach(files: File[]) {
     if (!target || !files.length) return;
@@ -107,30 +116,42 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
       const chip = added[index].key;
       const prepared = await prepare(original).catch(() => original);
       if (typeof prepared === "string") return patch(key, chip, { status: "error", error: prepared });
-      const sizes = committed(key);
-      const others = [...sizes.values()].reduce((total, size) => total + size, 0);
-      const over = budgetError(prepared.name, prepared.size, others);
+      const over = admit(key, chip, prepared.name, prepared.size);
       if (over) return patch(key, chip, { status: "error", error: over, name: prepared.name, size: prepared.size });
-      sizes.set(chip, prepared.size);
       patch(key, chip, { name: prepared.name, size: prepared.size, mediaType: prepared.type });
       try {
         const uploaded = await uploadAttachment(target, prepared);
         const preview = isImage(uploaded.mediaType) ? await readDataUrl(prepared).catch(() => undefined) : undefined;
         patch(key, chip, { status: "ready", id: uploaded.id, name: uploaded.name, size: uploaded.size, mediaType: uploaded.mediaType, preview });
       } catch (error) {
-        sizes.delete(chip);
-        patch(key, chip, { status: "error", error: (error as Error).message || "The upload failed. Try again." });
+        committed(key).delete(chip);
+        patch(key, chip, { status: "error", error: userMessage(error, "The upload failed. Try again.") });
       }
     }));
   }
 
+  /** The uploaded files, in attach order. */
+  const uploaded: MessageAttachment[] = items.flatMap(({ status, id, name, mediaType, size }) => status === "ready" && id ? [{ id, name, mediaType, size }] : []);
   return {
     items,
     attach,
     remove: (chip: string) => { committed(targetKey).delete(chip); update(targetKey, list => list.filter(item => item.key !== chip)); },
     clear: () => { committed(targetKey).clear(); update(targetKey, () => []); },
+    /** Puts a refused message's files back, admitted as an attached file is: past the file count
+     * or the byte budget, a file comes back as a failed chip that says why. */
+    restore: (files: MessageAttachment[]) => {
+      const existing = latest.current.key === targetKey ? latest.current.items : [];
+      const room = Math.max(0, MAX_FILES - existing.length);
+      const restored = files.map(({ id, name, mediaType, size }, index): ComposerAttachment => {
+        const key = crypto.randomUUID();
+        const error = index < room ? admit(targetKey, key, name, size) : limitCopy.tooMany;
+        return error ? { key, name, mediaType, size, status: "error", error } : { key, id, name, mediaType, size, status: "ready" };
+      });
+      update(targetKey, list => [...list, ...restored]);
+    },
+    uploaded,
     /** Ids of the uploaded files, in attach order. */
-    ids: items.flatMap(item => item.status === "ready" && item.id ? [item.id] : []),
+    ids: uploaded.map(file => file.id),
     canSend: (text: string) => canSend(text, items),
     busy: items.some(item => item.status !== "ready"),
   };

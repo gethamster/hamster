@@ -22,7 +22,7 @@ pub struct Preparation {
     token: String,
 }
 
-fn hash(path: &Path) -> Result<String> {
+pub(super) fn hash(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 65536];

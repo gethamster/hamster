@@ -25,7 +25,7 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
     const current = ++generation.current;
     const controller = new AbortController();
     setView(null); setError(''); setBusy(false); locked.current=false; storageBlocked.current=false; setPending(null);
-    if (!validDecisionId(decisionId)) { setError('This decision link is invalid.'); return () => { ++generation.current; }; }
+    if (!validDecisionId(decisionId)) { setError('This decision link is broken or incomplete. Ask the sender for a new link.'); return () => { ++generation.current; }; }
     try {
       const saved=sessionStorage.getItem(storageKey);
       if (saved) setPending(responseIdentity(JSON.parse(saved), 'approve', operationId));
@@ -98,6 +98,6 @@ function message(failure: unknown) {
   if(failure instanceof ApiError && failure.status===403) return 'You do not have access to this decision request.';
   if(failure instanceof ApiError && failure.status===409) return 'This request changed or expired. Check its current state before retrying.';
   if(failure instanceof ApiError && failure.status===400) return 'The saved response was rejected. Check this request before retrying.';
-  if(failure instanceof ApiError && failure.status===404) return 'This decision request is unavailable.';
+  if(failure instanceof ApiError && failure.status===404) return 'This decision request is unavailable. Check the link, or ask the sender for a new one.';
   return 'Could not confirm this decision request. Try again.';
 }

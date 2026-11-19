@@ -1,29 +1,23 @@
 use super::{AppError, AppResult, ApprovalInput, Change, stale};
-use crate::{AppState, github::GitHubApp};
+use crate::{
+    AppState,
+    github::{GitHubApp, authority::SelectedRepository as Repository},
+};
 use futures::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
-struct Repository {
-    repository_id: i64,
-    installation_id: i64,
-    full_name: String,
-    branch: String,
-}
-
 async fn repositories(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Repository>> {
-    Ok(sqlx::query_as("SELECT repository_id,installation_id,full_name,COALESCE(base_branch,default_branch) AS branch FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$2 AND selected) ORDER BY repository_id LIMIT 10")
-        .bind(org).bind(project).fetch_all(&state.pool).await?)
+    Repository::load(&state.pool, org, project, None).await
 }
 
 async fn selected(state: &AppState, org: Uuid, project: Uuid, id: i64) -> AppResult<Repository> {
     repositories(state, org, project)
         .await?
         .into_iter()
-        .find(|r| r.repository_id == id)
+        .find(|r| r.binder.repository_id == id)
         .ok_or(AppError::NotFound)
 }
 
@@ -44,12 +38,12 @@ pub(super) async fn pull_request(
     Ok(repositories(state, org, project)
         .await?
         .into_iter()
-        .find(|repository| repository.full_name.eq_ignore_ascii_case(&full_name))
-        .map(|repository| (repository.repository_id, number)))
+        .find(|repository| repository.binder.full_name.eq_ignore_ascii_case(&full_name))
+        .map(|repository| (repository.binder.repository_id, number)))
 }
 
 fn repo_path(repository: &Repository) -> String {
-    format!("/repos/{}", repository.full_name)
+    format!("/repos/{}", repository.binder.full_name)
 }
 
 pub(super) async fn list(
@@ -61,11 +55,12 @@ pub(super) async fn list(
     if repositories.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
+    let app = &*app;
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let result = list_repository(app, &repository).await;
-            (repository.full_name, result)
+            (repository.binder.full_name, result)
         })
         .buffer_unordered(3)
         .collect::<Vec<_>>()
@@ -84,15 +79,9 @@ pub(super) async fn list(
 }
 
 async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<Vec<Change>> {
-    let token = app
-        .review_token(
-            repository.installation_id as u64,
-            repository.repository_id as u64,
-            false,
-        )
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     Ok(list_pull_requests(app, repository, &token)
         .await?
@@ -113,8 +102,65 @@ async fn list_pull_requests(
         crate::github::app::urlencode(&repository.branch)
     );
     let rows = app.review_request(Method::GET, &path, token, None).await?;
-    serde_json::from_value(rows)
-        .map_err(|_| AppError::Unavailable("GitHub returned invalid changes.".into()))
+    serde_json::from_value(rows).map_err(|_| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })
+}
+
+/// The ids of the project's GitHub repositories `thread` checked out.
+async fn checkout_ids(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT source->>'repositoryId' FROM thread_source_bindings b JOIN resources t ON t.id=b.thread_id AND t.project_id=b.project_id CROSS JOIN LATERAL jsonb_array_elements(b.repositories) source WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.kind='thread' AND source->>'provider'='github'")
+        .bind(thread).bind(org).bind(project).fetch_all(&state.pool).await?)
+}
+
+/// The addresses of the pull requests on `thread`'s own delivery branch in the repositories it
+/// checked out, read as the GitHub App. Only the address: no title, files, checks or approval.
+pub(super) async fn thread_pull_requests(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    let checkouts = checkout_ids(state, org, project, thread).await?;
+    let repositories: Vec<_> = repositories(state, org, project)
+        .await?
+        .into_iter()
+        .filter(|repository| checkouts.contains(&repository.binder.repository_id.to_string()))
+        .collect();
+    if repositories.is_empty() {
+        return Ok(Vec::new());
+    }
+    let app = GitHubApp::configured().await?;
+    let app = &*app;
+    let results = stream::iter(repositories)
+        .map(|repository| async move {
+            let token = app.review_token(&repository.binder.grant()?, false).await?;
+            thread_repository_pull_requests(app, &repository, &token, thread).await
+        })
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+    super::gather(thread, results, "A pull request address could not be read")
+}
+
+async fn thread_repository_pull_requests(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    let rows = list_pull_requests(app, repository, token).await?;
+    Ok(thread_rows(&rows, repository, thread)
+        .filter_map(address)
+        .collect())
 }
 
 pub(super) async fn thread_changes(
@@ -124,18 +170,19 @@ pub(super) async fn thread_changes(
     thread: Uuid,
     links: &[String],
 ) -> AppResult<Vec<AppResult<Change>>> {
-    let checkouts: Vec<String> = sqlx::query_scalar("SELECT source->>'repositoryId' FROM thread_source_bindings b JOIN resources t ON t.id=b.thread_id AND t.project_id=b.project_id CROSS JOIN LATERAL jsonb_array_elements(b.repositories) source WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.kind='thread' AND source->>'provider'='github'")
-        .bind(thread).bind(org).bind(project_id).fetch_all(&state.pool).await?;
+    let checkouts = checkout_ids(state, org, project_id, thread).await?;
     let linked: Vec<_> = links
         .iter()
         .filter_map(|url| crate::github::pull_request_number(url))
         .collect();
     let repositories = repositories(state, org, project_id).await?;
     let targets = repositories.into_iter().filter_map(|repository| {
-        let checked_out = checkouts.contains(&repository.repository_id.to_string());
+        let checked_out = checkouts.contains(&repository.binder.repository_id.to_string());
         let numbers: std::collections::BTreeSet<_> = linked
             .iter()
-            .filter(|(name, number)| *number > 0 && repository.full_name.eq_ignore_ascii_case(name))
+            .filter(|(name, number)| {
+                *number > 0 && repository.binder.full_name.eq_ignore_ascii_case(name)
+            })
             .map(|(_, number)| *number)
             .collect();
         (checked_out || !numbers.is_empty()).then_some((repository, checked_out, numbers))
@@ -162,38 +209,28 @@ async fn thread_repository_changes(
     checked_out: bool,
     mut numbers: std::collections::BTreeSet<u64>,
 ) -> AppResult<Vec<AppResult<Change>>> {
-    let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(
-            repository.installation_id as u64,
-            repository.repository_id as u64,
-            false,
-        )
-        .await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut changes = Vec::new();
     if checked_out {
-        match list_pull_requests(app, repository, &token).await {
+        match list_pull_requests(&app, repository, &token).await {
             Ok(rows) => numbers.extend(
-                rows.iter()
-                    .filter(|row| {
-                        valid_pr(row, repository) && is_thread_pr(row, repository, thread)
-                    })
-                    .filter_map(|row| row["number"].as_u64()),
+                thread_rows(&rows, repository, thread).filter_map(|row| row["number"].as_u64()),
             ),
             Err(error) => changes.push(Err(error)),
         }
     }
     for number in numbers {
         let result = async {
-            let row = read_pr(app, repository, number, &token).await?;
+            let row = read_pr(&app, repository, number, &token).await?;
             if !is_thread_pr(&row, repository, thread) {
                 return Err(AppError::NotFound);
             }
             let mut change = project(&row, repository, write);
-            attach_details(app, repository, number, &token, &mut change).await?;
+            attach_details(&app, repository, number, &token, &mut change).await?;
             Ok(change)
         }
         .await;
@@ -202,15 +239,33 @@ async fn thread_repository_changes(
     Ok(changes)
 }
 
+/// The pull requests in `rows` on `thread`'s own delivery branch of `repository`.
+fn thread_rows<'a>(
+    rows: &'a [Value],
+    repository: &'a Repository,
+    thread: Uuid,
+) -> impl Iterator<Item = &'a Value> {
+    rows.iter()
+        .filter(move |row| valid_pr(row, repository) && is_thread_pr(row, repository, thread))
+}
+
+/// A pull request's address on GitHub.
+fn address(row: &Value) -> Option<String> {
+    row["html_url"]
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_owned)
+}
+
 fn is_thread_pr(row: &Value, repository: &Repository, thread: Uuid) -> bool {
-    row["head"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+    row["head"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id)
         && row["head"]["ref"]
             .as_str()
             .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread))
 }
 
 fn valid_pr(row: &Value, repository: &Repository) -> bool {
-    row["base"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+    row["base"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id)
         && row["base"]["ref"].as_str() == Some(&repository.branch)
         && row["number"].as_u64().is_some_and(|number| number > 0)
         && oid(row["head"]["sha"].as_str().unwrap_or_default())
@@ -244,22 +299,19 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
     Change {
         id: format!(
             "github:{}:{}",
-            repository.repository_id,
+            repository.binder.repository_id,
             row["number"].as_u64().unwrap_or_default()
         ),
         provider: "github".into(),
         title: row["title"].as_str().unwrap_or("Pull request").into(),
-        repository_id: repository.repository_id.to_string(),
-        repository: repository.full_name.clone(),
+        repository_id: repository.binder.repository_id.to_string(),
+        repository: repository.binder.full_name.clone(),
         branch: row["head"]["ref"].as_str().unwrap_or_default().into(),
         base_branch: repository.branch.clone(),
         head_sha: row["head"]["sha"].as_str().unwrap_or_default().into(),
         base_sha: row["base"]["sha"].as_str().map(str::to_owned),
         thread_id: None,
-        url: row["html_url"]
-            .as_str()
-            .filter(|url| url.starts_with("https://"))
-            .map(str::to_owned),
+        url: address(row),
         author: row["user"]["login"].as_str().map(str::to_owned),
         state: state.into(),
         merge_sha: if merged {
@@ -269,7 +321,10 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         },
         can_review: true,
         can_approve: write && state == "pending" && blockers.is_empty(),
+        can_reject: false,
         blockers,
+        latest_change_id: None,
+        held_reason: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -308,11 +363,9 @@ pub(crate) async fn thread_merge(
         return Ok(None);
     };
     let repository = selected(state, org, project, id).await?;
-    let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
-    let pull = read_pr(app, &repository, number, &token).await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
+    let pull = read_pr(&app, &repository, number, &token).await?;
     if pull["number"].as_u64() != Some(number)
         || pull["merged_at"].as_str().is_none()
         || pull["head"]["repo"]["id"].as_i64() != Some(id)
@@ -343,17 +396,15 @@ pub(super) async fn detail(
     details: bool,
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
-    let row = read_pr(app, &repository, number, &token).await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
+    let row = read_pr(&app, &repository, number, &token).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut change = project(&row, &repository, write);
     if details {
-        attach_details(app, &repository, number, &token, &mut change).await?;
+        attach_details(&app, &repository, number, &token, &mut change).await?;
     }
     Ok(change)
 }
@@ -369,10 +420,8 @@ pub(super) async fn accepted(
         .parse()
         .map_err(|_| AppError::NotFound)?;
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let value = app
         .review_request(
             Method::GET,
@@ -400,7 +449,7 @@ pub(super) async fn accepted(
 }
 
 fn project_files(files: &Value) -> AppResult<Vec<Value>> {
-    Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub returned invalid files.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
+    Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
 }
 
 async fn attach_details(
@@ -442,12 +491,18 @@ async fn attach_details(
 }
 
 fn apply_checks(change: &mut Change, checks: &Value, statuses: &Value) -> AppResult<()> {
-    let check_runs = checks["check_runs"]
-        .as_array()
-        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid check results.".into()))?;
-    let commit_statuses = statuses["statuses"]
-        .as_array()
-        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid commit statuses.".into()))?;
+    let check_runs = checks["check_runs"].as_array().ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
+    let commit_statuses = statuses["statuses"].as_array().ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
     let mut projected = check_runs
         .iter()
         .map(|check| {
@@ -511,10 +566,9 @@ pub(super) async fn approve(
     input: ApprovalInput,
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, true)
-        .await?;
+    // The approval names the App's bot, so the App is learned again.
+    let app = GitHubApp::current().await?;
+    let token = app.review_token(&repository.binder.grant()?, true).await?;
     approve_with(
         Review {
             state,
@@ -523,7 +577,7 @@ pub(super) async fn approve(
             project_id,
             repository: &repository,
             number,
-            app,
+            app: &app,
             token: &token,
         },
         input,
@@ -553,7 +607,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         app,
         token,
     } = context;
-    let id = repository.repository_id;
+    let id = repository.binder.repository_id;
     let base = input
         .base_sha
         .as_deref()
@@ -577,7 +631,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     // Hold the selected source and connection through the external operation.
     // Configuration changes take an exclusive project lock before switching sources.
     let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
-        .bind(project_id).bind(org).bind(id).bind(repository.installation_id).fetch_optional(&mut *tx).await?;
+        .bind(project_id).bind(org).bind(id).bind(repository.binder.installation_id).fetch_optional(&mut *tx).await?;
     if selected.is_none() {
         return Err(AppError::NotFound);
     }
@@ -607,8 +661,10 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         }
         finish(
             &mut tx,
+            project_id,
             input.operation_id,
             current["merge_commit_sha"].as_str(),
+            own_head_ref(&current, repository),
         )
         .await?;
         tx.commit().await?;
@@ -649,7 +705,14 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             "GitHub has not merged this change. Refresh its required reviews and checks.".into(),
         ));
     }
-    finish(&mut tx, input.operation_id, merged["sha"].as_str()).await?;
+    finish(
+        &mut tx,
+        project_id,
+        input.operation_id,
+        merged["sha"].as_str(),
+        own_head_ref(&current, repository),
+    )
+    .await?;
     crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
     tx.commit().await?;
     let result = read_pr(app, repository, number, token).await?;
@@ -694,7 +757,7 @@ async fn record_merge(
         project_id,
         &crate::source::revisions::Observation {
             provider: crate::source::Provider::Github,
-            repository_id: repository.repository_id.to_string(),
+            repository_id: repository.binder.repository_id.to_string(),
             branch_ref: format!("refs/heads/{}", repository.branch),
             commit_sha: commit.into(),
             tree_sha: tree.into(),
@@ -706,12 +769,45 @@ async fn record_merge(
     Ok(())
 }
 
+/// The pull request's head branch when that branch is in `repository` itself. A fork's
+/// branch name says nothing about a thread (`is_thread_pr`).
+fn own_head_ref<'a>(pull: &'a Value, repository: &Repository) -> Option<&'a str> {
+    (pull["head"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id))
+        .then(|| pull["head"]["ref"].as_str())
+        .flatten()
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Records the merge with the pull request's head branch, which names its delivery thread
+/// (`team_work::delivery_branch`): a thread's attention reads it to tell that the thread's
+/// pull request is merged (`team_work/attention.rs`), and the merge ends that thread's
+/// work if it still runs (`team_work::end_merged_in_tx`). A replayed approval ends nothing:
+/// its merge was recorded before, and the thread may since work on a follow-up. `updated_at`
+/// stays the time of the merge when an approval is replayed, because attention compares it
+/// with later retries.
 async fn finish(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
     id: Uuid,
     sha: Option<&str>,
+    head_ref: Option<&str>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,updated_at=now() WHERE id=$1").bind(id).bind(sha).execute(&mut **tx).await?;
+    let stage: String =
+        sqlx::query_scalar("SELECT stage FROM source_review_operations WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+    sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,head_ref=COALESCE($3,head_ref),updated_at=CASE WHEN stage='merged' THEN updated_at ELSE now() END WHERE id=$1").bind(id).bind(sha).bind(head_ref).execute(&mut **tx).await?;
+    if stage != "merged"
+        && let Some(branch) = head_ref
+    {
+        crate::team_work::end_merged_in_tx(
+            tx,
+            project,
+            crate::team_work::MergedChange::PullRequest(branch),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -734,9 +830,11 @@ async fn ensure_review(
                 None,
             )
             .await?;
-        let reviews = reviews
-            .as_array()
-            .ok_or_else(|| AppError::Unavailable("GitHub returned invalid reviews.".into()))?;
+        let reviews = reviews.as_array().ok_or_else(|| {
+            AppError::Unavailable(
+                "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into(),
+            )
+        })?;
         if reviews.iter().any(|r| {
             r["commit_id"] == head
                 && r["state"] == "APPROVED"
@@ -787,15 +885,27 @@ mod tests {
     #[test]
     fn source_identity_and_capability_guard_actions() {
         let repo = Repository {
-            repository_id: 9,
-            installation_id: 1,
-            full_name: "owner/repo".into(),
+            binder: crate::github::authority::BinderRow {
+                repository_id: 9,
+                installation_id: 1,
+                full_name: "owner/repo".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            },
             branch: "main".into(),
         };
         let row = json!({"number":7,"head":{"sha":"a".repeat(40),"ref":"change"},"base":{"repo":{"id":9},"ref":"main"},"state":"open","draft":false});
         assert!(valid_pr(&row, &repo));
         assert!(!project(&row, &repo, false).can_approve);
         assert!(project(&row, &repo, true).can_approve);
+        // Only a branch in the repository itself is recorded as the pull request's head.
+        assert_eq!(own_head_ref(&row, &repo), None);
+        let mut own = row.clone();
+        own["head"]["repo"]["id"] = json!(9);
+        assert_eq!(own_head_ref(&own, &repo), Some("change"));
+        own["head"]["repo"]["id"] = json!(10);
+        assert_eq!(own_head_ref(&own, &repo), None);
         let mut other = row;
         other["base"]["repo"]["id"] = json!(10);
         assert!(!valid_pr(&other, &repo));

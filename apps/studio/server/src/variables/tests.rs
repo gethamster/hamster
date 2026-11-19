@@ -159,6 +159,39 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             .0["deliveryEnvironment"],
         json!({"name":"","revision":1})
     );
+    let flag = |enabled: bool| preview_links::Setting::from_enabled(enabled);
+    assert_eq!(
+        initial["previewLinks"]["enabled"],
+        json!(false),
+        "previews are off by default"
+    );
+    assert!(matches!(
+        preview_links::set(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Json(flag(true))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let on = preview_links::set(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(flag(true)),
+    )
+    .await?
+    .0;
+    assert_eq!(on["enabled"], json!(true));
+    let stored = list(State(state.clone()), user, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(stored["previewLinks"]["enabled"], json!(true));
+    let other = list(State(state.clone()), user, Path((org, other_project)))
+        .await?
+        .0;
+    assert_eq!(other["previewLinks"]["enabled"], json!(false));
     let input = |value: &str, revision: Option<i64>| {
         serde_json::from_value::<Input>(json!({
         "name":"API_ORIGIN","environment":"production","value":value,"consumers":["build"],"expectedRevision":revision,

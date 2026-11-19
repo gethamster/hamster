@@ -13,5 +13,15 @@
       "REGISTRY_TOKEN": "registry-token"
     },
     "secret_versions_argument": "secret-versions"
-  }
+  },
+  "source_paths": [
+    ".cargo",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
+    "LICENSE",
+    "apps/agent/extensions/model-federation",
+    "apps/agent/extensions/service-lifecycle",
+    "dagger.json",
+    "packages/model-broker"
+  ]
 }

@@ -10,15 +10,19 @@ use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The same minimal search path coding sessions get.
 pub const SANDBOX_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const OUTPUT_TAIL: usize = 4000;
+const OUTPUT_BYTES: usize = 8000;
+const DIAGNOSTIC_CHARS: usize = 256;
 const MAX_ARGS: usize = 64;
 
 /// Run one validation command in this thread's code workspace.
@@ -37,6 +41,10 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub commit: String,
+    /// The commit's tree: its content, whatever history led to it. Empty in a record
+    /// stored before trees were recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     pub dirty: bool,
 }
 
@@ -96,8 +104,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Commit and tracked-file cleanliness (test caches and other untracked output
-/// do not count) of the workspace repository, or of each repository
+/// Commit, tree and tracked-file cleanliness (test caches and other untracked
+/// output do not count) of the workspace repository, or of each repository
 /// directly under it when the workspace holds several.
 pub fn revisions(workspace: &Path) -> BTreeMap<String, Revision> {
     let repositories: Vec<PathBuf> = if workspace.join(".git").exists() {
@@ -115,63 +123,488 @@ pub fn revisions(workspace: &Path) -> BTreeMap<String, Revision> {
         .into_iter()
         .filter_map(|repo| {
             let commit = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+            let tree = git(&repo, &["rev-parse", "HEAD^{tree}"])?.trim().to_owned();
             let dirty = !git(&repo, &["status", "--porcelain", "--untracked-files=no"])?
                 .trim()
                 .is_empty();
-            Some((repo.display().to_string(), Revision { commit, dirty }))
+            Some((
+                repo.display().to_string(),
+                Revision {
+                    commit,
+                    tree,
+                    dirty,
+                },
+            ))
         })
         .collect()
 }
 
-fn tail(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    chars[chars.len().saturating_sub(OUTPUT_TAIL)..]
-        .iter()
-        .collect()
+/// A byte- and character-bounded tail. Eviction never shifts the retained output.
+struct Tail {
+    chars: VecDeque<char>,
+    bytes: usize,
 }
 
-/// A toolchain the command needed but the environment lacks, read from the
-/// conventional "not found" exits. ponytail: heuristic over shell and Python
-/// messages; add patterns when another runtime reports missing tools differently.
-fn missing_from_output(exit: Option<i32>, output: &str, program: &str) -> Option<String> {
-    if exit == Some(127) {
-        let named = output.lines().find_map(|line| {
-            let line = line.trim();
-            line.strip_suffix(": command not found")
-                .or_else(|| line.strip_suffix(": not found"))
-                .and_then(|rest| rest.rsplit(": ").next())
-                .map(str::to_owned)
-        });
-        return Some(named.unwrap_or_else(|| program.to_owned()));
+impl Tail {
+    fn new() -> Self {
+        Self {
+            chars: VecDeque::with_capacity(OUTPUT_TAIL),
+            bytes: 0,
+        }
     }
-    if exit.is_some_and(|c| c != 0) {
-        return output.lines().find_map(|line| {
-            line.split("No module named ")
-                .nth(1)
-                .map(|m| m.trim().trim_matches(['\'', '"']).to_owned())
-        });
+
+    fn push(&mut self, ch: char) {
+        while self.chars.len() == OUTPUT_TAIL || self.bytes + ch.len_utf8() > OUTPUT_BYTES {
+            self.bytes -= self.chars.pop_front().unwrap().len_utf8();
+        }
+        self.chars.push_back(ch);
+        self.bytes += ch.len_utf8();
     }
-    None
+}
+
+/// A short prefix plus counters, even for an arbitrarily long unterminated line.
+struct Prefix {
+    text: String,
+    chars: usize,
+    last_nonwhite: usize,
+    limit: usize,
+}
+
+impl Prefix {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::with_capacity(limit * 4),
+            chars: 0,
+            last_nonwhite: 0,
+            limit,
+        }
+    }
+
+    fn push(&mut self, ch: char) {
+        if self.chars == 0 && ch.is_whitespace() {
+            return;
+        }
+        if self.chars < self.limit {
+            self.text.push(ch);
+        }
+        self.chars = self.chars.saturating_add(1);
+        if !ch.is_whitespace() {
+            self.last_nonwhite = self.chars;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.chars = 0;
+        self.last_nonwhite = 0;
+    }
+
+    fn name(&self, quotes: bool) -> String {
+        let text = self.text.trim_end();
+        let text = if quotes {
+            text.trim_matches(['\'', '"'])
+        } else {
+            text
+        };
+        let truncated = self.last_nonwhite > self.limit || text.chars().count() > DIAGNOSTIC_CHARS;
+        let mut name: String = text
+            .chars()
+            .take(DIAGNOSTIC_CHARS - usize::from(truncated))
+            .collect();
+        if truncated {
+            name.push('…');
+        }
+        name
+    }
+}
+fn tool_name(program: &str) -> String {
+    let mut chars = program.chars();
+    let mut name: String = chars.by_ref().take(DIAGNOSTIC_CHARS).collect();
+    if chars.next().is_some() {
+        name.pop();
+        name.push('…');
+    }
+    name
+}
+
+struct Diagnostics {
+    segment: Prefix,
+    previous: Prefix,
+    has_previous: bool,
+    colon: bool,
+    marker: usize,
+    module: Prefix,
+    in_module: bool,
+    shell: Option<String>,
+    python: Option<String>,
+}
+
+impl Diagnostics {
+    const MODULE: &str = "No module named ";
+
+    fn new() -> Self {
+        Self {
+            segment: Prefix::new(DIAGNOSTIC_CHARS + 20),
+            previous: Prefix::new(DIAGNOSTIC_CHARS + 20),
+            has_previous: false,
+            colon: false,
+            marker: 0,
+            module: Prefix::new(DIAGNOSTIC_CHARS + Self::MODULE.len() + 2),
+            in_module: false,
+            shell: None,
+            python: None,
+        }
+    }
+
+    fn push(&mut self, ch: char) {
+        if ch == '\n' {
+            self.line();
+            return;
+        }
+        if self.shell.is_none() {
+            if self.colon && ch == ' ' {
+                self.colon = false;
+                std::mem::swap(&mut self.previous, &mut self.segment);
+                self.has_previous = true;
+                self.segment.clear();
+            } else {
+                if self.colon {
+                    self.segment.push(':');
+                }
+                self.colon = ch == ':';
+                if !self.colon {
+                    self.segment.push(ch);
+                }
+            }
+        }
+        if self.python.is_none() {
+            self.marker = if Self::MODULE.as_bytes()[self.marker] as char == ch {
+                self.marker + 1
+            } else {
+                usize::from(ch == 'N')
+            };
+            if self.in_module {
+                self.module.push(ch);
+            }
+            if self.marker == Self::MODULE.len() {
+                self.marker = 0;
+                if self.in_module {
+                    // split(...).nth(1) ends at a second marker on the same line.
+                    if self.module.chars <= self.module.limit {
+                        self.module
+                            .text
+                            .truncate(self.module.text.len() - Self::MODULE.len());
+                        self.module.last_nonwhite = self.module.text.trim_end().chars().count();
+                    }
+                    self.python = Some(self.module.name(true));
+                } else {
+                    self.in_module = true;
+                }
+            }
+        }
+    }
+
+    fn line(&mut self) {
+        if self.colon {
+            self.segment.push(':');
+            self.colon = false;
+        }
+        if self.shell.is_none()
+            && self.segment.last_nonwhite <= self.segment.limit
+            && matches!(
+                self.segment.text.trim_end(),
+                "command not found" | "not found"
+            )
+            && self.has_previous
+        {
+            self.shell = Some(self.previous.name(false));
+        }
+        if self.python.is_none() && self.in_module {
+            self.python = Some(self.module.name(true));
+        }
+        self.segment.clear();
+        self.previous.clear();
+        self.has_previous = false;
+        self.marker = 0;
+        self.module.clear();
+        self.in_module = false;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Purpose {
+    Command,
+    Version,
+}
+
+enum Stream {
+    Command {
+        tail: Tail,
+        diagnostics: Diagnostics,
+    },
+    Version {
+        prefix: Prefix,
+        done: bool,
+    },
+}
+
+impl Stream {
+    fn new(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Command => Self::Command {
+                tail: Tail::new(),
+                diagnostics: Diagnostics::new(),
+            },
+            Purpose::Version => Self::Version {
+                prefix: Prefix::new(200),
+                done: false,
+            },
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        match self {
+            Self::Command { tail, diagnostics } => {
+                for ch in text.chars() {
+                    let ch = if ch == '\0' { '\u{fffd}' } else { ch };
+                    tail.push(ch);
+                    diagnostics.push(ch);
+                }
+            }
+            Self::Version { prefix, done } => {
+                for ch in text.chars() {
+                    if *done {
+                        break;
+                    }
+                    if ch == '\n' {
+                        *done = prefix.last_nonwhite != 0;
+                        if !*done {
+                            prefix.clear();
+                        }
+                    } else {
+                        prefix.push(if ch == '\0' { '\u{fffd}' } else { ch });
+                    }
+                }
+            }
+        }
+    }
+
+    fn done(&self) -> bool {
+        matches!(self, Self::Version { done: true, .. })
+    }
+
+    fn command(&self) -> (&Tail, &Diagnostics) {
+        let Self::Command { tail, diagnostics } = self else {
+            unreachable!("command capture requires command accumulators");
+        };
+        (tail, diagnostics)
+    }
+
+    fn version(&self) -> &Prefix {
+        let Self::Version { prefix, .. } = self else {
+            unreachable!("version capture requires a version accumulator");
+        };
+        prefix
+    }
+}
+
+async fn drain(mut pipe: impl AsyncRead + Unpin, purpose: Purpose) -> std::io::Result<Stream> {
+    let mut stream = Stream::new(purpose);
+    // Preserve an incomplete UTF-8 sequence at the front between reads.
+    let mut bytes = [0u8; 4096];
+    let mut pending = 0;
+    loop {
+        let read = pipe.read(&mut bytes[pending..]).await?;
+        let end = pending + read;
+        let mut start = 0;
+        while start < end && !stream.done() {
+            match std::str::from_utf8(&bytes[start..end]) {
+                Ok(text) => {
+                    stream.text(text);
+                    start = end;
+                }
+                Err(error) => {
+                    let valid = start + error.valid_up_to();
+                    stream.text(std::str::from_utf8(&bytes[start..valid]).unwrap());
+                    start = valid;
+                    if let Some(length) = error.error_len() {
+                        stream.text("\u{fffd}");
+                        start += length;
+                    } else if read == 0 {
+                        stream.text("\u{fffd}");
+                        start = end;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        if stream.done() {
+            pending = 0;
+        } else {
+            pending = end - start;
+            bytes.copy_within(start..end, 0);
+        }
+        if read == 0 {
+            if let Stream::Command { diagnostics, .. } = &mut stream {
+                diagnostics.line();
+            }
+            return Ok(stream);
+        }
+    }
+}
+
+/// Keep the direct child unreaped while its original group can receive a signal.
+struct Child {
+    child: tokio::process::Child,
+    group: Option<libc::pid_t>,
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if let Some(group) = self.group.take() {
+            // SAFETY: the unreaped direct child reserves this original group ID.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    }
+}
+
+struct Captured {
+    status: std::process::ExitStatus,
+    stdout: Stream,
+    stderr: Stream,
+}
+
+impl Captured {
+    fn missing(&self, program: &str) -> Option<String> {
+        let (_, stdout) = self.stdout.command();
+        let (_, stderr) = self.stderr.command();
+        let code = self.status.code();
+        if code == Some(127) {
+            return Some(
+                stdout
+                    .shell
+                    .as_ref()
+                    .or(stderr.shell.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| tool_name(program)),
+            );
+        }
+        if code.is_some_and(|code| code != 0) {
+            return stdout.python.as_ref().or(stderr.python.as_ref()).cloned();
+        }
+        None
+    }
+
+    fn tail(&self) -> String {
+        let (stdout, _) = self.stdout.command();
+        let (stderr, _) = self.stderr.command();
+        let chars = stdout.chars.iter().chain(&stderr.chars);
+        let mut bytes = 0;
+        let count = chars
+            .clone()
+            .rev()
+            .take(OUTPUT_TAIL)
+            .take_while(|ch| {
+                if bytes + ch.len_utf8() > OUTPUT_BYTES {
+                    return false;
+                }
+                bytes += ch.len_utf8();
+                true
+            })
+            .count();
+        let skip = stdout.chars.len() + stderr.chars.len() - count;
+        let mut text = String::with_capacity(bytes);
+        text.extend(chars.skip(skip));
+        text
+    }
+}
+
+async fn capture(
+    command: &mut tokio::process::Command,
+    within: Duration,
+    purpose: Purpose,
+) -> anyhow::Result<Option<Captured>> {
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let group = child
+        .id()
+        .context("The validation child has no process ID")?;
+    let mut owned = Child {
+        child,
+        group: Some(group.try_into()?),
+    };
+    let stdout = owned.child.stdout.take().context("validation stdout")?;
+    let stderr = owned.child.stderr.take().context("validation stderr")?;
+    let result = tokio::time::timeout(within, async {
+        let (stdout, stderr) = tokio::try_join!(drain(stdout, purpose), drain(stderr, purpose))?;
+        let status = owned.child.wait().await?;
+        owned.group = None;
+        Ok::<_, std::io::Error>(Captured {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(out)) => Ok(Some(out)),
+        failure => {
+            // Consume group authority before any exact-child API can reap its PID.
+            let group_signal = owned.group.take().map(|group| {
+                // SAFETY: the direct child is still unreaped and reserves this ID.
+                if unsafe { libc::kill(-group, libc::SIGKILL) } == -1 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+            let direct_signal = owned.child.start_kill();
+            let cleanup = tokio::time::timeout(CLEANUP_TIMEOUT, owned.child.wait()).await;
+            if failure.is_err() && matches!(&cleanup, Ok(Ok(_))) {
+                return Ok(None);
+            }
+            let original = match failure {
+                Err(error) => anyhow::Error::new(error).context("Validation command timed out"),
+                Ok(Err(error)) => error.into(),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            match cleanup {
+                Ok(Ok(_)) => Err(original),
+                cleanup => Err(original.context(format!(
+                    "Validation child cleanup failed within one second: {cleanup:?}; \
+                     group signal: {group_signal:?}; exact-child signal: {direct_signal:?}"
+                ))),
+            }
+        }
+    }
 }
 
 async fn version(program: &Path) -> Option<String> {
-    let run = tokio::process::Command::new(program)
+    let mut command = tokio::process::Command::new(program);
+    command
         .arg("--version")
         .env_clear()
         .envs(crate::sandbox_env::command_env(None, std::env::vars()))
-        .env("PATH", SANDBOX_PATH)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(VERSION_TIMEOUT, run)
+        .env("PATH", SANDBOX_PATH);
+    let out = capture(&mut command, VERSION_TIMEOUT, Purpose::Version)
         .await
-        .ok()?
-        .ok()?;
-    let text = [out.stdout, out.stderr].concat();
-    String::from_utf8_lossy(&text)
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(|l| l.trim().chars().take(200).collect())
+        .ok()??;
+    [out.stdout.version(), out.stderr.version()]
+        .into_iter()
+        .find(|line| line.last_nonwhite != 0)
+        .map(|line| {
+            if line.last_nonwhite > line.limit {
+                line.text.clone()
+            } else {
+                line.text.trim_end().to_owned()
+            }
+        })
 }
 
 fn os() -> String {
@@ -271,11 +704,12 @@ pub async fn run(
     let started_at = now();
     let mut environment = json!({"os":os(),"workingDirectory":working_directory,"path":path});
     let (exit_code, missing_toolchain, output) = match resolve(program, path) {
-        None => (None, Some(program.clone()), String::new()),
+        None => (None, Some(tool_name(program)), String::new()),
         Some(executable) => {
             environment["toolchain"] = json!(executable.display().to_string());
             environment["toolchainVersion"] = json!(version(&executable).await);
-            let child = tokio::process::Command::new(&executable)
+            let mut command = tokio::process::Command::new(&executable);
+            command
                 .args(&input.command[1..])
                 .current_dir(directory)
                 .env_clear()
@@ -285,24 +719,19 @@ pub async fn run(
                 ))
                 .envs(trace.iter().cloned())
                 .env("PATH", path)
-                .env("CI", "1")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            // ponytail: output is buffered whole, then trimmed to its tail; stream
-            // to a file if test suites start printing hundreds of megabytes.
-            match tokio::time::timeout(TIMEOUT, child).await {
-                Ok(out) => {
-                    let out = out.context("Start the validation command")?;
-                    let text =
-                        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
-                    let code = out.status.code();
-                    match missing_from_output(code, &text, program) {
+                .env("CI", "1");
+            match capture(&mut command, TIMEOUT, Purpose::Command)
+                .await
+                .context("Run the validation command")?
+            {
+                Some(out) => {
+                    let text = out.tail();
+                    match out.missing(program) {
                         Some(tool) => (None, Some(tool), text),
-                        None => (code, None, text),
+                        None => (out.status.code(), None, text),
                     }
                 }
-                Err(_) => {
+                None => {
                     environment["timedOut"] = json!(true);
                     (
                         None,
@@ -320,7 +749,7 @@ pub async fn run(
         missing_toolchain,
         revisions,
         environment,
-        output_tail: tail(&output),
+        output_tail: output,
         started_at,
         finished_at: now(),
     };
@@ -328,8 +757,9 @@ pub async fn run(
     Ok(record)
 }
 
-/// Refuse to cite a run whose code revisions no longer match the workspace:
-/// evidence from before the final change does not validate it.
+/// Refuse to cite a run unless it ran on committed code that still matches the
+/// workspace: evidence from uncommitted changes to tracked files, or from before
+/// the final change, does not validate what is delivered.
 pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::Result<()> {
     let current = revisions(workspace);
     for id in ids {
@@ -351,6 +781,17 @@ pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::
             "Validation run {id} ran against {:?}, but the workspace is now at {:?}; rerun validation on the current revision",
             record.revisions,
             current
+        );
+        let dirty: Vec<&str> = record
+            .revisions
+            .iter()
+            .filter(|(_, r)| r.dirty)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        ensure!(
+            dirty.is_empty(),
+            "Validation run {id} ran with uncommitted changes in {}; commit them (and push them if the repository has a remote), then run validation again",
+            dirty.join(", ")
         );
     }
     Ok(())
@@ -442,28 +883,278 @@ mod tests {
     }
 
     #[test]
-    fn missing_toolchain_is_read_from_not_found_exits() {
-        assert_eq!(
-            missing_from_output(Some(127), "sh: 1: pytest: not found\n", "sh").as_deref(),
-            Some("pytest")
-        );
-        assert_eq!(
-            missing_from_output(Some(127), "bash: pytest: command not found", "bash").as_deref(),
-            Some("pytest")
-        );
-        assert_eq!(
-            missing_from_output(
-                Some(1),
-                "/usr/bin/python3: No module named pytest",
-                "python3"
+    fn a_revision_stored_before_trees_loads_and_reports_unchanged() {
+        let stored = json!({"commit": "a".repeat(40), "dirty": false});
+        let revision: Revision = serde_json::from_value(stored.clone()).unwrap();
+        assert!(revision.tree.is_empty());
+        assert_eq!(serde_json::to_value(&revision).unwrap(), stored);
+    }
+
+    #[tokio::test]
+    async fn missing_toolchain_is_read_from_not_found_exits() {
+        for (script, program, expected) in [
+            (
+                "printf 'sh: 1: pytest: not found\\n'; exit 127",
+                "sh",
+                Some("pytest"),
+            ),
+            (
+                "printf 'bash: pytest: command not found'; exit 127",
+                "bash",
+                Some("pytest"),
+            ),
+            (
+                "printf '/usr/bin/python3: No module named pytest'; exit 1",
+                "python3",
+                Some("pytest"),
+            ),
+            ("printf '1 failed'; exit 1", "npm", None),
+            ("printf 'No module named x'", "npm", None),
+        ] {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let out = capture(&mut command, Duration::from_secs(5), Purpose::Command)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(out.missing(program).as_deref(), expected);
+        }
+    }
+
+    async fn reaped(pid: i32) -> bool {
+        for _ in 0..100 {
+            // SAFETY: WNOWAIT observes this fixture child without consuming its status.
+            let result = unsafe {
+                let mut status = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut status,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result == -1 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ECHILD)
+                );
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn escaped_child_obeys_timeout_and_cancellation() {
+        for cancelled in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let pid_path = temp.path().join("pid");
+            let mut guardian = tokio::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let group = i32::try_from(guardian.id().unwrap()).unwrap();
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                &format!("echo $$ > '{}'; exec /bin/sleep 30", pid_path.display()),
+            ]);
+            // SAFETY: the callback only joins the live, test-owned guardian group.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::setpgid(0, group) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut run = Box::pin(capture(
+                &mut command,
+                Duration::from_millis(300),
+                Purpose::Command,
+            ));
+            let pid = tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&pid_path)
+                        && let Ok(pid) = text.trim().parse::<i32>()
+                    {
+                        break pid;
+                    }
+                    tokio::select! {
+                        result = &mut run => panic!("fixture exited before readiness: {}", result.is_ok()),
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            // SAFETY: the fixture is live and its direct child has not been reaped.
+            assert_eq!(unsafe { libc::getpgid(pid) }, group);
+            let result = if cancelled {
+                None
+            } else {
+                Some(tokio::time::timeout(Duration::from_secs(2), &mut run).await)
+            };
+            drop(run);
+            let child_reaped = reaped(pid).await;
+            let guardian_survived = guardian.try_wait().unwrap().is_none();
+            drop(guardian.stdin.take());
+            tokio::time::timeout(Duration::from_secs(1), guardian.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            eprintln!(
+                "escaped cancelled={cancelled} reaped={child_reaped} guardian_survived={guardian_survived} returned={}",
+                result.as_ref().is_none_or(|r| r.is_ok())
+            );
+            assert!(child_reaped, "escaped exact child was not reaped");
+            assert!(guardian_survived, "capture signaled the guardian group");
+            if let Some(result) = result {
+                assert!(
+                    result
+                        .expect("capture exceeded deadline plus cleanup grace")
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pipe_eof_without_child_exit_still_obeys_the_deadline() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "exec 1>&- 2>&-; exec /bin/sleep 30"]);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                capture(&mut command, Duration::from_millis(100), Purpose::Command),
             )
-            .as_deref(),
-            Some("pytest")
+            .await
+            .expect("capture exceeded deadline plus cleanup grace")
+            .unwrap()
+            .is_none()
         );
-        assert_eq!(missing_from_output(Some(1), "1 failed", "npm"), None);
+    }
+
+    async fn gone(pid: i32) -> bool {
+        for _ in 0..100 {
+            // SAFETY: signal zero only checks the exact fixture PID.
+            if unsafe { libc::kill(pid, 0) } == -1 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn timeout_and_cancellation_stop_the_owned_child_and_descendant() {
+        for cancelled in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let pids = temp.path().join("pids");
+            let script = format!(
+                "sleep 30 & printf '%s %s' \"$$\" \"$!\" > '{}'; wait",
+                pids.display()
+            );
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", &script]);
+            let mut run = Box::pin(capture(
+                &mut command,
+                Duration::from_millis(500),
+                Purpose::Command,
+            ));
+            let ids = loop {
+                let ids: Vec<i32> = std::fs::read_to_string(&pids)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(|id| id.parse().ok())
+                    .collect();
+                if ids.len() == 2 {
+                    break ids;
+                }
+                tokio::select! {
+                    result = &mut run => panic!("fixture exited before PID receipt: {}", result.is_ok()),
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            };
+            if cancelled {
+                drop(run);
+            } else {
+                assert!(run.await.unwrap().is_none());
+            }
+            assert_eq!(ids.len(), 2);
+            for pid in ids {
+                assert!(gone(pid).await, "fixture process {pid} survived");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn child_exit_without_pipe_eof_still_obeys_the_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let pid = temp.path().join("pid");
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", &format!("sleep 30 & echo $! > '{}'", pid.display())]);
+        assert!(
+            capture(&mut command, Duration::from_millis(500), Purpose::Command)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let pid = std::fs::read_to_string(pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(gone(pid).await);
+    }
+
+    #[tokio::test]
+    async fn drain_preserves_utf8_across_reads_and_replaces_invalid_bytes_at_eof() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut writer, reader) = tokio::io::duplex(1);
+        let write = async move {
+            for byte in b"A\xf0\x9f\x98\x80\0\xff\xfeZ\xf0\x9f" {
+                writer.write_all(&[*byte]).await.unwrap();
+            }
+        };
+        let (_, stream) = tokio::join!(write, drain(reader, Purpose::Command));
+        let stream = stream.unwrap();
+        let (tail, _) = stream.command();
         assert_eq!(
-            missing_from_output(Some(0), "No module named x", "npm"),
-            None
+            tail.chars.iter().collect::<String>(),
+            "A😀\u{fffd}\u{fffd}\u{fffd}Z\u{fffd}"
+        );
+    }
+
+    #[tokio::test]
+    async fn version_probe_drains_both_pipes_but_keeps_the_first_nonempty_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("version-tool");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '\\n  bounded-tool 1  \\n'; \
+                 chunk='{}'; i=0; while [ \"$i\" -lt 1024 ]; do \
+                 printf '%s' \"$chunk\"; printf '%s' \"$chunk\" >&2; i=$((i+1)); done",
+                "x".repeat(1024)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), version(&program))
+                .await
+                .expect("version probe did not drain both pipes")
+                .as_deref(),
+            Some("bounded-tool 1")
         );
     }
 }

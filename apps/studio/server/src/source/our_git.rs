@@ -37,14 +37,40 @@ pub(super) struct InstallationEnrollment {
     base_branch: String,
 }
 
-/// This installation's Our Git base URL. It may carry a path (a Standalone
-/// serves Our Git under `/git/`), so callers join relative paths onto it.
+/// This installation's Our Git base URL. It carries a path, so callers join relative
+/// paths onto it.
 pub(super) fn installation_base() -> AppResult<url::Url> {
-    let configured = studio_core::env::var("STUDIO_OUR_GIT_URL").map_err(|_| {
+    let configured = configured_base().ok_or_else(|| {
         AppError::Unavailable("Our Git is not configured for this installation.".into())
     })?;
-    parse_installation_base(&configured)
-        .ok_or_else(|| AppError::Unavailable("Invalid Our Git installation URL.".into()))
+    parse_installation_base(&configured).ok_or_else(|| {
+        AppError::Unavailable(
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
+        )
+    })
+}
+
+/// Where this installation's Our Git is, as configured: an installation that holds an Our
+/// Git credential serves it under `/git/` on its public origin. `STUDIO_OUR_GIT_URL` names
+/// another address instead, as local development does. `None` without either: this
+/// installation has no Our Git.
+pub(super) fn configured_base() -> Option<String> {
+    let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
+    default_base(
+        set("STUDIO_OUR_GIT_URL"),
+        set("STUDIO_PUBLIC_ORIGIN"),
+        ["STUDIO_OUR_GIT_MERGE_TOKEN", "STUDIO_OUR_GIT_ENROLL_TOKEN"]
+            .iter()
+            .any(|name| set(name).is_some()),
+    )
+}
+
+fn default_base(named: Option<String>, origin: Option<String>, credential: bool) -> Option<String> {
+    named.or_else(|| {
+        origin
+            .filter(|_| credential)
+            .map(|origin| format!("{}/git/", origin.trim_end_matches('/')))
+    })
 }
 
 pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
@@ -139,6 +165,11 @@ pub(super) async fn enroll_installation(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
+    // The installation credential reads every repository. It must not connect another
+    // organization's repository; the same answer as a repository that does not exist.
+    if owned_by_another_organization(&input.full_name, org) {
+        return Err(AppError::NotFound);
+    }
     let token = studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").map_err(|_| {
         AppError::Unavailable("Installation source access is not configured.".into())
     })?;
@@ -156,6 +187,18 @@ pub(super) async fn enroll_installation(
     .await
 }
 
+/// Whether `full_name` is under the owner Studio gives another organization
+/// (`system-<organization id>`). Any other owner is an installation repository that an
+/// operator made, which every organization of the installation may connect.
+pub(super) fn owned_by_another_organization(full_name: &str, org: Uuid) -> bool {
+    let owner = full_name.split('/').next().unwrap_or_default();
+    owner.strip_prefix("system-").is_some_and(|id| {
+        id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && !id.eq_ignore_ascii_case(&org.simple().to_string())
+    })
+}
+
 fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Configuration> {
     if input.full_name.split('/').count() != 2
         || !valid_branch(&input.full_name)
@@ -171,7 +214,7 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
     let base = installation_base()?;
     let remote = base
         .join(&format!("{}.git", input.full_name))
-        .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
+        .map_err(|_| AppError::Invalid("Use a repository name of 1–64 letters, numbers, hyphens, or underscores, starting with a letter or number.".into()))?;
     let mut public = BTreeMap::from([("remote".into(), remote.to_string())]);
     if let Ok(addresses) = studio_core::env::var("STUDIO_OUR_GIT_ALLOWED_IPS") {
         public.insert("allowedIps".into(), addresses);
@@ -335,7 +378,7 @@ pub(super) async fn reserve(
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) SELECT id,$2,$3,$4 FROM provider_connections WHERE id=$1 AND tenant_id=$5 AND org_id=$6 AND library_id='our-git' ON CONFLICT(id) DO NOTHING")
         .bind(id).bind(project).bind(&input.full_name).bind(&input.base_branch).bind(&tenant).bind(org).execute(&mut *tx).await?;
     let row=sqlx::query("SELECT p.*,r.project_id,r.full_name,r.base_branch,r.selected AS source_selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
-        .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::Conflict("Source operation identity was reused.".into()))?;
+        .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::Conflict("Studio already used this request for a different change. Reload the page and try again.".into()))?;
     if row.get::<String, _>("tenant_id") != tenant
         || row.get::<Option<Uuid>, _>("org_id") != Some(org)
         || row.get::<Uuid, _>("project_id") != project
@@ -347,7 +390,7 @@ pub(super) async fn reserve(
         || !matches!(row.get::<String, _>("state").as_str(), "pending" | "active")
     {
         return Err(AppError::Conflict(
-            "Source operation identity was reused or already completed.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     tx.commit().await?;
@@ -450,6 +493,29 @@ pub(super) async fn activate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_access_does_not_reach_another_organizations_owner() {
+        let (ours, theirs) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let path = |org: Uuid, name: &str| format!("system-{}/{name}", org.simple());
+        assert!(!owned_by_another_organization(&path(ours, "app"), ours));
+        assert!(owned_by_another_organization(&path(theirs, "app"), ours));
+        assert!(owned_by_another_organization(
+            &path(theirs, "app")
+                .to_uppercase()
+                .replace("SYSTEM", "system"),
+            ours
+        ));
+        // The owner alone, as the repository list gives it.
+        assert!(owned_by_another_organization(
+            &format!("system-{}", theirs.simple()),
+            ours
+        ));
+        // An operator's repositories are not an organization's own.
+        for shared in ["team/app", "system-team/app", "system-123/app", "app"] {
+            assert!(!owned_by_another_organization(shared, ours), "{shared}");
+        }
+    }
     fn packet(value: &str) -> String {
         format!("{:04x}{value}", value.len() + 4)
     }

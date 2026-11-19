@@ -87,12 +87,102 @@
   position: relative;
   margin-top: var(--space-4);
 }
+/* The open thread's status, as a tab on the composer: its sides continue the composer's
+   sides, in the composer's stroke, and its open bottom sits on the composer's top edge.
+   Under the tab the composer's top corners are square, so both read as one outline. */
+.thread-activity-tab {
+  border: 1px solid var(--stroke-default);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding: var(--space-2) var(--space-3);
+}
+/* A label with progress (status-card.mjs): head row, then the rest on full-width rows. */
+.thread-status-card {
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+}
+.thread-status-head {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+.thread-status-title {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.thread-status-done {
+  background: color-mix(in oklch, var(--success) 16%, transparent);
+  color: var(--success);
+}
+.thread-status-attention {
+  background: color-mix(in oklch, var(--warning) 18%, transparent);
+  color: var(--warning);
+}
+.thread-status-row {
+  flex-basis: 100%;
+}
+.thread-status-body {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 40vh;
+  overflow-y: auto;
+  padding-top: var(--space-1);
+}
+.thread-status-pass,
+.thread-status-fail {
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.thread-status-pass {
+  color: var(--success);
+}
+.thread-status-fail {
+  color: var(--destructive);
+}
+.thread-status-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.thread-status-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.thread-status-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  background: var(--secondary);
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+.thread-activity-tab + .chat-composer {
+  margin-top: 0;
+}
+.thread-activity-tab + .chat-composer .chat-composer-bar {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 /* Thread and Chief wrap their header, messages and composer in one
    conversation column (PageContent width="conversation") so every edge lines
    up, as v1 does; the pane and the scroller stay full width. */
 .conversation-header,
 .conversation > .conversation-composer {
   flex-shrink: 0;
+}
+/* The thread's uncertain lines (`.uncertain-line`), under its header. */
+.thread-uncertain {
+  margin: 0 0 var(--space-3);
 }
 /* An empty conversation holds its prompt and composer at the optical centre,
    the same lift as the new-thread page; the first message docks it to the bottom. */
@@ -107,6 +197,16 @@
   margin: 0;
   color: var(--text-muted);
   text-align: center;
+}
+/* An awaited reply whose reads stopped: the sentence, then the control that restarts them. */
+.conversation-stalled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.conversation-stalled p {
+  margin: 0;
 }
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);
@@ -165,7 +265,6 @@
 .chat-composer-suggestions .overlay-item[aria-selected="true"] {
   background: var(--hover);
 }
-.chat-composer-error { margin-top: var(--space-3); }
 /* Files dragged over the composer: the pill takes a dashed outline. */
 .chat-composer-dragging .chat-composer-bar {
   outline: 2px dashed var(--stroke-strong);
@@ -191,6 +290,13 @@
   gap: var(--space-2);
   margin: 0 0 var(--space-3);
   color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* A turn that failed after it was accepted: a muted line after the last message, not an alert box. */
+.failed-turn {
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--muted-foreground);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }

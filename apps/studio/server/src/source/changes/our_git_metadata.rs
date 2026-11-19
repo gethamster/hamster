@@ -55,8 +55,30 @@ fn retain_graph(key: (String, String), graph: Graph) {
     graphs.push_back((key, graph));
 }
 
-fn invalid() -> AppError {
+/// Every failure keeps one message for readers; the logged reason tells operators which
+/// check failed, so Signals can separate a transport error from a history or ref limit.
+fn invalid(reason: &'static str) -> AppError {
+    tracing::warn!(
+        error_type = reason,
+        "Our Git returned invalid or incomplete branch metadata"
+    );
     AppError::Unavailable("Our Git returned invalid or incomplete branch metadata.".into())
+}
+fn transport(error: reqwest::Error) -> AppError {
+    invalid(if error.is_timeout() {
+        "timeout"
+    } else {
+        "transport"
+    })
+}
+fn status_reason(status: reqwest::StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "status 401",
+        403 => "status 403",
+        404 => "status 404",
+        500..=599 => "status 5xx",
+        _ => "status other",
+    }
 }
 fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -83,7 +105,7 @@ impl Api {
     fn new(binding: &RepositoryBinding) -> AppResult<Self> {
         let base = api_base(
             binding,
-            studio_core::env::var("STUDIO_OUR_GIT_URL").ok().as_deref(),
+            crate::source::our_git::configured_base().as_deref(),
             studio_core::env::var("STUDIO_OUR_GIT_API_URL")
                 .ok()
                 .as_deref(),
@@ -99,8 +121,8 @@ impl Api {
         route: &str,
         query: &[(&str, String)],
     ) -> AppResult<T> {
-        let url = self.base.join(route).map_err(|_| invalid())?;
-        let client = HTTP.as_ref().map_err(|_| invalid())?;
+        let url = self.base.join(route).map_err(|_| invalid("api url"))?;
+        let client = HTTP.as_ref().map_err(|_| invalid("http client"))?;
         let mut response = client
             .get(url)
             .query(query)
@@ -108,22 +130,24 @@ impl Api {
             .header(reqwest::header::CACHE_CONTROL, "no-cache")
             .send()
             .await
-            .map_err(|_| invalid())?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+            .map_err(transport)?;
+        if !response.status().is_success() {
+            return Err(invalid(status_reason(response.status())));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
         {
-            return Err(invalid());
+            return Err(invalid("oversize body"));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| invalid())? {
+        while let Some(chunk) = response.chunk().await.map_err(transport)? {
             if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(invalid());
+                return Err(invalid("oversize body"));
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| invalid())
+        serde_json::from_slice(&bytes).map_err(|_| invalid("parse"))
     }
 
     async fn thread_heads(&self, threads: &[Uuid]) -> AppResult<HashMap<Uuid, String>> {
@@ -148,7 +172,7 @@ impl Api {
                 )
                 .await?;
             if page.refs.len() > 1000 || page.refs.is_empty() && page.more {
-                return Err(invalid());
+                return Err(invalid("ref page"));
             }
             for reference in page.refs {
                 if !crate::source::config::valid_branch(&reference.name)
@@ -156,7 +180,7 @@ impl Api {
                     || reference.name <= after
                     || !oid(&reference.sha)
                 {
-                    return Err(invalid());
+                    return Err(invalid("ref order"));
                 }
                 after = reference.name;
                 if let Some(id) = wanted.get(&after) {
@@ -167,7 +191,7 @@ impl Api {
                 return Ok(heads);
             }
         }
-        Err(invalid())
+        Err(invalid("ref page cap"))
     }
 
     async fn history(&self, reference: &str, expected: Option<&str>) -> AppResult<History> {
@@ -186,7 +210,7 @@ impl Api {
             || history.commits.len() > 200
             || history.commits[0].sha != history.sha
         {
-            return Err(invalid());
+            return Err(invalid("history shape"));
         }
         Ok(history)
     }
@@ -197,40 +221,64 @@ fn api_base(
     canonical: Option<&str>,
     internal: Option<&str>,
 ) -> AppResult<url::Url> {
-    let remote =
-        url::Url::parse(binding.remote.as_deref().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let remote = url::Url::parse(
+        binding
+            .remote
+            .as_deref()
+            .ok_or_else(|| invalid("remote config"))?,
+    )
+    .map_err(|_| invalid("remote config"))?;
     let expected = format!("{}.git", binding.full_name);
     // The installation may serve Our Git under a path such as `/git/`.
     if !origin(&remote) || !remote.path().ends_with(&format!("/{expected}")) {
-        return Err(invalid());
+        return Err(invalid("remote config"));
     }
     let mut base = remote.clone();
-    // The binding keeps its canonical URL. The override changes only the transport
-    // to the installation's authenticated service for that same canonical base,
-    // which the private service serves from its own root.
-    if let Some(internal) = internal {
-        let canonical = canonical
-            .and_then(crate::source::our_git::parse_installation_base)
-            .filter(origin)
-            .ok_or_else(invalid)?;
-        if canonical.join(&expected).ok().as_ref() == Some(&remote) {
-            let internal = url::Url::parse(internal).map_err(|_| invalid())?;
-            let loopback = internal.host_str().is_some_and(|host| {
-                host == "localhost"
-                    || host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            });
-            if !origin(&internal)
-                || !internal.path().ends_with('/')
-                || internal.scheme() == "http" && !loopback
-            {
-                return Err(invalid());
+    let canonical = canonical
+        .map(|value| {
+            crate::source::our_git::parse_installation_base(value)
+                .filter(origin)
+                .ok_or_else(|| invalid("api config"))
+        })
+        .transpose()?;
+    if internal.is_some() && canonical.is_none() {
+        return Err(invalid("api config"));
+    }
+    if let Some(canonical) = canonical {
+        // Bindings recorded before the installation moved Our Git under its path keep the
+        // root form; the installation still serves Git there, but not the API.
+        let root_form =
+            remote.origin() == canonical.origin() && remote.path() == format!("/{expected}");
+        if root_form || canonical.join(&expected).ok().as_ref() == Some(&remote) {
+            base = canonical
+                .join(&expected)
+                .map_err(|_| invalid("api config"))?;
+            // The private transport is optional; public metadata still uses the
+            // installation's current path when the binding predates that path.
+            if let Some(internal) = internal {
+                let internal = url::Url::parse(internal).map_err(|_| invalid("api config"))?;
+                let loopback = internal.host_str().is_some_and(|host| {
+                    host == "localhost"
+                        || host
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                });
+                if !origin(&internal)
+                    || !internal.path().ends_with('/')
+                    || internal.scheme() == "http" && !loopback
+                {
+                    return Err(invalid("api config"));
+                }
+                base = internal
+                    .join(&expected)
+                    .map_err(|_| invalid("api config"))?;
             }
-            base = internal.join(&expected).map_err(|_| invalid())?;
         }
     }
-    let path = base.path().strip_suffix(".git").ok_or_else(invalid)?;
+    let path = base
+        .path()
+        .strip_suffix(".git")
+        .ok_or_else(|| invalid("remote config"))?;
     base.set_path(&format!("{path}/api/"));
     Ok(base)
 }
@@ -282,22 +330,52 @@ impl Graph {
                 || commit.parents.len() > 64
                 || commit.parents.iter().any(|parent| !oid(parent))
             {
-                return Err(invalid());
+                return Err(invalid("commit shape"));
             }
             if let Some(previous) = self.parents.get(&commit.sha)
                 && *previous != commit.parents
             {
-                return Err(invalid());
+                return Err(invalid("commit shape"));
             }
             self.parents.insert(commit.sha, commit.parents);
             if self.parents.len() > MAX_COMMITS {
-                return Err(invalid());
+                return Err(invalid("commit cap"));
             }
         }
         Ok(())
     }
 
+    /// Every commit known to be reachable from `start`, including `start` and commits whose
+    /// own parents are not yet known.
+    fn known_ancestry(&self, start: &str) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut pending = vec![start];
+        while let Some(sha) = pending.pop() {
+            if !seen.insert(sha.to_owned()) {
+                continue;
+            }
+            if let Some(parents) = self.parents.get(sha) {
+                pending.extend(parents.iter().map(String::as_str));
+            }
+        }
+        seen
+    }
+
+    #[cfg(test)]
     fn reaches(&self, start: &str, target: &str) -> AppResult<Reach> {
+        self.reaches_except(start, target, &HashSet::new())
+    }
+
+    /// Whether `target` is reachable from `start`. A commit in `beside` (other than `target`)
+    /// is not followed: callers pass proper ancestors of `target`, through which `target`
+    /// can't be reached in an acyclic history. That keeps a proof of non-ancestry to the
+    /// commits two branches don't share, instead of their whole history.
+    fn reaches_except(
+        &self,
+        start: &str,
+        target: &str,
+        beside: &HashSet<String>,
+    ) -> AppResult<Reach> {
         let mut found = false;
         let mut missing = BTreeSet::new();
         let mut visited = HashSet::new();
@@ -312,8 +390,12 @@ impl Graph {
             if visited.contains(sha) {
                 continue;
             }
+            if sha != start && sha != target && beside.contains(sha) {
+                visited.insert(sha);
+                continue;
+            }
             if !active.insert(sha) {
-                return Err(invalid());
+                return Err(invalid("history cycle"));
             }
             found |= sha == target;
             pending.push((sha, true));
@@ -334,7 +416,10 @@ pub(super) async fn branches(
     let api = Api::new(binding)?;
     let key = (
         binding.repository_id.clone(),
-        binding.remote.clone().ok_or_else(invalid)?,
+        binding
+            .remote
+            .clone()
+            .ok_or_else(|| invalid("remote config"))?,
     );
     compare(&api, &binding.base_branch, threads, key).await
 }
@@ -362,8 +447,14 @@ async fn compare(
             if resolved.contains_key(id) {
                 continue;
             }
-            let merged = graph.reaches(&base, head)?;
-            let ahead = graph.reaches(head, &base)?;
+            // A held thread shares most history with the base; proving neither contains
+            // the other only needs the commits after their shared ancestry.
+            let mut below_base = graph.known_ancestry(&base);
+            below_base.remove(&base);
+            let mut below_head = graph.known_ancestry(head);
+            below_head.remove(head);
+            let merged = graph.reaches_except(&base, head, &below_head)?;
+            let ahead = graph.reaches_except(head, &base, &below_base)?;
             let state = if merged.found {
                 Some(State::Merged)
             } else if ahead.found {
@@ -396,8 +487,11 @@ async fn compare(
             .filter(|sha| !requested.contains(sha))
             .take(4)
             .collect();
-        if next.is_empty() || requested.len() + next.len() > MAX_HISTORY_REQUESTS {
-            return Err(invalid());
+        if next.is_empty() {
+            return Err(invalid("history incomplete"));
+        }
+        if requested.len() + next.len() > MAX_HISTORY_REQUESTS {
+            return Err(invalid("history cap"));
         }
         requested.extend(next.iter().cloned());
         let pages = stream::iter(next)

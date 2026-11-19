@@ -1,7 +1,7 @@
 //! Resume a member's threads once their coding subscription connects, so nobody has to
 //! tell a thread that the setup it asked for is done.
 use super::{ENDED, authorize, member_name};
-use crate::{AppState, agent_access, error::AppResult};
+use crate::{AppState, error::AppResult};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ async fn resume(state: &AppState, member: Uuid, provider: &str) -> AppResult<()>
     let waiting = sqlx::query(&format!(
         "SELECT w.thread_id,w.org_id,w.grant_id,q.id AS question_id,q.question FROM team_work w \
          JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions \
-           WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON q.respondent_id=$1 \
+           WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON q.respondent_id=$1 \
          WHERE w.actor_id=$1 AND w.state NOT IN {ENDED}"
     ))
     .bind(member)
@@ -51,7 +51,7 @@ async fn answer(
     let thread: Uuid = row.get("thread_id");
     let question: Uuid = row.get("question_id");
     // The same checks a person's answer passes: the owner's grant is active and may execute.
-    let owner = agent_access::active_grant(state, row.get("grant_id")).await?;
+    let owner = super::thread_grant(state, row.get("grant_id"), thread).await?;
     authorize(state, &owner, thread, "execute").await?;
     let mut tx = state.pool.begin().await?;
     let operation = format!("subscription-connected:{question}");

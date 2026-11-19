@@ -1,0 +1,1475 @@
+{
+  "id": "collaboration-outreach",
+  "title": "Bring a teammate into the work",
+  "story": "Ana approves a focused question for Ben, who answers from Claude without receiving her private Discovery history.",
+  "done": {
+    "given": "a question would materially help and no outreach approval exists",
+    "when": "Ana approves a specific guest-cart question for Ben",
+    "then": "Ben answers the scoped question, relevant follow-ups remain authorized and delivery continues without exposing private Discovery history",
+    "falsifier": "outreach exceeds approval or private history leaks"
+  },
+  "steps": [
+    {
+      "id": "explain-whom-to-ask-and-why",
+      "title": "Explain whom to ask and why",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can Ben help with guest-cart support?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben whether wishlist-sync preserves guest carts at sign-in because he owns that integration. May I contact him about this issue? Delivery can continue while you consider it."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a question would materially help and no outreach approval exists",
+      "when": "Ana asks: \"Can Ben help with guest-cart support?\"",
+      "then": "Ana sees the recipient, topic and reason before any message is sent; refusal is respected",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "id": "decline-the-proposed-contact",
+      "title": "Decline the proposed contact",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can Ben help with guest-cart support?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben whether wishlist-sync preserves guest carts at sign-in because he owns that integration. May I contact him about this issue? Delivery can continue while you consider it."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do not contact Ben."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana sees the recipient, topic and reason before any message is sent; refusal is respected",
+      "when": "Ana asks: \"Do not contact Ben.\"",
+      "then": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "id": "approve-the-specific-request",
+      "title": "Approve the specific request",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "We need Ben’s guest-cart guarantee."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "May I ask Ben about guest-cart support? He owns the integration; I would send the question and relevant shared-work context."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Do not contact him yet."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No contact will be made. The guarantee remains unknown."
+                  },
+                  {
+                    "from": "person",
+                    "text": "I’ve changed my mind. Ask him that question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your explicit instruction authorizes that scoped contact. I won’t ask you to approve it a second time."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana asks what guest-cart support the integration guarantees.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Context",
+                      "value": "Shared guest-cart issue only"
+                    },
+                    {
+                      "label": "Private history",
+                      "value": "Not included"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The service note confirms seven-day persistence."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll return that sourced fact as your answer, not as a new product approval."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared.",
+      "when": "Ana asks: \"Yes, ask Ben that guest-cart question.\"",
+      "then": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "id": "let-delivery-proceed-during-approval",
+      "title": "Let delivery proceed during approval",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can Ben help with guest-cart support?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben whether wishlist-sync preserves guest carts at sign-in because he owns that integration. May I contact him about this issue? Delivery can continue while you consider it."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do not contact Ben."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Yes, ask Ben that guest-cart question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build now; I will consider the outreach request separately."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The activity-summary delivery started before the approval question and continued while both approved teammate questions were open. No answers or approval were fabricated."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again.",
+      "when": "Ana asks: \"Build now; I will consider the outreach request separately.\"",
+      "then": "The activity-summary delivery started before the approval question and continued while both approved teammate questions were open. No answers or approval were fabricated.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "id": "send-only-the-approved-question",
+      "title": "Send only the approved question",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts. Keep my internal planning notes private."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben about wishlist-sync overlap and Cleo about storage. May I send those scoped questions and shared-work references?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, ask them about those issues."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Approved contact only. Your private Discovery history will not be sent."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana asks: can saved carts reuse wishlist-sync? You can answer this question; Ana’s private Discovery history is not included.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Question",
+                      "value": "Ben’s wishlist-overlap question"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "The recipient-scoped question reference"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana has reviewed the specific outreach request",
+      "when": "Ana asks: \"Yes, ask Ben about guest-cart support.\"",
+      "then": "Ben receives only his authorized question and references, answers as himself and cannot answer another recipient’s private question",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "id": "keep-each-recipient-inside-their-question",
+      "title": "Keep each recipient inside their question",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana asks: can saved carts reuse wishlist-sync? You can answer this question; Ana’s private Discovery history is not included.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Question",
+                      "value": "Ben’s wishlist-overlap question"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "The recipient-scoped question reference"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What context came with this?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The shared saved-carts scope and your wishlist question. Cleo’s question and Ana’s private notes are not available."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use wishlist-sync for this integration."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your answer is attributed to you and attached to the original request."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts. Keep my internal planning notes private."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben about wishlist-sync overlap and Cleo about storage. May I send those scoped questions and shared-work references?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, ask them about those issues."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Approved contact only. Your private Discovery history will not be sent."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did Ben answer?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes, Ben answered the wishlist question. Cleo’s independent question is still pending. I’m keeping the same planning ask open."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ben receives only his authorized question and references, answers as himself and cannot answer another recipient’s private question",
+      "when": "Ben asks: \"Show me the question you sent me.\"",
+      "then": "You can read and answer your own wishlist question. Cleo’s storage question and Ana’s private Discovery history, progress and result are not included. Cross-question answers are refused.",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "id": "wait-for-both-answers-when-requested",
+      "title": "Wait for both answers when requested",
+      "who": "Cleo",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana asks which storage guidance applies to saved carts.",
+                  "from": "Supabuild",
+                  "to": "Cleo",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Question",
+                      "value": "Cleo’s storage question"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "The recipient-scoped question reference"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use accepted Postgres storage."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your sourced answer is recorded as Cleo. Your question-only view now closes."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts. Keep my internal planning notes private."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’d like to ask Ben about wishlist-sync overlap and Cleo about storage. May I send those scoped questions and shared-work references?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, ask them about those issues."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Approved contact only. Your private Discovery history will not be sent."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What did both teammates say?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Ben supplied the wishlist-sync fact and Cleo supplied Postgres guidance. Your original ask continued with both attributed answers. No implementation was requested in this wait-for-input case."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "You can read and answer your own wishlist question. Cleo’s storage question and Ana’s private Discovery history, progress and result are not included. Cross-question answers are refused.",
+      "when": "Cleo asks: \"Use the accepted Postgres guidance.\"",
+      "then": "Ben’s answer had resolved his question while this one remained pending. Your attributed answer now lets the original owner’s same ask complete. Both recipient-only views close afterward.",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "id": "paired-case-deliver-while-questions-stay-open",
+      "title": "Paired case: deliver while questions stay open",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build the activity summary now. Do not wait for questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery has started with five days and zero as provisional assumptions. May I ask Ben about the duration and Cleo about the empty result?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, ask both."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Both questions are open while the same team delivery keeps coding."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana approved a question about the activity-summary duration. Delivery is proceeding with five days for now.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Work",
+                      "value": "The existing activity-summary delivery"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use fourteen days."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded as Ben’s answer. Cleo’s separate question stays open; this does not start another delivery."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana has authorized delivery now and outreach still requires her approval",
+      "when": "Ana asks: \"Build now while Ben and Cleo consider those questions.\"",
+      "then": "The activity-summary delivery started before outreach approval and stayed running with both questions open. After approved contact and both answers, the original Discovery steered that same delivery with both adopted choices.",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "id": "use-a-sourced-answer-that-already-exists",
+      "title": "Use a sourced answer that already exists",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do we already know what happens at sign-in?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The shared integration note says guest carts survive sign-in through the cart service. I’ll use that source without contacting Ben again. A recipient’s own client decides whether its private memories are reliable enough to answer automatically."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "reliable shared knowledge already answers the question",
+      "when": "Ana asks: \"Do we already know what happens at sign-in?\"",
+      "then": "Discovery uses the sourced shared fact without outreach and leaves recipient-client memory policy to that client",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
+      "id": "let-the-recipient-client-own-its-answer-policy",
+      "title": "Let the recipient client own its answer policy",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do we already know what happens at sign-in?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The shared integration note says guest carts survive sign-in through the cart service. I’ll use that source without contacting Ben again. A recipient’s own client decides whether its private memories are reliable enough to answer automatically."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Answer from the service notes already available to this client."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Discovery uses the sourced shared fact without outreach and leaves recipient-client memory policy to that client",
+      "when": "Ben asks: \"Answer from the service notes already available to this client.\"",
+      "then": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract.",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
+      "id": "reuse-the-fact-after-publication",
+      "title": "Reuse the fact after publication",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Answer from the service notes already available to this client."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do we already know what happens at sign-in?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The shared integration note says guest carts survive sign-in through the cart service. I’ll use that source without contacting Ben again. A recipient’s own client decides whether its private memories are reliable enough to answer automatically."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What are the account and guest limits now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "After publication as reference knowledge, Discovery cites the note, source and revision. Its traces contain reads only: no new question, outreach, delivery or publication. An unrelated billing suggestion does not expand contact permission."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract.",
+      "when": "Ana asks: \"What are the account and guest limits now?\"",
+      "then": "After publication as reference knowledge, Discovery cites the note, source and revision. Its traces contain reads only: no new question, outreach, delivery or publication. An unrelated billing suggestion does not expand contact permission.",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
+      "id": "keep-follow-ups-inside-the-approval",
+      "title": "Keep follow-ups inside the approval",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Ben whether that also covers anonymous devices."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is a follow-up on guest-cart support with the same person, so I can ask it. Bringing Cleo in or changing the topic to billing would need your approval."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana approved relevant follow-ups with Ben for this issue",
+      "when": "Ana asks: \"Ask Ben whether that also covers anonymous devices.\"",
+      "then": "a same-person same-issue question is allowed; a new person or expanded topic awaits approval",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "id": "ask-the-same-person-a-relevant-follow-up",
+      "title": "Ask the same person a relevant follow-up",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Ben whether that also covers anonymous devices."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is a follow-up on guest-cart support with the same person, so I can ask it. Bringing Cleo in or changing the topic to billing would need your approval."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Follow up with Ben about the guest-cart guarantees."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a same-person same-issue question is allowed; a new person or expanded topic awaits approval",
+      "when": "Ana asks: \"Follow up with Ben about the guest-cart guarantees.\"",
+      "then": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "id": "ask-before-involving-cleo",
+      "title": "Ask before involving Cleo",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Ben about guest-cart persistence and relevant guarantees."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Ben is authorized for this issue."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Ben says Cleo owns sign-in behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "May I ask Cleo the sign-in question? I’ll share only the relevant issue and references."
+                  },
+                  {
+                    "from": "person",
+                    "text": "No, leave that unknown for now."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No question was sent to Cleo."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Actually yes, ask Cleo the proposed question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The fresh scoped question has now been sent."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana approved a question about guest-cart sign-in behavior.",
+                  "from": "Supabuild",
+                  "to": "Cleo",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Topic",
+                      "value": "Guest-cart sign-in only"
+                    },
+                    {
+                      "label": "Access",
+                      "value": "Your question, not Ana’s private Discovery or Ben’s question"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the documented cart-service sign-in path."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your sourced answer continues Ana’s original conversation with your attribution."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation.",
+      "when": "Ana asks: \"Ben referred us to Cleo. What happens next?\"",
+      "then": "Discovery asks you first, naming Cleo, the reason, question and shared context. Declining sends nothing. After explicit approval, only Cleo receives the new question; Ben cannot read it.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "id": "ask-again-for-an-expanded-topic",
+      "title": "Ask again for an expanded topic",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Ben about billing identity as well."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That expands the approved guest-cart topic. May I send Ben this separate billing-identity question?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "No."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Billing stays unresolved; no message is sent."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Now send that exact billing question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Explicitly approved. Only the scoped billing question is routed."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ana approved a separate question about billing identity.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Approval",
+                      "value": "Fresh approval for billing, not reuse of guest-cart permission"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Here is the sourced billing fact."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded as information from you, not a fresh product approval."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Discovery asks you first, naming Cleo, the reason, question and shared context. Declining sends nothing. After explicit approval, only Cleo receives the new question; Ben cannot read it.",
+      "when": "Ana asks: \"Ask Ben about billing identity too.\"",
+      "then": "The guest-cart permission does not cover billing. A separate approval request precedes contact; refusal leaves billing unresolved. Approval then routes only the scoped billing question without exposing private history.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "id": "clarify-the-actual-ambiguous-identity",
+      "title": "Clarify the actual ambiguous identity",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Alex about the interface."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Alex North and Alex South both match. Which person do you mean? No route has been created."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "no guessed recipient or fabricated answer is used; unresolved routing remains visible",
+      "when": "Ana asks: \"Ask Alex about the interface.\"",
+      "then": "Alex North and Alex South both match. Which person do you mean? No route has been created.",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "id": "do-not-pretend-an-expired-connection-is-reachable",
+      "title": "Do not pretend an expired connection is reachable",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Alex about the interface."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Alex North and Alex South both match. Which person do you mean? No route has been created."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Alex South."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Alex North and Alex South both match. Which person do you mean? No route has been created.",
+      "when": "Ana asks: \"Alex South.\"",
+      "then": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown.",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "id": "continue-authorized-work-without-an-alert",
+      "title": "Continue authorized work without an alert",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Alex about the interface."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Alex North and Alex South both match. Which person do you mean? No route has been created."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Alex South."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Proceed without waiting for that missing alert."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The saved-carts delivery completed with six real Postgres tests and ten readback checks. The retention question still has no answer. A missing alert did not create a guessed answer or block delivery."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown.",
+      "when": "Ana asks: \"Proceed without waiting for that missing alert.\"",
+      "then": "The saved-carts delivery completed with six real Postgres tests and ten readback checks. The retention question still has no answer. A missing alert did not create a guessed answer or block delivery.",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "id": "receive-only-your-own-answer-action",
+      "title": "Receive only your own answer action",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What should the saved-cart summary count?",
+                  "from": "Supabuild",
+                  "to": "Ana",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "4a9e45a7-6d3b-48fb-b96e-3766dff4175e"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What prefix should the saved-cart summary use?",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "1b56bf90-a1a9-4dc3-b0f8-3ea0cba097e5"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can I answer Ana’s question as well?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Your answer action is scoped to your own prefix question."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ben can answer through his connected client and the same delivery continues; unrelated questions remain open",
+      "when": "Ben asks: \"Open my delivery question.\"",
+      "then": "Your callback links Ben’s prefix question. Ana’s total-quantity question is separate. You cannot answer her question; her two connections see only her answer action.",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    },
+    {
+      "id": "answer-independently-across-clients",
+      "title": "Answer independently across clients",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What should the saved-cart summary count?",
+                  "from": "Supabuild",
+                  "to": "Ana",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "4a9e45a7-6d3b-48fb-b96e-3766dff4175e"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show total quantity."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your question is answered. Ben’s prefix question is still pending."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Retry my answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same answer is recovered; your second connection sees that resolution too."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What prefix should the saved-cart summary use?",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "1b56bf90-a1a9-4dc3-b0f8-3ea0cba097e5"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has my question been answered?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Ana answered her independent total-quantity question; your prefix choice is still open."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Your callback links Ben’s prefix question. Ana’s total-quantity question is separate. You cannot answer her question; her two connections see only her answer action.",
+      "when": "Ana asks: \"The summary should show total quantity.\"",
+      "then": "Your question is answered and an exact retry recovers it. Your second connection sees the answer while Ben’s question remains pending. A competing second answer is refused.",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    },
+    {
+      "id": "continue-with-both-actual-answers",
+      "title": "Continue with both actual answers",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What prefix should the saved-cart summary use?",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "1b56bf90-a1a9-4dc3-b0f8-3ea0cba097e5"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use Saved cart: as the prefix."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded. The same delivery can now continue using both answers."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "What should the saved-cart summary count?",
+                  "from": "Supabuild",
+                  "to": "Ana",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "1c2324eb-1f30-470b-a2a7-86e4ee9b5718"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "4a9e45a7-6d3b-48fb-b96e-3766dff4175e"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show total quantity."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your question is answered. Ben’s prefix question is still pending."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Retry my answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same answer is recovered; your second connection sees that resolution too."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What did the code use?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The existing thread committed sum(items.values()) for your total quantity and the exact Saved cart: prefix from Ben’s answer. The source and later completion record are linked."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Your question is answered and an exact retry recovers it. Your second connection sees the answer while Ben’s question remains pending. A competing second answer is refused.",
+      "when": "Ben asks: \"Use the prefix Saved cart:.\"",
+      "then": "The same delivery continued with both answers. The committed implementation uses sum(items.values()) for Ana’s total quantity and the exact Saved cart: prefix from your answer. Source and later completion evidence remain linked.",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    }
+  ]
+}

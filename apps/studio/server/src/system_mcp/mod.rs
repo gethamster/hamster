@@ -25,21 +25,31 @@ use std::sync::Arc;
 /// capture ask say it. The ontology says it in the same words (`tools::tests` checks).
 macro_rules! people_decide {
     () => {
-        "A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key> and the decision as body: it runs under their own approve permission and adapts to the document's standing"
+        "A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing"
     };
 }
 
 mod capabilities;
 pub mod events;
-mod feedback;
+pub(crate) mod feedback;
+pub(crate) mod hosted_feedback;
 pub(crate) mod links;
 mod mcp_apps;
+mod models;
+mod overview;
+mod people;
+mod prompts;
 mod server;
 pub(crate) mod setup;
+mod signals;
 mod source;
+mod source_export;
+pub(crate) mod telemetry;
 mod tools;
+mod variables;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
+pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
 
 pub const METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 const ROOT_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
@@ -61,6 +71,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         // Inside authentication: only verified requests are buffered for the rewrite.
         .route_layer(middleware::from_fn(capabilities::rewrite_results))
         .route_layer(middleware::from_fn_with_state(state, authorize))
+        .route_layer(middleware::from_fn(telemetry::observe))
         .route(METADATA_PATH, get(metadata))
         // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.
         .route(ROOT_METADATA_PATH, get(metadata))
@@ -112,10 +123,20 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
         )
             .into_response();
     }
-    let (grant, guard) = match authenticate(&state, request.headers()).await {
+    let started = std::time::Instant::now();
+    let authenticated = authenticate(&state, request.headers()).await;
+    if let Some(trace) = telemetry::Trace::current() {
+        trace.duration("mcp.authentication.duration_ms", started.elapsed());
+    }
+    let (grant, guard) = match authenticated {
         Ok(access) => access,
         Err(response) => return *response,
     };
+    if let Some(trace) = telemetry::Trace::current() {
+        trace.attribute("app.organization_id", json!(grant.org_id.to_string()));
+        trace.attribute("app.project_id", json!(grant.project_id.to_string()));
+        trace.attribute("mcp.connection.id", json!(grant.id.to_string()));
+    }
     request.extensions_mut().insert(Access {
         grant,
         guard: Arc::new(tokio::sync::Mutex::new(Some(guard))),

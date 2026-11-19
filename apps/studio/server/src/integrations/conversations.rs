@@ -1,5 +1,5 @@
 use super::{
-    clients::{Clients, json_response},
+    clients::{self, Clients, json_response},
     operations,
 };
 use crate::{
@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Duration;
+use system_service_lifecycle::wait::{Backoff, Wait, proxy_unreached};
 use uuid::Uuid;
 
 pub(super) mod admission;
@@ -116,16 +117,44 @@ pub async fn load(
     action: &str,
 ) -> AppResult<Conversation> {
     let mut conversation = authorized(state, actor, id, action).await?;
-    conversation.minion = match crate::team_work::minion::route(state, id).await? {
-        Some(route) => Some(route),
-        None => crate::team_work::workspace::route(state, id).await?,
-    };
+    conversation.minion = route(state, id, action == "comment", true).await?;
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
+/// [`load`] for Studio's background copies and a viewer's event stream: neither
+/// demands diagnostic compute nor refreshes an active workspace's quiet clock.
+pub(crate) async fn load_without_activity(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    action: &str,
+) -> AppResult<Conversation> {
+    let mut conversation = authorized(state, actor, id, action).await?;
+    conversation.minion = route(state, id, false, false).await?;
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
+    Ok(conversation)
+}
+/// The sandbox route of a minion-placed conversation: its thread minion, else its
+/// project's team workspace. The binding and key are those of the current generation.
+async fn route(
+    state: &AppState,
+    id: Uuid,
+    demand: bool,
+    activity: bool,
+) -> AppResult<Option<crate::team_work::minion::Route>> {
+    Ok(match crate::team_work::minion::route(state, id).await? {
+        Some(route) => Some(route),
+        None if demand => crate::team_work::workspace::route(state, id).await?,
+        None if activity => crate::team_work::workspace::read_route(state, id).await?,
+        None => crate::team_work::workspace::route_without_activity(state, id).await?,
+    })
+}
+
 /// The access checks of `load` without a route to the agent: for reads Studio serves
 /// from its own records, which a starting, recovering or sleeping workspace must not
 /// hide. Never use the result to contact the agent.
-async fn authorized(
+/// Authorize persisted metadata without resolving or refreshing the runtime route.
+pub(crate) async fn authorized(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
@@ -340,11 +369,17 @@ async fn create(
             .await?
         }
     };
-    Ok(Json(
-        authorized(&state, user.user_id, id, "read")
-            .await?
-            .projection(),
-    ))
+    let conversation = authorized(&state, user.user_id, id, "read").await?;
+    if let Some(project) = conversation.project.filter(|_| input.scope.is_some())
+        && !crate::team_work::workspace::placed(&state, id).await?
+    {
+        // Request Chief's workspace while opening the conversation, before its first
+        // message. The project sweep retries registration failures independently.
+        if let Err(error) = crate::team_work::workspace::ensure(&state, project).await {
+            tracing::warn!(%project, %error, "Chief workspace request pending");
+        }
+    }
+    Ok(Json(conversation.projection()))
 }
 async fn create_chief(
     state: &AppState,
@@ -365,7 +400,7 @@ async fn create_chief(
     let project = Some(project);
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
-        let previous = load(state, actor, id, "comment").await?;
+        let previous = authorized(state, actor, id, "comment").await?;
         if previous.thread != thread || previous.project != project {
             return Err(AppError::Conflict(
                 "This operation already identifies a different conversation scope.".into(),
@@ -514,6 +549,14 @@ async fn message(
             .await
             .map(|value| Json(value).into_response())
     };
+    crate::tenant_activity::ui_message(
+        &state,
+        user.user_id,
+        id,
+        &input.operation_id,
+        crate::tenant_activity::admitted(&result),
+    )
+    .await;
     tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
         operation_id=%input.operation_id, success=result.is_ok(),
         elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
@@ -593,6 +636,14 @@ pub(crate) async fn send_team(
     )
     .await
 }
+/// What System's approval of a delivery session's token-limit request did.
+pub(crate) enum Continuation {
+    /// The session took the approval.
+    Approved,
+    /// The session had ended: its transcript is kept and its generation ended here, so the
+    /// thread's next delivery opens a new session seeded with it.
+    SessionEnded(String),
+}
 /// Approves the harness's pending token-limit request on a delivery thread's own
 /// conversation, with the same authority that delivers its messages. Only an exact
 /// harness-minted request of the current session is answered.
@@ -601,7 +652,7 @@ pub(crate) async fn continue_team_session(
     actor: Uuid,
     id: Uuid,
     request: &Value,
-) -> AppResult<()> {
+) -> AppResult<Continuation> {
     let conversation = load(state, actor, id, "comment").await?;
     // Reconciliation already checked the request's shape against the history's session.
     // A failure here means the session ended or was replaced since that read: the next
@@ -619,7 +670,7 @@ pub(crate) async fn continue_team_session(
         "team-limit:{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(request_id.as_bytes())
     );
-    let receipt = json_response(
+    let receipt = match json_response(
         Clients::configured(conversation.org)?
             .conversation_request(
                 reqwest::Method::POST,
@@ -632,13 +683,24 @@ pub(crate) async fn continue_team_session(
             .send()
             .await,
     )
-    .await?;
+    .await
+    {
+        // The session ended, so it can take no approval. Keep its transcript and end it as a
+        // message does; the caller queues the work's continuation for a new session.
+        Err(AppError::AgentSessionEnded) => {
+            transcripts::sync(state, &conversation, actor).await?;
+            transcripts::end(&state.pool, conversation.id, session, transcripts::SESSION_ENDED)
+                .await?;
+            return Ok(Continuation::SessionEnded(session.to_owned()));
+        }
+        other => other?,
+    };
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the delivery session.".into(),
         ));
     }
-    Ok(())
+    Ok(Continuation::Approved)
 }
 enum MessageOrigin {
     Ordinary(&'static str),
@@ -673,11 +735,12 @@ async fn send_scoped(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
+    let wait = agent_wait(&origin);
     let source_kind = match origin {
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
     };
-    let conversation = load(state, actor, id, "comment").await?;
+    let conversation = authorized(state, actor, id, "comment").await?;
     if conversation.dream_run == Some("signals") && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
@@ -711,20 +774,60 @@ async fn send_scoped(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    let message = message_body(text, files);
-    let result = send_upstream(
-        state,
-        actor,
-        &conversation,
-        operation,
-        &message,
-        provenance,
-        source_kind,
-        legacy_reservation,
-        operations::Dispatch::Direct,
-    )
+    let mut unrouted = false;
+    let result = async {
+        let routed = match load(state, actor, id, "comment").await {
+            Ok(routed) => routed,
+            Err(AppError::WorkspaceStartFailed(_)) if !lease.was_pending() => {
+                return Err(AppError::Unavailable(
+                    "The workspace failed to start. Delivery is still uncertain; retry with the same operation ID.".into(),
+                ));
+            }
+            Err(error) => {
+                unrouted = true;
+                return Err(error);
+            }
+        };
+        let message = message_body(text, files);
+        send_upstream(
+            state,
+            actor,
+            &routed,
+            operation,
+            &message,
+            provenance,
+            source_kind,
+            legacy_reservation,
+            Sending {
+                dispatch: operations::Dispatch::Direct,
+                wait,
+            },
+        )
+        .await
+    }
     .await;
-    operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
+    // A starting workspace refused this attempt before any send, so an ask no attempt ever
+    // sent stays `pending`, never uncertain (`admission::queue_ask`).
+    if unrouted
+        && lease.was_pending()
+        && result.as_ref().is_err_and(|error| {
+            matches!(error, AppError::Unavailable(_))
+                && crate::team_work::workspace::is_starting(error)
+        })
+    {
+        operations::finish_as(
+            state,
+            conversation.org,
+            actor,
+            operation,
+            &lease,
+            "pending",
+            None,
+        )
+        .await?;
+    } else {
+        operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
+    }
     if result.is_ok() && source_kind == "human" && provenance.is_none() {
         tokio::join!(
             crate::intelligence::memory::evidence::capture_message(
@@ -755,7 +858,39 @@ enum Upstream {
         session: String,
         reason: &'static str,
     },
+    /// The route did not verify Studio's signature; nothing was delivered.
+    Unverified,
+    /// The agent did not receive the request; nothing was delivered.
+    Unreached,
+    /// The request was sent and no response arrived; the agent may have the message.
+    Lost,
 }
+
+/// Who waits for an agent that a message did not reach. A caller that is waiting for the
+/// answer (a member, an agent host) gets the shared wait here. Team deliveries and
+/// Studio's own messages already sit in a durable queue that sends them again, so they
+/// are not also held here: one unreachable agent would stall every other delivery.
+fn agent_wait(origin: &MessageOrigin) -> Option<Wait> {
+    match origin {
+        MessageOrigin::Team | MessageOrigin::Ordinary("system") => None,
+        MessageOrigin::Ordinary(_) => Some(Wait::CALLER),
+    }
+}
+
+/// How one message is dispatched, and who waits for an agent it did not reach.
+#[derive(Clone, Copy)]
+struct Sending {
+    dispatch: operations::Dispatch,
+    /// `None` when a durable queue sends the message again; see [`agent_wait`].
+    wait: Option<Wait>,
+}
+
+/// Sends one message, with the session and route repairs a first attempt can need.
+///
+/// With `wait`, an agent that is restarting or being replaced is waited out: a request
+/// that found no agent, or whose response was lost, is sent again after a pause. Every
+/// send carries its delivery or operation ID, so the agent accepts a repeat once. Each
+/// attempt runs in its own transaction, so the wait holds no lock.
 async fn send_upstream(
     state: &AppState,
     actor: Uuid,
@@ -765,35 +900,121 @@ async fn send_upstream(
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
-    dispatch: operations::Dispatch,
+    sending: Sending,
 ) -> AppResult<Value> {
-    let attempt = || {
-        send_upstream_once(
+    let Sending { dispatch, wait } = sending;
+    let mut conversation = conversation.clone();
+    let (mut restored, mut rerouted) = (false, false);
+    let mut backoff = wait.map(Backoff::start);
+    loop {
+        let attempt = send_upstream_once(
             state,
             actor,
-            conversation,
+            &conversation,
             operation,
             message,
             provenance,
             source_kind,
             legacy_reservation,
             dispatch,
-        )
-    };
-    match attempt().await? {
-        Upstream::Sent(receipt) => Ok(receipt),
-        Upstream::SessionUnavailable { session, reason } => {
-            // The transcript is already Studio's; end the old generation and continue the
-            // conversation on a new session seeded with its recent turns.
-            transcripts::end(&state.pool, conversation.id, &session, reason).await?;
-            match attempt().await? {
-                Upstream::Sent(receipt) => Ok(receipt),
-                Upstream::SessionUnavailable { .. } => Err(AppError::Unavailable(
+        );
+        match attempt.await? {
+            Upstream::Sent(receipt) => return Ok(receipt),
+            Upstream::SessionUnavailable { session, reason } if !restored => {
+                // The transcript is already Studio's; end the old generation and continue
+                // the conversation on a new session seeded with its recent turns.
+                transcripts::end(&state.pool, conversation.id, &session, reason).await?;
+                restored = true;
+            }
+            Upstream::SessionUnavailable { .. } => {
+                return Err(AppError::Unavailable(
                     "The agent session could not be restored; retry with the same operation ID."
                         .into(),
-                )),
+                ));
+            }
+            Upstream::Unverified => {
+                reroute(state, actor, &mut conversation, rerouted).await?;
+                rerouted = true;
+            }
+            outcome @ (Upstream::Unreached | Upstream::Lost) => {
+                let waited = match backoff.as_mut() {
+                    Some(backoff) => backoff.pause().await,
+                    None => false,
+                };
+                if !waited {
+                    return Err(match outcome {
+                        Upstream::Unreached => AppError::AgentUnreachable,
+                        _ => clients::Transport::Lost.into(),
+                    });
+                }
+                tracing::info!(
+                    conversation = %conversation.id,
+                    "Agent did not answer a delivery; sending it again"
+                );
             }
         }
+    }
+}
+/// What a 401 from a route means for a request Studio signed for one binding.
+#[derive(Debug, PartialEq, Eq)]
+enum Unverified {
+    /// The route moved to another binding since the request was signed: resend to it.
+    Resend,
+    /// The route moved again; nothing was delivered and the next attempt is the caller's.
+    Starting,
+    /// The signed binding is still the conversation's route: the refusal stands.
+    Refused,
+}
+
+/// The owner's ingress and the agent behind it verify only the generation they serve,
+/// and a sandbox keeps its route when it starts its next generation in place (a start,
+/// reboot or wake). So a request Studio signed before that change, and sent or resent
+/// after it, is answered 401 although nobody's access changed. The refusal is a
+/// permission failure only while the `signed` binding is still the `current` route.
+fn unverified(signed: Option<Uuid>, current: Option<Uuid>, rerouted: bool) -> Unverified {
+    match (signed, current) {
+        (Some(signed), Some(current)) if signed != current && !rerouted => Unverified::Resend,
+        (Some(signed), Some(current)) if signed != current => Unverified::Starting,
+        _ => Unverified::Refused,
+    }
+}
+
+/// A route answered 401 to a request signed for `conversation`'s binding. When the route
+/// has moved to another binding, take it (and the session the sandbox retained) for one
+/// more attempt. Nothing was delivered, so a route that is not serving yet is a starting
+/// session, never an uncertain delivery.
+async fn reroute(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &mut Conversation,
+    rerouted: bool,
+) -> AppResult<()> {
+    let signed = conversation.minion.as_ref().map(|route| route.binding);
+    if signed.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    let current = match route(state, conversation.id, true, true).await {
+        Err(AppError::Unavailable(_)) => return Err(AppError::AgentSessionStarting),
+        other => other?,
+    };
+    match unverified(
+        signed,
+        current.as_ref().map(|route| route.binding),
+        rerouted,
+    ) {
+        Unverified::Resend => {
+            tracing::info!(
+                conversation = %conversation.id,
+                "Agent route changed generation during delivery; resending to the current one"
+            );
+            conversation.minion = current;
+            match transcripts::recover_workspace_session(state, conversation, actor).await {
+                Err(AppError::Unavailable(_)) => Err(AppError::AgentSessionStarting),
+                other => other,
+            }
+        }
+        Unverified::Starting => Err(AppError::AgentSessionStarting),
+        Unverified::Refused => Err(AppError::Forbidden),
     }
 }
 /// The Eve `message`: plain text, or text then file parts when files ride along.
@@ -910,7 +1131,12 @@ async fn send_upstream_once(
                 )?
                 .json(&json!({"operationId":prewarm}));
             // Keyed by its creation operation, so a not-ready route is resent safely.
-            let receipt = deliver(warm).await?;
+            let receipt = match deliver(warm).await? {
+                Delivery::Receipt(receipt) => receipt,
+                Delivery::Unverified => return Ok(Upstream::Unverified),
+                Delivery::Unreached => return Ok(Upstream::Unreached),
+                Delivery::Lost => return Ok(Upstream::Lost),
+            };
             let session = receipt["sessionId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -1008,7 +1234,12 @@ async fn send_upstream_once(
                 reason: transcripts::SESSION_ENDED,
             });
         }
-        other => other?,
+        other => match other? {
+            Delivery::Receipt(receipt) => receipt,
+            Delivery::Unverified => return Ok(Upstream::Unverified),
+            Delivery::Unreached => return Ok(Upstream::Unreached),
+            Delivery::Lost => return Ok(Upstream::Lost),
+        },
     };
     let returned = receipt["sessionId"].as_str().ok_or_else(|| {
         AppError::Unavailable("The harness did not return a session receipt.".into())
@@ -1048,14 +1279,32 @@ async fn send_upstream_once(
 /// nothing, and so does the owner's `environment_not_ready` (a restarted owner has
 /// not yet republished the route). The same request (same delivery identity) is
 /// resent with the backoff and readiness deadline Eve's own client uses.
-async fn deliver(request: reqwest::RequestBuilder) -> AppResult<Value> {
+///
+/// Every resend carries the signature made for the route's binding when the request was
+/// built. A route that changes generation during the wait answers it with 401, which is
+/// reported as [`Delivery::Unverified`] for the caller to decide, not as a refusal.
+async fn deliver(request: reqwest::RequestBuilder) -> AppResult<Delivery> {
     deliver_within(request, Duration::from_secs(20)).await
+}
+
+/// What a route answered to a delivery.
+#[derive(Debug)]
+enum Delivery {
+    Receipt(Value),
+    /// 401: the owner's ingress or the agent did not verify Studio's signature against the
+    /// generation it serves, so nothing was delivered.
+    Unverified,
+    /// No connection was made, or the relay in front of the agent answered 502, 503 or
+    /// 504 because it had no agent to give the request to. Nothing was delivered.
+    Unreached,
+    /// The request was sent and no response arrived.
+    Lost,
 }
 
 async fn deliver_within(
     request: reqwest::RequestBuilder,
     ready_timeout: Duration,
-) -> AppResult<Value> {
+) -> AppResult<Delivery> {
     const BASE_DELAY: Duration = Duration::from_millis(250);
     const MAX_DELAY: Duration = Duration::from_secs(2);
     let deadline = tokio::time::Instant::now() + ready_timeout;
@@ -1064,14 +1313,28 @@ async fn deliver_within(
         let attempt = request
             .try_clone()
             .ok_or_else(|| AppError::Unavailable("The agent request cannot be resent.".into()))?;
-        match json_response(attempt.send().await).await {
+        let (status, bytes) = match clients::receive(attempt.send().await).await {
+            Ok(response) => response,
+            Err(clients::Transport::Unreached) => return Ok(Delivery::Unreached),
+            Err(clients::Transport::Lost) => return Ok(Delivery::Lost),
+            Err(other) => return Err(other.into()),
+        };
+        match clients::interpret(status, &bytes) {
             Err(AppError::AgentSessionStarting)
                 if tokio::time::Instant::now() + delay < deadline =>
             {
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(MAX_DELAY);
             }
-            other => return other,
+            Err(AppError::Forbidden) if status == reqwest::StatusCode::UNAUTHORIZED => {
+                return Ok(Delivery::Unverified);
+            }
+            // `interpret` has already read the owner's own "route not ready" 503 as a
+            // starting session; what is left of these statuses is a relay with no agent.
+            Err(AppError::Unavailable(_)) if proxy_unreached(status.as_u16()) => {
+                return Ok(Delivery::Unreached);
+            }
+            other => return other.map(Delivery::Receipt),
         }
     }
 }
@@ -1123,6 +1386,12 @@ pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Va
     history_with(state, actor, id, Freshness::Required, None).await
 }
 
+/// `history_as` from Studio's stored records alone, for a read while the conversation's
+/// workspace starts and has no route to copy from.
+pub(crate) async fn stored_history(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
+    history_with(state, actor, id, Freshness::BestEffort, None).await
+}
+
 /// `history_as` for a conversation the caller has just `load`ed for `read` as `actor`, so a
 /// caller that needs the conversation itself loads and authorizes it once. The sync follows
 /// that load's route, so only `load` (never `authorized`) may produce it.
@@ -1157,8 +1426,12 @@ async fn history_from(
 ) -> AppResult<Value> {
     let id = conversation.id;
     let mut projection = conversation.projection();
-    if freshness == Freshness::Required && conversation.session.is_some() && before.is_none() {
-        transcripts::sync(state, conversation, actor).await?;
+    if freshness == Freshness::Required && before.is_none() {
+        if conversation.session.is_some() {
+            transcripts::sync(state, conversation, actor).await?;
+        }
+        // The stored events are now current, also for a session that has ended.
+        admission::recover_unreceived(state, conversation, actor).await?;
     }
     // Read the cursor before history, so concurrent syncing can only cause harmless replay.
     if let Some(generation) = transcripts::active(&state.pool, id).await? {
@@ -1193,7 +1466,16 @@ async fn stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
 ) -> AppResult<Response> {
-    let conversation = load(&state, user.user_id, id, "read").await?;
+    let conversation = match load_without_activity(&state, user.user_id, id, "read").await {
+        Err(error) if crate::team_work::workspace::is_starting(&error) => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"code":"workspace_starting","error":"Chief's workspace is starting."})),
+            )
+                .into_response());
+        }
+        result => result?,
+    };
     let session = conversation
         .session
         .as_deref()
@@ -1276,7 +1558,7 @@ async fn stream(
 
 #[cfg(test)]
 mod delivery_tests {
-    use super::{deliver, deliver_within};
+    use super::{Delivery, Unverified, deliver, deliver_within, unverified};
     use crate::error::AppError;
     use axum::{Json, Router, http::StatusCode, routing::post};
     use serde_json::json;
@@ -1321,7 +1603,9 @@ mod delivery_tests {
         let request = reqwest::Client::new()
             .post(url)
             .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
-        let receipt = deliver(request).await.unwrap();
+        let Delivery::Receipt(receipt) = deliver(request).await.unwrap() else {
+            panic!("the route verified this delivery");
+        };
         assert_eq!(receipt["sessionId"], "wrun_ready");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
         server.abort();
@@ -1364,7 +1648,9 @@ mod delivery_tests {
         let request = reqwest::Client::new()
             .post(url)
             .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
-        let receipt = deliver(request).await.unwrap();
+        let Delivery::Receipt(receipt) = deliver(request).await.unwrap() else {
+            panic!("the route verified this delivery");
+        };
         assert_eq!(receipt["sessionId"], "wrun_ready");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
         server.abort();
@@ -1395,6 +1681,130 @@ mod delivery_tests {
             deliver_within(request, Duration::from_secs(1)).await,
             Err(AppError::AgentSessionStarting)
         ));
+        server.abort();
+    }
+
+    /// A restarted owner whose route is unpublished, then refuses with `status`.
+    async fn refusing_owner(
+        unpublished: usize,
+        status: StatusCode,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) < unpublished {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"code":"environment_not_ready"})),
+                        )
+                    } else {
+                        (status, Json(json!({})))
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}/"), attempts, server)
+    }
+
+    /// An agent that is restarting did not receive the message: nothing listens on its
+    /// port, or the relay in front of it has no agent to give the request to. That is
+    /// told apart from the agent's own failure, which may have delivered the message.
+    #[tokio::test]
+    async fn an_agent_that_is_not_there_did_not_receive_the_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let request = reqwest::Client::new()
+            .post(closed)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(deliver(request).await, Ok(Delivery::Unreached)));
+
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let (url, attempts, server) = refusing_owner(0, status).await;
+            let request = reqwest::Client::new()
+                .post(url)
+                .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+            assert!(
+                matches!(deliver(request).await, Ok(Delivery::Unreached)),
+                "{status}"
+            );
+            // The caller that owns the wait sends it again, not this attempt.
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            server.abort();
+        }
+
+        let (url, _, server) = refusing_owner(0, StatusCode::INTERNAL_SERVER_ERROR).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(
+            deliver(request).await,
+            Err(AppError::Unavailable(_))
+        ));
+        server.abort();
+    }
+
+    /// The owner published the sandbox's next generation under the same route while
+    /// the delivery waited: it no longer verifies the signature this request carries.
+    #[tokio::test]
+    async fn a_route_that_changed_generation_during_the_wait_is_not_a_refusal() {
+        let (url, attempts, server) = refusing_owner(2, StatusCode::UNAUTHORIZED).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(deliver(request).await, Ok(Delivery::Unverified)));
+        // The stale signature is not resent.
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.abort();
+    }
+
+    #[test]
+    fn a_401_is_a_refusal_unless_the_route_left_the_signed_binding() {
+        let (signed, next) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        // Revoked or mismatched principal: the binding Studio signed for still serves.
+        assert_eq!(
+            unverified(Some(signed), Some(signed), false),
+            Unverified::Refused
+        );
+        // The sandbox started its next generation in place while the request waited.
+        assert_eq!(
+            unverified(Some(signed), Some(next), false),
+            Unverified::Resend
+        );
+        // One resend only; a route that keeps moving is still starting.
+        assert_eq!(
+            unverified(Some(signed), Some(next), true),
+            Unverified::Starting
+        );
+        assert_eq!(
+            unverified(Some(signed), Some(signed), true),
+            Unverified::Refused
+        );
+        // No sandbox route: the top-level runtime's refusal is never retried.
+        assert_eq!(unverified(None, None, false), Unverified::Refused);
+        assert_eq!(unverified(Some(signed), None, false), Unverified::Refused);
+    }
+
+    /// A verified request the agent denies stays a refusal.
+    #[tokio::test]
+    async fn a_denied_delivery_stays_refused() {
+        let (url, attempts, server) = refusing_owner(0, StatusCode::FORBIDDEN).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(deliver(request).await, Err(AppError::Forbidden)));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
         server.abort();
     }
 }

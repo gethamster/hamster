@@ -137,13 +137,50 @@ struct Policy {
     #[serde(default)]
     deadline_unix_ms: u64,
 }
-/// Adam labels `ModelError::Config` as a missing provider key, so admission, accounting
-/// and hosted broker failures use `Other`, shown as written. Adam does not retry it within
-/// the call but classifies it `Recoverable`: a conversation parks the turn for the user,
-/// and a task's durable step runs again (see `model_broker::not_sent_again` for a call
-/// that must not be sent again).
+/// A model call that did not start: Studio did not admit it, or the agent could not send
+/// it. Adam labels `ModelError::Config` as a missing provider key, so generic admission,
+/// accounting and hosted broker failures use this instead; recognized Studio admission
+/// refusals use `AdmissionRefused` and carry their person-facing reason separately.
+///
+/// The error states its effect, `none`: nothing reached the provider. It is not retryable
+/// here, because the agent already waited where waiting helps (`wait_out_unavailability`),
+/// and a second layer that also waits multiplies the delay. So Adam's harness neither
+/// retries nor reissues it: a conversation parks the turn for the person, and a task run
+/// fails with the failure as its output.
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
-    ModelError::other(value.to_string())
+    ModelError::call_failed(
+        value.to_string(),
+        adam_protocol::FailureEffect::None,
+        false,
+        None,
+    )
+}
+/// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
+/// not a refusal for the person.
+pub(crate) const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask the people who run this Studio installation.";
+
+/// Studio's answer to an admission call, as the person reads it, on the brokered and the
+/// native path alike: a refusal for the person ([`admission_refusal`]), else
+/// [`RESERVATION_FAILED`]. Studio's text stays in this log; no event carries it.
+pub(crate) fn studio_error(value: anyhow::Error) -> ModelError {
+    tracing::warn!(error = %format!("{value:#}"), "hosted model admission failed");
+    admission_refusal(&value).unwrap_or_else(|| error(RESERVATION_FAILED))
+}
+
+/// Studio's refusal for the person: a coded one as [`ModelError::AdmissionRefused`] with its
+/// code, or, from a Studio before `studio-agent-api` level 3, an uncoded one whose text is
+/// exactly an earlier Studio sentence (`client::EARLIER_STUDIO_SENTENCES`), passed on as
+/// written as it was before. Anything else is not a refusal for the person.
+pub(crate) fn admission_refusal(value: &anyhow::Error) -> Option<ModelError> {
+    let refused = value.downcast_ref::<crate::client::CapabilityError>()?;
+    if let Some(reason) = refused.admission_reason() {
+        return Some(ModelError::AdmissionRefused {
+            reason: reason.to_owned(),
+            message: refused.message.clone(),
+            retryable: false,
+        });
+    }
+    refused.earlier_studio_sentence().map(error)
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -235,6 +272,15 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
     };
     execute_bound(client.as_ref(), capability, args).await
 }
+/// The reservation call `execute` makes, on the route a test names.
+#[cfg(test)]
+pub(crate) async fn execute_on(
+    client: Option<&StudioClient>,
+    capability: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    execute_bound(client, capability, args).await
+}
 async fn execute_bound(
     client: Option<&StudioClient>,
     capability: &str,
@@ -268,7 +314,7 @@ async fn policy(
             json!({"scope":scope,"provider":provider,"modelId":model}),
         )
         .await
-        .map_err(error)?,
+        .map_err(studio_error)?,
     )
     .map_err(error)
 }
@@ -289,7 +335,7 @@ fn inline(data: &FileData) -> bool {
     }
 }
 /// The byte bound is explicitly bytes, not a fabricated token estimate.
-fn request_bytes(
+pub(crate) fn request_bytes(
     request: &ModelRequest,
     auth: Option<&adam_protocol::SessionAuthContext>,
 ) -> ModelResult<Vec<u8>> {
@@ -462,6 +508,9 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         earlier_files_as_names(&mut request);
+        // Before anything validates, hashes or sends the request: the output its model
+        // selection asks for is this agent's own option and not a provider's.
+        crate::model_broker::apply_selected_output(&mut request);
         let confined = confine_signals_model(&mut request);
         Box::pin(async move {
             let mut timing = timing::Call::start(
@@ -574,7 +623,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {
@@ -625,7 +674,9 @@ async fn metered_stream(
             state.observation.polling();
             let part = tokio::select! {part=state.inner.next()=>part,_=state.abort.cancelled()=>Some(Err(ModelError::Aborted))};
             let content = matches!(&part, Some(Ok(ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty());
-            state.observation.received(content);
+            if part.is_some() {
+                state.observation.received(content);
+            }
             if part.is_none() {
                 state.observation.outcome("incomplete");
             }
@@ -663,6 +714,7 @@ async fn metered_stream(
                     // Finish settles observed bytes even when token usage is unknown.
                     let mut receipt = json!({"scope":state.scope,"callId":state.call_id,"outputBytes":state.bytes});
                     if let Some(usage) = usage {
+                        state.observation.usage(&usage);
                         let Some(tokens) = token_receipt(&usage) else {
                             state.ended = true;
                             return Some((
@@ -798,6 +850,103 @@ mod tests {
     use super::*;
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
+    }
+    /// The output a model selection asks for travels in this agent's own namespace of the
+    /// provider options. It is the request's limit by the time the request is validated,
+    /// where any other provider option is refused.
+    #[test]
+    fn a_selections_output_is_the_requests_limit_before_the_request_is_validated() {
+        let mut selection = adam::ModelSelection::from(adam::StaticModel::Id("mock/model".into()));
+        crate::model_broker::ask_for_output(&mut selection, 32_768);
+        let carried = |selection: &adam::ModelSelection| ModelRequest {
+            provider_options: selection
+                .model_options
+                .clone()
+                .and_then(|options| options.provider_options)
+                .map(|options| {
+                    options
+                        .into_iter()
+                        .map(|(namespace, values)| (namespace, serde_json::Value::Object(values)))
+                        .collect()
+                }),
+            ..ModelRequest::new(vec![ModelMessage::user_text("hello")])
+        };
+        let mut request = carried(&selection);
+        assert!(
+            request_bytes(&request).is_err(),
+            "the raw option is not a provider's"
+        );
+        crate::model_broker::apply_selected_output(&mut request);
+        assert_eq!(request.max_output_tokens, Some(32_768));
+        assert!(request.provider_options.is_none());
+        assert!(request_bytes(&request).is_ok());
+        // A limit the request names itself wins, and the option still leaves the request.
+        let mut named = carried(&selection);
+        named.max_output_tokens = Some(1_800);
+        crate::model_broker::apply_selected_output(&mut named);
+        assert_eq!(named.max_output_tokens, Some(1_800));
+        assert!(request_bytes(&named).is_ok());
+    }
+    /// The native (unbrokered) path reads Studio's answer as the brokered path does
+    /// (`studio_error`): a coded refusal keeps its reason, an earlier Studio's sentence passes
+    /// on, and any other answer, whatever its status or text, reads as the agent's own
+    /// sentence; Studio's capability, status and text are in no error the event carries.
+    #[test]
+    fn the_native_path_reads_studios_answer_as_the_brokered_path_does() {
+        let refused = |status: u16, message: &str, code: Option<&str>| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "budget.reserve".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: message.into(),
+                code: code.map(str::to_owned),
+                retryable: code.map(|_| false),
+            }
+            .into()
+        };
+        for (status, message) in [
+            (401, "Sign in to continue."),
+            (409, "Reload the changed connection."),
+            (500, "Capability failed"),
+            (
+                503,
+                "Model access is unavailable. Try again in a few minutes.",
+            ),
+        ] {
+            let error = studio_error(refused(status, message, None));
+            // Nothing reached the provider, and the same call does not succeed now.
+            assert!(
+                matches!(
+                    error,
+                    ModelError::CallFailed {
+                        effect: adam_protocol::FailureEffect::None,
+                        retryable: false,
+                        ..
+                    }
+                ),
+                "{status}: {error:?}"
+            );
+            assert_eq!(error.to_string(), RESERVATION_FAILED, "{status}");
+            assert!(
+                !format!("{error:?}").contains(message),
+                "{status}: {error:?}"
+            );
+        }
+        let unreachable = studio_error(anyhow::anyhow!("connection reset"));
+        assert_eq!(unreachable.to_string(), RESERVATION_FAILED);
+        let earlier = crate::client::EARLIER_STUDIO_SENTENCES[0];
+        assert_eq!(
+            studio_error(refused(409, earlier, None)).to_string(),
+            earlier
+        );
+        let coded = studio_error(refused(
+            409,
+            "Studio's sentence",
+            Some("model_request_too_large"),
+        ));
+        assert!(
+            matches!(&coded, ModelError::AdmissionRefused { reason, .. } if reason == "model_request_too_large"),
+            "{coded:?}"
+        );
     }
     #[test]
     fn settlement_charges_all_input_and_reports_the_cached_share() {
@@ -1065,4 +1214,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
-mod smoke;
+pub(crate) mod smoke;

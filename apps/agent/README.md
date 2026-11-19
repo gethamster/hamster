@@ -91,8 +91,11 @@ Records written before runtime selection remain on `docker`. The tool backend
 restores each generation's recorded image and workload-template version after a
 catalog update, verifying them against its existing gateway UUID and provenance.
 Promotion records pin the destination workload before creation so retries retain
-that same version. Preview forwarding still requires an exact currently configured
-image/template/version tuple; older versions need an approved configured tuple.
+that same version. Preview forwarding to a sandbox without an owner binding still
+requires an exact currently configured image/template/version tuple; older versions
+need an approved configured tuple. An owner-bound sandbox needs only a digest-pinned
+image from a repository its owner template enrolls, so it stays previewable after
+a new build in the same repository.
 
 New owner placements use `standard` when both `--standard-policy` and
 `--standard-workspace-policy` are configured. The existing `--policy` and
@@ -108,8 +111,10 @@ request preserves the session or thread identity and moves `/sandbox`, including
 hidden files, Git state and file modes, to a new Kata sandbox. The owner or tool
 backend journals the source, destination and creation operation before dispatch,
 quiesces controlled work, verifies the transferred archive and destination runtime,
-then commits the active sandbox. An interrupted transfer retains its source and
-reuses the recorded destination on retry. A completed move stays on Docker.
+then commits the active sandbox. A failed transfer retains its source and discards
+its owned, uncommitted destination before retrying. A transfer that an owner restart
+cut short retains both and copies into the same destination again. A completed move
+stays on Docker.
 
 A move restarts processes; it does not transfer memory. Standard thread entries and
 coding harnesses run under the workspace helper's process controller so quiescence
@@ -128,9 +133,52 @@ The agent receives the interruption and decides how to continue from the preserv
 workspace. Transferred source sandboxes remain recorded until ordinary lifecycle
 cleanup verifies their removal.
 
-The lifecycle owner journals cleanup of a recorded `Deleting` allocation before
-issuing its authenticated delete. Transport failures reuse that request identity;
-an acknowledged response is reconciled against the exact sandbox UUID before a
-new cleanup attempt. Only confirmed absence permits a new physical name and create
-identity. A promotion keeps its source, logical generation and interrupted command
-identities throughout this cleanup. An unreachable or replaced target blocks retry.
+The owner saves the original promotion create request before admission and records
+its admitted UUID before readiness, import, or deletion. Retry uses that same request,
+including its policy and command, even after configuration changes. A name alone
+does not establish ownership. An old intent with neither a saved request nor a recorded
+UUID requires recovery and does not authorize target deletion. A recorded UUID remains
+eligible for existing guarded exact-target cleanup without replaying a saved request.
+
+A move whose copy failed discards only its owned, uncommitted destination. A move that
+an owner restart cut short keeps its destination and copies into it again when all of
+these are true: the destination's UUID is recorded and the provider shows that UUID
+under its name, placed and not failed, completed or deleting; no deletion of it is
+journaled; it was planned for the installed workspace image; and no copy into it has
+failed. The import replaces every workspace file, and the copy is compared with the
+source before commit, so files from the cut copy cannot reach the result. An attempt
+that ends because the source is not ready, or because Access refused a call at its rate
+limit, leaves the destination as it was and does not count as a failed copy. Only
+the error of the step that failed decides this, not the error of the source recovery
+that follows. The transfer notes a failed copy beside the owner's records at the moment
+it fails, so the destination is discarded even if the owner stops before it records
+the failure. The
+destination image's own definitions are kept in the workspace under a name the helper
+excludes from export and import, so a destination that restarts between two copies
+keeps them.
+
+Quiescence ends the source's main process while its container keeps running. A provider
+refuses to start such a sandbox, and the gateway then holds it in `Starting`, where it
+accepts neither a start nor a stop until its start deadline (30 minutes by default). The
+owner therefore stops a source whose main process ended before it starts it again. For
+a source that is already held in `Starting`, the attempt ends at once and is tried again
+every 30 seconds.
+
+Cleanup requires
+the exact authoritative source to remain present and not be deleting. Transport errors
+retain the deletion journal. Acknowledgement alone does not permit a new physical name
+or create identity. Only confirmed absence permits a new name and immutable request.
+Workspace image retries follow the same rule, and stale targets never become current.
+Committed destinations are not promotion cleanup candidates.
+
+Workspace archives stream through bounded RPC frames with independent response drains.
+A complete export preflight gates image and capability moves from a serving source
+before the old-binding fence; it is not a prerequisite for ordinary lifecycle loss
+and recovery of a missing, deleting, stopped, or persistently failed sandbox.
+Final frozen export and destination verification remain mandatory. This preserves
+the helper's existing limits; it does not expand them or establish native
+cancellation acknowledgement.
+
+Predecessor compute cleanup and owner-reported failed-start details take effect only
+when the tenant's owner runs a build containing the fix; an owner on an older build
+is unaffected.

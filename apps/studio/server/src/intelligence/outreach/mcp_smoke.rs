@@ -123,11 +123,28 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         .bind(charlie_connection).bind(charlie).bind(org).bind(project).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    // Chief's native context in Alice's private conversation, as native_context builds it.
-    let mut context = super::super::browser_context(&state, alice, org, Some(project)).await?;
-    context.conversation_id = Some(conversation);
-    context.project_id = Some(project);
-    assert!(context.audience.contains(&bob) && context.audience.contains(&charlie));
+    // Exercise the actual native context: project readers are not readers of
+    // Alice's private conversation, even when they may receive a routed question.
+    let context = super::super::native_context(
+        &state,
+        &super::super::Claims {
+            organization_id: org,
+            conversation_id: conversation,
+            actor_id: alice,
+            session_id: session.into(),
+            external_grant_id: None,
+            root_session_id: None,
+            parent_session_id: None,
+            parent_call_id: None,
+            specialist: None,
+        },
+        false,
+        None,
+    )
+    .await?;
+    assert_eq!(context.audience, vec![alice]);
+    assert_eq!(context.resource_id, Some(project));
+    assert_eq!(context.project_id, Some(project));
     let revision = |pool: sqlx::PgPool| async move {
         sqlx::query_scalar::<_, i64>("SELECT auth_revision FROM organizations WHERE id=$1")
             .bind(org)
@@ -204,6 +221,8 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         batch.push(alice_question);
     }
     let history = json!({"type":"input.requested","meta":{"id":"committed-mcp-question","deliveryIds":["fixture-delivery"]},"data":{"requests":batch}}).to_string() + "\n";
+    let history = Arc::new(Mutex::new(history));
+    let stream_history = history.clone();
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let posts = seen.clone();
     let secret = Uuid::new_v4().to_string().repeat(2);
@@ -212,7 +231,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         .route(
             &format!("/eve/v1/session/{session}/stream"),
             get(move || {
-                let history = history.clone();
+                let history = stream_history.lock().unwrap().clone();
                 async move { history }
             }),
         )
@@ -271,6 +290,17 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         tx.commit().await?;
     }
 
+    // An unrelated conversation/access update must not invalidate a routed
+    // question: its live route still rechecks the actual permissions and sources.
+    let unrelated_changes = if !agent_proof {
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        1
+    } else {
+        0
+    };
     // Charlie never reads the conversation, only the routed question.
     assert!(
         crate::integrations::conversations::load(&state, charlie, conversation, "read")
@@ -288,6 +318,60 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     let bobs = presentation::routed_requests(&state, bob, project, conversation).await?;
     assert_eq!(bobs.len(), 1, "{bobs:?}");
     assert_eq!(bobs[0]["requestId"], "q-bob");
+    let mut owner_questions = presentation::channel_requests(&state, alice, conversation).await?;
+    question_delivery(&state, alice, conversation, &mut owner_questions).await?;
+    let bob_status = owner_questions
+        .iter()
+        .find(|q| q["requestId"] == "q-bob")
+        .unwrap();
+    assert_eq!(bob_status["outreach"]["routeAvailable"], true);
+    assert_eq!(bob_status["outreach"]["notificationConfigured"], false);
+    assert!(
+        bob_status["outreach"]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("check their questions")
+    );
+    let charlie_status = owner_questions
+        .iter()
+        .find(|q| q["requestId"] == "q-mcp")
+        .unwrap();
+    assert_eq!(charlie_status["outreach"]["notificationConfigured"], true);
+    assert!(
+        question_delivery(&state, dana, conversation, &mut owner_questions.clone())
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE mcp_event_subscriptions SET arguments=$2 WHERE grant_id=$1")
+        .bind(bob_connection)
+        .bind(json!({"invocationId":conversation}))
+        .execute(&pool)
+        .await?;
+    question_delivery(&state, alice, conversation, &mut owner_questions).await?;
+    assert_eq!(
+        owner_questions
+            .iter()
+            .find(|q| q["requestId"] == "q-bob")
+            .unwrap()["outreach"]["notificationConfigured"],
+        true
+    );
+    sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1")
+        .bind(bob_connection)
+        .execute(&pool)
+        .await?;
+    question_delivery(&state, alice, conversation, &mut owner_questions).await?;
+    assert_eq!(
+        owner_questions
+            .iter()
+            .find(|q| q["requestId"] == "q-bob")
+            .unwrap()["outreach"]["routeAvailable"],
+        false
+    );
+    sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '1 hour' WHERE id=$1")
+        .bind(bob_connection)
+        .execute(&pool)
+        .await?;
+
     assert!(
         presentation::routed_replies(
             &state,
@@ -337,16 +421,17 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
 
     // Over the System MCP, through Charlie's own connection: the event sweep finds the ask,
     // `read discovery/<ask>` shows only the question, and `update` answers it.
-    let grant = crate::agent_access::active_grant(&state, charlie_connection).await?;
+    let grant = crate::agent_access::home_grant(&state, charlie_connection).await?;
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
         &grant,
+        &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
     )
     .await?;
     assert!(
-        changed.iter().any(|(id, _)| *id == conversation),
+        changed.iter().any(|(_, id, _)| *id == conversation),
         "{changed:?}"
     );
     let mcp = |operation: &'static str, args: Value| {
@@ -436,9 +521,49 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     );
     assert_eq!(
         revision(pool.clone()).await?,
-        before,
-        "no organization-wide revision"
+        before + unrelated_changes,
+        "routing and answering do not change the organization-wide revision"
     );
+
+    let outcome = mcp(
+        "chief.get",
+        json!({"invocationId":conversation,"requestId":"q-mcp"}),
+    )
+    .await?;
+    assert_eq!(
+        outcome["question"]["answer"],
+        json!({"text":"Use the event bus."})
+    );
+    assert_eq!(outcome["question"]["repliedBy"], json!(charlie));
+    assert!(outcome.get("result").is_none() && outcome.get("progress").is_none());
+    assert!(
+        mcp(
+            "chief.get",
+            json!({"invocationId":conversation,"requestId":"q-bob"})
+        )
+        .await
+        .is_err()
+    );
+    let later = mcp("chief.update", json!({"invocationId":conversation,"responses":[{"requestId":"q-mcp","text":"Use a different service."}]})).await?;
+    assert_eq!(later["alreadyAnswered"], true);
+    assert_eq!(
+        later["answeredRequests"][0]["answer"],
+        json!({"text":"Use the event bus."})
+    );
+    let replay = mcp("chief.update", json!({"invocationId":conversation,"responses":[{"requestId":"q-mcp","text":"Use the event bus."}]})).await?;
+    assert_eq!(replay["alreadyAnswered"], false);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "competing answers and exact retries never resume twice"
+    );
+    let event_view = mcp(
+        "chief.get",
+        json!({"invocationId":conversation,"questionOutcomes":true}),
+    )
+    .await?;
+    assert_eq!(event_view["status"], "answered");
+    assert_eq!(event_view["answeredRequests"].as_array().unwrap().len(), 1);
 
     // Only the asker cancels; afterwards the teammate sees nothing of the ask.
     let mut charlie_context = super::super::browser_context(&state, charlie, org, None).await?;
@@ -450,6 +575,15 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
             .is_err()
     );
     execute(&state, &context, "outreach.cancel", cancel).await?;
+    // A subsequent owner question still binds to Alice's execution identity even after
+    // Charlie's route is cancelled; the answer's human authorship remains Charlie's.
+    let answered_input = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='q-mcp'")
+        .bind(conversation).fetch_one(&pool).await?;
+    assert_eq!(answered_input.get::<Uuid, _>("replied_by"), charlie);
+    assert_eq!(
+        recorded_reply_actor(&mut *pool.acquire().await?, &answered_input).await?,
+        alice
+    );
     assert!(matches!(
         presentation::routed_requests(&state, charlie, project, conversation).await,
         Err(AppError::NotFound)
@@ -463,13 +597,32 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
         &grant,
+        &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
     )
     .await?;
     assert!(
-        !changed.iter().any(|(id, _)| *id == conversation),
+        !changed.iter().any(|(_, id, _)| *id == conversation),
         "{changed:?}"
+    );
+    let principal = crate::agent_access::local_principal()?;
+    let delivery = presentation::eve_delivery(
+        &principal,
+        org,
+        conversation,
+        alice,
+        posted[0]["body"]["deliveryId"].as_str().unwrap(),
+    );
+    let followup = json!({"requestId":"q-referral","kind":"question","prompt":"May I ask Dana about sign-in?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-referral","toolName":"ask_question","input":{}}});
+    history.lock().unwrap().push_str(&(json!({"type":"input.requested","meta":{"id":"owner-referral-question","deliveryIds":[delivery]},"data":{"requests":[followup]}}).to_string() + "\n"));
+    let questions = presentation::channel_requests(&state, alice, conversation).await?;
+    assert!(questions.iter().any(|q| q["requestId"] == "q-referral"));
+    let respondent: Uuid = sqlx::query_scalar("SELECT respondent_id FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='q-referral'")
+        .bind(conversation).fetch_one(&pool).await?;
+    assert_eq!(
+        respondent, alice,
+        "the referral approval belongs to the asker"
     );
     server.abort();
     Ok(())

@@ -1,4 +1,5 @@
 //! Public server time for native Chief decisions; reading time grants no authority.
+//! It reads the server clock and never a model or a request.
 use adam::workflow::clock::{Clock, SystemClock};
 use adam::{ToolDefinition, ToolError, ToolOutcome};
 use schemars::JsonSchema;

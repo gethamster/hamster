@@ -36,6 +36,59 @@ async fn authorize(
     crate::integrations::sandbox_access::authorize_member(state, "contract", input).await
 }
 
+/// A member's preview forward while a dispatch syncs its owner's role: the forward holds
+/// the organization row `FOR SHARE` and waits for the environment row the dispatch holds,
+/// and the dispatch's role sync waits for the organization row `FOR UPDATE` on its own
+/// connection (`tenant_roles::recheck_with`). The forward is refused as busy within the
+/// bound, keeping nothing; the sync then gets the row and the dispatch completes.
+async fn forward_meets_a_syncing_dispatch(
+    state: &AppState,
+    pool: &PgPool,
+    t: &Thread,
+    runner: Uuid,
+) -> anyhow::Result<()> {
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(7);
+    let used = || {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_preview_at FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(t.thread)
+        .fetch_one(pool)
+    };
+    let before = used().await?;
+    let mut dispatch = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE")
+        .bind(t.thread)
+        .execute(&mut *dispatch)
+        .await?;
+    let forward = tokio::spawn({
+        let (state, t) = (state.clone(), *t);
+        async move { authorize(&state, &t, runner, Some(3000)).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let sync = tokio::spawn({
+        let (pool, org) = (pool.clone(), t.org);
+        async move {
+            let mut sync = pool.begin().await?;
+            sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+                .bind(org)
+                .execute(&mut *sync)
+                .await?;
+            sync.commit().await?;
+            anyhow::Ok(())
+        }
+    });
+    let answer = tokio::time::timeout(BOUND, forward).await;
+    assert!(
+        matches!(&answer, Ok(Ok(Err(AppError::Unavailable(message)))) if message == crate::team_work::THREAD_BUSY),
+        "the forward is refused as busy within {BOUND:?}: {answer:?}"
+    );
+    tokio::time::timeout(BOUND, sync).await???;
+    dispatch.commit().await?;
+    assert_eq!(used().await?, before, "a refused forward records no use");
+    Ok(())
+}
+
 /// `team.preview`'s record in its own committed transaction. The execute check and thread
 /// lock around it in the shared operation path are covered through `call` below.
 async fn open(
@@ -147,6 +200,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(other_project).bind(t.org).bind(t.actor).execute(pool).await?;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, t.org).await?;
     let [runner, reader, thread_only, elsewhere, outsider, foreign] =
         std::array::from_fn(|_| Uuid::new_v4());
     for (user, grant) in [
@@ -264,6 +318,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     .fetch_one(pool)
     .await?;
     assert!(used.is_some(), "an authorization with a port records use");
+    forward_meets_a_syncing_dispatch(state, pool, t, runner).await?;
     // Sandbox access asks with the method, its action and no port: the preview's
     // provenance `GetSandbox` is a read and its `ForwardTcp` an execute. Those are
     // the only methods a member who did not start the thread gets; every other one
@@ -645,11 +700,14 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,next_attempt_at) VALUES($1,$2,'unsent',now()-interval '1 day')")
         .bind(failing).bind(t.thread).execute(pool).await?;
     let dispatched = crate::team_work::dispatch_one(state).await;
-    let (attempts, hold): (i32, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT d.attempts,e.preview_hold_started_at FROM team_deliveries d JOIN team_delivery_environments e USING(thread_id) WHERE d.id=$1")
+    let (attempts, failure, hold): (i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT d.attempts,d.failure_code,e.preview_hold_started_at FROM team_deliveries d JOIN team_delivery_environments e USING(thread_id) WHERE d.id=$1")
         .bind(failing).fetch_one(pool).await?;
+    // No agent answers here, so the delivery is held for the agent to come back and keeps
+    // its retry budget.
     assert_eq!(
-        attempts, 1,
-        "the failing delivery was attempted: {dispatched:?}"
+        (attempts, failure.as_deref()),
+        (0, Some("agent_unreachable")),
+        "the unreached delivery is held, not charged: {dispatched:?}"
     );
     assert!(hold.is_some(), "a failed send keeps the deferral");
     sqlx::query("DELETE FROM team_deliveries WHERE id=$1")

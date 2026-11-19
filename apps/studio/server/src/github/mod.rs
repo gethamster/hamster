@@ -6,9 +6,16 @@
 //! identities and selections only: installation tokens are minted on demand and
 //! written to the gateway, and a member's user token goes straight to their
 //! gateway provider, which refreshes it itself.
+pub(crate) mod access;
 pub mod app;
+pub(crate) mod authority;
+pub(crate) mod device;
+/// Finishes GitHub device codes members started; `studio serve` and the local stack run it.
+pub use device::run as run_device_codes;
+mod device_store;
 mod flows;
-mod repositories;
+mod own_app;
+pub(crate) mod repositories;
 pub mod tokens;
 
 use crate::AppState;
@@ -20,9 +27,14 @@ use axum::{
 pub use app::GitHubApp;
 pub(crate) use flows::begin_install;
 
-/// Validate the optional GitHub App configuration at startup.
-pub fn require() -> anyhow::Result<()> {
-    GitHubApp::from_env().map(|_| ())
+/// Set up this process's GitHub App from Studio's settings, once, at start-up.
+/// A partial set of Studio's own settings stops start-up; with none of them the
+/// App is learned from sandbox access at its first use, so nothing here waits
+/// on the network. A shared callback that can never return to `public_origin`
+/// does not stop start-up: it is logged when the App is built, and settings and
+/// readiness report GitHub as unusable with the reason.
+pub fn start(public_origin: &str) -> anyhow::Result<()> {
+    app::GitHub::new(GitHubApp::source(public_origin)?, public_origin).install()
 }
 
 /// `https://github.com/<owner>/<repo>/pull/<n>` as (`owner/repo`, n).
@@ -41,6 +53,16 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/github/account/link", post(flows::link))
         .route("/api/v1/github/callback", get(flows::callback))
+        .route(
+            "/api/v1/admin/github/app",
+            get(own_app::show).put(own_app::put).delete(own_app::delete),
+        )
+        .route("/api/v1/admin/github/app/manifest", post(own_app::manifest))
+        .route("/api/v1/admin/github/app/created", get(own_app::created))
+        .route(
+            "/api/v1/admin/github/app/disconnect",
+            post(own_app::disconnect),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/github",
             get(repositories::overview),

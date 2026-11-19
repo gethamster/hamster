@@ -61,3 +61,16 @@ test('signup exposes the actual provider password policy and rejects malformed p
     await assert.rejects(client.loadPasswordPolicy(), /Password requirements are unavailable/);
   } finally { globalThis.fetch = original; }
 });
+test('a limited sign-in read shows the server’s sentence', async () => {
+  const original = globalThis.fetch;
+  const sentence = 'Too many authentication requests. Try again shortly.';
+  try {
+    globalThis.fetch = async () => Response.json({ error: sentence }, { status: 429 });
+    await assert.rejects(client.loadConfiguration(), { message: sentence });
+    await assert.rejects(client.loadPasswordPolicy(), { message: sentence });
+    globalThis.fetch = async () => new Response('busy', { status: 429 });
+    await assert.rejects(client.loadConfiguration(), { message: 'Could not load sign-in settings. Try again.' });
+    globalThis.fetch = async () => Response.json({ error: 'Internal detail.' }, { status: 500 });
+    await assert.rejects(client.loadPasswordPolicy(), { message: 'Password requirements are unavailable. Try again.' });
+  } finally { globalThis.fetch = original; }
+});

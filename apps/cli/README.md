@@ -61,6 +61,19 @@ in that project's workspace, so model access stays in the sandboxes. When ready 
 founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
 across runs.
 
+Sandbox images are keyed by their inputs: the build recipe, the System files it
+copies, its build arguments and, for the agent bundle, the Adam source. An image
+whose `dev.supabuild.inputs` label matches is reused (even from another slot's tag)
+instead of rebuilt. A change to any input rebuilds it.
+
+`cargo dev up --no-sandboxes` is the quick start for checks that need no sandbox:
+Studio, Postgres, sign-in, RustFS, Chief and the System MCP start, and sandbox
+images, the OpenShell gateway, sandbox access, the lifecycle owner and the
+`gcloud` provisioner sign-in are skipped. Setup and source paths over the MCP work.
+Anything that places a sandbox (threads, Discovery, Delivery, team workspaces) and
+provider sign-in or GitHub App access held by sandbox access fails until you restart
+without the option.
+
 The first start provisions Zitadel with
 [the installation identity helper](../studio/deploy/identity/README.md): a
 dedicated database in the stack's PostgreSQL and one container on
@@ -82,6 +95,12 @@ binary on `PATH` is not selected.
 For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
 binary independently while keeping the pinned CLI. The launcher reports its
 actual development version; this does not change the release pin.
+`SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE` selects a local supervisor image for testing
+matching gateway/supervisor changes. Use a task-specific tag or image digest;
+without this override, the launcher uses the pinned release image.
+The launcher also builds the Linux sandbox agent and compiled definitions from
+the checkout, packages them with the release bundle format, and supplies the
+bundle to the lifecycle owner. Unchanged bundles are verified and reused.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
@@ -100,11 +119,17 @@ A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
-  (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). It uses
+  (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
 Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+For an explicitly authorized local Codex import, start the stack with
+`SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
+The loopback team fixture imports that file for its founder through the provider
+registry; it never discovers credentials automatically. The private fixture
+receipt makes restarts idempotent, and the credential stays out of the checkout.
+Normal installations retain their browser sign-in flow.
 Choose **Just me** for private threads or **Entire instance** for shared access
 (an installation administrator is required). OpenShell stores the credentials
 and owns subscription refresh. `cargo dev help`
@@ -118,37 +143,54 @@ Threads work on code in their own sandbox. Without any setup, each thread gets
 the example application as a local git repository at `/sandbox/app` and delivers
 on a branch there. To work on real repositories, give the stack a GitHub App:
 `cargo dev github-app` creates one with a single click on GitHub (add
-`--org <org>` to own it there, `--origin https://<studio host>` for each
-hosted Studio that shares it, and `--public` when those Studios serve other
-GitHub accounts) and writes its settings to `.env`. A team can
+`--org <org>` to own it there, and `--public` when GitHub accounts other than
+its owner install it) and writes its settings to `.env`. A platform App shared by
+hosted Studios is instead created once with `--origin https://<shared domain>`,
+the one shared callback's origin, and its key goes only to sandbox access
+(`distribution/cloud/README.md`). A team can
 instead share one App's settings through its secret store. Then, in Studio
 Settings, an organization manager installs the App and chooses each project's
 repositories under GitHub, and each member connects their own GitHub account so
 the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
-credential placeholders.
+credential placeholders. Add `SUPABUILD_DEV_GITHUB_IN_ACCESS=1` to run the App as
+hosted tenants do: the stack's sandbox access then holds it, and Studio receives
+none of its settings and learns the App from sandbox access.
 
-Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
-the `system-local-walgit` image (WALGIT on a
-bundled RustFS store, pulled from the same registry as Zitadel) in the
-`supabuild-dev-our-git` container, with its repositories in the volume of the
-same name. A small edge (`supabuild-dev-our-git-edge`) in front of it adds the
-`Basic` challenge git needs, as Studio's Git edge does for hosted installs. It is optional: if it cannot start, the stack runs without it. Choose
+Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack, in
+the same shape as an own instance and a hosted tenant: Studio serves `/git/` and
+starts the Git service (WALGIT) as its own child process. `cargo dev` downloads
+the pinned Git service package for this machine from the System releases with the
+GitHub CLI (`gh auth login` first; macOS on Apple silicon only today) and checks
+its digest. The repositories are in the `supabuild-dev-our-git` bucket of the
+stack's RustFS. Git 2.47 or newer must be on `PATH`. It is optional: if it cannot
+be prepared, the stack runs without it. Choose
 **Our Git** under a project's **Source** settings to create a
-repository or pick one, and its threads clone and push to it. Studio and the
-sandboxes both reach it on this machine's private LAN address at port 28691
-(plus the slot offset), because an Our Git credential may not go to a loopback
-address. The container is recreated when that address changes and is skipped when the
-machine has none. Its tokens are generated into `our-git/tokens.json` in the
+repository or pick one, and its threads clone and push to it. Sandboxes cannot
+reach Studio's loopback address, and an Our Git credential may not go to a
+loopback address. A small edge (`supabuild-dev-our-git-edge`) therefore publishes
+on this machine's private LAN address at port 28691 (plus the slot offset) and
+passes only `/git/` to Studio. The edge is recreated when that address changes,
+and Our Git is skipped when the machine has none. The local fixture records the
+service origin and updates
+active connections to that same service after an address change, preserving their
+repository IDs and history. External provider connections are not rewritten.
+Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+A stack that ran the earlier `supabuild-dev-our-git` container starts with no
+repositories: that container is removed and its data volume is kept, not moved.
 Docker must reach the published address; check firewall rules if threads cannot clone.
 
 Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
 `STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings
 override the retained values. Keep this file private and outside Git. Project
-bindings and provider selections remain in the existing database.
+bindings and provider selections remain in the existing database. The path in
+`STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is retained in `studio-integrations.json`
+as well, so the hosted feedback route stays on in later starts after the variable is
+unset. To turn it off, remove that key from `studio-integrations.json`; setting it to an
+empty value keeps the route on and makes it answer `unavailable`.
 
 Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
@@ -206,6 +248,13 @@ to start with a different one ("studio_origin differs from the persisted
 installation"). A quick tunnel's name changes every time it starts, so keep the
 tunnel running for the whole test, or start a fresh slot with the new origin.
 A named Cloudflare tunnel gives a stable hostname that survives restarts.
+
+`cargo dev` enables local webhook receivers at `http://localhost`, `http://127.0.0.1`
+and IPv6 loopback addresses, so MCP Events can be evaluated without a public tunnel.
+It sets `STUDIO_DEV_WEBHOOKS=loopback` only for its Studio process. Studio honors
+that setting only with a loopback bind and local public origin. Normal installations
+retain HTTPS/public-address checks; challenge verification, signatures, DNS address
+checks, redirect refusal and retry behavior still apply locally.
 
 ## Installation commands
 

@@ -3,20 +3,37 @@ import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
 /**
  * Text for the shared-work panel. For failed work the server's own message
  * already holds the last progress and the recovery hint, so it replaces the
- * progress in the headline instead of repeating it.
+ * progress in the headline instead of repeating it. Only ended work whose
+ * change is merged reads Merged (`team_work/attention.rs` `derive`; a merge
+ * ends work that still runs as a stop does): the headline is that stage alone.
+ * Below it progress written before the merge is named as the last progress
+ * (`attention.progressBeforeMerge`); a stop's progress already says why the
+ * work ended and names its last progress, so it stays as it is.
  */
 export function workSummaryText(work) {
   const waiting = work?.attention?.waitingFor;
-  const failed = work?.state === 'failed' && waiting?.kind === 'failed' && waiting.message;
+  const failed = work?.state === 'failed';
+  const retry = failed && waiting?.kind === 'failed' && waiting.message;
+  const merged = work?.attention?.stage === 'Merged';
   return {
-    headline: [work?.attention?.stage, failed ? null : work?.progress].filter(Boolean).join(' · '),
-    detail: failed ? waiting.message : null,
+    headline: [work?.attention?.stage, retry || merged ? null : work?.progress].filter(Boolean).join(' · '),
+    detail: retry ? waiting.message : merged && work.progress ? (work.attention.progressBeforeMerge ? `Last progress: ${work.progress}` : work.progress) : null,
   };
 }
 
 /** Whether the work can still be stopped: completed and stopped work has nothing left to stop. */
 export function canStop(work) {
   return Boolean(work?.state) && !['completed', 'stopped'].includes(work.state);
+}
+
+/**
+ * Whether a composer message goes to the thread's Chief because the work is blocked or ended
+ * (`team_work.rs` `takes_composer_message`). An open question also sends it to Chief, but the
+ * composer keeps its own placeholder, so it is left out here.
+ */
+export function messagesReachChief(work) {
+  return ['stopped', 'completed', 'failed', 'blocked'].includes(work?.state)
+    && !work.questions?.some(question => question.answer === null);
 }
 
 /**
@@ -28,7 +45,7 @@ export function canStop(work) {
 export function workspaceLine(work) {
   const workspace = work?.workspace;
   if (!workspace || work.state === 'stopped') return null;
-  if (workspace.previewHeld) return 'Preview open · pausing once it is idle';
+  if (workspace.previewHeld) return 'Preview in use · the environment pauses when no one uses it';
   if (workspace.phase === 'suspended') return 'Environment paused · private draft saved';
   if (workspace.phase === 'suspending') return 'Saving draft and pausing environment…';
   return 'Environment available';
@@ -36,9 +53,62 @@ export function workspaceLine(work) {
 
 /**
  * The latest recovery's notice for the panel. A live one says the agent is redoing work, which
- * happens only while the work is active (`redoesLostWork`), so ended work keeps only a quiet one.
+ * happens only while the work is active (`redoesLostWork`), so ended or blocked work keeps only
+ * a quiet one: its own line says what a person can do.
  */
 export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);
   return notice && (notice.quiet || redoesLostWork(work)) ? notice : null;
+}
+
+/**
+ * Deliveries that ran out of attempts, for the panel's "paused" lines. A failed thread's
+ * continuation held for a retry after a recovery (`replacement_continuation`) was never tried,
+ * so it is not paused: the failure's own line offers the retry.
+ * @template {{ state: string, attempts: number }} D
+ * @param {{ deliveries?: D[] } | null | undefined} work
+ * @returns {D[]}
+ */
+export function pausedDeliveries(work) {
+  return work?.deliveries?.filter(delivery => delivery.state === 'exhausted' && delivery.attempts > 0) ?? [];
+}
+
+/**
+ * The Releases → Changes links from a thread to its changes, one per repository: the
+ * mirror of the change's "Open thread" link. A change exists from the moment the thread
+ * asks for approval, so the link does not wait for the approval.
+ */
+export function threadChangeLinks(projectId, work) {
+  const changes = projectId ? work?.sourceChanges ?? [] : [];
+  return changes.map(change => ({
+    id: change.id,
+    label: changes.length > 1 ? `Open change in ${change.repository}` : 'Open change',
+    href: `#releases?${new URLSearchParams({ project: projectId, change: change.id })}`,
+  }));
+}
+
+/**
+ * `work.pullRequest` as a link, or null without one. The server sends there the thread's own
+ * pull request, else the one its summary links, as an https address alone
+ * (`source/changes/github.rs` `address`, `team_work/completion.rs` `pull_requests`).
+ */
+export function threadPullRequest(work) {
+  return work?.pullRequest ? { label: 'Pull request', href: work.pullRequest } : null;
+}
+
+export const tokens = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+export const money = (usd) => usd < 0.01 ? 'under $0.01' : `about $${usd.toFixed(2)}`;
+export const hours = (seconds) => seconds < 3600 ? `${Math.max(1, Math.round(seconds / 60))} min` : `${(seconds / 3600).toFixed(1)} h`;
+/**
+ * What the thread adds to the bill (`team_work/spend.rs`): hosted model calls and environment
+ * (sandbox) time, or null with neither. Only an instance the account site bills sends it.
+ */
+export function spendLine(work) {
+  const spend = work?.spend;
+  if (!spend) return null;
+  const parts = [
+    spend.tokens > 0 && `models ${money(spend.modelUsd)} (${tokens(spend.tokens)} tokens)`,
+    spend.sandboxSeconds > 0 && `environment ${money(spend.sandboxUsd)} (${hours(spend.sandboxSeconds)})`,
+  ].filter(Boolean);
+  return `Cost on your bill: ${money(spend.billedUsd)} · ${parts.join(' · ')} · estimate`;
 }

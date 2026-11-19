@@ -30,17 +30,60 @@ async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -
         let client = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build()?;
         let preference = settings.preference()?;
         let mut enrolled = false;
-        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Refused));
         std::fs::write(state.path().join("reporting"), "no\n")?;
-        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Refused));
         assert_eq!(writes.lock().unwrap().as_slice(), std::slice::from_ref(&summary));
         std::fs::remove_file(state.path().join("reporting"))?;
-        assert!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Delivered));
         assert_eq!(writes.lock().unwrap().as_slice(), &[summary.clone(), summary]);
         let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_telemetry_windows")
             .fetch_one(&mut *connection).await?;
         assert_eq!(pending, 0);
+        // With no completed window left, the sender waits for the next minute.
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::NothingDue));
+        assert_eq!(writes.lock().unwrap().len(), 2);
         server.abort();
         Ok(())
     }).await
+}
+
+#[test]
+fn an_idle_sender_waits_for_the_minute_that_can_complete_a_window() {
+    assert_eq!(until_next_minute(120), Duration::from_secs(60));
+    assert_eq!(until_next_minute(121), Duration::from_secs(59));
+    assert_eq!(until_next_minute(179), Duration::from_secs(1));
+}
+
+#[test]
+fn source_revision_prefers_the_sidecar_and_falls_back_to_the_compiled_stamp() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        capture::resolved_revision(Some(&format!("{sha}\n")), Some("compiled")).as_deref(),
+        Some(sha)
+    );
+    assert_eq!(
+        capture::resolved_revision(Some(" \n"), Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(
+        capture::resolved_revision(None, Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(capture::resolved_revision(None, Some("")), None);
+    assert_eq!(
+        capture::resolved_revision(Some("a b"), None).as_deref(),
+        Some("a_b")
+    );
+}
+
+#[test]
+fn source_revision_reads_the_sidecar_beside_the_executable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let studio = root.path().join("bin/studio");
+    std::fs::create_dir_all(studio.parent().unwrap())?;
+    assert_eq!(capture::sidecar_revision(&studio), None);
+    std::fs::write(root.path().join("bin/studio.revision"), "abc\n")?;
+    assert_eq!(capture::sidecar_revision(&studio).as_deref(), Some("abc\n"));
+    Ok(())
 }

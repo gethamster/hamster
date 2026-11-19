@@ -13,6 +13,75 @@ recorded `/etc/system/host.json` and its selected catalog; see
 [native tenant hosts](#native-tenant-vm-hosts). Do not substitute a different
 catalog or initialize over existing data.
 
+## Standalone first-owner setup
+
+The [Standalone operator guide](https://github.com/gethamster/oss-sre/tree/main/standalone)
+provisions a dedicated identity service in hosted mode. On a fresh installation
+with no configured bootstrap subject, its private setup capability creates the
+first human as an installation administrator with designated recovery sign-in.
+It does not enable public sign-up.
+
+After identity and Studio are ready:
+
+1. On the installation host, read `/var/lib/system/identity/setup-token` using
+   the operator account's administrative access. Keep this credential private.
+2. Open the installation's HTTPS Studio origin at `/#setup=<code>`, replacing
+   `<code>` with that file's contents. The fragment is not sent to the server.
+3. Create the administrator's account with an email and password, then sign in
+   and open Settings to configure the installation's identity providers.
+
+The capability works only while both Studio's user and organization stores are
+empty. A second claim is refused, including after a restart. It cannot add
+another administrator to an existing installation. Hosted installations with a
+configured bootstrap subject continue to require their provisioned SSO owner;
+the setup capability cannot replace that owner.
+
+Keep `STUDIO_IDENTITY_SETUP_TOKEN_FILE` configured in the installation-owned
+identity configuration after setup. Removing that setting without configuring
+a replacement bootstrap owner revokes the recovery administrator's installation
+authority on restart; it does not reopen setup.
+
+### Invite the team
+
+Public sign-up remains closed.
+
+Invitations are by email address. A new account needs the identity provider to
+allow local password authentication. If it does not, Studio refuses the
+invitation before it creates an account; an address that already has an
+account (for example, through single sign-on) can still be invited.
+
+1. Sign in as the installation administrator.
+2. Open Settings → People → Invitations → Invite a member, then enter the
+   teammate's email and, optionally, their name.
+3. Create the invitation. If the identity service sends mail, People shows
+   "Invitation sent." and the teammate receives the link by email. Otherwise,
+   People shows a link to share privately with the teammate:
+   - For an address that already has an account, a join link. It works once,
+     only for that account, for seven days. Inviting again gives a new link and
+     stops the earlier one.
+   - For a new account, an invitation link. Creating it requires a sign-in
+     within the last five minutes, so complete reauthentication if prompted.
+
+   An administrator can revoke an invitation before acceptance.
+4. The teammate opens that installation's link. A new teammate sets a password;
+   a teammate with an account signs in with it. They join
+   the existing workspace with Editor and Executor access, not installation
+   administration. Approval and Git access require separate roles.
+5. On later visits, the teammate signs in at the same Studio origin with their
+   email and password. Do not use the first-owner setup capability or ordinary
+   account creation to join the team.
+
+### Request limits behind a proxy
+
+Studio limits requests for each client address. Where Studio runs its own proxy
+(`STUDIO_PROXY_LISTEN`), set `STUDIO_PROXY_TRUSTED_PROXIES` to every proxy that
+appends to `X-Forwarded-For` between the client and that proxy, as addresses or
+ranges separated by commas, such as `10.0.0.0/8,192.0.2.0/24,2001:db8::/32,198.51.100.7`.
+That proxy then takes the client address from `X-Forwarded-For`. With a proxy
+missing from the list, everyone behind that proxy shares one budget. Without the
+setting, or behind a proxy Studio does not run, the limits count the proxy's
+address, so everyone behind it shares them.
+
 ## Retained portable installer
 
 The portable `system install` path remains available for operating and migrating

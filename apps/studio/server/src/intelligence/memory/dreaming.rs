@@ -85,7 +85,12 @@ pub(crate) async fn confine(
     }
 }
 
-/// The background loop every Studio entrypoint runs: one `tick` a second. A failed step is
+/// Between background steps. Runs are due every six hours and hold leases of ten
+/// minutes or more, so nothing here needs a one second answer; at one second the two
+/// steps were about eight idle transactions a second on every instance's database.
+const TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The background loop every Studio entrypoint runs: one `tick` every `TICK`. A failed step is
 /// logged and retried; claims are leased, so concurrent replicas never run one owner twice.
 pub async fn run(state: AppState) {
     loop {
@@ -96,7 +101,7 @@ pub async fn run(state: AppState) {
         if let Err(error) = crate::vocabulary::dreaming::tick(&state).await {
             tracing::warn!(%error, "Vocabulary dreaming step pending");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(TICK).await;
     }
 }
 
@@ -104,6 +109,7 @@ pub async fn run(state: AppState) {
 pub async fn tick(state: &AppState) -> AppResult<()> {
     expire_leases(state).await?;
     super::evidence::expire(state).await?;
+    retry_pending(state).await?;
     if let Some(run) = claim(state).await? {
         dispatch(state, &run).await?;
     }
@@ -229,7 +235,7 @@ async fn run_project(state: &AppState, run: &Run) -> AppResult<Uuid> {
 }
 
 async fn dispatch(state: &AppState, run: &Run) -> AppResult<()> {
-    let sent = async {
+    let prepared = async {
         let project = run_project(state, run).await?;
         let conversation = crate::integrations::conversations::ensure_isolated(
             state,
@@ -243,25 +249,72 @@ async fn dispatch(state: &AppState, run: &Run) -> AppResult<()> {
         let operation = format!("memory-dream-{}", run.id);
         sqlx::query("UPDATE memory_dream_runs SET conversation_id=$2,dispatch_operation=$3,updated_at=now() WHERE id=$1")
             .bind(run.id).bind(conversation).bind(&operation).execute(&state.pool).await?;
-        crate::integrations::conversations::send_system(
-            state,
-            run.scope.owner,
-            conversation,
-            &operation,
-            &instructions(run.id),
-        )
-        .await
+        Ok::<_, AppError>((conversation, operation))
     }
     .await;
-    if let Err(error) = sent {
-        let mut tx = state.pool.begin().await?;
-        let changed = sqlx::query("UPDATE memory_dream_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
-            .bind(run.id).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
-        if changed == 1 {
-            release(&mut tx, run.id, true).await?;
+    match prepared {
+        Ok((conversation, operation)) => {
+            send(state, run.id, run.scope.owner, conversation, &operation).await
         }
-        tx.commit().await?;
-        tracing::warn!(%error, run = %run.id, "Dreaming dispatch failed");
+        Err(error) => fail_dispatch(state, run.id, &error).await,
+    }
+}
+
+async fn send(
+    state: &AppState,
+    run: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    match crate::integrations::conversations::send_system(
+        state,
+        actor,
+        conversation,
+        operation,
+        &instructions(run),
+    )
+    .await
+    {
+        Ok(_) => {
+            sqlx::query("UPDATE memory_dream_runs SET error=NULL,updated_at=now() WHERE id=$1")
+                .bind(run)
+                .execute(&state.pool)
+                .await?;
+            Ok(())
+        }
+        Err(
+            error @ (AppError::Unavailable(_)
+            | AppError::AgentSessionStarting
+            | AppError::AgentUnreachable),
+        ) => {
+            sqlx::query("UPDATE memory_dream_runs SET error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
+                .bind(run).bind(format!("Dispatch pending: {error}")).execute(&state.pool).await?;
+            tracing::info!(%error, %run, "Dreaming dispatch will be retried");
+            Ok(())
+        }
+        Err(error) => fail_dispatch(state, run, &error).await,
+    }
+}
+
+async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let changed = sqlx::query("UPDATE memory_dream_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
+        .bind(run).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
+    if changed == 1 {
+        release(&mut tx, run, true).await?;
+    }
+    tx.commit().await?;
+    tracing::warn!(%error, %run, "Dreaming dispatch failed");
+    Ok(())
+}
+
+/// Retry a pending instruction with its original run, conversation and operation.
+async fn retry_pending(state: &AppState) -> AppResult<()> {
+    let pending: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as("SELECT id,owner_id,conversation_id,dispatch_operation FROM memory_dream_runs WHERE state='proposing' AND lease_until>now() AND error LIKE 'Dispatch pending:%' AND conversation_id IS NOT NULL AND dispatch_operation IS NOT NULL AND updated_at<now()-interval '15 seconds' ORDER BY updated_at LIMIT 2")
+        .fetch_all(&state.pool).await?;
+    for (run, actor, conversation, operation) in pending {
+        send(state, run, actor, conversation, &operation).await?;
     }
     Ok(())
 }

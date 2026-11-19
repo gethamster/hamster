@@ -19,6 +19,8 @@ use std::{
 const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
 /// The one recipe for thread and team environment images, shared with release builds.
 const RECIPE: &str = "sandboxes/environments";
+/// The recipe for the agent the owner delivers into those images (a Linux build).
+const AGENT_RECIPE: &str = "sandboxes/agent";
 /// The recipe for the image Chief's Docker sandbox backend starts sessions from.
 const BASE_RECIPE: &str = "sandboxes/native-agent";
 /// The tag Chief's Docker sandbox backend looks for; installations bind it at install time.
@@ -30,6 +32,8 @@ pub struct Artifacts {
     pub sandbox_access: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
+    /// The delivered sandbox agent (`agent.tar.gz` and `agent.json`).
+    pub sandbox_agent: PathBuf,
 }
 
 /// The Adam source a build uses.
@@ -264,17 +268,15 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A hash of everything the image build can read: the Dockerfile, its allowlist of
-/// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
-/// Adam source. Both targets share it, so it is computed once; see `fingerprint`.
-fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
-    let recipe = layout.system.join(RECIPE);
+/// A hash of everything a recipe's build can read: the Dockerfile and its allowlist of
+/// System paths (`!path` lines in Dockerfile.dockerignore), and for the agent the model,
+/// the Adam override and the Adam source. Both image targets share one; see `fingerprint`.
+fn sources(layout: &Layout, recipe: &str, adam: Option<&Path>) -> Result<Sha256> {
+    let recipe = layout.system.join(recipe);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
-    hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
-    hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
     // Release-only inputs (the Git bundles) are absent from a checkout build.
     for allowed in ignore
         .lines()
@@ -287,8 +289,12 @@ fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
             &layout.system.join(allowed.trim()),
         )?;
     }
-    hasher.update(b"adam\0");
-    hash_tree(&mut hasher, adam, adam)?;
+    if let Some(adam) = adam {
+        hasher.update(super::stack::MODEL.as_bytes());
+        hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
+        hasher.update(b"adam\0");
+        hash_tree(&mut hasher, adam, adam)?;
+    }
     Ok(hasher)
 }
 
@@ -304,47 +310,50 @@ fn fingerprint(sources: &Sha256, target: &str) -> String {
         .collect()
 }
 
-/// Builds a sandbox image from the System checkout, with Adam's source as the named
-/// `adam` context (filtered by Adam's own .dockerignore).
-fn image(
-    layout: &Layout,
-    adam: &Path,
-    sources: &Sha256,
-    what: &str,
-    folder: &str,
-    tag: &str,
-) -> Result<String> {
-    let digest = fingerprint(sources, folder);
-    let recipe = layout.system.join(RECIPE);
-    let record = layout.path(&format!("build/{folder}.image"));
-    if let Some((recorded, id)) = fs::read_to_string(&record)
-        .ok()
-        .as_deref()
-        .and_then(|r| r.trim().split_once(' '))
+/// Image label that records the digest of the inputs an image was built from.
+const INPUTS_LABEL: &str = "dev.supabuild.inputs";
+
+/// The ID of any local image (another slot's tag, say) built from `digest`.
+fn image_with_inputs(digest: &str) -> Option<String> {
+    let output = Command::new("docker")
+        .args(["image", "ls", "--no-trunc", "--quiet", "--filter"])
+        .arg(format!("label={INPUTS_LABEL}={digest}"))
+        .output()
+        .ok()?;
+    let ids = String::from_utf8_lossy(&output.stdout);
+    ids.lines().next().map(str::to_owned)
+}
+
+/// Builds a sandbox image from the System checkout, unless this slot's tag, or another
+/// slot's image, already carries the digest of the same inputs.
+fn image(layout: &Layout, sources: &Sha256, what: &str, folder: &str, tag: &str) -> Result<String> {
+    // The Dockerfile's SOURCE argument is an input too, so it is part of the digest.
+    let digest = fingerprint(sources, &format!("{folder} SOURCE=checkout"));
+    if image_label(tag, INPUTS_LABEL).as_deref() == Some(digest.as_str())
+        && let Some(id) = local_image_id(tag)
     {
-        let present = Command::new("docker")
-            .args(["image", "inspect", "--format", "{{.Id}}", id])
-            .output();
-        if recorded == digest && present.is_ok_and(|o| o.status.success()) {
-            eprintln!("==> {what}: sources unchanged, reusing {}", &id[..19]);
-            return Ok(id.to_owned());
-        }
+        eprintln!("==> Reuse sandbox image {tag} (inputs unchanged)");
+        return Ok(id);
     }
+    if let Some(id) = image_with_inputs(&digest)
+        && Command::new("docker")
+            .args(["tag", &id, tag])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        eprintln!("==> Reuse sandbox image {tag} (tagged from another slot, inputs unchanged)");
+        return Ok(id);
+    }
+    let recipe = layout.system.join(RECIPE);
     let iid = layout.path(&format!("build/{folder}.iid"));
     let mut command = Command::new("docker");
     command
         .env("DOCKER_BUILDKIT", "1")
-        .args(["build", "--quiet", "-f"])
+        .args(["build", "--progress=plain", "-f"])
         .arg(recipe.join("Dockerfile"))
         .args(["--target", folder])
         .args(["--build-arg", "SOURCE=checkout"])
-        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
-        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
-        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
-        .arg("--build-context")
-        .arg(format!("override={}", layout.path("build/image").display()))
-        .arg("--build-context")
-        .arg(format!("adam={}", adam.display()))
+        .args(["--label", &format!("{INPUTS_LABEL}={digest}")])
         .args(["-t", tag, "--iidfile"])
         .arg(&iid)
         .arg(&layout.system);
@@ -353,7 +362,6 @@ fn image(
     if !id.starts_with("sha256:") || id.len() != 71 {
         bail!("{what} produced no immutable image ID");
     }
-    private_file(&record, format!("{digest} {id}\n").as_bytes())?;
     Ok(id)
 }
 
@@ -369,7 +377,6 @@ fn base_fingerprint(recipe: &Path) -> Result<String> {
 }
 
 /// The ID of a local image, or `None` when the tag or ID is not present.
-#[cfg(test)]
 fn local_image_id(reference: &str) -> Option<String> {
     let output = Command::new("docker")
         .args(["image", "inspect", "--format", "{{.Id}}", reference])
@@ -399,13 +406,13 @@ fn ensure_base(recipe: &Path, tag: &str) -> Result<bool> {
     const WHAT: &str = "Build sandbox base image";
     let digest = base_fingerprint(recipe)?;
     if image_label(tag, BASE_LABEL).as_deref() == Some(digest.as_str()) {
-        eprintln!("==> {WHAT}: sources unchanged, reusing {tag}");
+        eprintln!("==> Reuse sandbox image {tag} (inputs unchanged)");
         return Ok(false);
     }
     let mut command = Command::new("docker");
     command
         .env("DOCKER_BUILDKIT", "1")
-        .args(["build", "--quiet", "-t", tag, "--label"])
+        .args(["build", "--progress=plain", "-t", tag, "--label"])
         .arg(format!("{BASE_LABEL}={digest}"))
         .arg(recipe);
     step(WHAT, &mut command)?;
@@ -438,7 +445,9 @@ fn render_policies(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-pub fn all(layout: &Layout) -> Result<Artifacts> {
+/// Builds the host binaries and, with `sandboxes`, the sandbox images and agent.
+/// Without them the image fields stay empty and sandbox access is not built.
+pub fn all(layout: &Layout, sandboxes: bool) -> Result<Artifacts> {
     let system = &layout.system;
     let adam = Adam::resolve(layout)?;
     match &adam {
@@ -463,6 +472,9 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
             )
         });
         let access = scope.spawn(|| {
+            if !sandboxes {
+                return Ok(());
+            }
             cargo(
                 layout,
                 "Build sandbox access",
@@ -471,7 +483,12 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
             )
         });
         let chief = scope.spawn(|| chief(layout, &adam));
-        let images = scope.spawn(|| images(layout, &adam));
+        let images = scope.spawn(|| {
+            if !sandboxes {
+                return Ok((String::new(), String::new(), PathBuf::new()));
+            }
+            images(layout, &adam)
+        });
         let host = [studio, access, chief]
             .into_iter()
             .map(joined)
@@ -479,13 +496,14 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         (joined(images), host)
     });
     host?;
-    let (minion_image, workspace_image) = images?;
+    let (minion_image, workspace_image, sandbox_agent) = images?;
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
         sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
         minion_image,
         workspace_image,
+        sandbox_agent,
     })
 }
 
@@ -495,14 +513,14 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
         .unwrap_or_else(|_| Err(anyhow::anyhow!("a build step panicked")))
 }
 
-/// The thread and team environment images, the sandbox base image and the policies.
-fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
+/// The thread and team environment images, the agent delivered into them, the sandbox
+/// base image and the policies.
+fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
     let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
-    let sources = sources(layout, adam.root())?;
-    // The workspace image reuses the minion image's builder layers, so these run in order.
+    let sources = sources(layout, RECIPE, None)?;
+    // The workspace image reuses the minion image's shared layers, so these run in order.
     let minion_image = image(
         layout,
-        adam.root(),
         &sources,
         "Build thread minion image",
         "thread-minion",
@@ -510,15 +528,52 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
     )?;
     let workspace_image = image(
         layout,
-        adam.root(),
         &sources,
         "Build team workspace image",
         "team-workspace",
         &tag("team-workspace"),
     )?;
+    let agent = sandbox_agent(layout, adam.root())?;
     base_image(layout)?;
     render_policies(layout)?;
-    Ok((minion_image, workspace_image))
+    Ok((minion_image, workspace_image, agent))
+}
+
+/// Builds the Linux agent the owner delivers into each sandbox (`AGENT_RECIPE`) and
+/// exports its bundle to the slot's state, reusing it while its sources are unchanged.
+fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
+    const WHAT: &str = "Build sandbox agent";
+    let digest = fingerprint(&sources(layout, AGENT_RECIPE, Some(adam))?, "bundle");
+    let output = layout.path("build/sandbox-agent");
+    let record = layout.path("build/sandbox-agent.source");
+    if fs::read_to_string(&record).ok().as_deref().map(str::trim) == Some(digest.as_str())
+        && output.join("agent.json").is_file()
+    {
+        eprintln!("==> {WHAT}: sources unchanged, reusing it");
+        return Ok(output);
+    }
+    let mut command = Command::new("docker");
+    command
+        .env("DOCKER_BUILDKIT", "1")
+        .args(["build", "--progress=plain", "-f"])
+        .arg(layout.system.join(AGENT_RECIPE).join("Dockerfile"))
+        .args(["--target", "bundle"])
+        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
+        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
+        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
+        .arg("--build-context")
+        .arg(format!("override={}", layout.path("build/image").display()))
+        .arg("--build-context")
+        .arg(format!("adam={}", adam.display()))
+        .arg("--output")
+        .arg(format!("type=local,dest={}", output.display()))
+        .arg(&layout.system);
+    step(WHAT, &mut command)?;
+    if !output.join("agent.json").is_file() || !output.join("agent.tar.gz").is_file() {
+        bail!("{WHAT} produced no bundle");
+    }
+    private_file(&record, format!("{digest}\n").as_bytes())?;
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -540,6 +595,33 @@ mod tests {
         assert!(text.contains(
             "adam-sandbox-openshell = { path = \"/src/adam/crates/adam-sandbox-openshell\" }"
         ));
+    }
+
+    #[test]
+    fn image_digest_follows_the_dockerfile_and_allowed_inputs() {
+        let dir = std::env::temp_dir().join(format!("image-fp-{}", std::process::id()));
+        let recipe = dir.join(RECIPE);
+        fs::create_dir_all(&recipe).unwrap();
+        fs::write(recipe.join("Dockerfile"), "FROM debian\n").unwrap();
+        fs::write(recipe.join("Dockerfile.dockerignore"), "*\n!input.txt\n").unwrap();
+        fs::write(dir.join("input.txt"), "one").unwrap();
+        let layout = Layout {
+            system: dir.clone(),
+            adam_override: None,
+            state: dir.join("state"),
+            openshell: PathBuf::new(),
+            openshell_gateway: PathBuf::new(),
+        };
+        let digest = |target: &str| fingerprint(&sources(&layout, RECIPE, None).unwrap(), target);
+        let first = digest("thread-minion");
+        assert_eq!(first, digest("thread-minion"));
+        assert_ne!(first, digest("team-workspace"));
+        fs::write(dir.join("input.txt"), "two").unwrap();
+        assert_ne!(first, digest("thread-minion"));
+        fs::write(dir.join("input.txt"), "one").unwrap();
+        fs::write(recipe.join("Dockerfile"), "FROM debian:bookworm\n").unwrap();
+        assert_ne!(first, digest("thread-minion"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

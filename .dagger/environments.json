@@ -15,5 +15,15 @@
       "REGISTRY_TOKEN": "registry-token"
     },
     "secret_versions_argument": "secret-versions"
-  }
+  },
+  "source_paths": [
+    ".dagger/environments.json",
+    ".dagger/pyproject.toml",
+    ".dagger/src/system_build",
+    ".dockerignore",
+    "LICENSE",
+    "dagger.json",
+    "packages/dependency-preparation/preparation.py",
+    "sandboxes/environments"
+  ]
 }

@@ -241,3 +241,92 @@ fn first_browserless_poll_publishes_installed_track_and_flags() -> Result<()> {
     assert_eq!(fixture.host.calls.borrow().len(), 1);
     Ok(())
 }
+
+#[test]
+fn track_apply_collects_before_missing_catalog_and_archive_acquisition() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let roots = safety::retained_roots(&engine)?;
+    let obsolete = safety::obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    let result = engine.maybe_apply_track()?.context("track apply")?;
+    assert_eq!(result["status"], "ready");
+    assert!(!obsolete.exists());
+    assert_eq!(
+        engine
+            .state
+            .selection()?
+            .current
+            .context("current")?
+            .release_id,
+        "r2"
+    );
+    assert!(!engine.state.path("journal.json")?.exists());
+    safety::assert_preserved(&roots);
+    engine.initialise()?;
+    Ok(())
+}
+
+#[test]
+fn direct_and_track_plans_and_status_do_not_collect_obsolete_content() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    engine.initialise()?;
+    engine.resolve_release("r2")?;
+    let obsolete = safety::obsolete_cache(&engine, 0)?;
+    fs::write(&obsolete, b"read-only control")?;
+    assert_eq!(
+        engine.plan(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new()
+        )?["no_change"],
+        false
+    );
+    assert_eq!(fs::read(&obsolete)?, b"read-only control");
+    assert_eq!(
+        engine.maybe_plan_track()?.context("track plan")?["no_change"],
+        false
+    );
+    assert_eq!(fs::read(&obsolete)?, b"read-only control");
+    engine.status()?;
+    assert_eq!(fs::read(&obsolete)?, b"read-only control");
+    assert!(fixture.host.calls.borrow().is_empty());
+    assert!(!engine.state.path("journal.json")?.exists());
+    Ok(())
+}
+
+#[test]
+fn pending_reader_journal_blocks_direct_and_track_apply_before_collection() -> Result<()> {
+    let fixture = Fixture::new();
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    engine.initialise()?;
+    let obsolete = safety::obsolete_cache(&engine, 0)?;
+    fs::write(&obsolete, b"pending reader control")?;
+    engine.state.write("reader-journal.json", &json!({}))?;
+    assert!(
+        engine
+            .apply(
+                &fixture.config.update_manifest_uri,
+                &Request::default(),
+                &BTreeMap::new()
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&obsolete)?, b"pending reader control");
+    assert!(engine.maybe_apply_track().is_err());
+    assert_eq!(fs::read(&obsolete)?, b"pending reader control");
+    assert!(fixture.host.calls.borrow().is_empty());
+    assert!(!engine.state.path("journal.json")?.exists());
+    Ok(())
+}

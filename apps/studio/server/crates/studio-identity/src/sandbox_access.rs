@@ -6,6 +6,7 @@
 //! operation and then performs it in the tenant's workspace.
 use prost::Message;
 use std::{path::PathBuf, time::Duration};
+use system_service_lifecycle::wait::{self, Call, Failed, Wait};
 use tonic::{
     Request,
     client::Grpc,
@@ -14,6 +15,23 @@ use tonic::{
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
 mod providers;
+
+/// One identity client for each identity file in this process, so calls share its
+/// cached token. A client made for each call asked the identity service for a new token
+/// each time: about 1.5 s for each sandbox access call on a small instance, and 12 s
+/// for the eight calls of one provider save.
+fn service_identity(path: &std::path::Path) -> Result<system_identity::ServiceClient, Error> {
+    static CLIENTS: std::sync::Mutex<Vec<(PathBuf, system_identity::ServiceClient)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut clients = CLIENTS.lock().map_err(|_| Error::NotConfigured)?;
+    if let Some((_, client)) = clients.iter().find(|(known, _)| known == path) {
+        return Ok(client.clone());
+    }
+    let client =
+        crate::agent_access::load_service_identity(path).map_err(|_| Error::NotConfigured)?;
+    clients.push((path.to_owned(), client.clone()));
+    Ok(client)
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {
@@ -98,9 +116,10 @@ const OAUTH2_REFRESH_TOKEN: i32 = 3;
 
 /// OAuth refresh material the gateway keeps to renew a member's token itself.
 pub struct OAuthRefresh<'a> {
-    pub client_id: &'a str,
-    pub client_secret: &'a str,
-    pub refresh_token: &'a str,
+    /// The strategy's material, exactly as the gateway stores it.
+    pub material: std::collections::BTreeMap<String, String>,
+    /// Which material names the gateway keeps secret.
+    pub secret_keys: &'a [&'a str],
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -120,8 +139,23 @@ pub enum Error {
     NotConfigured,
     #[error("sandbox access is unavailable")]
     Unavailable,
+    /// The gateway answered but refused the provider's profile; its diagnostics
+    /// are logged where the refusal is seen.
+    #[error("the sandbox gateway refused the provider profile")]
+    ProfileRefused,
     #[error("sandbox access returned {0}")]
     Status(tonic::Code),
+    /// A refusal, with the fixed code its body names, if any.
+    #[error("sandbox access answered HTTP {status}")]
+    Http {
+        status: u16,
+        code: Option<String>,
+        device_state: Option<String>,
+        interval: Option<u64>,
+    },
+    /// An answer this client cannot read: the two sides disagree on the contract.
+    #[error("sandbox access answered a body this Studio cannot read")]
+    Decode,
 }
 
 /// The installation's sandbox access: its private origin and the tenant workspace.
@@ -207,6 +241,93 @@ impl SandboxAccess {
         })
     }
 
+    /// Sandbox access at `endpoint` as the identity in `identity_file`, on one gateway.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn new(
+        endpoint: String,
+        workspace: String,
+        ca_file: Option<PathBuf>,
+        identity_file: PathBuf,
+    ) -> Self {
+        Self {
+            endpoint,
+            workspace,
+            ca_file,
+            identity_file,
+            runtime: None,
+            dual: false,
+        }
+    }
+
+    /// One request to sandbox access's GitHub authority, as this Studio. Any
+    /// status but 2xx is `Error::Http`; an empty success reads as JSON null. The
+    /// answer may carry an installation token; callers never log it.
+    pub async fn github<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+    ) -> Result<Res, Error> {
+        let identity = service_identity(&self.identity_file)?;
+        let bearer = identity.bearer().await.map_err(|_| Error::Unavailable)?;
+        let mut client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none());
+        if self.endpoint.starts_with("https://")
+            && let Some(path) = &self.ca_file
+        {
+            let pem = tokio::fs::read(path)
+                .await
+                .map_err(|_| Error::NotConfigured)?;
+            client = client.add_root_certificate(
+                reqwest::Certificate::from_pem(&pem).map_err(|_| Error::NotConfigured)?,
+            );
+        }
+        let client = client.build().map_err(|_| Error::NotConfigured)?;
+        let mut request = client
+            .request(
+                method,
+                format!("{}{path}", self.endpoint.trim_end_matches('/')),
+            )
+            .bearer_auth(bearer);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        // Sandbox access restarts in a release. A request that found no connection did
+        // nothing, so it waits for access and is sent again; any other failure is final.
+        let response = wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            let attempt = request
+                .try_clone()
+                .ok_or(Failed::answered(Error::Unavailable))?;
+            attempt.send().await.map_err(|error| Failed {
+                reach: wait::reach_of(&error),
+                error: Error::Unavailable,
+            })
+        })
+        .await?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
+        if !status.is_success() {
+            let body = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+            let error = body.as_ref().map(|body| &body["error"]);
+            let code = error
+                .and_then(|error| error["code"].as_str())
+                .map(str::to_owned);
+            let device_state = error
+                .and_then(|error| error["deviceState"].as_str())
+                .map(str::to_owned);
+            let interval = error.and_then(|error| error["interval"].as_u64());
+            return Err(Error::Http {
+                status: status.as_u16(),
+                code,
+                device_state,
+                interval,
+            });
+        }
+        serde_json::from_slice(if bytes.is_empty() { b"null" } else { &bytes })
+            .map_err(|_| Error::Decode)
+    }
+
     fn for_runtime(&self, runtime: &'static str) -> Self {
         Self {
             runtime: Some(runtime),
@@ -214,9 +335,12 @@ impl SandboxAccess {
         }
     }
 
-    async fn channel(&self) -> Result<Channel, Error> {
+    /// One attempt to connect. Only a connection that was never made is worth waiting
+    /// out; a certificate that is not trusted is a misconfiguration.
+    async fn channel(&self) -> Result<Channel, Failed<Error>> {
+        let not_configured = |_| Failed::answered(Error::NotConfigured);
         let mut endpoint = Endpoint::from_shared(self.endpoint.clone())
-            .map_err(|_| Error::NotConfigured)?
+            .map_err(not_configured)?
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30));
         if self.endpoint.starts_with("https://") {
@@ -224,12 +348,33 @@ impl SandboxAccess {
             if let Some(path) = &self.ca_file {
                 let pem = tokio::fs::read(path)
                     .await
-                    .map_err(|_| Error::NotConfigured)?;
+                    .map_err(|_| Failed::answered(Error::NotConfigured))?;
                 tls = tls.ca_certificate(Certificate::from_pem(pem));
             }
-            endpoint = endpoint.tls_config(tls).map_err(|_| Error::NotConfigured)?;
+            endpoint = endpoint.tls_config(tls).map_err(not_configured)?;
         }
-        endpoint.connect().await.map_err(|_| Error::Unavailable)
+        endpoint.connect().await.map_err(|error| {
+            if wait::connect_failed(&error) {
+                Failed::unreached(Error::Unavailable)
+            } else {
+                Failed::answered(Error::Unavailable)
+            }
+        })
+    }
+
+    /// A client connected to sandbox access. Only the connection is waited for: sandbox
+    /// access restarts in a release, and a call that found no connection did nothing.
+    /// The call itself is then sent once.
+    async fn connected(&self) -> Result<Grpc<Channel>, Error> {
+        wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            let mut client = Grpc::new(self.channel().await?);
+            client
+                .ready()
+                .await
+                .map_err(|_| Failed::unreached(Error::Unavailable))?;
+            Ok(client)
+        })
+        .await
     }
 
     async fn call<B: Message + Default + Clone + 'static>(
@@ -240,8 +385,7 @@ impl SandboxAccess {
         member: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
-        let identity = system_identity::ServiceClient::load(&self.identity_file)
-            .map_err(|_| Error::NotConfigured)?;
+        let identity = service_identity(&self.identity_file)?;
         let mut request = Request::new(body);
         // A member credential is scoped to the member within their organization.
         for (name, value) in [
@@ -268,8 +412,7 @@ impl SandboxAccess {
                 runtime.parse().map_err(|_| Error::NotConfigured)?,
             );
         }
-        let mut client = Grpc::new(self.channel().await?);
-        client.ready().await.map_err(|_| Error::Unavailable)?;
+        let mut client = self.connected().await?;
         client
             .unary(
                 request,
@@ -398,6 +541,29 @@ impl SandboxAccess {
             credentials: [(credential.to_owned(), token.to_owned())].into(),
             profile_workspace: self.workspace.clone(),
         };
+        let update = |value: Provider| {
+            let operation = Uuid::new_v4();
+            self.call(
+                "/openshell.v1.OpenShell/UpdateProvider",
+                UpdateProvider {
+                    provider: Some(Provider {
+                        r#type: String::new(),
+                        ..value
+                    }),
+                    workspace_scope: self.scope(),
+                    request_id: operation.to_string(),
+                },
+                operation,
+                member,
+                organization,
+            )
+        };
+        // Rotations and startup reconciliation usually replace an existing provider.
+        // A duplicate create occupies one of the gateway caller's unresolved admissions.
+        match update(value.clone()).await {
+            Err(Error::Status(tonic::Code::NotFound)) => {}
+            result => return result,
+        }
         let operation = Uuid::new_v4();
         let created = self
             .call(
@@ -413,25 +579,8 @@ impl SandboxAccess {
             )
             .await;
         match created {
-            // An existing provider is replaced in place; its type never changes.
-            Err(Error::Status(tonic::Code::AlreadyExists)) => {
-                let operation = Uuid::new_v4();
-                self.call(
-                    "/openshell.v1.OpenShell/UpdateProvider",
-                    UpdateProvider {
-                        provider: Some(Provider {
-                            r#type: String::new(),
-                            ..value
-                        }),
-                        workspace_scope: self.scope(),
-                        request_id: operation.to_string(),
-                    },
-                    operation,
-                    member,
-                    organization,
-                )
-                .await
-            }
+            // Another caller created the provider after the first update.
+            Err(Error::Status(tonic::Code::AlreadyExists)) => update(value).await,
             other => other,
         }
     }
@@ -456,13 +605,12 @@ impl SandboxAccess {
                 provider: provider.into(),
                 credential_key: credential.into(),
                 strategy: OAUTH2_REFRESH_TOKEN,
-                material: [
-                    ("client_id".to_owned(), refresh.client_id.to_owned()),
-                    ("client_secret".to_owned(), refresh.client_secret.to_owned()),
-                    ("refresh_token".to_owned(), refresh.refresh_token.to_owned()),
-                ]
-                .into(),
-                secret_material_keys: vec!["client_secret".into(), "refresh_token".into()],
+                material: refresh.material,
+                secret_material_keys: refresh
+                    .secret_keys
+                    .iter()
+                    .map(|key| (*key).to_owned())
+                    .collect(),
                 workspace_scope: self.scope(),
                 request_id: operation.to_string(),
                 expiration_time: Some(Timestamp {

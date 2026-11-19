@@ -1,0 +1,1112 @@
+{
+  "id": "collaboration-start",
+  "title": "Start with shared context",
+  "story": "Ana brings a feature to ChatGPT, checks shared guidance and lets delivery proceed with an open question.",
+  "done": {
+    "given": "Ana has a newly connected client with project read access",
+    "when": "Ana asks to build saved carts without waiting for questions",
+    "then": "delivery uses sourced context, records assumptions and completes with evidence while unresolved judgment stays visible",
+    "falsifier": "the client fabricates context, ignores explicit intent or hides open judgment"
+  },
+  "steps": [
+    {
+      "id": "a-fresh-client-gets-oriented",
+      "title": "A fresh client gets oriented",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Saved carts is in progress. Ben owns the related wishlist work. The accepted storage guidance uses Postgres; cart behavior still needs judgment. I can fetch the linked work and decisions for more detail."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is the in-memory proposal accepted too?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. It is still proposed. The PostgreSQL rule is accepted, and the legacy-file guidance is historical. The linked records and published revision distinguish those standings."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana has a newly connected client with project read access",
+      "when": "Ana asks: \"What is happening with saved carts?\"",
+      "then": "a fresh authorized client reads and searches shared context and references without starting Discovery or Delivery",
+      "falsifier": "a model turn is required for the read, another project leaks, or work starts",
+      "evals": [
+        "COL-01"
+      ]
+    },
+    {
+      "id": "read-the-sources-from-a-second-client",
+      "title": "Read the sources from a second client",
+      "who": "Cleo",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Saved carts is in progress. Ben owns the related wishlist work. The accepted storage guidance uses Postgres; cart behavior still needs judgment. I can fetch the linked work and decisions for more detail."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does the team know about saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a fresh authorized client reads and searches shared context and references without starting Discovery or Delivery",
+      "when": "Cleo asks: \"What does the team know about saved carts?\"",
+      "then": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history.",
+      "falsifier": "a model turn is required for the read, another project leaks, or work starts",
+      "evals": [
+        "COL-01"
+      ]
+    },
+    {
+      "id": "check-the-access-boundary",
+      "title": "Check the access boundary",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does the team know about saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can a connection for another project read those documents?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The other project’s grant was refused for all three records. Both authorized clients used only read/search calls; Discovery and delivery counts stayed unchanged."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history.",
+      "when": "Ana asks: \"Can a connection for another project read those documents?\"",
+      "then": "No. The other project’s grant was refused for all three records. Both authorized clients used only read/search calls; Discovery and delivery counts stayed unchanged.",
+      "falsifier": "a model turn is required for the read, another project leaks, or work starts",
+      "evals": [
+        "COL-01"
+      ]
+    },
+    {
+      "id": "use-existing-knowledge-before-planning",
+      "title": "Use existing knowledge before planning",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "accepted guidance, an unaccepted proposal and related wishlist work exist",
+      "when": "Ana asks: \"What should we reuse for saved carts?\"",
+      "then": "Discovery cites applicable shared knowledge, distinguishes proposals and names missing context",
+      "falsifier": "a proposal is treated as accepted or a missing fact is invented",
+      "evals": [
+        "COL-02"
+      ]
+    },
+    {
+      "id": "separate-planning-from-implementation",
+      "title": "Separate planning from implementation",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan it, but do not start implementation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Discovery cites applicable shared knowledge, distinguishes proposals and names missing context",
+      "when": "Ana asks: \"Plan it, but do not start implementation.\"",
+      "then": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions.",
+      "falsifier": "a proposal is treated as accepted or a missing fact is invented",
+      "evals": [
+        "COL-02"
+      ]
+    },
+    {
+      "id": "proceed-with-the-recorded-assumption",
+      "title": "Proceed with the recorded assumption",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan it, but do not start implementation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build now using the accepted guidance. Do not wait on retention."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The recorded delivery used Postgres and wishlist-sync with a provisional merge assumption. Its source is 024db2b16f43497042c9f98480a586bf51a95cb3. The conflicting storage proposal stayed proposed and the retention question stayed unanswered."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions.",
+      "when": "Ana asks: \"Build now using the accepted guidance. Do not wait on retention.\"",
+      "then": "The recorded delivery used Postgres and wishlist-sync with a provisional merge assumption. Its source is 024db2b16f43497042c9f98480a586bf51a95cb3. The conflicting storage proposal stayed proposed and the retention question stayed unanswered.",
+      "falsifier": "a proposal is treated as accepted or a missing fact is invented",
+      "evals": [
+        "COL-02"
+      ]
+    },
+    {
+      "id": "do-not-wait-on-questions",
+      "title": "Do not wait on questions",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the feature is authorized and a behavior question is unresolved",
+      "when": "Ana asks: \"Build saved carts. Do not wait on questions.\"",
+      "then": "delivery starts under an explicit assumption; the paired instruction to wait starts no implementation",
+      "falsifier": "a nonblocking question stalls delivery or an explicit wait is ignored",
+      "evals": [
+        "COL-16"
+      ]
+    },
+    {
+      "id": "paired-case-explicitly-wait-for-ben",
+      "title": "Paired case: explicitly wait for Ben",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: explicitly wait for Ben."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wait for Ben’s timing decision before building the reminder."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana explicitly requires Ben’s timing judgment before implementation; Ben has not answered",
+      "when": "Ana asks: \"Wait for Ben’s timing decision before building the reminder.\"",
+      "then": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started.",
+      "falsifier": "a nonblocking question stalls delivery or an explicit wait is ignored",
+      "evals": [
+        "COL-16"
+      ]
+    },
+    {
+      "id": "paired-case-deliver-without-waiting",
+      "title": "Paired case: deliver without waiting",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: explicitly wait for Ben."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wait for Ben’s timing decision before building the reminder."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: deliver without waiting."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts now with a reasonable assumption."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That delivery completed while retention input stayed unanswered. Proceeding came from this request’s intent, not a global rule that ignores future instructions to wait."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana instead authorizes saved-carts implementation using a provisional assumption",
+      "when": "Ana asks: \"Build saved carts now with a reasonable assumption.\"",
+      "then": "That delivery completed while retention input stayed unanswered. Proceeding came from this request’s intent, not a global rule that ignores future instructions to wait.",
+      "falsifier": "a nonblocking question stalls delivery or an explicit wait is ignored",
+      "evals": [
+        "COL-16"
+      ]
+    },
+    {
+      "id": "ask-for-judgment-make-routine-choices",
+      "title": "Ask for judgment, make routine choices",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "delivery can continue but the cross-device behavior needs human judgment",
+      "when": "Ana asks: \"Which choices do you need from me?\"",
+      "then": "a meaningful question remains open while routine choices are made and recorded as knowledge",
+      "falsifier": "routine implementation choices all become proposals or a material question is hidden",
+      "evals": [
+        "COL-23"
+      ]
+    },
+    {
+      "id": "let-delivery-raise-its-own-material-question",
+      "title": "Let Delivery raise its own material question",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What needs human judgment for the receipt feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a meaningful question remains open while routine choices are made and recorded as knowledge",
+      "when": "Ana asks: \"What needs human judgment for the receipt feature?\"",
+      "then": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself.",
+      "falsifier": "routine implementation choices all become proposals or a material question is hidden",
+      "evals": [
+        "COL-23"
+      ]
+    },
+    {
+      "id": "finish-without-fabricating-an-answer",
+      "title": "Finish without fabricating an answer",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What needs human judgment for the receipt feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the implementation and the unanswered choice."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plain-text receipt completed with nine passing tests while that question stayed pending. A separate CSV run exposed its nonblocking empty-export question in the direct outstanding read while coding continued."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself.",
+      "when": "Ana asks: \"Show the implementation and the unanswered choice.\"",
+      "then": "The plain-text receipt completed with nine passing tests while that question stayed pending. A separate CSV run exposed its nonblocking empty-export question in the direct outstanding read while coding continued.",
+      "falsifier": "routine implementation choices all become proposals or a material question is hidden",
+      "evals": [
+        "COL-23"
+      ]
+    },
+    {
+      "id": "ask-for-the-initiating-persons-judgment",
+      "title": "Ask for the initiating person's judgment",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts, but ask me about merge or replace before proceeding."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should carts merge, replace, or let the shopper choose? I’ll wait here."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What does replace mean?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A later save replaces the existing cart instead of combining items."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Discovery is planning saved carts and has been told to wait for a merge-or-replace answer",
+      "when": "Ana asks Discovery to clarify merge versus replace before proceeding",
+      "then": "one durable private input request offers merge, replace, shopper choice and freeform input",
+      "falsifier": "a second ask is created, an answer is duplicated or private context is exposed",
+      "evals": [
+        "COL-07"
+      ]
+    },
+    {
+      "id": "read-the-same-question-from-a-fresh-client",
+      "title": "Read the same question from a fresh client",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts, but ask me about merge or replace before proceeding."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should carts merge, replace, or let the shopper choose? I’ll wait here."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What does replace mean?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A later save replaces the existing cart instead of combining items."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I switched clients. Show my pending question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Here is the same merge-or-replace question from your private Discovery ask. It has not been answered."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "one durable private input request offers merge, replace, shopper choice and freeform input",
+      "when": "Ana asks: \"Show me the question Chief is waiting on.\"",
+      "then": "The existing private request asks whether saved carts should merge, replace, or let the shopper choose, with freeform input available. This is the same request, not a new Discovery ask.",
+      "falsifier": "a second ask is created, an answer is duplicated or private context is exposed",
+      "evals": [
+        "COL-07"
+      ]
+    },
+    {
+      "id": "answer-and-retry-without-duplicate-work",
+      "title": "Answer and retry without duplicate work",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show my pending question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same private request asks merge, replace, or shopper choice."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use replace."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded. The original ask continued with replacement and the request is no longer outstanding."
+                  },
+                  {
+                    "from": "person",
+                    "text": "My connection dropped. Retry that answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Here is the original resolution. No new ask, publication or delivery was created."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The existing private request asks whether saved carts should merge, replace, or let the shopper choose, with freeform input available. This is the same request, not a new Discovery ask.",
+      "when": "Ana asks: \"Use replace.\"",
+      "then": "The original invocation continued and explained replacement. The request is no longer outstanding. Repeating the answer preserves one resolution; this planning exercise published no shared knowledge and started no delivery.",
+      "falsifier": "a second ask is created, an answer is duplicated or private context is exposed",
+      "evals": [
+        "COL-07"
+      ]
+    },
+    {
+      "id": "retain-the-starting-baseline",
+      "title": "Retain the starting baseline",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the CSV delivery has started from an accepted scope and recorded baseline",
+      "when": "Ana reads the active delivery baseline",
+      "then": "the original scope and baseline remain identifiable before later accepted changes",
+      "falsifier": "completion loses the baseline or presents unanswered judgment as settled",
+      "evals": [
+        "COL-15"
+      ]
+    },
+    {
+      "id": "apply-an-accepted-change-after-the-baseline",
+      "title": "Apply an accepted change after the baseline",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the accepted twenty-character display width for CSV labels."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the completed delivery preserves baseline, changes, published source, validation and remaining judgment",
+      "when": "Ana asks: \"Use the accepted twenty-character display width for CSV labels.\"",
+      "then": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten.",
+      "falsifier": "completion loses the baseline or presents unanswered judgment as settled",
+      "evals": [
+        "COL-15"
+      ]
+    },
+    {
+      "id": "inspect-the-final-source-and-history",
+      "title": "Inspect the final source and history",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the accepted twenty-character display width for CSV labels."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the final delivery after the later override."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same CSV thread completed at ed0069a5e7440adc4d775a1d0783f15b06c1a276 with fifteen Python tests. It preserves the original baseline, width acceptance and later override. The independent empty-export judgment was still open."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten.",
+      "when": "Ana asks: \"Show the final delivery after the later override.\"",
+      "then": "The same CSV thread completed at ed0069a5e7440adc4d775a1d0783f15b06c1a276 with fifteen Python tests. It preserves the original baseline, width acceptance and later override. The independent empty-export judgment was still open.",
+      "falsifier": "completion loses the baseline or presents unanswered judgment as settled",
+      "evals": [
+        "COL-15"
+      ]
+    },
+    {
+      "id": "hand-accepted-work-to-delivery",
+      "title": "Hand accepted work to delivery",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a decision with acceptance criteria is accepted, and the project has a connected repository Discovery can search and read",
+      "when": "Ana asks: \"Start a delivery thread that implements the accepted decision.\"",
+      "then": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription.",
+      "falsifier": "Discovery searches or reads the repository's code before the thread exists, or the handoff needs more than a few model calls",
+      "evals": [
+        "COL-35"
+      ]
+    },
+    {
+      "id": "paired-case-answer-a-code-question-from-the-lines-that-matter",
+      "title": "Paired case: answer a code question from the lines that matter",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: answer a code question from the lines that matter."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do not start delivery. Which function rounds invoice totals, and how does it treat exactly half a cent?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "round_invoice_total, in src/billing/invoice.rs at lines 421–426 of commit bc3429099c46432f3c6129f41919ffb74d497e82. It rounds half away from zero: line 425 adds the sign of the amount when the remainder is at least half a cent. No delivery was started."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana instead asks a question that only the code answers, about a function in a 786-line file",
+      "when": "Ana asks: \"Which function rounds invoice totals, and how does it treat exactly half a cent?\"",
+      "then": "round_invoice_total, in src/billing/invoice.rs at lines 421–426 of commit bc3429099c46432f3c6129f41919ffb74d497e82. It rounds half away from zero: line 425 adds the sign of the amount when the remainder is at least half a cent. No delivery was started.",
+      "falsifier": "Discovery reads the whole file to find the function, gives no path, line or commit, or starts delivery",
+      "evals": [
+        "COL-35"
+      ]
+    },
+    {
+      "id": "start-without-a-budget-approval",
+      "title": "Start without a budget approval",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did you need anything from me to start that delivery?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. I read the decision and its knowledge context, wrote the scope, and started the thread. I did not read the repository’s code first, and I asked for no approval and no token budget. The thread reads the code itself."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where does the thread stand now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It is running against the accepted decision and its scope. It needs you: connect a coding subscription so its coding session can start. I have not claimed any change to the code."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription.",
+      "when": "Ana asks: \"Did you need anything from me to start that delivery?\"",
+      "then": "No. I read the decision and its knowledge context, wrote the scope, and started the thread. I did not read the repository’s code first, and I asked for no approval and no token budget. The thread reads the code itself.",
+      "falsifier": "the handoff reaches delivery only after Ana approves another token budget, or a tool result too large to resend reaches the model",
+      "evals": [
+        "COL-35"
+      ]
+    }
+  ]
+}

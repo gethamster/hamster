@@ -1,0 +1,524 @@
+//! Device authorizations survive pod replacement in shared SQL storage.
+//! Only the App holder sees GitHub's secret device code; Studio stores its handle.
+use super::{
+    GitHubApp,
+    device_store::{self, Ended},
+    flows,
+};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub(crate) use device_store::{authorization, progress, waiting_authorizations};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Waiting,
+    Expired,
+    Failed(String),
+}
+
+/// Advice is current only while its matching row, state, and expiry remain.
+pub(crate) struct Notification {
+    org: Uuid,
+    member: Uuid,
+    observation: Option<(String, Progress, DateTime<Utc>)>,
+}
+
+impl Notification {
+    pub(super) async fn capture(pool: &PgPool, org: Uuid, member: Uuid) -> AppResult<Self> {
+        let observation = device_store::observation(pool, org, member).await?;
+        Ok(Self {
+            org,
+            member,
+            observation,
+        })
+    }
+
+    pub(crate) async fn is_current(&self, pool: &PgPool) -> AppResult<bool> {
+        Ok(self.observation.is_some()
+            && device_store::observation(pool, self.org, self.member).await? == self.observation)
+    }
+}
+
+pub(super) async fn start(
+    state: &AppState,
+    app: &GitHubApp,
+    member: Uuid,
+    org: Uuid,
+) -> Option<Value> {
+    // Anchor expiry before the network request, not when its response arrives.
+    let requested_at = Utc::now();
+    let started = match app.authority.device_start(member).await {
+        Ok(started) => started,
+        Err(error) => {
+            tracing::info!(%error, "GitHub device code unavailable; only the connect link is offered");
+            return None;
+        }
+    };
+    let expires_at = requested_at + chrono::Duration::seconds(started.expires_in as i64);
+    let pace = system_github_authority::device_poll_interval(started.interval);
+    if let Err(error) =
+        device_store::begin(&state.pool, org, member, &started.handle, expires_at, pace).await
+    {
+        tracing::warn!(%error, "GitHub device code could not be kept; only the connect link is offered");
+        return None;
+    }
+    Some(json!({
+        "userCode": started.user_code,
+        "verificationUri": started.verification_uri,
+        "codeExpiresInMinutes": started.expires_in / 60,
+        "codeExpiresAt": expires_at,
+    }))
+}
+
+const WAIT: Duration = Duration::from_secs(45);
+
+pub(crate) async fn until_settled(state: &AppState, org: Uuid, member: Uuid) -> AppResult<()> {
+    until_settled_within(&state.pool, org, member, WAIT).await
+}
+
+async fn until_settled_within(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+    limit: Duration,
+) -> AppResult<()> {
+    let deadline = Instant::now() + limit;
+    while progress(pool, org, member).await? == Some(Progress::Waiting) && Instant::now() < deadline
+    {
+        tokio::time::sleep(
+            Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Healthy renewal keeps one pod polling a code; a lost lease does not fence
+/// already-running work, and another pod may claim it. Older holders also lack
+/// the newer holder's in-flight guard.
+pub async fn run(state: AppState) {
+    run_with_timing(
+        state,
+        system_github_authority::DEVICE_POLL_LEASE,
+        system_github_authority::DEVICE_POLL_RENEW,
+    )
+    .await;
+}
+
+#[cfg(test)]
+pub(crate) async fn run_for_test(state: AppState) {
+    run_with_timing(state, Duration::from_secs(1), Duration::from_millis(250)).await;
+}
+
+#[cfg(test)]
+pub(crate) async fn run_fast_for_test(state: AppState) {
+    run_with_tick(
+        state,
+        system_github_authority::DEVICE_POLL_LEASE,
+        system_github_authority::DEVICE_POLL_RENEW,
+        Duration::from_millis(1),
+    )
+    .await;
+}
+
+async fn run_with_timing(state: AppState, lease: Duration, renew: Duration) {
+    run_with_tick(state, lease, renew, Duration::from_secs(1)).await;
+}
+
+async fn run_with_tick(state: AppState, lease: Duration, renew: Duration, tick: Duration) {
+    let mut tick = tokio::time::interval(tick);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        // Deadline settlement must not depend on discovering a reachable authority.
+        match device_store::claim_due_for(&state.pool, Some(&[]), lease).await {
+            Ok(expired) => {
+                for code in expired {
+                    tokio::spawn(poll(state.clone(), code, lease, renew));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "GitHub device expiry sweep pending"),
+        }
+        let handles = match GitHubApp::current().await {
+            Ok(app) => app.authority.device_handles(),
+            // An unavailable authority may still sweep elapsed durable deadlines.
+            Err(_) => Some(Vec::new()),
+        };
+        match device_store::claim_due_for(&state.pool, handles.as_deref(), lease).await {
+            Ok(due) => {
+                for code in due {
+                    tokio::spawn(poll(state.clone(), code, lease, renew));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "GitHub device codes pending"),
+        }
+    }
+}
+
+async fn poll(state: AppState, code: device_store::Due, lease: Duration, renew: Duration) {
+    if code.expired {
+        return settle(
+            &state,
+            code.org,
+            code.member,
+            &code.handle,
+            Err(AppError::LoginExpired),
+        )
+        .await;
+    }
+    let mut expected = code.lease_until;
+    // A runtime stall can consume a claim's lease before its task first runs.
+    // Activate stale, unstarted claims with a CAS; never start behind a new owner.
+    if expected <= Utc::now() {
+        match device_store::renew(&state.pool, &code, expected, lease).await {
+            Ok(Some(next)) => expected = next,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, member=%code.member, "GitHub device claim could not be activated");
+                return;
+            }
+        }
+    }
+    let work = poll_work(&state, &code);
+    tokio::pin!(work);
+    let retry = loop {
+        tokio::select! {
+            retry = &mut work => break retry,
+            () = tokio::time::sleep(renew) => {}
+        }
+        let renewal = device_store::renew(&state.pool, &code, expected, lease);
+        tokio::pin!(renewal);
+        // Drain started SQL before retry scheduling: dropping its future cannot
+        // guarantee that the database did not already commit a newer lease.
+        let (renewed, completed) = tokio::select! {
+            retry = &mut work => (renewal.await, Some(retry)),
+            renewed = &mut renewal => (renewed, None),
+        };
+        match renewed {
+            Ok(Some(next)) => expected = next,
+            Ok(None) => {
+                break match completed {
+                    Some(retry) => retry,
+                    None => work.await,
+                };
+            }
+            Err(error) => {
+                tracing::warn!(%error, member=%code.member, "GitHub device claim could not be renewed")
+            }
+        }
+        if let Some(retry) = completed {
+            break retry;
+        }
+    };
+    if let Work::Retry(interval) = retry
+        && let Err(error) = device_store::reschedule(&state.pool, &code, expected, interval).await
+    {
+        tracing::warn!(%error, member=%code.member, "GitHub device retry could not be scheduled");
+    }
+}
+
+enum Work {
+    Settled,
+    Retry(Option<u64>),
+}
+
+async fn poll_work(state: &AppState, code: &device_store::Due) -> Work {
+    use super::authority::DeviceAnswer;
+    let answer = match GitHubApp::current().await {
+        Ok(app) => {
+            app.authority
+                .device_link(&code.handle, code.member, code.org)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    let result = match answer {
+        Ok(DeviceAnswer::NotHeldByThisProcess) => return Work::Settled,
+        Ok(DeviceAnswer::Pending { interval }) => return Work::Retry(interval),
+        Ok(DeviceAnswer::SlowDown { interval }) => return Work::Retry(Some(interval)),
+        Err(AppError::Unavailable(_)) => return Work::Retry(None),
+        Ok(DeviceAnswer::Linked(linked)) => {
+            flows::finish_link(state, code.member, Some(code.org), &linked).await
+        }
+        Err(AppError::ReauthenticationRequired) => Err(AppError::LoginExpired),
+        Err(error) => Err(error),
+    };
+    settle(state, code.org, code.member, &code.handle, result).await;
+    Work::Settled
+}
+
+async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
+    let progress = result.as_ref().err().map(|error| {
+        if matches!(error, AppError::LoginExpired) {
+            Progress::Expired
+        } else {
+            Progress::Failed(flows::failure_cause(flows::failure_code(error)).to_owned())
+        }
+    });
+    let ended = match &progress {
+        None => Ended::Connected,
+        Some(Progress::Expired) => Ended::Expired,
+        Some(Progress::Failed(detail)) => Ended::Failed(detail),
+        Some(Progress::Waiting) => unreachable!(),
+    };
+    match device_store::end(&state.pool, org, member, handle, ended).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, %member, "a GitHub device code end was not recorded");
+            return;
+        }
+    };
+    match result {
+        Ok(()) => {
+            tracing::info!(%member, "connected GitHub with a device code");
+            crate::system_mcp::setup::notify_github_current(
+                state,
+                member,
+                Some(org),
+                true,
+                "connected",
+                None,
+            )
+            .await;
+        }
+        Err(error) => {
+            let delivery = match Notification::capture(&state.pool, org, member).await {
+                Ok(delivery)
+                    if delivery
+                        .observation
+                        .as_ref()
+                        .is_some_and(|(current, state, _)| {
+                            current == handle && Some(state) == progress.as_ref()
+                        }) =>
+                {
+                    delivery
+                }
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub failure currency could not be read");
+                    return;
+                }
+            };
+            tracing::info!(%member, %error, "a GitHub device code did not connect");
+            let detail = recovery(
+                state,
+                flows::FlowPurpose::Installation(org),
+                member,
+                "The GitHub device authorization did not finish.",
+            )
+            .await;
+            crate::system_mcp::setup::notify_github_current(
+                state,
+                member,
+                Some(org),
+                false,
+                &detail,
+                Some(&delivery),
+            )
+            .await;
+        }
+    }
+}
+
+async fn recovery(
+    state: &AppState,
+    purpose: flows::FlowPurpose,
+    member: Uuid,
+    reason: &str,
+) -> String {
+    let mut readiness = json!({"provider": "github", "githubConnected": false});
+    let mut admin = false;
+    if let flows::FlowPurpose::Installation(org) = purpose {
+        match state.authz.check(member, org, org, "manage_org").await {
+            Ok(()) => admin = true,
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => {
+                tracing::warn!(%error, %member, "GitHub notification could not read current permissions");
+                readiness["githubAuthorizationContextUnknown"] = json!(true);
+            }
+        }
+        if let Err(error) =
+            crate::source::readiness::with_connect_link(&state.pool, org, member, &mut readiness)
+                .await
+        {
+            tracing::warn!(%error, %member, "GitHub notification could not read current authorization");
+            readiness["githubAuthorizationContextUnknown"] = json!(true);
+        }
+    } else if matches!(purpose, flows::FlowPurpose::Unknown) {
+        readiness["githubAuthorizationContextUnknown"] = json!(true);
+    }
+    crate::source::readiness::github_pending_step(&readiness, admin, reason).advice
+}
+
+pub(super) async fn browser_failed(
+    state: &AppState,
+    purpose: flows::FlowPurpose,
+    member: Uuid,
+    reason: &str,
+) -> String {
+    let org = purpose.organization();
+    let (detail, delivery) = loop {
+        let before = match org {
+            Some(org) => match Notification::capture(&state.pool, org, member).await {
+                Ok(notification) => Some(notification),
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub notification cannot be planned: currency could not be read");
+                    return uncertain_recovery();
+                }
+            },
+            None => None,
+        };
+        let detail = recovery(state, purpose, member, reason).await;
+        if let Some(notification) = &before {
+            if notification.observation.is_none() {
+                break (detail, None);
+            }
+            match notification.is_current(&state.pool).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub notification cannot be planned: currency could not be read");
+                    return uncertain_recovery();
+                }
+            }
+        }
+        break (detail, before);
+    };
+    let state = state.clone();
+    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown)
+        || (org.is_some() && delivery.is_none())
+    {
+        uncertain_recovery()
+    } else {
+        detail.clone()
+    };
+    tokio::spawn(async move {
+        crate::system_mcp::setup::notify_github_current(
+            &state,
+            member,
+            org,
+            false,
+            &delivery_detail,
+            delivery.as_ref(),
+        )
+        .await;
+    });
+    detail
+}
+
+fn uncertain_recovery() -> String {
+    crate::source::readiness::github_pending_step(
+        &json!({
+            "githubAuthorizationContextUnknown": true,
+            "githubAuthorizationNotification": true,
+        }),
+        false,
+        "",
+    )
+    .advice
+    .trim()
+    .to_owned()
+}
+
+#[cfg(test)]
+pub(crate) async fn set_progress_for_test(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+    progress: Option<Progress>,
+) -> AppResult<()> {
+    device_store::begin(
+        pool,
+        org,
+        member,
+        "fixture",
+        Utc::now() + chrono::Duration::seconds(900),
+        10,
+    )
+    .await?;
+    match progress {
+        Some(Progress::Waiting) => {}
+        Some(Progress::Expired) => {
+            device_store::end(pool, org, member, "fixture", Ended::Expired).await?;
+        }
+        Some(Progress::Failed(detail)) => {
+            device_store::end(pool, org, member, "fixture", Ended::Failed(&detail)).await?;
+        }
+        None => {
+            device_store::end(pool, org, member, "fixture", Ended::Connected).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn settle_for_test(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    handle: &str,
+    result: AppResult<()>,
+) {
+    settle(state, org, member, handle, result).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn holding_lasts_only_while_the_code_waits_and_never_past_the_limit() -> anyhow::Result<()>
+    {
+        studio_db::test_util::isolated("device_wait", |pool| async move {
+            let (org, member) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Device org',$2)")
+                .bind(org)
+                .bind(format!("device-{}", org.simple()))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Device member')")
+                .bind(member)
+                .execute(&pool)
+                .await?;
+            let limit = Duration::from_secs(2);
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() < Duration::from_millis(50),
+                "no code: returns at once"
+            );
+            set_progress_for_test(&pool, org, member, Some(Progress::Waiting)).await?;
+            let settled_pool = pool.clone();
+            let settlement = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                set_progress_for_test(&settled_pool, org, member, None).await
+            });
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() < Duration::from_millis(1200),
+                "approved: returns soon after"
+            );
+            settlement.await??;
+            set_progress_for_test(&pool, org, member, Some(Progress::Waiting)).await?;
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() >= limit,
+                "still waiting: holds to the limit"
+            );
+            Ok(())
+        })
+        .await
+    }
+}

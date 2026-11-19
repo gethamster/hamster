@@ -16,7 +16,7 @@ pub(super) async fn save(
             "Choose build, publication, or deployment for this secret.".into(),
         ));
     }
-    authorize(&state, &user, org, project).await?;
+    authorize(&state, user.user_id, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -61,14 +61,27 @@ pub(super) async fn remove(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Query(expected): Query<Revision>,
 ) -> AppResult<StatusCode> {
-    authorize(&state, &user, org, project).await?;
+    remove_in(&state, user.user_id, org, project, id, expected.revision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Revokes the secret in the credential service and deletes its row, at `revision`.
+pub(super) async fn remove_in(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+) -> AppResult<()> {
+    authorize(state, actor, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let row = sqlx::query("SELECT secret_reference FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='secret' FOR UPDATE")
-        .bind(id).bind(project).bind(expected.revision).fetch_optional(&mut *tx).await?
+        .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The secret changed or no longer exists; reload it.".into()))?;
     secret_store::revoke(project, &row.get::<String, _>("secret_reference")).await?;
     sqlx::query("DELETE FROM project_variables WHERE id=$1")
@@ -78,12 +91,12 @@ pub(super) async fn remove(
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        user.user_id,
+        actor,
         project,
         "project.secret.delete",
-        json!({"id":id,"revision":expected.revision}),
+        json!({"id":id,"revision":revision}),
     )
     .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

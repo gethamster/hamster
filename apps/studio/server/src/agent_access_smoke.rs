@@ -338,7 +338,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let new_raw = rotated["token"].as_str().unwrap();
     let new_id: Uuid = rotated["connection"]["id"].as_str().unwrap().parse()?;
     assert_ne!(id, new_id);
-    assert!(active_grant(&state, id).await.is_err());
+    assert!(home_grant(&state, id).await.is_err());
     assert_eq!(
         auth(&app, &secret, raw).await.status(),
         StatusCode::UNAUTHORIZED
@@ -353,7 +353,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         ..state.clone()
     };
     assert!(
-        active_grant(&production_state, new_id).await.is_err(),
+        home_grant(&production_state, new_id).await.is_err(),
         "smoke grants cannot survive disabling smoke mode"
     );
     sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
@@ -370,8 +370,21 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .bind(actor)
         .execute(&pool)
         .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        auth(&app, &secret, new_raw).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "a connection to an archived home project signs in again"
+    );
+    sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
     let guard = operation_guard(&state, new_id).await?;
-    active_grant(&state, new_id).await?;
+    home_grant(&state, new_id).await?;
     let revoke_request = request(
         "DELETE",
         &format!("/api/v1/agent-connections/{new_id}"),
@@ -403,7 +416,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         StatusCode::UNAUTHORIZED
     );
     exercise_oauth(&app, &pool, &cookie, csrf, project, &secret).await?;
-    exercise_registration(&app, &pool, &cookie, csrf, project, &secret).await
+    exercise_registration(&app, &pool, &cookie, csrf, project, &secret).await?;
+    exercise_metadata_document(&app, &state, &cookie, csrf, project, &secret).await
 }
 fn post_json(path: &str, data: Value) -> Request<Body> {
     Request::builder()
@@ -773,5 +787,159 @@ async fn exercise_oauth(
         token(app, &code, &verifier).await.status(),
         StatusCode::BAD_REQUEST
     );
+    Ok(())
+}
+
+fn authorize_query(request: &Value) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(
+            request
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap())),
+        )
+        .finish()
+}
+
+/// An MCP client whose `client_id` is its client metadata document's URL connects with the
+/// document's name, without the unverified warning, from a loopback port the document does not
+/// list. The stored copy stands in for the fetch, which unit tests cover.
+async fn exercise_metadata_document(
+    app: &Router,
+    state: &AppState,
+    cookie: &str,
+    csrf: &str,
+    project: Uuid,
+    secret: &str,
+) -> anyhow::Result<()> {
+    let pool = &state.pool;
+    let metadata = body(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/oauth-authorization-server")
+                    .body(Body::empty())?,
+            )
+            .await?,
+    )
+    .await;
+    assert_eq!(metadata["client_id_metadata_document_supported"], true);
+    let client_id = "https://claude.ai/oauth/claude-code-client-metadata";
+    sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,fetched_at,expires_at) VALUES($1,'Claude Code',$2,now(),now()+interval '1 day')")
+        .bind(client_id)
+        .bind(vec!["http://127.0.0.1/callback", "http://localhost/callback"])
+        .execute(pool)
+        .await?;
+    let redirect = "http://localhost:53124/callback";
+    let verifier = random()?;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let query = json!({"response_type":"code","client_id":client_id,"redirect_uri":redirect,"code_challenge":challenge,"code_challenge_method":"S256","state":"cc-state","resource":"http://localhost:18760/mcp"});
+    let view = consent_metadata(app, &authorize_query(&query), cookie, csrf).await?;
+    assert_eq!(view["client"]["name"], "Claude Code");
+    assert_eq!(view["client"]["verified"], true);
+    assert_eq!(view["client"]["publisher"], "claude.ai");
+    assert_eq!(view["client"]["redirectHost"], "localhost");
+
+    // A redirect the document does not list is refused, whatever its port.
+    let mut unlisted = query.clone();
+    unlisted["redirect_uri"] = json!("http://localhost:53124/elsewhere");
+    let refused = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/oauth/authorize?{}", authorize_query(&unlisted)),
+            json!(null),
+            cookie,
+            csrf,
+        ))
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let approved = body(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                "/oauth/authorize",
+                json!({"request":query,"projectId":project,"approve":true}),
+                cookie,
+                csrf,
+            ))
+            .await?,
+    )
+    .await;
+    let redirected = url::Url::parse(approved["redirectUrl"].as_str().unwrap())?;
+    assert_eq!(redirected.port(), Some(53124));
+    let code = redirected
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let mut pairs = vec![
+        ("client_id", client_id),
+        ("redirect_uri", "http://localhost:53125/callback"),
+        ("code", code.as_str()),
+        ("code_verifier", verifier.as_str()),
+    ];
+    // The code is bound to the exact redirect the authorization used.
+    assert_eq!(
+        exchange(app, &pairs).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    pairs[1].1 = redirect;
+    let exchanged = exchange(app, &pairs).await;
+    assert_eq!(exchanged.status(), StatusCode::OK);
+    let raw = body(exchanged).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let authenticated = body(auth(app, secret, &raw).await).await;
+    assert_eq!(authenticated["client_id"], client_id);
+    let kept: bool = sqlx::query_scalar("SELECT last_used_at IS NOT NULL AND expires_at>now()+interval '80 days' FROM agent_oauth_registrations WHERE client_id=$1")
+        .bind(client_id)
+        .fetch_one(pool)
+        .await?;
+    assert!(kept);
+
+    // An old copy still classifies the connection without fetching the document again.
+    sqlx::query("UPDATE agent_oauth_registrations SET fetched_at=now()-interval '2 hours' WHERE client_id=$1")
+        .bind(client_id)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        host(state, client_id).await?,
+        Some(Host {
+            kind: "claude",
+            pinned: false
+        })
+    );
+
+    // A document URL on a private host is refused before any request, and nothing is kept.
+    let mut private = query.clone();
+    private["client_id"] = json!("https://127.0.0.1/client.json");
+    let refused = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/oauth/authorize?{}", authorize_query(&private)),
+            json!(null),
+            cookie,
+            csrf,
+        ))
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body(refused).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not name a public host")
+    );
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_oauth_registrations WHERE client_id='https://127.0.0.1/client.json'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(kept, 0);
     Ok(())
 }

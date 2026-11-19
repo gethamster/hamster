@@ -1,5 +1,5 @@
 //! Native Vertex access owned by the VM's attached service account, outside sandbox guests.
-use crate::execution::VERTEX_MODEL;
+use crate::execution::VERTEX_MODELS;
 use adam::model::model_auth::{
     protocol::{CredentialKind, DevelopmentModelCredential},
     transport::{ModelAuth, ModelCredentialSource},
@@ -215,7 +215,7 @@ impl ModelCredentialSource for Source {
 )]
 fn validate_instance(instance: &ModelInstance) -> ModelResult<()> {
     if instance.provider != "google.vertex.chat"
-        || instance.model_id != VERTEX_MODEL
+        || !VERTEX_MODELS.contains(&instance.model_id.as_str())
         || instance.base_url.is_some()
         || instance.api != Some(ModelApi::Gemini)
         || instance.api_key_env.is_some()
@@ -244,6 +244,7 @@ fn validate_environment(read: impl Fn(&str) -> Option<String>) -> ModelResult<()
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 fn native_model(
+    model_id: &str,
     base_url: &str,
     source: Arc<dyn ModelCredentialSource>,
 ) -> ModelResult<GoogleModel> {
@@ -255,7 +256,7 @@ fn native_model(
         .map_err(|_| {
             ModelError::config("Native Vertex HTTP transport could not be initialized.")
         })?;
-    Ok(GoogleModel::new(VERTEX_MODEL, ModelAuth::Source(source))
+    Ok(GoogleModel::new(model_id, ModelAuth::Source(source))
         .with_vertex_base_url(base_url)
         .with_http_client(client))
 }
@@ -268,7 +269,8 @@ impl ModelCredentialSource for GatewaySource {
         _: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
         Box::pin(async {
-            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN").map_err(|_| ModelError::config("Connect Google Application Default Credentials to the local OpenShell Vertex provider."))?;
+            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN")
+                .map_err(|_| ModelError::config("The OpenShell Vertex provider is unavailable."))?;
             if token.is_empty() {
                 return Err(ModelError::config("OpenShell Vertex token is missing."));
             }
@@ -284,7 +286,45 @@ impl ModelCredentialSource for GatewaySource {
     clippy::result_large_err,
     reason = "Preserve Adam model errors at the adapter boundary."
 )]
-fn install_local() -> ModelResult<()> {
+fn install_provider() -> ModelResult<()> {
+    let endpoint = endpoint()?;
+    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+        if instance.provider != "google.vertex.chat" {
+            return crate::model_selection::attached_model(instance);
+        }
+        validate_instance(instance)?;
+        Ok(Arc::new(native_model(
+            &instance.model_id,
+            &endpoint,
+            Arc::new(GatewaySource),
+        )?) as SharedModel)
+    })));
+    Ok(())
+}
+
+/// Whether OpenShell's Vertex provider puts the credential on this sandbox's model calls.
+pub(crate) fn gateway() -> bool {
+    std::env::var("GOOGLE_VERTEX_AI_TOKEN").is_ok_and(|token| !token.is_empty())
+}
+
+/// The hosted model as this sandbox's turns call it through OpenShell's Vertex provider.
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
+pub(crate) fn gateway_model(model_id: &str) -> ModelResult<SharedModel> {
+    Ok(Arc::new(native_model(
+        model_id,
+        &endpoint()?,
+        Arc::new(GatewaySource),
+    )?) as SharedModel)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
+fn endpoint() -> ModelResult<String> {
     let project =
         std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
     let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
@@ -298,23 +338,16 @@ fn install_local() -> ModelResult<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
     {
-        return Err(ModelError::config("Invalid local Google project/location."));
+        return Err(ModelError::config("Invalid Google project/location."));
     }
     let host = if location == "global" {
         "aiplatform.googleapis.com".into()
     } else {
         format!("{location}-aiplatform.googleapis.com")
     };
-    let endpoint =
-        format!("https://{host}/v1/projects/{project}/locations/{location}/publishers/google");
-    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
-        if instance.provider != "google.vertex.chat" {
-            return crate::model_selection::attached_model(instance);
-        }
-        validate_instance(instance)?;
-        Ok(Arc::new(native_model(&endpoint, Arc::new(GatewaySource))?) as SharedModel)
-    })));
-    Ok(())
+    Ok(format!(
+        "https://{host}/v1/projects/{project}/locations/{location}/publishers/google"
+    ))
 }
 
 /// Install a descriptor-bound provider without credential files or a metadata request at startup.
@@ -323,12 +356,15 @@ fn install_local() -> ModelResult<()> {
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 pub(crate) fn install() -> ModelResult<()> {
+    if std::env::var_os("GOOGLE_VERTEX_AI_TOKEN").is_some() {
+        return install_provider();
+    }
     if crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelError::config("Invalid model configuration."))?
         .profile
         == crate::execution::ExecutionProfile::Local
     {
-        return install_local();
+        return install_provider();
     }
     if crate::model_broker::enabled() {
         adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
@@ -349,7 +385,7 @@ pub(crate) fn install() -> ModelResult<()> {
             return crate::model_selection::attached_model(instance);
         }
         validate_instance(instance)?;
-        Ok(Arc::new(native_model(&base_url, source.clone())?) as SharedModel)
+        Ok(Arc::new(native_model(&instance.model_id, &base_url, source.clone())?) as SharedModel)
     })));
     Ok(())
 }

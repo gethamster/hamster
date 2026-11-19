@@ -21,7 +21,7 @@
 //! closure, so the rules a person linked to it apply, and lends its names and keys to
 //! `applies_to` matching with `matched: "alias"`. Proposed terms change nothing.
 use super::graph::Graph;
-use super::okf::{Status, is_method_like, is_term};
+use super::okf::{Status, is_method_like, is_scope, is_term};
 use super::vocabulary::{Phrase, Via};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -83,6 +83,8 @@ pub struct Selection {
     pub dependencies: Vec<(Uuid, Value)>,
     /// Proposed documents a binding link names: visible, not guidance.
     pub pending_constraints: Vec<(Uuid, Value)>,
+    /// Proposed records matching the work scope: context only, never binding.
+    pub scoped_proposals: Vec<(Uuid, Value)>,
     /// Gaps that prevent a complete binding.
     pub unresolved: Vec<Value>,
     /// Accepted vocabulary terms that apply, with reasons. Supporting context, never a gap.
@@ -367,6 +369,11 @@ pub fn select_for(
         .collect();
     let relevance: BTreeMap<Uuid, f64> = relevant.iter().copied().collect();
     for node in graph.nodes.values() {
+        if graph.status(node.id) == Some(Status::Proposed)
+            && let Some(reason) = key_match(&applies_to(graph, node.id), &work)
+        {
+            out.scoped_proposals.push((node.id, reason));
+        }
         if graph.status(node.id) != Some(Status::Accepted) || seed_ids.contains(&node.id) {
             continue;
         }
@@ -382,11 +389,15 @@ pub fn select_for(
         } else if kind == "method" && keys.is_empty() {
             b.require(graph, node.id, json!({"kind":"general","detail":"Accepted method without applies_to scope applies to all project work."}));
         } else if !is_method
+            && !is_scope(&kind)
             && keys.is_empty()
             && let Some(score) = relevance.get(&node.id)
         {
             // Unscoped accepted guidance the request matches is bound conservatively
-            // rather than dropped; the reason says it is relevance, not structure.
+            // rather than dropped; the reason says it is relevance, not structure. A
+            // scope is not such guidance: it is the work order of one delivery and
+            // binds only the work it seeds. Every delivery adds one, so scopes bound
+            // by shared words grew the required set with each delivery.
             b.require(graph, node.id, json!({"kind":"unscopedRelevant","score":(score * 1000.0).round() / 1000.0,
                 "detail":"Accepted guidance without applies_to scope that matches the request text."}));
         } else if is_method && !b.methods.contains_key(&node.id) {

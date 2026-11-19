@@ -4,6 +4,88 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 pub(super) fn projection(row: &PgRow) -> Value {
     json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default"),"binding":row.get::<Option<Value>,_>("provider_binding")})
 }
+/// The label a platform connection shows for its provider.
+fn platform_label(provider: &str) -> &'static str {
+    match provider {
+        "openai.responses" => "Platform OpenAI",
+        "google.vertex.chat" => "Google Agent Platform",
+        _ => "Platform Claude",
+    }
+}
+
+/// The id of the platform connection Studio adds from its configured binding. A hosted
+/// production or release-test tenant's broker entry names the same id at revision 1,
+/// computed from the same values, so neither side has to tell the other. The formula is
+/// published to the broker side; changing it orphans every existing broker entry. No
+/// input can contain `/`: the tenant is letters, digits and `-` (`Config::new`), the
+/// organization is printed as a canonical UUID, and providers are fixed dotted names.
+pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("model-connection/{provider}/{tenant}/{org}").as_bytes(),
+    )
+}
+
+/// An operator who configures a hosted model for this installation has authorized it for
+/// the installation's organizations, so an organization starts with that model's platform
+/// connection selected. It is created once: an organization that has had a connection for
+/// the provider (an administrator may have revoked it) keeps its own choice. The operator's
+/// configuration authorizes it, so no person is recorded. Its id is derived, so a database
+/// that lost the row adds the same connection again. Returns whether a connection was added.
+pub(super) async fn ensure_platform(
+    conn: &mut PgConnection,
+    tenant: &str,
+    provider: &str,
+    binding: Option<Value>,
+    org: Uuid,
+) -> AppResult<bool> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3)",
+    )
+    .bind(org)
+    .bind(tenant)
+    .bind(provider)
+    .fetch_one(&mut *conn)
+    .await?;
+    if known {
+        return Ok(false);
+    }
+    // Without a configured binding the connection must be enrolled first; a Vertex binding,
+    // native or brokered, supplies it.
+    let Some(binding) = binding else {
+        return Err(ModelRefusal::HostedModelNotEnrolled.into());
+    };
+    let id = platform_connection_id(tenant, org, provider);
+    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
+        .bind(id).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
+        .execute(&mut *conn).await?.rows_affected() == 1;
+    if !added {
+        // A concurrent first call may have added the same row; that is the normal case.
+        let ours: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(tenant)
+        .bind(provider)
+        .fetch_one(&mut *conn)
+        .await?;
+        if ours {
+            return Ok(false);
+        }
+        // Another row holds the derived id or this organization's default for the provider.
+        // Only a database change outside Studio's own paths leaves that state.
+        tracing::error!(%org, provider, connection = %id, "platform model connection not added: a conflicting row exists");
+        return Err(operator_refusal());
+    }
+    tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    Ok(true)
+}
+/// Only an operator can repair this organization's platform connection: the documented
+/// replacement procedure in docs/native-vertex-models.md.
+pub(super) fn operator_refusal() -> AppError {
+    ModelRefusal::PlatformConnectionNotAdded.into()
+}
 pub(super) async fn admin(
     state: &AppState,
     conn: &mut PgConnection,
@@ -15,14 +97,24 @@ pub(super) async fn admin(
         .check_in_tx(conn, actor, org, org, "manage_org")
         .await
 }
-/// Revalidate the human who authorized this stored connection independently of
-/// the workload's project grant. This view never executes a workload operation.
-pub(super) async fn authorizer(
+/// Whether a stored connection may still be used. A platform-owned connection is
+/// authorized by the installation's operator, who configured or enrolled it, so no
+/// person's standing decides it, whoever `authorized_by` records. A customer-owned
+/// connection spends the organization's own provider account, so the administrator
+/// recorded as its authorizer (its creator, or whoever last selected it) is revalidated
+/// on every use, independently of the workload's project grant.
+pub(super) async fn authorized(
     state: &AppState,
     conn: &mut PgConnection,
-    actor: Uuid,
-    org: Uuid,
+    row: &PgRow,
 ) -> AppResult<()> {
+    if row.get::<String, _>("ownership") == "platform" {
+        return Ok(());
+    }
+    let actor = row
+        .get::<Option<Uuid>, _>("authorized_by")
+        .ok_or_else(|| super::denied("connection has no authorizer"))?;
+    let org = row.get::<Uuid, _>("org_id");
     crate::authz::Authorization::new(state.pool.clone())
         .await?
         .check_in_tx(conn, actor, org, org, "manage_org")
@@ -69,7 +161,9 @@ pub(super) async fn enroll(
     cfg: &config::Config,
     args: &Value,
 ) -> AppResult<Value> {
-    validate_enrollment(args, &cfg.tenant)?;
+    if text(args, "tenant_id", 128)? != cfg.tenant {
+        return Err(AppError::Forbidden);
+    }
     let org = id(args, "organization_id")?;
     let connection = id(args, "connection_id")?;
     let provider = text(args, "provider", 128)?;
@@ -91,33 +185,57 @@ pub(super) async fn enroll(
     if conflict {
         return Err(AppError::Forbidden);
     }
-    let current = sqlx::query("SELECT * FROM model_connections WHERE id=$1 FOR UPDATE")
+    let exchange_verified_at = text(args, "exchange_verified_at", 64)?
+        .parse::<DateTime<Utc>>()
+        .map_err(|_| AppError::Forbidden)?;
+    let inference_verified_at = text(args, "inference_verified_at", 64)?
+        .parse::<DateTime<Utc>>()
+        .map_err(|_| AppError::Forbidden)?;
+    let current = sqlx::query("SELECT *, exchange_verified_at=$2 AND inference_verified_at=$3 AS same_verification_times FROM model_connections WHERE id=$1 FOR UPDATE")
         .bind(connection)
+        .bind(exchange_verified_at)
+        .bind(inference_verified_at)
         .fetch_optional(&mut *tx)
         .await?;
     if let Some(row) = &current {
         if row.get::<Uuid, _>("org_id") != org
             || row.get::<String, _>("tenant_id") != cfg.tenant
-            || row.get::<String, _>("provider") != provider
-            || row.get::<String, _>("ownership") != owner
             || row.get::<String, _>("state") == "revoked"
-            || row.get::<i64, _>("revision") != revision
         {
             return Err(AppError::Forbidden);
         }
+        let same_target = row.get::<String, _>("provider") == provider
+            && row.get::<String, _>("ownership") == owner
+            && row.get::<i64, _>("revision") == revision;
         if row.get::<String, _>("state") == "active" {
+            let same_proof = row.get::<Option<String>, _>("enrollment_id").as_deref()
+                == Some(text(args, "enrollment_id", 128)?)
+                && row.get::<Option<String>, _>("google_subject").as_deref() == Some(subject);
+            if same_target
+                && same_proof
+                && row.get::<Option<bool>, _>("same_verification_times") == Some(true)
+            {
+                let result = projection(row);
+                tx.commit().await?;
+                return Ok(result);
+            }
             return Err(AppError::Conflict(
                 "Enroll a new connection to replace a verified target.".into(),
             ));
         }
-    } else if owner != "platform" || revision != 1 {
+        if !same_target {
+            return Err(AppError::Forbidden);
+        }
+    } else if owner != "platform" || revision != 1 || connection.get_version_num() != 4 {
+        // A new connection is named by a random (version 4) UUID, never a derived one.
         return Err(AppError::Forbidden);
     }
+    validate_enrollment(args, &cfg.tenant)?;
     if current.is_none() {
-        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(match provider { "openai.responses" => "Platform OpenAI", "google.vertex.chat" => "Google Agent Platform", _ => "Platform Claude" }).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(platform_label(provider)).execute(&mut *tx).await?;
     }
     let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
- .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(text(args,"exchange_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).bind(text(args,"inference_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).fetch_one(&mut *tx).await?;
+ .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(exchange_verified_at).bind(inference_verified_at).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(projection(&row))
 }
@@ -140,10 +258,6 @@ pub(super) async fn valid(
     {
         return Err(AppError::Forbidden);
     }
-    if let Some(actor) = row.get::<Option<Uuid>, _>("authorized_by") {
-        authorizer(state, conn, actor, row.get("org_id")).await?;
-    } else {
-        return Err(AppError::Forbidden);
-    }
+    authorized(state, conn, &row).await?;
     Ok(row)
 }

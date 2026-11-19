@@ -11,8 +11,57 @@ fn exhausted_provider_admission_reports_installation_recovery() {
         panic!("provider exhaustion must be unavailable");
     };
     assert!(message.contains("operation limit"));
-    assert!(message.contains("recovery"));
+    assert!(message.contains("try again"));
     assert!(!message.contains("credentials"));
+}
+
+#[test]
+fn only_saves_that_never_reached_the_gateway_are_retried() {
+    use crate::sandbox_access::Error;
+    for error in [
+        Error::Unavailable,
+        Error::Status(tonic::Code::Unavailable),
+        Error::Status(tonic::Code::DeadlineExceeded),
+    ] {
+        assert!(mutations::transient(&error), "{error}");
+    }
+    for error in [
+        Error::NotConfigured,
+        Error::ExecutionScopeMismatch,
+        Error::Status(tonic::Code::PermissionDenied),
+        Error::Status(tonic::Code::InvalidArgument),
+        Error::Status(tonic::Code::ResourceExhausted),
+        Error::Status(tonic::Code::FailedPrecondition),
+    ] {
+        assert!(!mutations::transient(&error), "{error}");
+    }
+}
+
+#[test]
+fn gateway_failures_after_sign_in_say_what_failed() {
+    use crate::sandbox_access::Error;
+    let message = |error| match mutations::connection_error(error) {
+        AppError::Unavailable(message) => message,
+        other => panic!("unexpected {other:?}"),
+    };
+    let generic = "Could not connect this provider";
+    for (error, expected) in [
+        (Error::Unavailable, "did not respond"),
+        (Error::Status(tonic::Code::Unavailable), "did not respond"),
+        // A gateway that stops answering surfaces as Cancelled when the client gives up.
+        (Error::Status(tonic::Code::Cancelled), "did not respond"),
+        (Error::NotConfigured, "administrator"),
+        (
+            Error::Status(tonic::Code::PermissionDenied),
+            "administrator",
+        ),
+        (Error::Status(tonic::Code::InvalidArgument), "sign in again"),
+        (Error::Status(tonic::Code::Internal), "Internal"),
+    ] {
+        let text = message(error);
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains(generic), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -372,7 +421,8 @@ async fn insert(
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_hosted_claude_sign_in_takes_a_pasted_code() -> anyhow::Result<()> {
+async fn postgres_hosted_claude_personal_authority_reaches_the_sign_in_provider()
+-> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("provider_claude_code", 8).await?;
     let result = exercise_pasted_code(scratch.pool()).await;
     scratch.drop().await?;
@@ -382,15 +432,12 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     use axum::body::Body;
     use tower::ServiceExt;
     studio_db::migrate(&pool).await?;
-    let client = tempfile::tempdir()?;
+    let (token, _) = super::oauth_claude::tests::fake_claude().await;
+    super::oauth_claude::tests::use_token_endpoint(Some(token));
     // This database test runs alone in the repository's existing test runner.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
-        std::env::set_var(
-            "SYSTEM_CLAUDE_BINARY",
-            super::oauth_native::fake_claude(client.path()),
-        );
     }
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let csrf = session["csrfToken"].as_str().unwrap();
@@ -413,7 +460,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let start = |operation: Uuid| json!({"libraryId":"claude-code","method":"subscription","scope":"personal","name":"Claude","operationId":operation});
 
-    // A local installation keeps the client's loopback sign-in.
+    // A local installation also sends the member to Claude's code page.
     let local_origin = "http://localhost:18782";
     let local = router().with_state(state.clone());
     let (status, attempt) = send(
@@ -429,26 +476,21 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         attempt["authorizationUrl"]
             .as_str()
             .unwrap()
-            .contains("redirect_uri=http%3A%2F%2Flocalhost")
+            .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
     );
-    assert_eq!(attempt["codeEntry"], false);
-    let path = format!(
-        "/api/v1/providers/oauth/{}/code",
-        attempt["attemptId"].as_str().unwrap()
-    );
+    assert_eq!(attempt["codeEntry"], true);
     let (status, _) = send(
         local.clone(),
         local_origin,
-        path,
-        json!({"code":"good#one"}),
+        format!(
+            "/api/v1/providers/oauth/{}/cancel",
+            attempt["attemptId"].as_str().unwrap()
+        ),
+        json!({}),
         cookie.clone(),
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "a loopback sign-in takes no code"
-    );
+    assert_eq!(status, StatusCode::OK);
 
     // A hosted installation sends the member to Claude's code page and takes the code back.
     let hosted_origin = "https://studio.example";
@@ -483,6 +525,16 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
     );
     assert_eq!(attempt["codeEntry"], true);
+    let state_of = |url: &str| {
+        url::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    let first = state_of(attempt["authorizationUrl"].as_str().unwrap());
     let id = attempt["attemptId"].as_str().unwrap().to_owned();
     let path = format!("/api/v1/providers/oauth/{id}/code");
 
@@ -527,18 +579,23 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .header("content-type", "application/json")
         .header("origin", hosted_origin)
         .header("cookie", hosted_cookie(&other_cookie))
-        .header("x-studio-csrf", other_csrf)
-        .body(Body::from(json!({"code":"good#one"}).to_string()))?;
+        .header("x-studio-csrf", &other_csrf)
+        .body(Body::from(
+            json!({"code":format!("good#{first}")}).to_string(),
+        ))?;
     assert_eq!(
         hosted.clone().oneshot(request).await?.status(),
         StatusCode::NOT_FOUND
     );
 
     for (code, message) in [
-        ("one", "Paste the whole code from Claude."),
-        ("good\u{3}#one", "Paste the whole code from Claude."),
+        (first.clone(), "Paste the whole code from Claude."),
         (
-            "good#stale",
+            format!("good\u{3}#{first}"),
+            "Paste the whole code from Claude.",
+        ),
+        (
+            "good#stale".to_owned(),
             "That code is from an earlier sign-in. Open sign-in again and paste the new code.",
         ),
     ] {
@@ -560,7 +617,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         hosted.clone(),
         hosted_origin,
         path.clone(),
-        json!({"code":"bad#one"}),
+        json!({"code":format!("bad#{first}")}),
         cookie.clone(),
     )
     .await;
@@ -569,17 +626,13 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (StatusCode::OK, Some("retry")),
         "{reply}"
     );
-    assert!(
-        reply["authorizationUrl"]
-            .as_str()
-            .unwrap()
-            .ends_with("state=two")
-    );
+    let second = state_of(reply["authorizationUrl"].as_str().unwrap());
+    assert_ne!(second, first);
     let (status, reply) = send(
         hosted.clone(),
         hosted_origin,
         path.clone(),
-        json!({"code":"good#two"}),
+        json!({"code":format!("good#{second}")}),
         cookie.clone(),
     )
     .await;
@@ -589,17 +642,22 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{reply}"
     );
 
-    // The client's token reaches the provider save: this fixture has no gateway, so the
+    // Claude's token reaches the provider save: this fixture has no gateway, so the
     // connection stays pending and the attempt reports the gateway's refusal.
     let mut result = Value::Null;
     for _ in 0..100 {
         result = body(get(&hosted, &format!("/api/v1/providers/oauth/{id}"), &cookie).await).await;
-        if result["status"] != "pending" {
+        if !matches!(result["status"].as_str(), Some("pending" | "saving")) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(result["status"], "error", "{result}");
+    let message = result["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("administrator needs to check sandbox access"),
+        "{result}"
+    );
     let saved: Option<String> =
         sqlx::query_scalar("SELECT state FROM provider_connections WHERE id=$1")
             .bind(operation)
@@ -610,7 +668,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         hosted,
         hosted_origin,
         path,
-        json!({"code":"good#two"}),
+        json!({"code":format!("good#{second}")}),
         cookie,
     )
     .await;
@@ -619,5 +677,261 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::CONFLICT,
         "a finished sign-in takes no more codes"
     );
+    let owner: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM browser_sessions WHERE csrf_token=$1")
+            .bind(csrf)
+            .fetch_one(&pool)
+            .await?;
+    let foreign: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM browser_sessions WHERE csrf_token=$1")
+            .bind(&other_csrf)
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id IN ($1,$2)")
+        .bind(owner)
+        .bind(foreign)
+        .execute(&pool)
+        .await?;
+    let mut member_config = (*state.config).clone();
+    member_config.public_origin = hosted_origin.into();
+    let member_state = crate::AppState {
+        config: std::sync::Arc::new(member_config),
+        ..state.clone()
+    };
+    let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t";
+    let before_start: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+    let mut owner_attempts = super::oauth::saving_tests::member_attempts(owner).await;
+    let mut foreign_attempts = super::oauth::saving_tests::member_attempts(foreign).await;
+    // Personal sign-in needs no role grant and binds new attempts to the authenticated actor.
+    let reached = start_for_member(&member_state, owner, "claude").await?;
+    assert_eq!(reached["codeEntry"], true, "{reached}");
+    let member_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
+    let member_link = state_of(reached["authorizationUrl"].as_str().unwrap());
+    let mut retried = None;
+    owner_attempts.insert(
+        member_attempt,
+        json!({"userId":owner,"sessionId":Uuid::nil(),"scope":"personal","connectionId":null}),
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(owner).await,
+        owner_attempts,
+        "starting personal sign-in must bind exactly one attempt to its actor"
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(foreign).await,
+        foreign_attempts,
+        "starting personal sign-in must not create another member's attempt"
+    );
+    let reached = start_for_member(&member_state, foreign, "claude").await?;
+    assert_eq!(reached["codeEntry"], true, "{reached}");
+    let foreign_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
+    foreign_attempts.insert(
+        foreign_attempt,
+        json!({"userId":foreign,"sessionId":Uuid::nil(),"scope":"personal","connectionId":null}),
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(foreign).await,
+        foreign_attempts
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(owner).await,
+        owner_attempts,
+        "another member's start must not replace or create the owner's attempts"
+    );
+    assert_eq!(
+        status_for_member(foreign, foreign_attempt).await?["status"],
+        "pending"
+    );
+    let after_start: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+    assert_eq!(
+        after_start, before_start,
+        "starting sign-in must not queue a provider change before a code is accepted"
+    );
+    for operation in ["status", "code"] {
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let refused = match operation {
+            "status" => status_for_member(foreign, member_attempt).await,
+            "code" => {
+                submit_for_member(foreign, member_attempt, &format!("good#{member_link}")).await
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            matches!(refused, Err(AppError::NotFound)),
+            "{operation}: {refused:?}"
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(owner).await,
+            owner_attempts,
+            "{operation}: a refused foreign request changed the owner's attempts"
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(foreign).await,
+            foreign_attempts,
+            "{operation}: a refused foreign request created another attempt"
+        );
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(
+            after, before,
+            "{operation}: another member changed providers"
+        );
+        assert_eq!(
+            status_for_member(owner, member_attempt).await?["status"],
+            "pending"
+        );
+        let allowed = match operation {
+            "status" => status_for_member(owner, member_attempt).await?,
+            "code" => {
+                let reply =
+                    submit_for_member(owner, member_attempt, &format!("bad#{member_link}")).await?;
+                retried = reply["authorizationUrl"].as_str().map(state_of);
+                reply
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            allowed["status"],
+            if operation == "status" {
+                "pending"
+            } else {
+                "retry"
+            },
+            "{operation}: {allowed}"
+        );
+    }
+    let retried = retried.expect("a rejected code offers a new link");
+    let reached = submit_for_member(owner, member_attempt, &format!("good#{retried}")).await?;
+    assert_eq!(reached["status"], "pending", "{reached}");
+    super::oauth_claude::tests::use_token_endpoint(None);
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_subscription_start_requires_current_connection_project_read() -> anyhow::Result<()>
+{
+    use axum::body::Body;
+    use sha2::Digest;
+    use tower::ServiceExt;
+
+    let scratch = studio_db::test_util::TestSchema::create("provider_start_read", 8).await?;
+    let pool = scratch.pool();
+    let result = async {
+        studio_db::migrate(&pool).await?;
+        let (state, _, _, session) = seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Subscription','subscription','tenant-provider','project-provider')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(actor).execute(&pool).await?;
+        let connection = Uuid::new_v4();
+        let token = "p".repeat(43);
+        let token_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Subscription',$5,now()+interval '1 hour')")
+            .bind(connection).bind(actor).bind(org).bind(project).bind(&token_hash)
+            .execute(&pool).await?;
+        assert_eq!(
+            crate::agent_access::home_grant(&state, connection).await?.actor_id,
+            actor
+        );
+        sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id=$1")
+            .bind(actor).execute(&pool).await?;
+        assert!(matches!(
+            state.authz.check(actor, org, project, "read").await,
+            Err(AppError::Forbidden)
+        ));
+        let still_valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id JOIN memberships m ON m.user_id=u.id AND m.org_id=c.org_id JOIN projects p ON p.id=c.project_id WHERE c.id=$1 AND c.actor_id=$2 AND c.token_hash=$3 AND u.active AND m.active AND authz_member_valid(c.org_id,c.actor_id) AND p.archived_at IS NULL AND c.revoked_at IS NULL AND c.expires_at>now() AND c.last_used_at IS NULL)",
+        )
+        .bind(connection).bind(actor).bind(&token_hash).fetch_one(&pool).await?;
+        assert!(still_valid, "only current project read permission was removed");
+
+        let snapshot = "SELECT jsonb_build_object(
+            'providers',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t),
+            'commands',(SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,actor_id,operation_id) FROM commands t),
+            'backend',(SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,actor_id,operation_id) FROM backend_operations t),
+            'connections',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM agent_connections t))";
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let attempts = super::oauth::saving_tests::member_attempts(actor).await;
+        let app = crate::system_mcp::router(state.clone()).with_state(state);
+        let response = app.oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "localhost:18782")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(json!({
+                    "jsonrpc":"2.0",
+                    "id":1,
+                    "method":"tools/call",
+                    "params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}
+                }).to_string()))?,
+        ).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body(response).await,
+            json!({"error":"You do not have access to this action."})
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(actor).await,
+            attempts,
+            "a refused start must not create a sign-in attempt"
+        );
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(
+            after, before,
+            "a refused start must not queue work, change providers, or mark its connection used"
+        );
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    scratch.drop().await?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_import_all_legacy_moves_every_member_once() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _ = url;
+    studio_db::test_util::isolated("legacyimport", |pool| async move {
+        // This test runs alone, as the attention test does, because it sets the tenant.
+        unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "legacy-import") };
+        let (claude, none) = (Uuid::new_v4(), Uuid::new_v4());
+        for member in [claude, none] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member')")
+                .bind(member)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+            .bind(claude)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id) VALUES($1)")
+            .bind(none)
+            .execute(&pool)
+            .await?;
+        import_all_legacy(&pool).await?;
+        import_all_legacy(&pool).await?;
+        let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+            "SELECT owner_user_id,legacy_kind,provider_name,selected FROM provider_connections ORDER BY owner_user_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![(claude, "claude".into(), crate::coding_subscriptions::claude_provider(claude), true)]
+        );
+        let mut readiness = serde_json::json!({});
+        crate::source::readiness::with_subscription(&pool, Uuid::new_v4(), claude, &mut readiness).await?;
+        assert_eq!(readiness["codingSubscription"], true);
+        crate::source::readiness::with_subscription(&pool, Uuid::new_v4(), none, &mut readiness).await?;
+        assert_eq!(readiness["codingSubscription"], false);
+        Ok(())
+    })
+    .await
 }

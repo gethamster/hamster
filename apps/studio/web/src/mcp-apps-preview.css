@@ -1,0 +1,91 @@
+/* Presentation details specific to the MCP component preview. */
+.component-brand {
+  --sb-title: var(--text-body);
+  --sb-title--line-height: var(--text-body--line-height);
+  --sb-title-weight: 500;
+  --sb-composer-clearance: 0px;
+  --sb-edge: var(--brand-hairline);
+}
+
+.component-brand body {
+  font-family: var(--brand-font-ui);
+}
+
+.component-brand .mcp-apps-card {
+  --sb-block-gap: var(--component-gap);
+  padding: var(--component-inset);
+}
+
+.component-brand[data-card="decision"] .mcp-apps-card {
+  --sb-block-gap: var(--space-6);
+  padding-block: var(--space-6);
+}
+
+.component-brand[data-card="decision"] .mcp-apps-card .mcp-apps-heading {
+  row-gap: var(--space-2);
+}
+
+.component-brand .mcp-apps-full {
+  padding: var(--component-inset);
+  gap: var(--component-gap);
+}
+
+.component-brand :is(.mcp-apps-actions, .mcp-apps-actions-byline) {
+  gap: var(--component-gap);
+}
+
+.component-brand .mcp-apps-full .mcp-apps-topbar-title {
+  font: var(--font-section-heading);
+}
+
+.component-brand :is(.status-pill, .mcp-apps-tag, .person-avatar) {
+  box-shadow: none;
+  background: var(--brand-raised);
+  font-size: var(--text-meta);
+  font-weight: 400;
+}
+
+.component-brand .mcp-apps-chip {
+  display: grid;
+  gap: var(--component-gap-small);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+
+.component-brand .mcp-apps-chip-label {
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--brand-muted);
+}
+
+.component-brand :is(a, button).mcp-apps-chip:hover .mcp-apps-chip-title {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* Status under a heading shares the text edge with the title and body. */
+.component-brand .mcp-apps-heading {
+  flex-direction: column;
+  align-items: flex-start;
+  row-gap: var(--component-gap-small);
+}
+
+.component-brand .mcp-apps-pill-slot {
+  min-height: 0;
+  line-height: var(--text-meta--line-height);
+}
+
+.component-brand .mcp-apps-heading .status-pill {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--brand-muted);
+}

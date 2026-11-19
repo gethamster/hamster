@@ -18,9 +18,31 @@ export function cardMeta(result) {
   return { kind: text(meta.kind), title: text(meta.title) };
 }
 
+/** The slug of the project a card's result is from, when its call named one; empty for the home project. The widget
+ * `_meta` says it, and the structured content for a host that drops `_meta`. */
+export function cardProject(result) {
+  const meta = object(object(object(object(result)._meta)["supabuild/card"]).project);
+  const data = object(object(object(result).structuredContent).project);
+  return text(meta.slug) || text(data.slug);
+}
+
+const PATH_TOOLS = new Set(["create", "read", "update", "delete", "search", "message"]);
+
+/** A follow-up call's arguments in the card's project: a card tool or card action takes `project`, a path tool takes
+ * the `projects/<project>/` prefix. A call that already names a project, or a card in the home project, is unchanged. */
+export function inProject(name, args, project) {
+  if (!project) return args;
+  if (!PATH_TOOLS.has(name)) return "project" in args ? args : { ...args, project };
+  if (typeof args.path !== "string") return args;
+  const path = args.path.replace(/^\/+/, "");
+  if (path === "projects" || path.startsWith("projects/") || path.startsWith("projects?")) return args;
+  return { ...args, path: `projects/${encodeURIComponent(project)}/${path}` };
+}
+
 const NOT_FOUND = {
   decision: "This decision isn't in this project, or you can't see it.",
   thread: "This thread isn't in this project, or you can't see it.",
+  message: "This message isn't in this project, or you can't see it.",
 };
 
 export function refusal(result, kind) {
@@ -221,6 +243,18 @@ export const CARD_WORDS = {
   chatCantRun: "This chat couldn’t run that. Decide in Studio.",
   nothingDecided: "Nothing was decided. Try again.",
   changed: "This proposal changed. Review it and decide again.",
+  /** The message card: the viewer's state as a pill, the recipients' states, and the one action. */
+  messageFrom: name => `${name} sent you a message`,
+  messageReplyFrom: name => `${name} replied`,
+  messageSent: "Your message",
+  messageStates: { pending: "Waiting for you", replied: "Replied", acknowledged: "Got it" },
+  recipientStates: { pending: "Waiting", replied: "Replied", acknowledged: "Got it" },
+  gotIt: "Got it",
+  gettingIt: "Sending…",
+  replyInChat: "Reply in chat.",
+  replies: "Replies",
+  recipients: "Sent to",
+  notRecorded: "Couldn’t record that: ",
 };
 
 /** Who stands behind the document, as a person chip: for a proposal who proposed it, else the newest decision on it.
@@ -298,7 +332,7 @@ const STEP_LABELS = {
   orient: "Getting oriented",
   context: "Checking existing decisions",
   knowledge_context: "Checking existing decisions",
-  knowledge_files: "Drafting the proposal",
+  knowledge_files: "Drafting the document",
   memory_search: "Checking team memory",
   research_search: "Researching",
   research_fetch: "Researching",
@@ -343,7 +377,59 @@ export function captureCard(data, input) {
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
     studioUrl: text(source.studioUrl),
+    // What a completed or failed turn published (Studio's receipt): a list, empty when it published nothing,
+    // or null for a result from before Studio reported it, which says neither.
+    proposed: Array.isArray(source.published)
+      ? source.published.map(object).filter(item => text(item.documentId))
+        .map(item => ({ documentId: text(item.documentId), studioUrl: text(item.studioUrl) }))
+      : null,
   };
+}
+
+const MESSAGE_STATES = ["pending", "replied", "acknowledged"];
+const messageState = value => MESSAGE_STATES.includes(value) ? value : "";
+
+function messagePerson(value) {
+  const person = object(value);
+  return { memberId: text(person.memberId), name: text(person.name) || "A teammate" };
+}
+
+function messageBody(value) {
+  const source = object(value);
+  return {
+    messageId: text(source.messageId),
+    from: messagePerson(source.from),
+    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt) })),
+    body: text(source.body),
+    replyTo: text(source.replyTo),
+    sentAt: text(source.sentAt),
+  };
+}
+
+/** A direct teammate message (`read messages/<id>`). The viewer is a recipient when `yourState` is present, else the
+ * sender. Replies run oldest first. The server's `answerWith` is for the model and is ignored. */
+export function messageCard(data) {
+  const source = object(data);
+  return {
+    kind: "message",
+    ...messageBody(source),
+    yourState: messageState(source.yourState),
+    replies: list(source.replies).map(messageBody).sort((a, b) => a.sentAt.localeCompare(b.sentAt)),
+  };
+}
+
+/** The `update` path that acknowledges a message ("Got it"). The key is fixed per message, so a second click changes nothing. */
+export function ackPath(card) {
+  const id = encodeURIComponent(card.messageId);
+  return `messages/${id}?key=mcp-app:ack-${id}`;
+}
+
+/** An acknowledgement's result: done, or failed with what to tell the person; a changed or missing message re-reads. */
+export function ackOutcome(result) {
+  if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
+  const error = object(object(result.structuredContent).error);
+  const { code, message } = refusal(result, "message");
+  return { done: false, message: `${CARD_WORDS.notRecorded}${message}`, retry: retries(error), refresh: stale(code) };
 }
 
 const DELIVERY_PROBLEMS = {
@@ -353,6 +439,7 @@ const DELIVERY_PROBLEMS = {
   origin_revoked: "Its sender can no longer run this thread",
   superseded: "Replaced by a newer recovery notice",
   stopped: "Stopped by a member",
+  change_merged: "Its change was merged, so its work ended",
 };
 
 // Stages that only restate the state beside them; the card then shows the state alone.
@@ -450,6 +537,7 @@ export function threadCard(data, meta) {
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
     progress: text(source.progress),
+    progressBeforeMerge: attention.progressBeforeMerge === true,
     questions,
     openQuestions,
     deliveries,
@@ -502,7 +590,7 @@ export const THREAD_WORDS = {
   sending: "Sending…",
   sent: "Sent to the thread.",
   asked: "Chief has your request.",
-  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. Open it in Studio to retry it.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." },
+  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. To retry it, ask in this chat.", merged: "This change is merged.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." },
   answerFirst: "To answer a question, reply in this chat.",
   chatCantRun: "This chat couldn’t run that. Review it in Studio.",
   refused: "Studio couldn’t do that. Review it in Studio.",
@@ -568,6 +656,12 @@ export function threadActionPlan(card) {
   return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
 }
 
+/** The agent's progress as the card shows it: progress written before its change merged is the last progress
+ * (`attention.progressBeforeMerge`), named as Studio's shared-work panel names it. */
+export function threadProgress(card) {
+  return card.progressBeforeMerge && card.progress ? `Last progress: ${card.progress}` : card.progress;
+}
+
 /** The muted line under the title: what the pill doesn't say. With a change: Delivered, the screenshots, then the
  * files (or where it merged); otherwise the stage when it says more than the pill, open questions and a delivery that
  * hasn't landed. */
@@ -592,14 +686,23 @@ export function threadMeta(card) {
 
 export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed", withdrawn: "Withdrawn" };
 
+/** Whether every change the card shows for its thread is merged; false with no change to show. */
+export function changesMerged(card) {
+  const changes = card.changes.length ? card.changes : card.change ? [card.change] : [];
+  return changes.length > 0 && changes.every(change => change.state === "merged");
+}
+
 /** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
  * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
  * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped or failed thread's open
  * question waits for nobody: Studio refuses its answer (`team_work.rs` team.answer), for good once stopped and until a
- * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). */
+ * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed thread whose change is
+ * merged says so and asks for no retry: a member may approve a change whose session failed. Studio has no retry
+ * control for a failed thread; the chat's agent retries it (`create threads/<id>/deliveries/<id>/retries`). */
 export function threadComposer(card) {
-  if (card.work === "stopped" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
+  if (card.work === "failed") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed.failed };
+  if (card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed.stopped };
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
   if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
@@ -623,8 +726,8 @@ const WHY = {
   link: () => "Required by a linked decision",
   replacement: () => "Replaces an earlier decision",
   general: () => "Applies to all project work",
-  unscopedRelevant: () => "Matches the request",
-  seed: () => "Matches the request",
+  unscopedRelevant: () => "Related to what you asked about",
+  seed: () => "Related to what you asked about",
 };
 
 /** Why a piece of guidance applies: its rationale, else the first reason Studio selected it for. */
@@ -664,7 +767,7 @@ export function guidanceCard(data) {
 }
 
 // Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides.
-const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", get_guidance: "guidance" };
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
@@ -711,7 +814,7 @@ export function withStructuredContent(result) {
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
 export function cardModel(kind, result, input) {
   if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
-  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result);
+  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result, kind, input);
   if (result.isError) return refusal(result, kind);
   const data = result.structuredContent;
   switch (kind) {
@@ -719,6 +822,7 @@ export function cardModel(kind, result, input) {
     case "decision": return decisionCard(data);
     case "capture": return captureCard(data, input);
     case "thread": return threadCard(data, result._meta);
+    case "message": return messageCard(data);
     case "threads": return threadsCard(data);
     case "guidance": return guidanceCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };
@@ -769,8 +873,22 @@ export function toolCancelled(studioUrl = "") {
   return { isError: true, structuredContent: { error: { code: CANCELLED }, studioUrl } };
 }
 
-function cancelledCard(result) {
+/** Cards whose tool starts a Chief ask (`capture` creates `discovery`). The host stops waiting, but the ask keeps
+ * running in Studio, and a cancelled call returns nothing that names it, so the card can't tell what it did. Every
+ * other card's tool only reads (or, for `get_guidance`, searches without a model), so nothing was saved. */
+const STARTS_AN_ASK = new Set(["capture"]);
+
+function cancelledCard(result, kind, input) {
+  if (STARTS_AN_ASK.has(kind)) {
+    // The cancelled result holds only Studio's origin, no project or document to review, so the card links nothing.
+    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: text(object(input).title) };
+  }
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
+}
+
+/** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
+export function cancelledCaptureContext(card) {
+  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
@@ -880,6 +998,23 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
+/** The capture card's words for what Studio's receipt says this turn saved. They assert only that: the turn may also
+ * have recorded a decision on a saved document, and a person may decide later, so Studio shows where it stands. An
+ * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
+export const CAPTURE_WORDS = {
+  savedTitle: "Saved to the project's knowledge",
+  saved: "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  savedThenFailed: "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  savedNothing: "Chief saved nothing to the project's knowledge this time. Here is what Chief said:",
+  savedNothingSilent: "Chief saved nothing to the project's knowledge this time.",
+};
+
+/** What a capture's turn saved, for the model: how many documents and where Studio shows them. */
+function savedDocuments(saved) {
+  const where = saved.map(item => item.studioUrl || item.documentId).join(", ");
+  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Studio shows where each stands, including whether it still needs a decision`;
+}
+
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
   const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
@@ -888,9 +1023,16 @@ export function captureContext(card) {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
       return `${capture} is input_required. Open requests: ${open}. Answer with update discovery/${card.invocationId}/requests/<requestId>, the answer as body.`;
     }
-    case "completed": return `${capture} completed. Chief's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
-    case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
-    case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
+    case "completed": {
+      const reply = `Chief's reply: ${fence(card.resultText)}.`;
+      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a document: ${card.studioUrl}.`;
+      if (!card.proposed.length) return `${capture} completed without saving anything to the project's knowledge. ${reply} Tell the person what Chief said.`;
+      return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
+    }
+    case "failed":
+      if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+      return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
+    case "working": return `${capture} is working. Chief is drafting the document; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }
 }

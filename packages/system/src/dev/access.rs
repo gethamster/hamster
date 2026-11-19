@@ -71,11 +71,36 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         "private_ca_file": tls.join("ca.crt"),
         "admin_client_cert_file": tls.join("operator/tls.crt"),
         "admin_client_key_file": tls.join("operator/tls.key"),
+        "github_app": github_app()?,
     });
     private_file(
         &layout.path("access.json"),
         &serde_json::to_vec_pretty(&config)?,
     )
+}
+
+/// With `SUPABUILD_DEV_GITHUB_IN_ACCESS=1`, access holds the stack's GitHub App
+/// as it does for hosted tenants, and Studio gets none of its settings and learns
+/// the App from access (`stack.rs`). The App's callback stays Studio's own.
+fn github_app() -> Result<serde_json::Value> {
+    if !github_access_mode() {
+        return Ok(serde_json::Value::Null);
+    }
+    let app_id: u64 = file("STUDIO_GITHUB_APP_ID")?
+        .parse()
+        .context("STUDIO_GITHUB_APP_ID must be a number")?;
+    Ok(json!({
+        "app_id": app_id,
+        "client_id": file("STUDIO_GITHUB_CLIENT_ID")?,
+        "slug": file("STUDIO_GITHUB_APP_SLUG")?,
+        "private_key_file": file("STUDIO_GITHUB_PRIVATE_KEY_FILE")?,
+        "client_secret_file": file("STUDIO_GITHUB_CLIENT_SECRET_FILE")?,
+    }))
+}
+
+/// Whether sandbox access, not Studio, holds the stack's GitHub App.
+pub fn github_access_mode() -> bool {
+    env::var("SUPABUILD_DEV_GITHUB_IN_ACCESS").as_deref() == Ok("1")
 }
 
 /// A Google ID token for the dev provisioner, minted by the developer's gcloud sign-in.

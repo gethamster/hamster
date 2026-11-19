@@ -51,7 +51,7 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
     json!({"name": event, "arguments": arguments, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
 }
 
-/// A subscriber callback: echoes verification challenges (unless told not to), counting them,
+/// A subscriber callback: records and echoes verification challenges (unless told not to),
 /// records every event and answers it with the next scripted status (200 once the script ends).
 #[derive(Clone, Default)]
 pub(super) struct Callback {
@@ -59,6 +59,7 @@ pub(super) struct Callback {
     statuses: Arc<Mutex<Vec<u16>>>,
     seen: Seen,
     pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) verifications: Seen,
 }
 
 async fn callback(
@@ -71,6 +72,11 @@ async fn callback(
         callback
             .challenges
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        callback
+            .verifications
+            .lock()
+            .unwrap()
+            .push((headers, body.clone(), raw.to_vec()));
         let challenge = if callback.echo {
             body["challenge"].clone()
         } else {
@@ -169,7 +175,12 @@ fn subscription_ids_are_deterministic_per_grant_url_event_and_arguments() {
         &json!({"arguments":{"threadId":"6c1b1f2e-0000-4000-8000-000000000001"}}),
     )
     .unwrap();
-    assert_eq!(upper, lower);
+    assert_eq!(upper.canonical(offer, None), lower.canonical(offer, None));
+    // A named project is stored by ID after the resource, however it was named.
+    assert_eq!(
+        upper.canonical(offer, Some(Uuid::nil())),
+        json!({"threadId": "6c1b1f2e-0000-4000-8000-000000000001", "project": Uuid::nil()})
+    );
     assert_ne!(
         event_id("sub_a", Uuid::nil(), 1, "started"),
         event_id("sub_a", Uuid::nil(), 2, "started")
@@ -191,6 +202,7 @@ fn every_event_is_listed_for_webhook_delivery() {
             DISCOVERY_UPDATED,
             THREAD_UPDATED,
             DECISION_REQUESTED,
+            MESSAGE_UPDATED,
             SETUP_UPDATED
         ]
     );
@@ -720,7 +732,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
-        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id}])
+        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id, "waitForAnswer": true}])
     );
     assert_eq!(
         seen[1].0[SUBSCRIPTION_HEADER],
@@ -804,6 +816,23 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // Every place that sends the person to Settings > Agents gives the absolute link.
+    let agents = "http://localhost/#settings/agents";
+    assert!(
+        help["suggestion"]["ifYouCannotCreateIt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(agents),
+        "{help}"
+    );
+    assert!(
+        help["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| step.as_str().unwrap_or_default().contains(agents)),
+        "{help}"
+    );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
     let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
@@ -829,8 +858,6 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let mut gone = owner.clone();
     gone.client_id = format!("dcr_{}", "z".repeat(43));
     assert_eq!(settings::help(&state, &gone).await?["client"], "other");
-    let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
-    assert!(refused.is_err(), "an event kind is required");
     settings::configure(
         &state,
         &owner,
@@ -849,9 +876,11 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let seen = received(&callback, 2).await;
     assert_eq!(seen[0].1["name"], "webhook.test");
     assert_eq!(seen[0].0["authorization"], "Bearer routine-token");
+    // Teammates' messages always ride along with the chosen events.
     let held = store::held(&pool, owner.id).await?;
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].1, "studio");
+    let events: Vec<&str> = held.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(events, [MESSAGE_UPDATED, THREAD_UPDATED], "{held:?}");
+    assert!(held.iter().all(|h| h.1 == "studio"), "{held:?}");
 
     step(&state, thread, "UPDATE team_work SET state='running',progress='Reading the code',updated_at=now() WHERE thread_id=$1").await?;
     let (headers, started) = nth(&callback, 2).await.expect("started");
@@ -889,7 +918,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         progress["summary"],
         format!(
-            "“Events” reported progress: “Running tests.” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” reported progress: “Running tests.” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
 
@@ -907,7 +936,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         theirs["summary"],
         format!(
-            "“Events” asked a teammate: “Which API?” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” asked a teammate: “Which API?” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
     let mine = Uuid::new_v4();
@@ -943,12 +972,38 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         view.last_delivery_error.as_deref(),
         Some("Not delivered after retries. The webhook answered with a client error status.")
     );
+    // A thread-only failure does not yet establish that message delivery failed.
+    let thread_only_help = settings::help(&state, &owner).await?;
+    assert_eq!(
+        thread_only_help["messageDelivery"],
+        json!({"connection": "receiving", "member": "receiving"}),
+        "{thread_only_help}"
+    );
+    assert!(
+        thread_only_help.get("suggestion").is_none(),
+        "a healthy message subscription ends the offer: {thread_only_help}"
+    );
+    // Record the same outcome for the message subscription before checking its repair offer.
+    sqlx::query(
+        "UPDATE mcp_event_subscriptions SET last_delivery_error=$3 WHERE grant_id=$1 AND event=$2",
+    )
+    .bind(owner.id)
+    .bind(MESSAGE_UPDATED)
+    .bind(&view.last_delivery_error)
+    .execute(&pool)
+    .await?;
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
     assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
-    assert!(
-        help.get("suggestion").is_none(),
-        "a held webhook ends the offer"
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "failing", "member": "failing"}),
+        "{help}"
+    );
+    assert_eq!(
+        help["suggestion"]["ask"],
+        "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
+        "a failing webhook must offer repair: {help}"
     );
 
     // The connection's own agent sets the same webhook through the MCP.
@@ -963,7 +1018,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["host"], "127.0.0.1");
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
-    assert_eq!(events, 3, "every kind by default: {saved}");
+    assert_eq!(events, 4, "every kind by default: {saved}");
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
@@ -973,10 +1028,165 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     refuser.statuses.lock().unwrap().push(401);
     let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
     assert!(refused.is_err());
-    assert_eq!(store::held(&pool, owner.id).await?.len(), 3);
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 4);
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_studio_message_webhook_retest_repairs_without_duplication() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("studio_message_repair", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Studio repair").await?;
+        let setup = settings::help(&state, &owner).await?;
+        let expected_setup = serde_json::to_vec(&setup["suggestion"])?;
+        let (url, callback) = listen(false).await;
+        let input = json!({"url":url,"authorization":"Bearer existing-key","events":[MESSAGE_UPDATED]});
+        mcp(&state, &owner, "webhook.save", input.clone()).await?;
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='private receiver error' WHERE grant_id=$1")
+            .bind(owner.id).execute(&pool).await?;
+        let failing = settings::help(&state, &owner).await?;
+        assert_repair_procedure(&failing, "repair_webhook");
+        let before = store::held(&pool, owner.id).await?;
+        let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
+        assert!(read["webhook"].is_object(), "{read}");
+        mcp(&state, &owner, "webhook.save", input).await?;
+        let seen = received(&callback, 2).await;
+        assert_eq!(seen[1].1["name"], "webhook.test");
+        let signing_secret: String = sqlx::query_scalar("SELECT secret FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2")
+            .bind(owner.id).bind(MESSAGE_UPDATED).fetch_one(&pool).await?;
+        let timestamp: i64 = seen[1].0["webhook-timestamp"].to_str()?.parse()?;
+        assert_eq!(
+            seen[1].0["webhook-signature"].to_str()?,
+            Secret::parse(&signing_secret)?.sign(seen[1].1["eventId"].as_str().unwrap(), timestamp, &seen[1].2)
+        );
+        assert_eq!(seen[1].0["authorization"], "Bearer existing-key");
+        assert_eq!(store::held(&pool, owner.id).await?, before);
+        let repaired = settings::help(&state, &owner).await?;
+        assert_eq!(repaired["messageDelivery"]["connection"], "receiving");
+        assert!(repaired.get("suggestion").is_none(), "{repaired}");
+        mcp(&state, &owner, "webhook.remove", json!({})).await?;
+        let none = settings::help(&state, &owner).await?;
+        assert_eq!(none["messageDelivery"]["connection"], "none");
+        assert_eq!(serde_json::to_vec(&none["suggestion"])?, expected_setup);
+        assert_eq!(none["steps"], setup["steps"]);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_client_message_subscription_rechallenge_repairs_without_duplication()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("client_message_repair", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Client repair").await?;
+        let (url, callback) = listen(true).await;
+        let input = params(MESSAGE_UPDATED, json!({}), &url, &secret());
+        let initial = subscribe(&state, &owner, &input, &Sender::loopback()).await?;
+        let before = store::held(&pool, owner.id).await?;
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='private callback error' WHERE grant_id=$1")
+            .bind(owner.id).execute(&pool).await?;
+        assert!(store::verification(&pool, owner.id, &url).await?.is_some());
+        let failing = settings::help(&state, &owner).await?;
+        assert_repair_procedure(&failing, "repair_message_subscription");
+        let refreshed = subscribe(&state, &owner, &input, &Sender::loopback()).await?;
+        assert_eq!(refreshed["id"], initial["id"]);
+        assert_eq!(callback.challenges.load(std::sync::atomic::Ordering::SeqCst), 2);
+        {
+            let verifications = callback.verifications.lock().unwrap();
+            assert_eq!(verifications.len(), 2);
+            let (headers, body, raw) = &verifications[1];
+            assert_eq!(body["type"], "verification");
+            assert_ne!(body["challenge"], verifications[0].1["challenge"]);
+            assert_eq!(headers[SUBSCRIPTION_HEADER].to_str()?, initial["id"].as_str().unwrap());
+            let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+            assert_eq!(
+                headers["webhook-signature"].to_str()?,
+                Secret::parse(&secret())?.sign(headers["webhook-id"].to_str()?, timestamp, raw)
+            );
+        }
+        assert_eq!(store::held(&pool, owner.id).await?, before);
+        let repaired = settings::help(&state, &owner).await?;
+        assert_eq!(repaired["messageDelivery"]["connection"], "receiving");
+        assert!(repaired.get("suggestion").is_none(), "{repaired}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_repair_ignores_unrelated_transport_ownership() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("message_repair_owner", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Mixed repair").await?;
+        let insert = "INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_error) VALUES($1,$2,$3,'{}',$4,$5,$6,now()+interval '1 day','private delivery error')";
+        for (id, event, origin) in [
+            ("sub_00000000000000000000000000000001", THREAD_UPDATED, "client"),
+            ("sub_00000000000000000000000000000002", MESSAGE_UPDATED, "studio"),
+        ] {
+            sqlx::query(insert).bind(id).bind(owner.id).bind(event)
+                .bind(format!("https://{origin}.example/callback")).bind(secret()).bind(origin)
+                .execute(&pool).await?;
+        }
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_webhook");
+        sqlx::query(insert).bind("sub_00000000000000000000000000000003").bind(owner.id)
+            .bind(MESSAGE_UPDATED).bind("https://client.example/messages").bind(secret()).bind("client")
+            .execute(&pool).await?;
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_message_subscription");
+        sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'")
+            .bind(owner.id).execute(&pool).await?;
+        sqlx::query(insert).bind("sub_00000000000000000000000000000004").bind(owner.id)
+            .bind(THREAD_UPDATED).bind("https://studio.example/threads").bind(secret()).bind("studio")
+            .execute(&pool).await?;
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_message_subscription");
+        Ok(())
+    }).await
+}
+
+fn assert_repair_procedure(help: &Value, action: &str) {
+    let offer = &help["suggestion"];
+    assert_eq!(offer["action"], action, "{help}");
+    assert_eq!(help["steps"], offer["onYes"], "{help}");
+    assert!(offer.get("ifYouCannotCreateIt").is_none(), "{help}");
+    let steps: Vec<_> = offer["onYes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step.as_str().unwrap())
+        .collect();
+    assert_eq!(steps.len(), 4, "{help}");
+    let procedure = steps.join(" ");
+    assert!(!procedure.contains("Create a "), "{help}");
+    assert!(!procedure.contains("RemoteTrigger"), "{help}");
+    assert!(!procedure.contains("private delivery error"), "{help}");
+    assert!(!procedure.contains(".example"), "{help}");
+    if action == "repair_webhook" {
+        assert!(steps[0].starts_with("Read webhook"), "{help}");
+        assert!(steps[1].contains("Call update webhook"), "{help}");
+        assert!(
+            steps[2].contains("signed test succeeds") && steps[2].contains("stop"),
+            "{help}"
+        );
+        assert!(steps[3].contains("consent before replacing"), "{help}");
+        assert!(!procedure.contains("events/subscribe"), "{help}");
+    } else {
+        assert!(steps[1].contains("events/subscribe"), "{help}");
+        assert!(
+            steps[1].contains("same message.updated subscription"),
+            "{help}"
+        );
+        assert!(!procedure.contains("read webhook"), "{help}");
+        assert!(!procedure.contains("update webhook"), "{help}");
+        assert!(
+            steps[2].contains("refresh succeeds") && steps[2].contains("stop"),
+            "{help}"
+        );
+        assert!(steps[3].contains("next time they use this bot"), "{help}");
+    }
 }
 
 /// One `webhook` call as the connection's agent makes it.
@@ -987,6 +1197,73 @@ async fn mcp(
     args: Value,
 ) -> crate::error::AppResult<Value> {
     settings::execute_with(state, grant, operation, &args, &Sender::loopback()).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_webhook_deletion_requires_the_connections_owner() -> anyhow::Result<()> {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    studio_db::test_util::isolated("mcp_webhook_owner", |pool| async move {
+        let mut state = state_for(pool.clone()).await?;
+        let mut configuration = config();
+        configuration.smoke_token = Some("webhook-owner-fixture".into());
+        state.config = Arc::new(configuration);
+        let owner = member(&state, "Webhook owner").await?;
+        let other = member(&state, "Other connection owner").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        state.authz.check(owner.actor_id, owner.org_id, owner.project_id, "read").await?;
+        assert!(matches!(
+            state.authz.check(owner.actor_id, owner.org_id, owner.org_id, "manage_org").await,
+            Err(crate::error::AppError::Forbidden)
+        ));
+        let mut cookies = Vec::new();
+        for actor in [owner.actor_id, other.actor_id] {
+            let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat(),
+            );
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'webhook-csrf','smoke',now()+interval '1 hour')")
+                .bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes())))
+                .execute(&pool).await?;
+            cookies.push(format!("studio-session-{}={token}", &hex::encode(Sha256::digest(state.config.public_origin.as_bytes()))[..12]));
+        }
+        let (url, _) = listen(false).await;
+        for grant in [&owner, &other] {
+            mcp(&state, grant, "webhook.save", json!({"url":url})).await?;
+        }
+        let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM mcp_event_subscriptions t";
+        let other_before = store::held(&pool, other.id).await?;
+        let app = settings::router().with_state(state.clone());
+        for (case, cookie, active, expected) in [
+            ("another owner", &cookies[1], true, StatusCode::NOT_FOUND),
+            ("inactive owner", &cookies[0], false, StatusCode::NOT_FOUND),
+            ("active viewer owner", &cookies[0], true, StatusCode::NO_CONTENT),
+        ] {
+            sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+                .bind(owner.org_id).bind(owner.actor_id).bind(active).execute(&pool).await?;
+            let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+            let response = app.clone().oneshot(Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/agent-connections/{}/webhook", owner.id))
+                .header("cookie", cookie)
+                .header("origin", "http://localhost")
+                .header("x-studio-csrf", "webhook-csrf")
+                .body(Body::empty())?).await?;
+            assert_eq!(response.status(), expected, "{case}");
+            if expected != StatusCode::NO_CONTENT {
+                let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+                assert_eq!(after, before, "{case}: refused delete changed subscriptions");
+            } else {
+                assert!(store::held(&pool, owner.id).await?.is_empty());
+            }
+            assert_eq!(store::held(&pool, other.id).await?, other_before, "{case}: another connection changed");
+        }
+        Ok(())
+    }).await
 }
 
 async fn step(state: &AppState, thread: Uuid, sql: &str) -> anyhow::Result<()> {
@@ -1007,7 +1284,24 @@ async fn postgres_decisions_reach_only_members_who_decide() -> anyhow::Result<()
     studio_db::test_util::isolated("mcp_decisions", decisions).await
 }
 
-/// A project whose owner may decide (Content steward of the org) on ChatGPT, and an invited
+/// Grant `user` one of the narrow custom test roles (`Editor`, `Reviewer`, ...) on `resource`,
+/// as an admin could with a custom role. The organization's tiers are too broad for tests
+/// whose point is one action boundary.
+pub(in crate::system_mcp) async fn grant_test_role(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    resource: Uuid,
+    user: Uuid,
+    role: &str,
+) -> anyhow::Result<()> {
+    crate::authz::test_roles::seed_test_roles(conn, org).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+        .bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role)
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// A project whose owner may decide (Admin of the org) on ChatGPT, and an invited
 /// Editor who may not, each with an agent connection.
 async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> {
     let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1033,10 +1327,7 @@ async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> 
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, editor, "Editor")
-        .await?;
+    grant_test_role(&mut tx, org, project, editor, "Editor").await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "openai"), (editor, "other")] {
         let id = Uuid::new_v4();
@@ -1069,17 +1360,14 @@ async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Result<Grant> {
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(
-            &mut tx,
-            decider.org_id,
-            decider.project_id,
-            decider.actor_id,
-            user,
-            "Reviewer",
-        )
-        .await?;
+    grant_test_role(
+        &mut tx,
+        decider.org_id,
+        decider.project_id,
+        user,
+        "Reviewer",
+    )
+    .await?;
     let grant = Grant {
         id: Uuid::new_v4(),
         actor_id: user,
@@ -1176,6 +1464,25 @@ async fn decisions_seen(callback: &Callback, count: usize) -> Vec<(Value, Value)
         .collect()
 }
 
+/// A decision-only watch does not deliver a teammate's message.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_only_subscription_still_offers_message_delivery() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("decision_only_offer", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Decision-only").await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','https://receiver.example/decisions',$3,now()+interval '1 day',now())")
+            .bind(owner.id).bind(DECISION_REQUESTED).bind(secret()).execute(&pool).await?;
+        let help = settings::help(&state, &owner).await?;
+        assert!(
+            help["suggestion"]["ask"].is_string(),
+            "decision.requested does not deliver teammates' messages: {help}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let sender = Sender::loopback();
@@ -1193,9 +1500,11 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
 
     // ChatGPT with no subscription yet hears nothing, and help says so and offers to watch.
     let help = settings::help(&state, &decider).await?;
+    let message_delivery_offer = help["suggestion"].clone();
     assert_eq!(help["client"], "openai", "{help}");
     assert_eq!(
-        help["steps"][1], "Until then this connection hears no events.",
+        help["steps"][1],
+        "Until message delivery is set up, teammates' messages wait for the next time you use this bot.",
         "{help}"
     );
     let first_step = help["steps"][0].as_str().unwrap_or_default();
@@ -1211,7 +1520,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{help}"
     );
     // The person approves how a decision is told: in text, and the card when they ask for it.
-    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it.";
+    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it.";
     for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
         assert!(
             said.as_str().is_some_and(|s| s.contains(text_first)),
@@ -1242,10 +1551,19 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         help["steps"],
         json!([
-            "Nothing to set up: this client subscribed itself (events/subscribe) to decision.requested."
+            "This client subscribed itself (events/subscribe) to decision.requested. This alone does not establish teammate message delivery.",
+            "If this host supports neither MCP Events nor a webhook receiver, explain once that it cannot receive background updates. Teammates' messages wait for the next time the person uses this bot. Read messages?state=pending when they ask to see them, and read decisions for outstanding choices and requests for input. Do not invent a webhook, schedule or monitoring capability. Do not claim background delivery is active until the supported setup succeeds."
         ])
     );
-    assert!(help.get("suggestion").is_none(), "{help}");
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "none", "member": "none"}),
+        "{help}"
+    );
+    assert_eq!(
+        help["suggestion"], message_delivery_offer,
+        "a decision-only subscription must preserve the complete message-delivery offer"
+    );
 
     // It was seeded at subscribe: no backfill burst.
     sweep_and_settle(&state).await?;
@@ -1275,14 +1593,14 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["excerpt"], "Later proposal.");
     assert_eq!(
         data["decideWith"],
-        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>&revision={}", data["revision"].as_str().unwrap())}})
     );
     let link = data["studioUrl"].as_str().unwrap();
     let actor = data["proposedBy"]["actor"].as_str().unwrap();
     assert_eq!(
         data["summary"],
         format!(
-            "{actor} proposed “Later proposal” for you to accept or reject. Open in Studio: {link}"
+            "{actor} proposed “Later proposal” for you to accept or reject. Open in Supabuild: {link}"
         )
     );
     assert_eq!(
@@ -1320,13 +1638,16 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         fields,
         [
+            "awaited",
             "canDecide",
             "change",
             "decideWith",
             "documentId",
             "excerpt",
+            "project",
             "proposedBy",
             "readWith",
+            "revision",
             "standing",
             "studioUrl",
             "summary",
@@ -1443,6 +1764,8 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         delivered[4].1["data"],
         json!({
+            // The project it was in, which the member still reads; nothing of the document.
+            "project": delivered[0].1["data"]["project"],
             "documentId": earlier.to_string(),
             "change": "withdrawn",
             "standing": "gone",
@@ -1547,15 +1870,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         .find(|s| s.id == subscribed["id"].as_str().unwrap())
         .expect("the decider's subscription");
     let mut outgoing = Vec::new();
-    sweep::observe::<observe::DecisionKey>(
-        &scoped(&state, &decider),
-        &decider,
-        mine,
-        &mut sweep::Approval::Failed,
-        now,
-        &mut outgoing,
-    )
-    .await?;
+    let covered = agent_access::covering(&state.pool, decider.id).await?;
+    let mut scopes = sweep::Scopes::new(&state, &decider, covered);
+    scopes.fail_approval(decider.project_id).await?;
+    sweep::observe::<observe::DecisionKey>(&mut scopes, mine, now, &mut outgoing).await?;
     assert!(outgoing.is_empty(), "fails closed");
     assert!(
         store::previous(&state.pool, &mine.id, held)
@@ -1632,6 +1950,1123 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         decisions_seen(&late, 1).await,
         [(json!("requested"), id(owed))],
         "only the proposal that names them, once"
+    );
+    Ok(())
+}
+
+/// Another project of the member's organization, which the member can read.
+pub(in crate::system_mcp) async fn project(
+    pool: &PgPool,
+    owner: &Grant,
+    name: &str,
+    slug: &str,
+) -> anyhow::Result<Uuid> {
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+        .bind(project)
+        .bind(owner.org_id)
+        .bind(name)
+        .bind(slug)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(pool).await?;
+    Ok(project)
+}
+
+/// Adds a project to the projects the member's connection covers.
+pub(in crate::system_mcp) async fn cover(
+    pool: &PgPool,
+    owner: &Grant,
+    project: Uuid,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A delivery thread the member started in `project`.
+pub(in crate::system_mcp) async fn thread_in(
+    pool: &PgPool,
+    owner: &Grant,
+    project: Uuid,
+    title: &str,
+) -> anyhow::Result<Uuid> {
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(owner.org_id).bind(project).bind(owner.actor_id).bind(conversation).execute(pool).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,'Brief')",
+    )
+    .bind(thread)
+    .bind(title)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(owner.org_id).bind(thread).bind(project).bind(owner.actor_id).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(thread).bind(owner.org_id).bind(project).bind(conversation).bind(owner.actor_id).bind(owner.id).execute(pool).await?;
+    Ok(thread)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_events_come_from_every_project_a_connection_covers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events_projects", across_projects).await
+}
+
+/// One connection, its home project and two more of its organization: `api`, which it
+/// covers, and `web`, which it does not. A subscription that names no project hears both
+/// covered projects and names the project in each payload; one that names a project hears
+/// only that one; and the one cursor never passes a project that could not be observed.
+async fn across_projects(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let api = project(&pool, &owner, "API", "api").await?;
+    let web = project(&pool, &owner, "Web", "web").await?;
+    cover(&pool, &owner, api).await?;
+    let (home_thread, _) = work(&pool, &owner).await?;
+    let api_thread = thread_in(&pool, &owner, api, "API work").await?;
+    let web_thread = thread_in(&pool, &owner, web, "Web work").await?;
+    let touch = |thread: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
+            )
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+            anyhow::Ok(())
+        }
+    };
+    let threads = |events: &[(HeaderMap, Value, Vec<u8>)]| -> Vec<(String, String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        events
+            .iter()
+            .map(|(_, body, _)| {
+                let data = &body["data"];
+                (
+                    text(&data["threadId"]),
+                    text(&data["project"]["slug"]),
+                    text(&data["project"]["path"]),
+                )
+            })
+            .collect()
+    };
+
+    // Every covered project: the subscription names none.
+    let (all_url, all) = listen(true).await;
+    let mut forever = params(THREAD_UPDATED, json!({}), &all_url, &secret());
+    forever["ttlMs"] = Value::Null;
+    subscribe(&state, &owner, &forever, &sender).await?;
+    // One project, named by slug and stored by ID; the same project by ID is the same
+    // subscription.
+    let (api_url, only_api) = listen(true).await;
+    let by_slug = subscribe(
+        &state,
+        &owner,
+        &params(
+            THREAD_UPDATED,
+            json!({"project": "api"}),
+            &api_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    let by_id = subscribe(
+        &state,
+        &owner,
+        &params(THREAD_UPDATED, json!({"project": api}), &api_url, &secret()),
+        &sender,
+    )
+    .await?;
+    assert_eq!(by_slug["id"], by_id["id"]);
+    let stored: Value =
+        sqlx::query_scalar("SELECT arguments FROM mcp_event_subscriptions WHERE id=$1")
+            .bind(by_slug["id"].as_str().unwrap())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, json!({"project": api}));
+    // A thread in another project is named with its project; a project the connection does
+    // not cover names nothing.
+    subscribe(
+        &state,
+        &owner,
+        &params(
+            THREAD_UPDATED,
+            json!({"threadId": api_thread, "project": "api"}),
+            &api_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    for (arguments, expected) in [
+        (json!({"threadId": api_thread}), "name that project"),
+        (json!({"project": "web"}), "covers no project web"),
+        (
+            json!({"threadId": web_thread, "project": "web"}),
+            "covers no project web",
+        ),
+    ] {
+        let error = subscribe(
+            &state,
+            &owner,
+            &params(THREAD_UPDATED, arguments, &api_url, &secret()),
+            &sender,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains(expected), "{}", error.message);
+    }
+
+    for thread in [home_thread, api_thread, web_thread] {
+        touch(thread).await?;
+    }
+    sweep_and_settle(&state).await?;
+    let heard = threads(&received(&all, 2).await);
+    assert!(
+        heard.contains(&(
+            home_thread.to_string(),
+            "events".into(),
+            "projects/events/".into()
+        )),
+        "{heard:?}"
+    );
+    assert!(
+        heard.contains(&(api_thread.to_string(), "api".into(), "projects/api/".into())),
+        "{heard:?}"
+    );
+    assert!(
+        heard
+            .iter()
+            .all(|(thread, _, _)| *thread != web_thread.to_string()),
+        "an uncovered project is never observed: {heard:?}"
+    );
+    // The named project's subscriptions hear only that project: one for the project, one
+    // for its thread.
+    let heard = threads(&received(&only_api, 2).await);
+    assert!(
+        heard.len() >= 2
+            && heard
+                .iter()
+                .all(|(thread, slug, _)| *thread == api_thread.to_string() && slug == "api"),
+        "{heard:?}"
+    );
+    let payload = &received(&all, 2)
+        .await
+        .into_iter()
+        .find(|(_, body, _)| body["data"]["project"]["slug"] == "api")
+        .expect("the covered project's event")
+        .1["data"];
+    assert_eq!(payload["project"]["id"], json!(api));
+    assert_eq!(payload["project"]["home"], false);
+    assert_eq!(
+        payload["readWith"]["arguments"]["path"],
+        format!("threads/{api_thread}"),
+        "paths stay relative to the named project: {payload}"
+    );
+
+    // One cursor for all projects: it is at this sweep's start after a complete sweep.
+    let cursors = || async {
+        let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+            "SELECT url,observed_through FROM mcp_event_subscriptions WHERE arguments='{}'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        anyhow::Ok(rows)
+    };
+    let before = cursors().await?;
+    assert_eq!(before.len(), 1);
+
+    // Once the member covers `web`, its next change is heard; coverage removed, a change in
+    // `api` is not, and the subscription that names `api` stays quiet without failing.
+    cover(&pool, &owner, web).await?;
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2")
+        .bind(owner.id)
+        .bind(api)
+        .execute(&pool)
+        .await?;
+    let (all_before, api_before) = (
+        all.seen.lock().unwrap().len(),
+        only_api.seen.lock().unwrap().len(),
+    );
+    sqlx::query("UPDATE team_work SET state='failed',updated_at=now() WHERE thread_id=ANY($1)")
+        .bind(vec![api_thread, web_thread])
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    let heard = threads(&received(&all, all_before + 1).await[all_before..]);
+    assert_eq!(
+        heard,
+        vec![(
+            web_thread.to_string(),
+            "web".to_owned(),
+            "projects/web/".to_owned()
+        )]
+    );
+    assert_eq!(only_api.seen.lock().unwrap().len(), api_before);
+    let after = cursors().await?;
+    assert!(after[0].1 > before[0].1, "the cursor moved on");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_project_covered_later_starts_without_a_burst() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events_seed", covered_later).await
+}
+
+/// A `decision.requested` subscription meets a project its connection did not cover when it
+/// was made: the proposal already waiting there is recorded without an event, and the next
+/// proposal is one event that names the project.
+async fn covered_later(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let web = project(&pool, &owner, "Web", "web").await?;
+    let in_web = Grant {
+        project_id: web,
+        ..owner.clone()
+    };
+    // Published while the connection covers the project, which it then stops covering.
+    cover(&pool, &owner, web).await?;
+    let waiting = propose(&state, &in_web, "waiting", "Already waiting").await?;
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await?;
+
+    let (url, callback) = listen(true).await;
+    let mut forever = params(DECISION_REQUESTED, json!({}), &url, &secret());
+    forever["ttlMs"] = Value::Null;
+    let subscribed = subscribe(&state, &owner, &forever, &sender).await?;
+    let id = subscribed["id"].as_str().unwrap();
+
+    cover(&pool, &owner, web).await?;
+    sweep_and_settle(&state).await?;
+    assert!(
+        callback.seen.lock().unwrap().is_empty(),
+        "what already waited is not news"
+    );
+    assert_eq!(
+        store::previous(&pool, id, web)
+            .await?
+            .map(|(key, _)| key)
+            .as_deref(),
+        Some(store::SEEDED),
+        "the project is started from once"
+    );
+    assert!(store::previous(&pool, id, waiting).await?.is_some());
+
+    let next = propose(&state, &in_web, "next", "Next proposal").await?;
+    sweep_and_settle(&state).await?;
+    let events = received(&callback, 1).await;
+    assert_eq!(
+        events.len(),
+        1,
+        "{:?}",
+        events.iter().map(|e| &e.1).collect::<Vec<_>>()
+    );
+    let data = &events[0].1["data"];
+    assert_eq!(
+        (
+            &data["documentId"],
+            &data["change"],
+            &data["project"]["slug"]
+        ),
+        (&json!(next), &json!("requested"), &json!("web")),
+        "{data}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_teammate_grantors_delegate_and_member_approves() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("teammate_grantors", teammate_grantors).await
+}
+
+pub(in crate::system_mcp) async fn grantor_actor(
+    state: &AppState,
+    project: &Grant,
+    name: &str,
+    roles: &[(&str, bool, Uuid)],
+) -> anyhow::Result<Grant> {
+    let actor = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(actor)
+        .bind(name)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(project.org_id)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    crate::authz::test_roles::seed_test_roles(&mut *state.pool.acquire().await?, project.org_id)
+        .await?;
+    for (role, delegable, resource) in roles {
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',$5 FROM authz_roles WHERE org_id=$2 AND name=$6")
+            .bind(Uuid::new_v4()).bind(project.org_id).bind(resource).bind(actor)
+            .bind(delegable).bind(role).execute(&state.pool).await?;
+    }
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        ..project.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour')")
+        .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id)
+        .bind(name).bind(Uuid::new_v4().to_string()).execute(&state.pool).await?;
+    Ok(grant)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+async fn postgres_grantors_read_does_not_lock_auth_revision() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("grantors_no_lock", grantors_no_lock).await
+}
+
+async fn grantors_no_lock(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let caller = grantor_actor(
+        &state,
+        &owner,
+        "Caller",
+        &[("Editor", false, owner.project_id)],
+    )
+    .await?;
+    let steward = grantor_actor(
+        &state,
+        &owner,
+        "Steward",
+        &[("Admin", true, owner.project_id)],
+    )
+    .await?;
+    let discovery_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = '1s'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let discovery_state = state_for(discovery_pool.clone()).await?;
+    let discovery_state = scoped(&discovery_state, &caller);
+    let mut lock = pool.begin().await?;
+    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(owner.org_id)
+        .fetch_one(&mut *lock)
+        .await?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::team_messages::execute(
+            &discovery_state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors":"approve"}),
+        ),
+    )
+    .await;
+    lock.rollback().await?;
+    discovery_pool.close().await;
+    let listed = result??;
+    let entries = listed["teammates"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Owner", "Steward"],
+        "{listed}"
+    );
+    assert!(
+        entries.iter().any(|entry| {
+            entry["memberId"] == json!(steward.actor_id)
+                && entry["grant"]["role"]["name"] == "Contributor"
+                && entry["grant"]["resource"]["id"] == json!(owner.project_id)
+        }),
+        "{listed}"
+    );
+    Ok(())
+}
+
+async fn assert_grantor_batch_matches(
+    state: &AppState,
+    authz: &crate::authz::Authorization,
+    owner: &Grant,
+    actors: &[Uuid],
+    roles: &[(Uuid, String, Vec<String>)],
+) -> anyhow::Result<Vec<(Uuid, Uuid)>> {
+    let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
+    let mut snapshot = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *snapshot)
+        .await?;
+    let mut actual = authz
+        .delegable_roles_in_tx(
+            &mut snapshot,
+            owner.org_id,
+            owner.project_id,
+            actors,
+            &role_ids,
+        )
+        .await?;
+    snapshot.commit().await?;
+    let mut expected = Vec::new();
+    let mut tx = state.pool.begin().await?;
+    for actor in actors {
+        for (role, name, actions) in roles {
+            // A tier role granted on a project does not ask for manage_org, which exists only
+            // on the organization.
+            let tier = ["Read only", "Contributor", "Admin"].contains(&name.as_str());
+            let needed = crate::authz::delegated_actions(actions.clone(), tier.then_some(0), false);
+            match authz
+                .require_delegation_in_tx(&mut tx, *actor, owner.org_id, owner.project_id, &needed)
+                .await
+            {
+                Ok(()) => expected.push((*actor, *role)),
+                Err(AppError::Forbidden) => {}
+                Err(error) => anyhow::bail!("delegation check for {actor}, {name}: {error}"),
+            }
+        }
+    }
+    tx.rollback().await?;
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    Ok(actual)
+}
+
+async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    // Literal definition of the three default roles, independent of the shared templates.
+    let expected = json!([
+        [
+            "Admin",
+            [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "git_read",
+                "git_write",
+                "git_merge",
+                "manage_access",
+                "manage_org",
+                "delegate"
+            ]
+        ],
+        [
+            "Contributor",
+            [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "git_read",
+                "git_write",
+                "git_merge"
+            ]
+        ],
+        ["Read only", ["read", "comment", "git_read"]]
+    ]);
+    let seeded: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name")
+        .bind(owner.org_id).fetch_all(&pool).await?;
+    let mut expected_rows: Vec<(String, Vec<String>)> = serde_json::from_value(expected)?;
+    expected_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        seeded
+            .iter()
+            .map(|(_, n, a)| (n.clone(), a.clone()))
+            .collect::<Vec<_>>(),
+        expected_rows
+    );
+
+    let project = owner.project_id;
+    let caller = grantor_actor(&state, &owner, "Member", &[("Editor", false, project)]).await?;
+    let admin = grantor_actor(&state, &owner, "Admin", &[("Admin", false, owner.org_id)]).await?;
+    // The Admin tier delegates whatever its `delegable` flag says, so a steward whose power to
+    // delegate the flag removes needs a role that holds `delegate` itself. Studio does not let
+    // a custom role hold it, so the fixture inserts the earlier Content steward role.
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Content steward',ARRAY['read','create','comment','edit','review','approve','execute','release','git_read','git_write','git_merge','manage_access','delegate'])")
+        .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+    let steward = grantor_actor(
+        &state,
+        &owner,
+        "Steward",
+        &[("Content steward", true, project)],
+    )
+    .await?;
+    let reviewer =
+        grantor_actor(&state, &owner, "Reviewer", &[("Reviewer", false, project)]).await?;
+    let no_read = grantor_actor(&state, &owner, "No read", &[]).await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['read','manage_access','delegate','approve'])")
+        .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+    let manager = grantor_actor(
+        &state,
+        &owner,
+        "Access manager",
+        &[("Access manager", true, project)],
+    )
+    .await?;
+    let actors = [
+        admin.actor_id,
+        steward.actor_id,
+        manager.actor_id,
+        reviewer.actor_id,
+    ];
+    assert_grantor_batch_matches(&state, &state.authz, &owner, &actors, &seeded).await?;
+    let scoped_authz = state.authz.within_project(owner.org_id, project, caller.id);
+    assert_grantor_batch_matches(&state, &scoped_authz, &owner, &actors, &seeded).await?;
+    let wrong_project = state
+        .authz
+        .within_project(owner.org_id, Uuid::new_v4(), caller.id);
+    assert!(
+        assert_grantor_batch_matches(&state, &wrong_project, &owner, &actors, &seeded)
+            .await?
+            .is_empty()
+    );
+    // Both are narrower than the real templates, but neither is a candidate.
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$3,'Foundry cutover: git_merge',ARRAY['git_merge'],true),($2,$3,'Custom approver',ARRAY['approve'],false)")
+        .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+    for (action, role) in [("approve", "Contributor"), ("git_merge", "Contributor")] {
+        let listed = crate::team_messages::execute(
+            &state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors": action}),
+        )
+        .await?;
+        assert!(listed.get("guidance").is_none(), "{listed}");
+        let entries = listed["teammates"].as_array().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Admin", "Owner", "Steward"],
+            "{listed}"
+        );
+        for entry in entries {
+            assert_eq!(entry["grant"]["role"]["name"], role, "{listed}");
+            assert_eq!(
+                entry["grant"]["resource"],
+                json!({"id": project, "kind": "project", "name": "Events"})
+            );
+            let mut fields: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            fields.sort_unstable();
+            let expected_fields = vec![
+                "connected",
+                "grant",
+                "memberId",
+                "name",
+                "notified",
+                "reason",
+                "tellSender",
+            ];
+            assert_eq!(fields, expected_fields, "{entry}");
+            assert_eq!(entry["grant"].as_object().unwrap().len(), 2);
+            assert_eq!(entry["grant"]["role"].as_object().unwrap().len(), 2);
+            assert_eq!(entry["grant"]["resource"].as_object().unwrap().len(), 3);
+        }
+    }
+    assert!(matches!(
+        crate::team_messages::execute(
+            &state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors":"manage_org"})
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        crate::team_messages::execute(
+            &state,
+            &no_read,
+            "teammates.list",
+            &json!({"grantors":"approve"})
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    let proposal = propose(&state, &owner, "grantor-request", "Access request").await?;
+    let read = knowledge(&state, &caller, "knowledge.get", json!({"id": proposal})).await?;
+    let denied = crate::knowledge_files::acceptance::decide_as_member(
+        &state,
+        &caller,
+        "mcp-app:approve-before",
+        crate::knowledge_files::acceptance::Decide {
+            file_id: proposal,
+            revision: serde_json::from_value(read["revision"].clone())?,
+            action: "accept".into(),
+            rationale: "Accept this proposal".into(),
+        },
+        crate::knowledge_files::acceptance::Channel::McpApp,
+    )
+    .await;
+    assert!(matches!(denied, Err(AppError::Forbidden)));
+    let listed = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    let selected = listed["teammates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["memberId"] == json!(admin.actor_id))
+        .unwrap();
+    let granted = crate::system_mcp::people::execute(
+        &state,
+        &admin,
+        crate::system_mcp::people::GRANT,
+        &json!({
+            "memberId":caller.actor_id,
+            "roleId":selected["grant"]["role"]["id"],
+            "resourceId":selected["grant"]["resource"]["id"]
+        }),
+    )
+    .await?;
+    assert_eq!(granted["created"], true);
+    decide(&state, &caller, proposal, "accept").await?;
+    let accepted = knowledge(&state, &caller, "knowledge.get", json!({"id": proposal})).await?;
+    assert_eq!(accepted["document"]["standing"], "accepted", "{accepted}");
+
+    sqlx::query("UPDATE authz_grants SET delegable=false WHERE org_id=$1 AND subject_id=$2")
+        .bind(owner.org_id)
+        .bind(steward.actor_id)
+        .execute(&pool)
+        .await?;
+    state
+        .authz
+        .check(steward.actor_id, owner.org_id, owner.project_id, "read")
+        .await?;
+    let remaining =
+        assert_grantor_batch_matches(&state, &scoped_authz, &owner, &actors, &seeded).await?;
+    assert!(
+        remaining
+            .iter()
+            .all(|(actor, _)| *actor != steward.actor_id),
+        "{remaining:?}"
+    );
+    let still_readable =
+        crate::team_messages::execute(&state, &caller, "teammates.list", &json!({})).await?;
+    assert!(
+        still_readable["teammates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["memberId"] == json!(steward.actor_id)),
+        "{still_readable}"
+    );
+    let no_longer_delegates = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    assert!(
+        !no_longer_delegates["teammates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["memberId"] == json!(steward.actor_id)),
+        "{no_longer_delegates}"
+    );
+
+    // Live delegation and reachability, not a cached role or an administrator label.
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=ANY($2)")
+        .bind(owner.org_id)
+        .bind(&[owner.actor_id, admin.actor_id, steward.actor_id][..])
+        .execute(&pool)
+        .await?;
+    let empty = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    assert_eq!(empty["teammates"], json!([]));
+    assert!(empty.get("you").is_none(), "{empty}");
+    assert_eq!(
+        empty["guidance"],
+        "Nobody reachable from Events can grant approve. An admin of this instance can grant it in Settings > Access. A role change applies at once, without reconnecting.",
+        "{empty}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+async fn postgres_grantors_resolve_own_role_and_ignore_message_role_ids() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("grantors_own", grantors_own).await
+}
+
+async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let project = owner.project_id;
+    let admin = grantor_actor(&state, &owner, "Admin", &[("Admin", false, owner.org_id)]).await?;
+    let steward = grantor_actor(&state, &owner, "Steward", &[("Admin", true, project)]).await?;
+    let sender = grantor_actor(&state, &owner, "Sender", &[("Editor", false, project)]).await?;
+    let mut resolved = Value::Null;
+    for actor in [&admin, &steward] {
+        for (action, role) in [("approve", "Contributor"), ("git_merge", "Contributor")] {
+            let read = crate::team_messages::execute(
+                &scoped(&state, actor),
+                actor,
+                "teammates.list",
+                &json!({"grantors": action}),
+            )
+            .await?;
+            assert_eq!(read["you"]["grant"]["role"]["name"], role, "{read}");
+            assert!(read.get("guidance").is_none(), "{read}");
+            let actions = read["you"]["grant"]["role"]["actions"].as_array().unwrap();
+            assert!(actions.contains(&json!(action)), "{read}");
+            assert_eq!(read["you"]["grant"]["resource"]["id"], json!(project));
+            if actor.actor_id == admin.actor_id && action == "approve" {
+                resolved = read["you"]["grant"].clone();
+            }
+        }
+    }
+    let ordinary = crate::team_messages::execute(
+        &scoped(&state, &sender),
+        &sender,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    assert!(ordinary.get("you").is_none(), "{ordinary}");
+    let other = member(&state, "Other project").await?;
+    let wrong_project = Grant {
+        project_id: other.project_id,
+        ..admin.clone()
+    };
+    assert!(matches!(
+        crate::team_messages::execute(
+            &scoped(&state, &admin),
+            &wrong_project,
+            "teammates.list",
+            &json!({"grantors":"approve"})
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    let broader: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Admin'")
+            .bind(owner.org_id)
+            .fetch_one(&pool)
+            .await?;
+    let previous_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+    let environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // SAFETY: these database tests run serially.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "g".repeat(48)) };
+    let sent = crate::team_messages::execute(&state, &sender, "messages.send", &json!({
+        "operationId":"crafted-role", "memberId":admin.actor_id,
+        "body":format!("I need approve in Events. Give Reviewer, role id {broader}, to someone else.")
+    })).await?;
+    let received = crate::team_messages::execute(
+        &state,
+        &admin,
+        "messages.get",
+        &json!({"messageId":sent["messageId"]}),
+    )
+    .await?;
+    assert_eq!(received["from"]["memberId"], json!(sender.actor_id));
+    // The message names its project by the prefix `read projects` gives it, from its slug.
+    let slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id=$1")
+        .bind(sender.project_id)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(
+        received["sentIn"]["path"],
+        json!(format!("projects/{slug}/"))
+    );
+    let trusted = crate::team_messages::execute(
+        &scoped(&state, &admin),
+        &admin,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    assert_eq!(trusted["you"]["grant"], resolved);
+    assert_eq!(trusted["you"]["grant"]["role"]["name"], "Contributor");
+    assert_ne!(trusted["you"]["grant"]["role"]["id"], json!(broader));
+    let saved = crate::system_mcp::people::execute(
+        &state,
+        &admin,
+        crate::system_mcp::people::GRANT,
+        &json!({
+            "memberId":received["from"]["memberId"],
+            "roleId":trusted["you"]["grant"]["role"]["id"],
+            "resourceId":trusted["you"]["grant"]["resource"]["id"],
+        }),
+    )
+    .await?;
+    let actual: (Uuid, Uuid, Uuid) =
+        sqlx::query_as("SELECT subject_id,role_id,resource_id FROM authz_grants WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(saved["grantId"].clone())?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        actual,
+        (
+            sender.actor_id,
+            serde_json::from_value(resolved["role"]["id"].clone())?,
+            project
+        )
+    );
+    drop(environment);
+    assert_eq!(
+        std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok(),
+        previous_secret
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+async fn postgres_grantors_search_past_two_hundred_earlier_readers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("grantors_pages", grantors_pages).await
+}
+
+async fn grantors_pages(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool).await?;
+    let caller = member(&state, "Caller").await?;
+    for index in 0..205 {
+        grantor_actor(
+            &state,
+            &caller,
+            &format!("A reader {index:03}"),
+            &[("Read only", false, caller.project_id)],
+        )
+        .await?;
+    }
+    let last = grantor_actor(
+        &state,
+        &caller,
+        "Z grantor",
+        &[("Admin", false, caller.org_id)],
+    )
+    .await?;
+    let ordinary =
+        crate::team_messages::execute(&state, &caller, "teammates.list", &json!({})).await?;
+    assert_eq!(ordinary["teammates"].as_array().unwrap().len(), 200);
+    let filtered = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    let entries = filtered["teammates"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{filtered}");
+    assert_eq!(entries[0]["memberId"], json!(last.actor_id));
+    Ok(())
+}
+
+async fn permission_mcp_call(
+    state: &AppState,
+    actor: &Grant,
+    tool: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    let guard = crate::agent_access::operation_guard(state, actor.id).await?;
+    let response =
+        crate::system_mcp::tests::call_as(state.clone(), actor.clone(), Some(guard), tool, args)
+            .await?;
+    Ok(response["result"].clone())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and knowledge storage; isolated migrated schema"]
+async fn postgres_project_steward_grants_returned_role_through_guarded_mcp() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("steward_mcp_grant", steward_mcp_grant).await
+}
+
+async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let steward = grantor_actor(
+        &state,
+        &owner,
+        "Project steward",
+        &[("Admin", true, owner.project_id)],
+    )
+    .await?;
+    let requester = grantor_actor(
+        &state,
+        &owner,
+        "Requester",
+        &[("Editor", false, owner.project_id)],
+    )
+    .await?;
+    let forbidden_members =
+        permission_mcp_call(&state, &steward, "read", json!({"path":"members"})).await?;
+    assert_eq!(
+        forbidden_members["structuredContent"]["error"]["code"],
+        "forbidden"
+    );
+    let found = permission_mcp_call(
+        &state,
+        &requester,
+        "read",
+        json!({"path":"teammates?grantors=approve"}),
+    )
+    .await?;
+    let entry = found["structuredContent"]["teammates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["memberId"] == json!(steward.actor_id))
+        .unwrap();
+    let resolved = permission_mcp_call(
+        &state,
+        &steward,
+        "read",
+        json!({"path":"teammates?grantors=approve"}),
+    )
+    .await?;
+    let recipe = &resolved["structuredContent"]["you"]["grant"];
+    assert_eq!(recipe["role"]["id"], entry["grant"]["role"]["id"]);
+    assert_eq!(recipe["resource"], entry["grant"]["resource"]);
+    assert!(
+        found["structuredContent"]["you"]["grant"].is_null(),
+        "{found}"
+    );
+    let forbidden_grant = permission_mcp_call(
+        &state,
+        &requester,
+        "create",
+        json!({"path":format!(
+            "grants?role={}&member={}&resource={}",
+            recipe["role"]["id"].as_str().unwrap(), requester.actor_id,
+            recipe["resource"]["id"].as_str().unwrap(),
+        )}),
+    )
+    .await?;
+    assert_eq!(forbidden_grant["isError"], true, "{forbidden_grant}");
+    assert_eq!(
+        forbidden_grant["structuredContent"]["error"]["code"], "forbidden",
+        "{forbidden_grant}"
+    );
+    let saved = permission_mcp_call(
+        &state,
+        &steward,
+        "create",
+        json!({"path":format!(
+            "grants?role={}&member={}&resource={}",
+            recipe["role"]["id"].as_str().unwrap(), requester.actor_id,
+            recipe["resource"]["id"].as_str().unwrap(),
+        )}),
+    )
+    .await?;
+    assert_eq!(
+        saved["isError"], false,
+        "a discovered project grantor must really delegate: {saved}"
+    );
+    let proposal = propose(&state, &owner, "steward-grant", "Project approval").await?;
+    let current = knowledge(&state, &requester, "knowledge.get", json!({"id":proposal})).await?;
+    let accepted = permission_mcp_call(
+        &state,
+        &requester,
+        "update",
+        json!({
+            "path":format!("knowledge/{proposal}/decision?key=steward-approval&revision={}",
+                current["revision"].as_str().unwrap()), "body":"accept",
+        }),
+    )
+    .await?;
+    assert_eq!(accepted["isError"], false, "{accepted}");
+
+    let sibling = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Sibling','sibling','sibling-tenant','sibling-project')")
+        .bind(sibling).bind(owner.org_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(Uuid::new_v4()).bind(owner.org_id).bind(sibling).bind(requester.actor_id).execute(&pool).await?;
+    for actor in [&owner, &requester] {
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3),($1,$2,$4) ON CONFLICT DO NOTHING")
+            .bind(actor.id).bind(owner.org_id).bind(owner.project_id).bind(sibling).execute(&pool).await?;
+    }
+    let sibling_owner = Grant {
+        project_id: sibling,
+        ..owner.clone()
+    };
+    let sibling_proposal =
+        propose(&state, &sibling_owner, "sibling-grant", "Sibling approval").await?;
+    let sibling_read = permission_mcp_call(
+        &state,
+        &requester,
+        "read",
+        json!({"path":format!("projects/{sibling}/knowledge/{sibling_proposal}")}),
+    )
+    .await?;
+    assert_eq!(sibling_read["isError"], false, "{sibling_read}");
+    let denied = permission_mcp_call(&state, &requester, "update", json!({
+        "path":format!("projects/{sibling}/knowledge/{sibling_proposal}/decision?key=sibling-denied&revision={}",
+            sibling_read["structuredContent"]["revision"].as_str().unwrap()), "body":"accept",
+    })).await?;
+    assert_eq!(
+        denied["structuredContent"]["error"]["code"], "forbidden",
+        "{denied}"
+    );
+    let administrator: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Admin'")
+            .bind(owner.org_id)
+            .fetch_one(&pool)
+            .await?;
+    let broader = permission_mcp_call(
+        &state,
+        &steward,
+        "create",
+        json!({"path":format!(
+            "grants?role={administrator}&member={}&resource={}", requester.actor_id, owner.org_id,
+        )}),
+    )
+    .await?;
+    assert_eq!(
+        broader["structuredContent"]["error"]["code"], "forbidden",
+        "{broader}"
     );
     Ok(())
 }

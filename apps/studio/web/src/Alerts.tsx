@@ -1,0 +1,214 @@
+import { useEffect, useRef, useState } from 'react';
+import { Bell } from 'lucide-react';
+import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
+import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { PanelAddAction } from './components/PanelAddAction';
+import { DividedList } from './components/DividedList';
+import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
+import { LoadingPulse } from './components/LoadingPulse';
+import { SettingsStatus } from './components/SettingsSection';
+import { failedReadOutcome, userMessage } from './api-errors.mjs';
+import { runAction } from './run-action';
+import { AlertDestinations } from './AlertDestinations';
+import { loadAlerts, saveAlert, removeAlert, type AlertInput, type AlertRule, type AlertSettings } from './alert-settings';
+
+function inputFor(rule: AlertRule): AlertInput {
+  const { name, projectId, agentId, destinationId, environment, service, kind, message, statusCode, threshold, windowSeconds, durationSeconds, enabled } = rule;
+  return { name, projectId, agentId, destinationId, environment, service, kind, message, statusCode, threshold, windowSeconds, durationSeconds, enabled };
+}
+function minutes(seconds: number) {
+  const value = seconds / 60;
+  return `${value} ${value === 1 ? 'minute' : 'minutes'}`;
+}
+function condition(rule: AlertRule) {
+  const source = rule.kind === 'log_count' ? `Log message “${rule.message}”` : `HTTP ${rule.statusCode}`;
+  const duration = rule.durationSeconds ? ` for ${minutes(rule.durationSeconds)}` : '';
+  return `${source} above ${rule.threshold} in ${minutes(rule.windowSeconds)}${duration}`;
+}
+function delivery(rule: AlertRule) {
+  if (rule.deliveryPending) return 'Delivery pending';
+  if (rule.lastDeliveryError) return rule.lastDeliveryError;
+  if (rule.lastDeliveryAt) return `Last delivered ${new Date(rule.lastDeliveryAt).toLocaleString()}`;
+  return 'No notifications yet';
+}
+
+export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestinations = true, showHeading = true }: {
+  onOpenAgents: () => void;
+  projectId?: string;
+  initial?: AlertInput;
+  onCreated?: () => void;
+  showDestinations?: boolean;
+  showHeading?: boolean;
+}) {
+  const [data, setData] = useState<AlertSettings | null>(null);
+  const [form, setForm] = useState<{ id?: string; input: AlertInput; contextual?: boolean } | null>(() => initial ? { input: initial, contextual: true } : null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [refused, setRefused] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  const mutating = useRef(false);
+  const generation = useRef(0);
+  const shown = useRef(false);
+
+  async function refresh(signal?: AbortSignal, started = false) {
+    const current = ++generation.current;
+    try {
+      const next = await loadAlerts(signal);
+      if (mounted.current && current === generation.current && !signal?.aborted) {
+        setData(next); shown.current = true; setLoadError(''); setRefused(false);
+      }
+    } catch (failure) {
+      if (!mounted.current || signal?.aborted || current !== generation.current) return;
+      const outcome = failedReadOutcome(failure, { shown: shown.current, started });
+      if (outcome === 'refused') { setRefused(true); setData(null); shown.current = false; setForm(null); setLoadError(userMessage(failure)); }
+      else if (outcome === 'in-place') setLoadError(userMessage(failure));
+      else if (outcome === 'toast') reloadWarning('alerts', 'alerts:reload', failure);
+    }
+  }
+  useEffect(() => {
+    mounted.current = true;
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !mutating.current) void refresh(controller.signal);
+    }, 15000);
+    return () => { mounted.current = false; ++generation.current; controller.abort(); window.clearInterval(timer); };
+  }, []);
+
+  async function act(work: () => Promise<void>, formAction = false) {
+    if (mutating.current) return;
+    mutating.current = true; ++generation.current;
+    setBusy(true); setFormError(''); setActionError('');
+    try {
+      await runAction(work, {
+        ...(formAction ? { onFormError: (message: string) => { if (mounted.current) setFormError(message); } } : { toastId: 'alerts:action' }),
+        onUncertain: message => { if (mounted.current) (formAction ? setFormError : setActionError)(message); },
+      });
+    } finally { mutating.current = false; if (mounted.current) setBusy(false); }
+  }
+  useEffect(() => {
+    if (initial) {
+      setForm({ input: initial, contextual: true });
+      setFormError('');
+    }
+  }, [initial]);
+  const visible = data && {
+    ...data,
+    items: data.items.filter(rule => !projectId || rule.projectId === projectId),
+    projects: data.projects.filter(project => !projectId || project.id === projectId),
+  };
+
+  function accepted(rule: AlertRule) {
+    setData(current => current && { ...current, items: [...current.items.filter(item => item.id !== rule.id), rule] });
+  }
+  function begin(rule?: AlertRule) {
+    setDeleting(null); setFormError(''); setActionError('');
+    const selectedProject = projectId ?? data?.projects[0]?.id ?? '';
+    setForm(rule ? { id: rule.id, input: inputFor(rule) } : { input: {
+      name: '', projectId: selectedProject, agentId: data?.agents.find(agent => agent.projectIds.includes(selectedProject))?.id ?? '',
+      environment: 'production', service: '', kind: 'log_count', message: '', threshold: 0,
+      windowSeconds: 60, durationSeconds: 0, enabled: true,
+    } });
+  }
+
+  return <section className="grid gap-4" aria-label="Alerts" aria-busy={busy || (!data && !loadError)}>
+    {showHeading && <PanelContentHeader title="Alerts" />}
+    {loadError && <div role="alert" className="grid gap-2 text-sm text-destructive"><p>{loadError}</p>{!refused && <Button variant="outline" size="sm" className="justify-self-start" onClick={() => void refresh(undefined, true)}>Reload</Button>}</div>}
+    {!data && !loadError && <LoadingPulse label="Loading…" />}
+    {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+    {visible && <>
+      {showDestinations && <AlertDestinations destinations={visible.destinations} alerts={visible.items} onEditAlert={begin} onChanged={() => refresh(undefined, true)} />}
+      {!showDestinations && <Button variant="link" className="justify-self-end p-0" render={<a href="#settings/alerts" />} nativeButton={false}>Manage destinations</Button>}
+      <PanelAddAction label="Add alert" open={form !== null} disabled={busy || !visible.projects.length}
+        onToggle={() => { if (form) { setForm(null); setFormError(''); } else begin(); }} />
+      {!visible.projects.length && <SettingsStatus label="No projects available for alerts" />}
+      {form && <AlertForm key={form.id ?? 'new'} initial={form.input} contextual={form.contextual} data={visible} busy={busy} error={formError} onOpenAgents={onOpenAgents}
+        onSave={(input, operationId) => void act(async () => {
+          const saved = await saveAlert(input, form.id, operationId);
+          if (!mounted.current) return;
+          accepted(saved); setForm(null); onCreated?.(); await refresh(undefined, true);
+        }, true)} />}
+      {!form && !visible.items.length && visible.projects.length > 0 && <SettingsStatus label="No alerts configured" />}
+      {visible.items.length > 0 && <DividedList card>{visible.items.map(rule => {
+        const project = visible.projects.find(item => item.id === rule.projectId);
+        const agent = visible.agents.find(item => item.id === rule.agentId);
+        const destination = visible.destinations.find(item => item.id === rule.destinationId);
+        return <DetailRow key={rule.id} icon={<Bell size={16} />} title={rule.name}
+          meta={`${project?.name ?? 'Unavailable project'} · ${rule.service} · ${rule.environment} · ${rule.enabled ? 'Enabled' : 'Paused'}`}
+          actions={<>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => {
+              const saved = await saveAlert({ ...inputFor(rule), enabled: !rule.enabled }, rule.id);
+              if (mounted.current) { accepted(saved); await refresh(undefined, true); }
+            })}>{rule.enabled ? 'Pause' : 'Enable'}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(rule)}>Edit</Button>
+            <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === rule.id} onClick={() => { setForm(null); setDeleting(deleting === rule.id ? null : rule.id); setActionError(''); }}>Delete</Button>
+          </>}
+          panel={deleting === rule.id && <ConfirmInline label={`Delete ${rule.name}`} message={`Delete ${rule.name}? Future notifications for this alert will stop.`}
+            confirmLabel="Delete" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void act(async () => {
+              await removeAlert(rule.id);
+              if (mounted.current) { setData(current => current && { ...current, items: current.items.filter(item => item.id !== rule.id) }); setDeleting(null); await refresh(undefined, true); }
+            })} />}>
+          <div className="grid gap-1 text-sm break-words">
+            <p>{condition(rule)}</p>
+            <p>Send to <strong className="font-medium">{agent?.label ?? destination?.name ?? 'Destination unavailable'}</strong></p>
+            <p className="text-muted-foreground">{delivery(rule)}</p>
+            {rule.lastEvaluatedAt && <p className="text-muted-foreground">Last checked {new Date(rule.lastEvaluatedAt).toLocaleString()}{rule.lastValue !== null ? ` · Count ${rule.lastValue}` : ''}</p>}
+          </div>
+        </DetailRow>;
+      })}</DividedList>}
+    </>}
+  </section>;
+}
+
+function AlertForm({ initial, contextual = false, data, busy, error, onSave, onOpenAgents }: {
+  initial: AlertInput; contextual?: boolean; data: AlertSettings; busy: boolean; error: string;
+  onSave: (input: AlertInput, operationId: string) => void; onOpenAgents: () => void;
+}) {
+  const [input, setInput] = useState(initial);
+  const [editingCondition, setEditingCondition] = useState(!contextual);
+  const operation = useRef(crypto.randomUUID());
+  function update(next: AlertInput) { operation.current = crypto.randomUUID(); setInput(next); }
+  const agents = data.agents.filter(agent => agent.projectIds.includes(input.projectId));
+  const selected = input.destinationId ? `destination:${input.destinationId}` : input.agentId ? `agent:${input.agentId}` : '';
+  const recipients = [...agents.map(agent => ({ id: `agent:${agent.id}`, name: `${agent.label} · ${agent.webhookHost}` })), ...data.destinations.map(destination => ({ id: `destination:${destination.id}`, name: `${destination.name} · ${destination.host}` }))];
+  const eligible = recipients.some(recipient => recipient.id === selected);
+  const errorId = 'alert-form-error';
+  return <form className={formClass} aria-label={contextual ? 'Create alert' : initial.name ? `Edit ${initial.name}` : 'New alert'} aria-describedby={error ? errorId : undefined}
+    onSubmit={event => { event.preventDefault(); if (eligible) onSave(input, operation.current); }}>
+    <Field label="Name"><Input required autoFocus maxLength={120} value={input.name} disabled={busy} onChange={event => update({ ...input, name: event.target.value })} /></Field>
+    {contextual && !editingCondition && <div className="grid gap-2">
+      <p>{data.projects.find(project => project.id === input.projectId)?.name} · {input.service} · {input.environment}</p>
+      <p>{input.kind === 'http_status_count' ? `HTTP ${input.statusCode} response count` : `Log message “${input.message}”`}</p>
+      <Button type="button" variant="link" className="justify-self-start p-0" onClick={() => setEditingCondition(true)}>Edit condition</Button>
+    </div>}
+    {editingCondition && <>
+      <Choice label="Project" value={input.projectId} disabled={busy} items={data.projects} onValueChange={projectId => update({ ...input, projectId,
+        agentId: data.agents.find(agent => agent.projectIds.includes(projectId))?.id ?? null, destinationId: null,
+      })} />
+      <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.environment} disabled={busy} onChange={event => update({ ...input, environment: event.target.value })} /></Field>
+      <Field label="Service"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.service} disabled={busy} onChange={event => update({ ...input, service: event.target.value })} /></Field>
+      <Choice label="Condition" value={input.kind} disabled={busy} items={[{ id: 'log_count', name: 'Log message count' }, { id: 'http_status_count', name: 'HTTP response count' }]}
+        onValueChange={kind => update({ ...input, kind: kind as AlertInput['kind'], message: kind === 'log_count' ? '' : undefined, statusCode: kind === 'http_status_count' ? 500 : undefined })} />
+      {input.kind === 'log_count'
+        ? <Field label="Exact message"><Input required maxLength={2048} value={input.message ?? ''} disabled={busy} onChange={event => update({ ...input, message: event.target.value })} /></Field>
+        : <Field label="HTTP status"><Input required type="number" min={100} max={599} step={1} value={input.statusCode ?? ''} disabled={busy} onChange={event => update({ ...input, statusCode: event.target.valueAsNumber })} /></Field>}
+    </>}
+    <Field label="Count above"><Input required type="number" min={0} step={1} value={Number.isFinite(input.threshold) ? input.threshold : ''} disabled={busy} onChange={event => update({ ...input, threshold: event.target.valueAsNumber })} /></Field>
+    <Field label="Lookback (minutes)"><Input required type="number" min={1} max={1440} step={1} value={Number.isFinite(input.windowSeconds) ? input.windowSeconds / 60 : ''} disabled={busy} onChange={event => update({ ...input, windowSeconds: event.target.valueAsNumber * 60 })} /></Field>
+    <Field label="Sustained for (minutes)"><Input required type="number" min={0} max={1440} step={1} value={Number.isFinite(input.durationSeconds) ? input.durationSeconds / 60 : ''} disabled={busy} onChange={event => update({ ...input, durationSeconds: event.target.valueAsNumber * 60 })} /></Field>
+    <p className="text-sm text-muted-foreground">Use 0 to notify on the first matching evaluation.</p>
+    {recipients.length > 0 ? <Choice label="Send to" value={selected} disabled={busy} items={recipients} onValueChange={recipient => {
+      const [kind, id] = recipient.split(':');
+      update({ ...input, agentId: kind === 'agent' ? id : null, destinationId: kind === 'destination' ? id : null });
+    }} /> : <SettingsStatus label="No notification destination for this project" action={<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onOpenAgents}>Set up agent</Button>} />}
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={input.enabled} disabled={busy} onChange={event => update({ ...input, enabled: event.target.checked })} />Enabled</label>
+    {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+    <div className="settings-form-actions"><Button type="submit" disabled={busy || !eligible}>{busy ? 'Saving…' : 'Save'}</Button></div>
+  </form>;
+}

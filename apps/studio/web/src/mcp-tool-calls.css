@@ -1,0 +1,25 @@
+.mcp-tool-calls h5 {
+  margin: 0 0 var(--space-2);
+  color: var(--brand-muted);
+  font: 400 var(--brand-label)/var(--brand-body-leading) var(--brand-font-ui);
+}
+
+.mcp-tool-calls ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-tool-calls li {
+  min-width: 0;
+}
+
+.mcp-tool-calls {
+  font-size: max(14px, var(--brand-body));
+}
+
+.mcp-tool-calls .mcp-tool-call-exception {
+  font-size: max(14px, var(--text-meta));
+}

@@ -59,7 +59,8 @@ async fn unconfirmed_agent_errors_preserve_the_original_operation() {
     ] {
         let (status, body) = upstream_error(upstream, json!({"code":code})).await;
         assert_eq!(status, expected);
-        assert!(body.get("code").is_none());
+        let expected_code = (code == "session_not_ready").then_some("agent_session_starting");
+        assert_eq!(body["code"].as_str(), expected_code);
     }
 }
 
@@ -76,6 +77,8 @@ async fn an_unpublished_environment_route_is_a_definite_non_delivery() {
         body["error"],
         "The agent session is starting. Retry with the same operation ID."
     );
+    assert_eq!(body["code"], "agent_session_starting");
+    assert_eq!(body["retryable"], true);
     // Any other unavailable answer stays uncertain and must be reconciled.
     let (_, body) = upstream_error(StatusCode::SERVICE_UNAVAILABLE, json!({})).await;
     assert_eq!(
@@ -295,6 +298,43 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
             )
             .is_err()
     );
+    // A team workspace generation accepts only the revision it booted with, so its
+    // route's revision is signed whatever the organization's revision has become.
+    conversation.application_revision = Some("source:new".into());
+    for (booted, signed) in [
+        (Some("source:booted"), "source:booted"),
+        (None, "source:new"),
+    ] {
+        let route = crate::team_work::minion::Route {
+            binding: Uuid::new_v4(),
+            url: "http://127.0.0.1:18820/sandboxes/tw-a/".into(),
+            key: "generation-key-with-at-least-32-bytes".into(),
+            revision: booted.map(Into::into),
+        };
+        conversation.minion = Some(route.clone());
+        let request = clients
+            .conversation_request(
+                reqwest::Method::GET,
+                &["sessions"],
+                &conversation,
+                actor,
+                None,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let key =
+            system_identity::proof::SigningKey::derive(&route.key, "system-to-agent").unwrap();
+        let claims: Value = system_identity::proof::verify(
+            request.headers()["x-studio-assertion"].to_str().unwrap(),
+            &key.public_key(),
+            &clients.principal,
+            "adam-studio",
+            chrono::Utc::now().timestamp() as u64,
+        )
+        .unwrap();
+        assert_eq!(claims["application_revision"], signed);
+    }
 }
 
 #[tokio::test]
@@ -342,5 +382,148 @@ async fn configured_transports_reuse_connections() {
         1,
         "transport clones must share their keep-alive pool"
     );
+    server.abort();
+}
+
+fn telemetry_clients(origin: &str, private: bool) -> super::Clients {
+    use super::*;
+    let project = Uuid::from_u128(1);
+    let grant = serde_json::from_value(json!({
+        "organizationId":Uuid::from_u128(2), "tenantId":"tenant", "signalsToken":"local-token",
+        "signalsDiagnosisToken":"diagnosis-token",
+        "signalsConnection":private.then(|| json!({"studioProjectId":project,"url":origin,"token":"operator-token"}))
+    })).unwrap();
+    Clients {
+        http: reqwest::Client::new(),
+        harness: url::Url::parse(origin).unwrap(),
+        horde: None,
+        releases: None,
+        signals: Some(url::Url::parse(origin).unwrap()),
+        signals_project: Some(project),
+        secret: "synthetic-secret-with-at-least-32-bytes".into(),
+        principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
+        audience: "adam-studio".into(),
+        credentials: HashMap::from([("project".into(), grant)]),
+        retained_transport: HashMap::new(),
+        owner_aliases: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn customer_telemetry_reads_only_product_for_the_bound_project() {
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = observed.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(move |request: axum::extract::Request| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().unwrap().push(request.uri().to_string());
+                Json(json!({"items":[
+                    {"tenant_id":"tenant","project_id":"project","scope":"product","environment":"prod"},
+                    {"tenant_id":"tenant","project_id":"project","scope":"system","environment":"prod"},
+                    {"tenant_id":"tenant","project_id":"project","scope":"inference","environment":"prod"},
+                    {"tenant_id":"tenant","project_id":"other","scope":"product","environment":"prod"}
+                ]}))
+            }
+        })).await.unwrap();
+    });
+    let client = telemetry_clients(&origin, false);
+    let sources = client
+        .signals_read("project", "tenant", &["v1", "telemetry", "sources"])
+        .await
+        .unwrap();
+    assert_eq!(
+        sources["items"].as_array().unwrap().len(),
+        1,
+        "internal and foreign sources stay private"
+    );
+    assert_eq!(sources["items"][0]["scope"], "product");
+    assert!(observed.lock().unwrap()[0].contains("scope=product"));
+    for scope in ["system", "inference", "delivery"] {
+        assert!(matches!(
+            client
+                .signals_read_query(
+                    "project",
+                    "tenant",
+                    &["v1", "telemetry", "traces"],
+                    &[("scope", scope)]
+                )
+                .await,
+            Err(super::AppError::Forbidden)
+        ));
+    }
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        1,
+        "scope overrides fail before reaching Signals"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn internal_incident_ids_are_refused_for_customers_and_available_to_operators() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(|| async {
+            Json(json!({"id":"incident","tenant_id":"tenant","project_id":"project","scope":"system"}))
+        })).await.unwrap();
+    });
+    assert!(matches!(
+        telemetry_clients(&origin, false)
+            .signals_read("project", "tenant", &["v1", "incidents", "incident"])
+            .await,
+        Err(super::AppError::NotFound)
+    ));
+    let internal = telemetry_clients(&origin, true)
+        .signals_read("project", "tenant", &["v1", "incidents", "incident"])
+        .await
+        .unwrap();
+    assert_eq!(internal["scope"], "system");
+    server.abort();
+}
+
+#[tokio::test]
+async fn customer_diagnosis_fails_before_mutation_on_an_old_signals_server() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldClaim {
+        #[serde(rename = "investigation_id")]
+        _investigation_id: Option<String>,
+    }
+    let mutations = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = mutations.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(move |Json(_): Json<OldClaim>| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Json(json!({"items":[]}))
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    let client = telemetry_clients(&origin, false);
+    for path in [
+        vec!["v1", "investigations", "claim"],
+        vec!["v1", "investigations", "job", "tools"],
+        vec!["v1", "investigations", "job", "results"],
+    ] {
+        assert!(
+            client
+                .signals_diagnosis("project", "tenant", &path, "operation", &json!({}))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(mutations.load(std::sync::atomic::Ordering::SeqCst), 0);
     server.abort();
 }

@@ -38,7 +38,14 @@ export type CaptureCard = {
   activity: string;
   pollAfterMs: number;
   studioUrl: string;
+  /** Documents the completed turn published; empty when it published none; null when the result does not say. */
+  proposed: { documentId: string; studioUrl: string }[] | null;
 };
+export type MessageState = "pending" | "replied" | "acknowledged";
+export type MessagePerson = { memberId: string; name: string };
+export type MessageBody = { messageId: string; from: MessagePerson; recipients: (MessagePerson & { state: MessageState; respondedAt: string })[]; body: string; replyTo: string; sentAt: string };
+/** `yourState` is empty when the viewer is the sender. */
+export type MessageCard = MessageBody & { kind: "message"; yourState: MessageState | ""; replies: MessageBody[] };
 export type ThreadQuestion = { id: string; question: string; answer: string };
 export type ThreadDelivery = { id: string; sequence: number | null; state: string; problem: string };
 export type ThreadCard = {
@@ -52,6 +59,8 @@ export type ThreadCard = {
   waiting: string;
   actionRequired: boolean;
   progress: string;
+  /** Its progress was written before its change merged (`attention.progressBeforeMerge`). */
+  progressBeforeMerge: boolean;
   questions: ThreadQuestion[];
   openQuestions: ThreadQuestion[];
   deliveries: ThreadDelivery[];
@@ -108,15 +117,21 @@ export type GuidanceCard = {
   complete: boolean;
   studioUrl: string;
 };
-export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string };
-export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | ThreadCard | ThreadsCard | GuidanceCard;
+/** `title` is set only for a card whose tool starts a Chief ask (capture), whose outcome a cancelled call can't tell. */
+export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string; title?: string };
+export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
+export function cardProject(result: ToolResultLike | null | undefined): string;
+export function inProject(name: string, args: Record<string, unknown>, project: string): Record<string, unknown>;
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
 export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
 export function decisionsCard(data: unknown): DecisionsCard;
 export function typeLabel(type: unknown): string;
 export function decisionCard(data: unknown): DecisionCard;
+export function messageCard(data: unknown): MessageCard;
+export function ackPath(card: MessageCard): string;
+export function ackOutcome(result: ToolResultLike): ActionOutcome;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
 export function distinctStage(state: string, stage: string): string;
@@ -132,13 +147,15 @@ export const THREAD_WORDS: {
   walkthrough: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
   send: string; sending: string; sent: string; asked: string;
-  closed: { blocked: string; failed: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
+  closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
 };
 export const DELIVERY_LABELS: Record<string, string>;
 export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
+export function threadProgress(card: ThreadCard): string;
+export function changesMerged(card: ThreadCard): boolean;
 export function threadComposer(card: ThreadCard): ThreadComposer;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
@@ -164,6 +181,9 @@ export function shortDate(at: string, locale?: string, now?: Date): string;
 export type PersonChip = { verb: string; actor: string; date: string; channel: string };
 type ByAction<T> = Record<"accept" | "reject", T>;
 export const CARD_WORDS: {
+  messageFrom: (name: string) => string; messageReplyFrom: (name: string) => string; messageSent: string;
+  messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>;
+  gotIt: string; gettingIt: string; replyInChat: string; replies: string; recipients: string; notRecorded: string;
   standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
   personName: (verb: string, actor: string, date: string) => string;
   note: string;
@@ -215,7 +235,9 @@ export const POLL_LIMIT_MS: number;
 export function nextPollDelay(previous: number | null | undefined, pollAfterMs?: number): number;
 export function keepPolling(elapsedMs: number): boolean;
 export function fence(value: unknown): string;
+export const CAPTURE_WORDS: { savedTitle: string; saved: string; savedThenFailed: string; savedNothing: string; savedNothingSilent: string };
 export function captureContext(card: CaptureCard): string;
+export function cancelledCaptureContext(card: CancelledCard): string;
 export function captureStoppedContext(card: CaptureCard, refusalCode?: string): string;
 export function decisionContext(document: DecisionCard["document"]): string;
 export function elapsed(since: string, now?: number): string;

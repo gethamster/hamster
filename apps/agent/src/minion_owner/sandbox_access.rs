@@ -4,7 +4,7 @@
 //! authorization context of the thread or team workspace it serves. Access
 //! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
-use super::placement::{Authority, Create, Inbound, Phase, Placement, Sandbox};
+use super::placement::{Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox};
 use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -197,31 +197,169 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
-        // Every lookup is a rate-limited access operation (120/min per tenant):
-        // poll every 2 s, and treat an unanswered lookup as one more poll.
-        for _ in 0..120 {
-            if let Ok(Some(sandbox)) = self.sandbox(authority, name).await
+        self.poll(authority, name, PHASE_WITHIN, done)
+            .await?
+            .ok_or_else(phase_deadline)
+    }
+
+    /// Looks the sandbox up until `done` accepts it. `None` when `within` passed first.
+    async fn poll(
+        &self,
+        authority: &Authority,
+        name: &str,
+        within: Duration,
+        done: impl Fn(&Sandbox) -> bool + Send,
+    ) -> Result<Option<Sandbox>> {
+        // Lookups share the tenant rate limit, so pending phases use a growing
+        // pause. A failed lookup returns to the owner's existing retry pacing.
+        let deadline = tokio::time::Instant::now() + within;
+        let mut polls = 0;
+        loop {
+            if let Some(sandbox) = self.sandbox(authority, name).await?
                 && done(&sandbox)
             {
-                return Ok(sandbox);
+                return Ok(Some(sandbox));
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(phase_pause(polls)).await;
+            polls += 1;
         }
-        bail!("sandbox {name} did not reach the expected phase within four minutes")
     }
 
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
-        let sandbox = self
-            .wait(authority, name, |s| {
-                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
-            })
-            .await?;
+        let settled = |s: &Sandbox| {
+            s.id != id
+                || s.unschedulable
+                || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
+        };
+        let sandbox = match self
+            .poll(authority, name, START_RETRY_AFTER, settled)
+            .await?
+        {
+            Some(sandbox) => sandbox,
+            None => {
+                self.start_again(authority, name, id).await?;
+                self.poll(authority, name, PHASE_WITHIN - START_RETRY_AFTER, settled)
+                    .await?
+                    .ok_or_else(phase_deadline)?
+            }
+        };
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
+        if sandbox.unschedulable {
+            return Err(super::backoff::no_capacity(
+                "OpenShell readiness wait returned",
+            ));
+        }
         ensure!(
             sandbox.phase == Phase::Ready,
             "OpenShell sandbox failed readiness"
         );
         Ok(())
+    }
+
+    /// Asks the gateway to start a sandbox that is still `Starting` once more. A
+    /// sandbox whose main process ended, as a workspace's does when a transfer
+    /// quiesces it, keeps that phase with nothing running until the gateway's own
+    /// deadline minutes later. The gateway repeats the start of a `Starting`
+    /// sandbox for the same generation, so asking again is safe for one that is
+    /// only slow. A refusal because the sandbox's container still runs an earlier
+    /// start ends the wait: the sandbox cannot become ready until it is stopped,
+    /// and the caller decides how. Another refusal changes nothing: the wait goes on.
+    async fn start_again(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        let Some(current) = self.sandbox(authority, name).await? else {
+            return Ok(());
+        };
+        if current.id != id || current.phase != Phase::Starting {
+            return Ok(());
+        }
+        if let Err(error) = self
+            .lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+            .await
+        {
+            tracing::warn!(sandbox = name, error = %format!("{error:#}"), "a sandbox that stayed Starting refused another start");
+            if super::placement::already_running(&error) {
+                return Err(error);
+            }
+        } else {
+            tracing::info!(
+                sandbox = name,
+                "started a sandbox that stayed Starting again"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn phase_deadline() -> anyhow::Error {
+    crate::openshell::rpc::status_error(
+        "OpenShell readiness wait returned",
+        &tonic::Status::deadline_exceeded(
+            "sandbox did not reach the expected phase within four minutes",
+        ),
+    )
+}
+
+/// How long a sandbox may take to reach the phase a lifecycle call asked for.
+const PHASE_WITHIN: Duration = Duration::from_secs(240);
+/// How long a sandbox may stay `Starting` before the owner asks for its start
+/// again. A start on a Standalone host is ready in a few seconds. Tests wait 2 s.
+const START_RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// The pause before the next phase lookup: 1 s, growing by half to 5 s. A sandbox
+/// that starts at once is seen as soon as before; one that takes minutes costs 12
+/// lookups a minute, not 30.
+fn phase_pause(polls: u32) -> Duration {
+    Duration::from_millis(match polls {
+        0 => 1000,
+        1 => 1500,
+        2 => 2250,
+        3 => 3375,
+        _ => 5000,
+    })
+}
+
+/// The pause before the next provider status lookup: 200 ms, doubling to 2 s. An
+/// installation that settles at once is seen as soon as before; one that never
+/// settles costs 18 lookups in its 30 s, not 150, which alone spent the tenant's
+/// access limit.
+fn status_pause(polls: u32) -> Duration {
+    Duration::from_millis((200u64 << polls.min(4)).min(2000))
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::{PHASE_WITHIN, phase_pause, status_pause};
+    use std::time::Duration;
+
+    /// Lookups made when nothing settles: one, then one after each pause that
+    /// starts before `within` has passed.
+    fn lookups(within: Duration, pause: fn(u32) -> Duration) -> u32 {
+        let (mut elapsed, mut polls) = (Duration::ZERO, 0);
+        while elapsed < within {
+            elapsed += pause(polls);
+            polls += 1;
+        }
+        polls + 1
+    }
+
+    #[test]
+    fn a_slow_phase_change_stays_far_below_the_access_limit() {
+        assert_eq!(phase_pause(0), Duration::from_secs(1));
+        assert_eq!(phase_pause(40), Duration::from_secs(5));
+        // 120 lookups before, a whole minute of the tenant's limit.
+        assert!(lookups(PHASE_WITHIN, phase_pause) <= 52);
+        assert!(lookups(Duration::from_secs(60), phase_pause) <= 16);
+    }
+
+    #[test]
+    fn a_provider_that_never_installs_stays_far_below_the_access_limit() {
+        assert_eq!(status_pause(0), Duration::from_millis(200));
+        assert_eq!(status_pause(4), Duration::from_secs(2));
+        assert_eq!(status_pause(40), Duration::from_secs(2));
+        // 150 lookups before, more than the tenant's limit for the minute.
+        assert!(lookups(Duration::from_secs(30), status_pause) <= 20);
     }
 }
 
@@ -267,6 +405,415 @@ fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wi
     }
 }
 
+const WORKSPACE_ARCHIVE_LIMIT: usize = 1024 * 1024 * 1024 + 128 * 1024 * 1024;
+
+/// Exports a move's source, including one whose launcher predates the wrapped command.
+///
+/// Sandboxes created before the owner wrapped their command in
+/// `kata-workspace run` run the delivery bootstrap directly beneath the sandbox
+/// supervisor (PID 1). Quiescence cannot track that launcher, so it refuses every
+/// export, and ending the launcher ends the sandbox's main process, which fails the
+/// sandbox and cancels this stream. While that launcher still waits for its agent
+/// nothing runs in the workspace, so thaw it and export it unquiesced, leaving the
+/// launcher alone. Every other source is quiesced and exported as before.
+const SOURCE_EXPORT: &str = r#"legacy=
+for process in /proc/[0-9]*; do
+  [ "$(cut -d' ' -f4 "$process/stat" 2>/dev/null)" = 1 ] || continue
+  tr '\0' '\n' < "$process/cmdline" 2>/dev/null | grep -qx system-bootstrap && legacy=1
+done
+if [ -n "$legacy" ] && [ ! -s /tmp/system-agent.start ]; then
+  /usr/local/bin/kata-workspace thaw
+  exec /usr/local/bin/kata-workspace export
+fi
+exec /usr/local/bin/kata-workspace quiesce-export"#;
+
+/// Where a transfer stages its archive in the target. The workspace helper keeps
+/// `.system-import-*` names out of every export and import.
+const STAGED_ARCHIVE: &str = "/sandbox/.system-import-archive";
+/// The most one staging request carries: below the body limit a proxy in front of
+/// sandbox access may set (128 MiB on a Standalone host), and large enough that a
+/// 1 GiB workspace takes twelve of the tenant's calls. Tests split at 4 MiB.
+pub(super) const STAGING_PART: usize = if cfg!(test) { 4 } else { 96 } * 1024 * 1024;
+/// How long a request of a transfer under way waits for Access's next admission
+/// window when the tenant's calls for the minute are spent, and how often it asks.
+const ADMISSION_WAIT: Duration = Duration::from_secs(75);
+const ADMISSION_PAUSE: Duration = Duration::from_secs(10);
+/// How far the owner may send ahead of the target's acknowledgements. The provider
+/// ends an exec whose unread stdin passes 4 MiB.
+const STAGING_WINDOW: usize = 1024 * 1024;
+/// The block the target acknowledges; a quarter of the window, so a full window
+/// always holds a block the target can acknowledge.
+const STAGING_BLOCK: usize = 256 * 1024;
+/// How long the target may take to acknowledge a block before the transfer fails.
+const STAGING_STALL: Duration = Duration::from_secs(120);
+
+/// Appends stdin to the staged archive and writes the size of each block it stored.
+/// The first part starts the archive again and removes what an import that was cut
+/// short left beside it: the helper's staging directory, `.system-import-<uuid>`,
+/// which can hold a whole copy of the workspace. A target that takes a second copy
+/// after an owner restart must not keep it.
+const STAGE_PART: &str = r#"set -eu
+umask 077
+if [ "$3" != append ]; then
+  rm -rf "${1%/*}"/.system-import-????????-????-????-????-????????????
+  : > "$1"
+fi
+while :; do
+  stored=$(head -c "$2" | tee -a "$1" | wc -c)
+  [ "$stored" -gt 0 ] || exit 0
+  echo "$stored"
+done"#;
+
+/// Imports the staged archive once it holds every byte, and removes it either way.
+const IMPORT_STAGED: &str = r#"set -eu
+stored=$(wc -c < "$1")
+if [ "$stored" -ne "$2" ]; then
+  rm -f "$1"
+  echo "staged workspace archive holds $stored of $2 bytes" >&2
+  exit 1
+fi
+status=0
+/usr/local/bin/kata-workspace import < "$1" || status=$?
+rm -f "$1"
+exit "$status""#;
+
+pub(super) fn stage_part_command(first: bool) -> Vec<String> {
+    [
+        "/bin/sh",
+        "-c",
+        STAGE_PART,
+        "stage",
+        STAGED_ARCHIVE,
+        &STAGING_BLOCK.to_string(),
+        if first { "new" } else { "append" },
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+pub(super) fn import_staged_command(bytes: usize) -> Vec<String> {
+    [
+        "/bin/sh",
+        "-c",
+        IMPORT_STAGED,
+        "import",
+        STAGED_ARCHIVE,
+        &bytes.to_string(),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Opens one request of a transfer. A refusal for the tenant's spent minute is
+/// waited out: failing here ends the attempt and loses every byte copied so far,
+/// and the retry meets the same limit.
+async fn admit(
+    rpc: &Rpc,
+    request: wire::Exec,
+) -> Result<(
+    tokio::sync::mpsc::Sender<wire::Input>,
+    crate::openshell::rpc::ExecEvents,
+)> {
+    let deadline = tokio::time::Instant::now() + ADMISSION_WAIT;
+    loop {
+        // A refused request was never admitted; the next one is a new operation.
+        let request = wire::Exec {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            ..request.clone()
+        };
+        match rpc.exec(request).await {
+            Err(error)
+                if crate::openshell::rpc::rate_limited(&error)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(ADMISSION_PAUSE).await;
+            }
+            admitted => return admitted,
+        }
+    }
+}
+
+/// One staging request: what was sent, and what the target has acknowledged.
+struct Part {
+    /// Dropped to end the request.
+    stdin: Option<tokio::sync::mpsc::Sender<wire::Input>>,
+    events: crate::openshell::rpc::ExecEvents,
+    sent: usize,
+    acknowledged: usize,
+    line: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Part {
+    /// Reads the target's next event. `Some(code)` is its exit.
+    async fn progress(&mut self) -> Result<Option<i32>> {
+        let event = tokio::time::timeout(STAGING_STALL, self.events.message())
+            .await
+            .map_err(|_| anyhow::anyhow!("workspace staging made no progress"))??
+            .context("workspace staging returned no exit status")?;
+        match event.payload {
+            Some(wire::event::Payload::Stdout(bytes)) => {
+                for byte in bytes.data {
+                    if byte != b'\n' {
+                        ensure!(
+                            byte.is_ascii_digit() && self.line.len() < 20,
+                            "workspace staging acknowledgement is invalid"
+                        );
+                        self.line.push(byte);
+                        continue;
+                    }
+                    let stored: usize = std::str::from_utf8(&self.line)?.parse()?;
+                    self.line.clear();
+                    self.acknowledged = self
+                        .acknowledged
+                        .checked_add(stored)
+                        .filter(|acknowledged| *acknowledged <= self.sent)
+                        .context("workspace staging acknowledged bytes it was not sent")?;
+                }
+            }
+            Some(wire::event::Payload::Stderr(bytes)) => {
+                let remaining = 4096 - self.stderr.len();
+                self.stderr
+                    .extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+            }
+            Some(wire::event::Payload::Exit(exit)) => return Ok(Some(exit.exit_code)),
+            None => {}
+        }
+        Ok(None)
+    }
+
+    fn exited(&self, code: i32) -> anyhow::Error {
+        anyhow::anyhow!(
+            "sandbox command exited {}: {}",
+            code,
+            String::from_utf8_lossy(&self.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        )
+    }
+
+    /// Sends one frame once the target has acknowledged enough of the earlier ones.
+    async fn send(&mut self, frame: &[u8]) -> Result<()> {
+        while self.sent + frame.len() - self.acknowledged > STAGING_WINDOW {
+            if let Some(code) = self.progress().await? {
+                return Err(self.exited(code));
+            }
+        }
+        self.stdin
+            .as_ref()
+            .context("workspace staging request closed")?
+            .send(wire::Input {
+                payload: Some(wire::input::Payload::Stdin(frame.to_vec())),
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("workspace staging request closed"))?;
+        self.sent += frame.len();
+        Ok(())
+    }
+
+    /// Ends the request and requires the target to have stored every byte sent.
+    async fn finish(mut self) -> Result<()> {
+        self.stdin = None;
+        let code = loop {
+            if let Some(code) = self.progress().await? {
+                break code;
+            }
+        };
+        if code != 0 {
+            return Err(self.exited(code));
+        }
+        ensure!(
+            self.acknowledged == self.sent,
+            "workspace staging stored {} of {} bytes",
+            self.acknowledged,
+            self.sent
+        );
+        Ok(())
+    }
+}
+
+/// The archive on its way into the target's staged file, one bounded request at a time.
+struct Staging {
+    target: String,
+    part: Option<Part>,
+    parts: usize,
+}
+
+impl Staging {
+    fn new(target: &str) -> Self {
+        Self {
+            target: target.to_owned(),
+            part: None,
+            parts: 0,
+        }
+    }
+
+    async fn open(
+        &mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+    ) -> Result<&mut Part> {
+        if self.part.is_none() {
+            let (stdin, events) = admit(
+                rpc,
+                request(&self.target, stage_part_command(self.parts == 0)),
+            )
+            .await?;
+            self.parts += 1;
+            self.part = Some(Part {
+                stdin: Some(stdin),
+                events,
+                sent: 0,
+                acknowledged: 0,
+                line: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
+        Ok(self.part.as_mut().expect("staging part is open"))
+    }
+
+    async fn write(
+        &mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+        bytes: &[u8],
+    ) -> Result<()> {
+        for frame in bytes.chunks(65536) {
+            let part = self.open(rpc, request).await?;
+            part.send(frame).await?;
+            if part.sent >= STAGING_PART {
+                self.part
+                    .take()
+                    .expect("staging part is open")
+                    .finish()
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the last request. An empty archive still creates the staged file.
+    async fn finish(
+        mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+    ) -> Result<()> {
+        if self.parts == 0 {
+            self.open(rpc, request).await?;
+        }
+        match self.part.take() {
+            Some(part) => part.finish().await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// Reads an exec to its exit, counting and optionally hashing its output.
+async fn drain(
+    mut events: crate::openshell::rpc::ExecEvents,
+    limit: usize,
+    mut digest: Option<&mut sha2::Sha256>,
+) -> Result<usize> {
+    use sha2::Digest;
+    let mut size = 0usize;
+    let mut exceeded = false;
+    let mut stderr = Vec::new();
+    let status = loop {
+        let Some(event) = events.message().await? else {
+            anyhow::bail!("sandbox command returned no exit status");
+        };
+        match event.payload {
+            Some(wire::event::Payload::Stdout(bytes)) => {
+                match size.checked_add(bytes.data.len()) {
+                    Some(next) if next <= limit => size = next,
+                    // Keep draining: the admitted response must reach its exit.
+                    _ => exceeded = true,
+                }
+                if let Some(digest) = &mut digest {
+                    digest.update(&bytes.data);
+                }
+            }
+            Some(wire::event::Payload::Stderr(bytes)) => {
+                let remaining = 4096 - stderr.len();
+                stderr.extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+            }
+            Some(wire::event::Payload::Exit(exit)) => break exit.exit_code,
+            None => {}
+        }
+    };
+    // The helper may explain its failure after its output passed the limit:
+    // keep that explanation, bounded, beside the limit.
+    let exited = (status != 0).then(|| {
+        anyhow::anyhow!(
+            "sandbox command exited {}: {}",
+            status,
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        )
+    });
+    match (exceeded, exited) {
+        (true, Some(exited)) => Err(exited.context("sandbox helper output exceeds limit")),
+        (true, None) => bail!("sandbox helper output exceeds limit"),
+        (false, Some(exited)) => Err(exited),
+        (false, None) => Ok(size),
+    }
+}
+
+pub(super) fn source_export_command() -> Vec<String> {
+    vec!["/bin/sh".into(), "-c".into(), SOURCE_EXPORT.into()]
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::STAGE_PART;
+    use std::io::Write;
+
+    fn stage(archive: &std::path::Path, mode: &str, bytes: &[u8]) {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", STAGE_PART, "stage"])
+            .arg(archive)
+            .args(["4", mode])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("run sh");
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn the_first_part_removes_only_what_a_cut_import_left() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = |name: &str| workspace.path().join(name);
+        // The helper's staging directory of an import that an owner restart cut.
+        let cut = path(".system-import-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+        // The image definitions this transfer keeps until it commits.
+        let definitions = path(".system-import-definitions-9bc917d3-cd72-5c32-160a-23f7b40e9b95");
+        for directory in [&cut, &definitions] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("file"), "kept or not").unwrap();
+        }
+        std::fs::write(path("notes.md"), "a workspace file").unwrap();
+        let archive = path(".system-import-archive");
+        std::fs::write(&archive, "bytes of the cut copy").unwrap();
+
+        stage(&archive, "new", b"abcd");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"abcd");
+        assert!(!cut.exists());
+        assert!(definitions.join("file").exists());
+        assert!(path("notes.md").exists());
+
+        // A later part adds to the archive and removes nothing.
+        std::fs::create_dir(&cut).unwrap();
+        stage(&archive, "append", b"efgh");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"abcdefgh");
+        assert!(cut.exists());
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     #[test]
@@ -307,6 +854,275 @@ mod start_image_tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::provider_installed;
+    #[tokio::test]
+    async fn readiness_lookup_denial_fails_without_waiting_four_minutes() {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error":{"code":"forbidden"}})),
+            )
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("a failed lookup is not a pending sandbox phase");
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::PermissionDenied
+        );
+    }
+    #[tokio::test]
+    async fn readiness_unschedulable_reports_capacity_without_waiting_four_minutes() {
+        use prost::Message;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let response = super::PlacedResponse {
+            sandbox: Some(super::Placed {
+                metadata: Some(crate::openshell::wire::Meta {
+                    id: "sandbox-1".into(),
+                    name: "tw-project1".into(),
+                    ..Default::default()
+                }),
+                status: Some(super::PlacedStatus {
+                    phase: 1,
+                    conditions: vec![super::Condition {
+                        r#type: "PodScheduled".into(),
+                        status: "False".into(),
+                        reason: "Unschedulable".into(),
+                    }],
+                }),
+            }),
+        }
+        .encode_to_vec();
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&response);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/grpc")
+                    .insert_header("grpc-status", "0")
+                    .set_body_bytes(frame),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("confirmed scheduling refusal must fail fast")
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::ResourceExhausted
+        );
+        assert!(super::super::backoff::refused_by_caller(&error));
+    }
+    /// Answers lookups with `Starting` until a start is asked for, then `Ready`.
+    struct Stuck(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl wiremock::Respond for Stuck {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use prost::Message;
+            use std::sync::atomic::Ordering;
+            let started = if request.url.path().ends_with("/StartSandbox") {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                true
+            } else {
+                self.0.load(Ordering::SeqCst) > 0
+            };
+            let response = super::PlacedResponse {
+                sandbox: Some(super::Placed {
+                    metadata: Some(crate::openshell::wire::Meta {
+                        id: "sandbox-1".into(),
+                        name: "tw-project1".into(),
+                        ..Default::default()
+                    }),
+                    status: Some(super::PlacedStatus {
+                        phase: if started { 2 } else { 8 },
+                        conditions: vec![],
+                    }),
+                }),
+            }
+            .encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&response);
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "0")
+                .set_body_bytes(frame)
+        }
+    }
+    #[tokio::test]
+    async fn a_sandbox_that_stays_starting_is_started_again() {
+        // Foundry, 11 November 2026: a workspace quiesced for a transfer stayed
+        // `Starting` with nothing running until the gateway's five-minute deadline,
+        // and the owner waited four of them. Another start had it ready in 2 s.
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Stuck(starts.clone()))
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("a sandbox that stays Starting is not waited on for four minutes")
+        .expect("the sandbox is ready after its start is repeated");
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+    /// A gateway with one sandbox whose container still runs the start its main
+    /// process ended in, as after a transfer quiesced it. Observed on the Docker
+    /// driver (OpenShell 0.1.6-system.6) on 11 November 2026: a start is refused and
+    /// leaves the sandbox `Starting`; a stop is taken while it is Completed and
+    /// refused while it is `Starting`; a stopped sandbox starts.
+    struct Quiesced {
+        phase: std::sync::Arc<std::sync::atomic::AtomicI32>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl wiremock::Respond for Quiesced {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use prost::Message;
+            use std::sync::atomic::Ordering;
+            let refused = |message: &str| {
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/grpc")
+                    .insert_header("grpc-status", "9")
+                    .insert_header("grpc-message", message)
+            };
+            let phase = self.phase.load(Ordering::SeqCst);
+            if request.url.path().ends_with("/StartSandbox") {
+                self.calls.lock().unwrap().push("start");
+                if phase != 7 {
+                    self.phase.store(8, Ordering::SeqCst);
+                    return refused(
+                        "start sandbox failed: Docker sandbox is already running generation b128f79d",
+                    );
+                }
+                self.phase.store(2, Ordering::SeqCst);
+            } else if request.url.path().ends_with("/StopSandbox") {
+                self.calls.lock().unwrap().push("stop");
+                if phase == 8 {
+                    return refused(
+                        "sandbox must be Ready, Completed, Suspended, Error, or in an automatic restart to stop (current phase: Starting)",
+                    );
+                }
+                self.phase.store(7, Ordering::SeqCst);
+            }
+            let response = super::PlacedResponse {
+                sandbox: Some(super::Placed {
+                    metadata: Some(crate::openshell::wire::Meta {
+                        id: "sandbox-1".into(),
+                        name: "tw-project1".into(),
+                        ..Default::default()
+                    }),
+                    status: Some(super::PlacedStatus {
+                        phase: self.phase.load(Ordering::SeqCst),
+                        conditions: vec![],
+                    }),
+                }),
+            }
+            .encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&response);
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "0")
+                .set_body_bytes(frame)
+        }
+    }
+    async fn quiesced(
+        phase: i32,
+    ) -> (
+        system_identity::test_util::IdentityFixture,
+        wiremock::MockServer,
+        super::SandboxAccess,
+        std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    ) {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Quiesced {
+                phase: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(phase)),
+                calls: calls.clone(),
+            })
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        (identity, server, access, calls)
+    }
+    #[tokio::test]
+    async fn a_sandbox_whose_main_process_ended_is_stopped_before_it_is_started() {
+        // A start asked first is refused and leaves the sandbox `Starting`, where
+        // the gateway takes neither a start nor a stop until its own start deadline
+        // (30 minutes unless the installation sets another).
+        let (_identity, _server, access, calls) = quiesced(9).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            super::super::placement::start(
+                &access,
+                &super::Authority::default(),
+                "tw-project1",
+                "sandbox-1",
+            ),
+        )
+        .await
+        .expect("a quiesced source is ready again in seconds")
+        .expect("the stopped sandbox starts");
+        assert_eq!(*calls.lock().unwrap(), ["stop", "start"]);
+    }
+    #[tokio::test]
+    async fn a_sandbox_the_gateway_holds_in_starting_is_not_waited_on_for_four_minutes() {
+        // An earlier owner asked for the start first. Nothing the owner may ask now
+        // changes the phase, so the attempt ends and is tried again later.
+        let (_identity, _server, access, calls) = quiesced(8).await;
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            super::super::placement::start(
+                &access,
+                &super::Authority::default(),
+                "tw-project1",
+                "sandbox-1",
+            ),
+        )
+        .await
+        .expect("a held sandbox ends the attempt once its start is refused again")
+        .unwrap_err();
+        assert_eq!(
+            super::super::backoff::waiting(&error),
+            Some(std::time::Duration::from_secs(30)),
+            "{error:#}"
+        );
+        assert_eq!(*calls.lock().unwrap(), ["start", "stop"]);
+    }
     #[test]
     fn persistence_is_not_installation_and_revocation_is_not_attachment() {
         for state in [0, 1, 2, 4] {
@@ -333,6 +1149,7 @@ fn phase(value: i32) -> Phase {
         6 => Phase::Stopping,
         7 => Phase::Stopped,
         8 => Phase::Starting,
+        9 => Phase::Completed,
         _ => Phase::Other,
     }
 }
@@ -389,6 +1206,34 @@ impl Placement for SandboxAccess {
             .await
     }
 
+    async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        let mut size = 0usize;
+        let run = self
+            .stream(
+                source,
+                name,
+                id,
+                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
+                Vec::new(),
+                300,
+                &mut |bytes| {
+                    size = size.saturating_add(bytes.len());
+                    ensure!(
+                        size <= WORKSPACE_ARCHIVE_LIMIT,
+                        "sandbox helper output exceeds limit"
+                    );
+                    Ok(())
+                },
+            )
+            .await?;
+        ensure!(
+            run.exit_code == 0,
+            "workspace preflight exited {}: {}",
+            run.exit_code,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        Ok(())
+    }
     async fn transfer_workspace(
         &self,
         source: &Authority,
@@ -398,45 +1243,108 @@ impl Placement for SandboxAccess {
         target_name: &str,
         target_id: &str,
     ) -> Result<()> {
-        let command = || vec!["/usr/local/bin/kata-workspace".into(), "export".into()];
-        let archive = self
-            .execute(
-                source,
-                source_name,
-                source_id,
-                // Quiescence exits the canonical main holder. Keep the export
-                // in this same admitted stream before the source completes.
-                vec![
-                    "/usr/local/bin/kata-workspace".into(),
-                    "quiesce-export".into(),
-                ],
-                Vec::new(),
-                1024 * 1024 * 1024,
-            )
-            .await?;
         use sha2::{Digest, Sha256};
-        let expected = Sha256::digest(&archive);
-        self.execute(
-            target,
-            target_name,
-            target_id,
-            vec!["/usr/local/bin/kata-workspace".into(), "import".into()],
-            archive,
-            1024 * 1024,
+
+        let request = |name: &str, command: Vec<String>| wire::Exec {
+            sandbox: name.into(),
+            command,
+            workdir: "/sandbox".into(),
+            no_login_shell: true,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            workspace_scope: self.rpc.scope(),
+            execution_timeout: Some(wire::Duration {
+                seconds: 300,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        let source_rpc = self.rpc(source, Some(source_id));
+        let target_rpc = self.rpc(target, Some(target_id));
+        // A refusal for the tenant's spent minute is waited out here too: after an
+        // owner restart every lost workspace asks in the same minute.
+        let (source_stdin, mut source_events) =
+            admit(&source_rpc, request(source_name, source_export_command())).await?;
+        drop(source_stdin);
+
+        // The archive reaches the target as a staged file, in bounded requests the
+        // target acknowledges block by block, and is imported from that file. The
+        // provider ends an exec whose unread stdin passes a few MiB and a proxy may
+        // cap one request body, so neither the archive's size nor the importer's
+        // speed may decide whether a transfer completes.
+        let mut expected = Sha256::new();
+        let mut staging = Staging::new(target_name);
+        let mut stderr = Vec::new();
+        let mut size = 0usize;
+        let staged: Result<i32> = async {
+            loop {
+                let Some(event) = source_events.message().await? else {
+                    anyhow::bail!("sandbox command returned no exit status");
+                };
+                match event.payload {
+                    Some(wire::event::Payload::Stdout(bytes)) => {
+                        size = size
+                            .checked_add(bytes.data.len())
+                            .filter(|size| *size <= WORKSPACE_ARCHIVE_LIMIT)
+                            .context("sandbox helper output exceeds limit")?;
+                        expected.update(&bytes.data);
+                        staging
+                            .write(&target_rpc, &request, &bytes.data)
+                            .await
+                            .context("workspace import stdin closed")?;
+                    }
+                    Some(wire::event::Payload::Stderr(bytes)) => {
+                        let remaining = 4096 - stderr.len();
+                        stderr.extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+                    }
+                    Some(wire::event::Payload::Exit(exit)) => return Ok(exit.exit_code),
+                    None => {}
+                }
+            }
+        }
+        .await;
+        let status = match staged {
+            Ok(status) => status,
+            Err(error) => {
+                // A staging failure stops forwarding; the admitted source still drains.
+                return match drain(source_events, WORKSPACE_ARCHIVE_LIMIT, None).await {
+                    Ok(_) => Err(error),
+                    Err(drain) => {
+                        Err(error.context(format!("admitted source drain also failed: {drain:#}")))
+                    }
+                };
+            }
+        };
+        ensure!(
+            status == 0,
+            "sandbox command exited {}: {}",
+            status,
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+        staging.finish(&target_rpc, &request).await?;
+        let (stdin, events) = admit(
+            &target_rpc,
+            request(target_name, import_staged_command(size)),
         )
         .await?;
-        let copied = self
-            .execute(
-                target,
+        drop(stdin);
+        drain(events, 1024 * 1024, None).await?;
+
+        let (stdin, events) = admit(
+            &target_rpc,
+            request(
                 target_name,
-                target_id,
-                command(),
-                Vec::new(),
-                1024 * 1024 * 1024,
-            )
-            .await?;
+                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
+            ),
+        )
+        .await?;
+        drop(stdin);
+        let mut copied = Sha256::new();
+        let copied_bytes = drain(events, WORKSPACE_ARCHIVE_LIMIT, Some(&mut copied)).await?;
         ensure!(
-            Sha256::digest(&copied) == expected,
+            copied_bytes == size && copied.finalize() == expected.finalize(),
             "workspace transfer verification failed"
         );
         Ok(())
@@ -489,6 +1397,7 @@ impl Placement for SandboxAccess {
         // must not publish an empty provider snapshot while that install races.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         for (provider, attached) in targets {
+            let mut polls = 0;
             loop {
                 let status: ProviderStatusResponse = self
                     .rpc(authority, Some(id))
@@ -510,7 +1419,8 @@ impl Placement for SandboxAccess {
                     tokio::time::Instant::now() < deadline,
                     "provider installation timed out"
                 );
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(status_pause(polls)).await;
+                polls += 1;
             }
         }
         Ok(())
@@ -576,11 +1486,7 @@ impl Placement for SandboxAccess {
             .map(|(sandbox, _)| sandbox)
     }
 
-    async fn create_with_start_image(
-        &self,
-        authority: &Authority,
-        spec: &Create<'_>,
-    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted> {
         ensure!(
             super::placement::valid_name(spec.name) && !spec.command.is_empty(),
             "invalid placement {}",
@@ -613,14 +1519,38 @@ impl Placement for SandboxAccess {
             .map_err(|status| {
                 crate::openshell::rpc::status_error("OpenShell access returned", &status)
             })?;
-        let start_image = start_image(created.metadata());
+        // Access recomputes this header on replay; it is not the original receipt.
+        let replayed = created
+            .metadata()
+            .get("openshell-replayed")
+            .is_some_and(|value| value == "true");
+        let start_image = if replayed {
+            None
+        } else {
+            start_image(created.metadata())
+        };
         let id = created
             .into_inner()
             .sandbox
             .and_then(|sandbox| sandbox.metadata)
+            .filter(|meta| meta.name == spec.name && uuid::Uuid::parse_str(&meta.id).is_ok())
             .map(|meta| meta.id)
-            .filter(|id| !id.is_empty())
             .context("OpenShell create omitted the sandbox identity")?;
+        Ok(Admitted {
+            sandbox_id: id,
+            start_image,
+        })
+    }
+
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+        let Admitted {
+            sandbox_id: id,
+            start_image,
+        } = self.admit_create(authority, spec).await?;
         self.wait_ready(authority, spec.name, &id).await?;
         Ok((
             Sandbox {
@@ -633,7 +1563,7 @@ impl Placement for SandboxAccess {
     }
 
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
-        let current = self
+        let mut current = self
             .sandbox(authority, name)
             .await?
             .context("sandbox is missing")?;
@@ -641,15 +1571,54 @@ impl Placement for SandboxAccess {
             current.id == id,
             "sandbox identity changed; explicit recovery is required"
         );
-        if current.phase != Phase::Ready {
-            if matches!(current.phase, Phase::Stopping) {
-                self.wait(authority, name, |s| s.phase != Phase::Stopping)
-                    .await?;
+        if current.phase == Phase::Stopping {
+            current = self
+                .wait(authority, name, |s| {
+                    s.id != id || s.phase != Phase::Stopping
+                })
+                .await?;
+        }
+        ensure!(current.id == id, "OpenShell sandbox identity changed");
+        if matches!(current.phase, Phase::Failed | Phase::Completed) {
+            // A failed startup must be stopped before OpenShell accepts another start.
+            // Keep the same sandbox and storage while reconciling that generation.
+            // A sandbox whose main process ended, as a workspace's does when a
+            // transfer quiesces it, may still run the container it ended in. The
+            // provider refuses to start that one, and the gateway then holds it in
+            // `Starting`, where it takes neither a start nor a stop until its own
+            // start deadline. Stop it first: that is accepted while it is Completed.
+            if current.phase == Phase::Completed {
+                tracing::info!(
+                    sandbox = name,
+                    "stopping a sandbox whose main process ended before starting it again"
+                );
             }
-            if current.phase != Phase::Starting {
-                self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
-                    .await?;
-            }
+            current = match self.stop(authority, name, id).await {
+                Ok(stopped) => stopped,
+                Err(error) => {
+                    // An automatic restart may race the failed-phase observation.
+                    // Keep waiting for that same sandbox instead of stopping it again.
+                    match self.sandbox(authority, name).await {
+                        Ok(Some(restarted))
+                            if restarted.id == id
+                                && matches!(restarted.phase, Phase::Starting | Phase::Ready) =>
+                        {
+                            restarted
+                        }
+                        _ => return Err(error),
+                    }
+                }
+            };
+            ensure!(current.id == id, "OpenShell sandbox identity changed");
+        }
+        // An admitted create is already booting while it reports Provisioning.
+        // Starting it again is refused by the gateway and must not invalidate it.
+        if !matches!(
+            current.phase,
+            Phase::Provisioning | Phase::Ready | Phase::Starting
+        ) {
+            self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+                .await?;
         }
         self.wait_ready(authority, name, id).await
     }
@@ -664,10 +1633,15 @@ impl Placement for SandboxAccess {
                 unschedulable: false,
             });
         }
+        let mut steps = super::step_timing::Steps::new("stop_sandbox", name);
         self.lifecycle(authority, "/openshell.v1.OpenShell/StopSandbox", name, id)
             .await?;
-        self.wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
-            .await
+        steps.mark("stop_rpc");
+        let stopped = self
+            .wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
+            .await;
+        steps.mark("wait_stopped");
+        stopped
     }
 
     async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
@@ -729,6 +1703,10 @@ impl Placement for SandboxAccess {
         self.rpc(authority, Some(id))
             .forward(name, port, input)
             .await
+    }
+
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        self.rpc.hold_model_call().await
     }
 }
 
@@ -867,5 +1845,34 @@ impl SandboxAccess {
             }
         }
         bail!("sandbox command returned no exit status")
+    }
+}
+
+#[cfg(test)]
+mod legacy_export_tests {
+    use super::{SOURCE_EXPORT, source_export_command};
+
+    #[test]
+    fn a_waiting_legacy_launcher_is_exported_without_being_ended() {
+        let command = source_export_command();
+        assert_eq!(&command[..2], ["/bin/sh", "-c"]);
+        // Only the bootstrap directly beneath the sandbox supervisor counts; wrapped
+        // sandboxes run it beneath `kata-workspace run` and keep quiesce-export.
+        assert!(SOURCE_EXPORT.contains(r#"= 1 ] || continue"#));
+        assert!(SOURCE_EXPORT.contains("grep -qx system-bootstrap"));
+        // Ending the launcher would end the sandbox's main process and this stream.
+        assert!(!SOURCE_EXPORT.contains("kill"));
+        assert!(SOURCE_EXPORT.contains("[ ! -s /tmp/system-agent.start ]"));
+        assert!(SOURCE_EXPORT.contains("exec /usr/local/bin/kata-workspace export"));
+        assert!(
+            SOURCE_EXPORT
+                .trim_end()
+                .ends_with("exec /usr/local/bin/kata-workspace quiesce-export")
+        );
+        let syntax = std::process::Command::new("/bin/sh")
+            .args(["-n", "-c", SOURCE_EXPORT])
+            .status()
+            .expect("run sh");
+        assert!(syntax.success(), "export command must parse");
     }
 }

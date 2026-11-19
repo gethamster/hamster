@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -11,10 +12,16 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
-const submitted = [], approvals = [], imports = [];
+const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
-let change = available;
+let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
+  latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
+const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
+let held = {...available,id:'thread:thread-2',title:'Clarify the README',branch:'threads/thread-2',headSha:'f'.repeat(40),threadId:'thread-2',state:'held',canReview:false,canReject:true,
+  blockers:['This thread conflicts with the current main in README.md. Ask the thread to merge main, resolve the conflicts and push again, or reject the change.'],
+  files:[{path:'README.md',status:'modified',additions:1,deletions:1,patch:heldPatch}]};
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance:true,
@@ -22,7 +29,7 @@ await page.route('**/auth/session', route => reply(route, {
   projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, {
-  provider:'our_git',ourGitAvailable:true,ourGitRepositories:[{repositoryId:'repo-1',fullName:'fixture/repo',baseBranch:'main'}],repositories:[{repositoryId:'repo-1'}],
+  provider:'our_git',ourGitAvailable:true,ourGitRepositories:[{repositoryId:'repo-1',fullName:'fixture/repo',baseBranch:'main'}],repositories:[{repositoryId:'repo-1',fullName:'fixture/repo',defaultBranch:'main'}],
 }));
 await page.route('**/projects/project-1/releases', route => reply(route, {available:false,configuration:null,builds:[]}));
 await page.route('**/releases/changes**', route => {
@@ -33,13 +40,22 @@ await page.route('**/releases/changes**', route => {
     change={...available,id:'submission:submission-1',state:'pending',canReview:false,canApprove:true};
     return reply(route,change);
   }
+  if (path.endsWith('/reject')) {
+    rejections.push(route.request().postDataJSON());
+    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
+    if(rejections.length===1)return reply(route,{error:'Reject response was interrupted. Retry this rejection.'},503);
+    held={...held,id:'submission:rejected-1',state:'rejected',canReject:false,blockers:[],files:undefined,diff:undefined};
+    return reply(route,held);
+  }
+  if (path.includes('/thread%3Athread-2') || path.includes('/thread:thread-2') || path.includes('/submission:rejected-1')) return reply(route,held);
   if (path.endsWith('/approve')) {
     approvals.push(route.request().postDataJSON());
     if(approvals.length===1)return reply(route,{error:'Merge response was interrupted. Retry this approval.'},503);
     change={...change,state:'merged',mergeSha:'e'.repeat(40),canApprove:false};
     return reply(route,change);
   }
-  return reply(route,path.endsWith('/changes')?{changes:[change]}:change);
+  if (path.endsWith(`/changes/${available.id}`)) change = available;
+  return reply(route,path.endsWith('/changes')?{changes:[change,held],errors:change.latestChangeId?['Some delivery branches could not be read. Refresh to try again.']:[]}:change);
 });
 await page.route('**/source/our-git/imports/current', route => reply(route, imported));
 await page.route('**/source/our-git/imports', route => {
@@ -58,9 +74,13 @@ try {
   await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
   await page.getByRole('button',{name:/Fix login/}).click();
   await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
-  assert.equal(submitted.length,0,'opening the discovered diff does not submit a moving branch');
+  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0,'a stale submission cannot be approved');
+  await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
+  await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
+  assert.match(page.url(),/change=thread%3Athread-1/);
+  assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
-  await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
+  await page.getByRole('button',{name:'Accept',exact:true}).click();
   const approve=page.getByRole('button',{name:'Approve and merge',exact:true});
   await approve.waitFor();
   assert.match(page.url(),/change=submission%3Asubmission-1/);
@@ -68,7 +88,15 @@ try {
   assert.equal(submitted[0].headSha,available.headSha);
   assert.match(submitted[0].operationId,/^[0-9a-f-]{36}$/);
   await approve.click();
-  await page.getByRole('alert').filter({hasText:'Merge response was interrupted'}).waitFor();
+  const uncertainMerge=page.getByRole('alert').filter({hasText:'Merge response was interrupted. Retry this approval.'});
+  await uncertainMerge.waitFor();
+  await painted();
+  assert.equal(await toastWith(page, 'Merge response was interrupted').count(),0,'an uncertain merge stays inline and does not toast');
+  const goodRead=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/releases/changes')&&response.status()===200);
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await goodRead;
+  await painted();
+  assert.equal(await uncertainMerge.count(),0,'a good read resolves the uncertain merge');
   await approve.click();
   await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
   assert.equal(approvals.length,2);
@@ -76,14 +104,50 @@ try {
   assert.equal(approvals[0].headSha,available.headSha);
   assert.equal(approvals[0].baseSha,available.baseSha);
   await page.getByRole('button',{name:'Close review',exact:true}).click();
+  // A held change shows only its own diff and why it is held; a Write Git member can reject it.
+  await page.getByRole('button',{name:/Clarify the README/}).click();
+  await page.getByText(held.blockers[0],{exact:true}).waitFor();
+  await page.getByLabel('Diff for README.md',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  const confirmation=page.getByRole('region',{name:'Reject Clarify the README',exact:true});
+  await confirmation.getByText('Reject Clarify the README? Studio records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Cancel','Cancel takes focus');
+  await page.keyboard.press('Escape');
+  assert.equal(await confirmation.count(),0);
+  assert.equal(rejections.length,0,'cancelling rejects nothing');
+  await page.screenshot({path:'/tmp/source-review-held.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  await page.screenshot({path:'/tmp/source-review-reject-confirm.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Reject change',exact:true}).click();
+  const uncertainReject=page.getByRole('alert').filter({hasText:'Reject response was interrupted. Retry this rejection.'});
+  await uncertainReject.waitFor();
+  await painted();
+  assert.equal(await toastWith(page, 'Reject response was interrupted').count(),0,'an uncertain rejection stays inline and does not toast');
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  await page.getByRole('button',{name:'Reject change',exact:true}).click();
+  await page.getByLabel('Change review').getByText('Rejected',{exact:true}).waitFor();
+  assert.equal(await uncertainReject.count(),0,'the retried rejection clears the uncertain outcome');
+  assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),0);
+  assert.match(page.url(),/change=submission%3Arejected-1/);
+  assert.equal(rejections.length,2);
+  assert.deepEqual(rejections[0],rejections[1],'an uncertain rejection retries the same operation');
+  assert.equal(rejections[0].headSha,'f'.repeat(40));
+  await page.getByText('Rejected. Studio retired threads/thread-2.',{exact:true}).waitFor();
+  await page.screenshot({path:'/tmp/source-review-rejected.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();
   await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
   await page.getByText('Pinned dependency change',{exact:true}).waitFor();
   const approveImport=page.getByRole('button',{name:'Approve imported revision',exact:true});
   await approveImport.click();
-  await page.getByRole('alert').filter({hasText:'Uncertain response'}).waitFor();
+  // An import approval whose outcome is not known says so in its own line, never in a toast; the next approval clears it.
+  const uncertainImport=page.locator('.uncertain-line[role="alert"]').filter({hasText:'Uncertain response; retry approval.'});
+  await uncertainImport.waitFor();
+  await noToast(page,'an uncertain import approval stays inline and does not toast');
   await approveImport.click();
-  await page.getByText('Imported revision approved: '+imported.commitSha,{exact:true}).waitFor();
+  await toastWith(page, 'Imported revision approved: '+imported.commitSha).waitFor();
+  assert.equal(await uncertainImport.count(),0,'the retried import approval clears the uncertain outcome');
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});
   assert.deepEqual(errors,[]);

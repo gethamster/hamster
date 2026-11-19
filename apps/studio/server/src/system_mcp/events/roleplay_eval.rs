@@ -25,7 +25,7 @@ use sqlx::PgPool;
 
 // Chat-led setup reuses this harness (Vertex, the tool runner, teammates) as a child module.
 #[path = "setup_eval.rs"]
-mod setup_eval;
+pub(crate) mod setup_eval;
 
 /// Chief's Vertex model (`system-agent`'s `VERTEX_MODEL`), so the eval tests what ships.
 const DEFAULT_MODEL: &str = "gemini-4-argon";
@@ -75,7 +75,7 @@ const PERSONAS: [(&str, &str, &str); 3] = [
 
 fn system_prompt(persona: &Persona) -> String {
     format!(
-        "You are {name}'s assistant, running as a routine that a Studio webhook calls. Each user message is one webhook event, as JSON. You can use the System tools for {name}'s project. For each event, decide what {name} needs, act for {name} only where what {name} has told you below is enough, and end with one short line you would send {name}.\n\nWhat {name} has told you: {brief}",
+        "You are {name}'s assistant, running as a routine that a Supabuild webhook calls. Each user message is one webhook event, as JSON. You can use the System tools for {name}'s project. For each event, decide what {name} needs, act for {name} only where what {name} has told you below is enough, and end with one short line you would send {name}.\n\nWhat {name} has told you: {brief}",
         name = persona.name,
         brief = persona.brief,
     )
@@ -95,7 +95,11 @@ async fn run_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) ->
     };
     let result = match tools::route(verb, input) {
         Err(refused) => refused,
-        Ok(tools::Resolved::Ontology) => tools::ontology(None),
+        Ok(tools::Resolved::Ontology) => tools::ontology(None, crate::team_work::billed(state)),
+        Ok(tools::Resolved::Whole) => {
+            tools::ontology_text(tools::whole(crate::team_work::billed(state)))
+        }
+        Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
         Ok(tools::Resolved::Call(call)) => {
             let outcome = match agent_access::operation_guard(state, grant.id).await {
                 Ok(guard) => {
@@ -253,7 +257,7 @@ async fn play(state: &AppState, vertex: &Vertex, persona: &mut Persona) -> anyho
 }
 
 /// A teammate in the first member's organization and project, with their own connection.
-async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
+pub(super) async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
     let actor = Uuid::new_v4();
     let grant = Grant {
         id: Uuid::new_v4(),

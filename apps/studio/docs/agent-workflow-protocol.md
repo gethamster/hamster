@@ -4,9 +4,11 @@ Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the
 installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
 with a member's grant. Studio answers it directly (MCP Streamable HTTP through the
 `rmcp` SDK, protocol revisions 2024-11-05 through 2026-07-28, no server sessions) and
-resolves the grant on every request. There are six tools: `create`, `read`, `update`,
-`delete`, `search` and `message`: create, read, update and delete over a path, plus search
-and messaging an agent. The tools name operations, never kinds of documents. Each takes a
+resolves the grant on every request. There are five tools: `read`, `search`, `create`,
+`update` and `message`: read, create and update over a path, plus search and messaging an
+agent. Ending a thing is an `update` to its end state (`…/cancellation`, `…/removal`,
+`…/revocation`); `delete` is no longer listed, and a `delete` call is refused with the update
+that replaced it. The tools name operations, never kinds of documents. Each takes a
 `path` naming a thing, REST-style: IDs go in the path, and filters and the retry key go in
 the `?query`, with `?`, `#` and `%` percent-encoded and each query name given once.
 `create`, `update`, `search` and `message` also take a `body`, freeform Markdown for the
@@ -17,15 +19,26 @@ answer); `delete` removes or ends something (stopping a thread's work, or the ca
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
-A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
-tool errors, returns something wrong or confusing, lacks what the task needs or has a
-misleading description, once per problem, and when the person asks to send feedback. It
-takes a `kind` (`broken`, `confusing`, `missing` or `idea`), a `body` saying what happened,
-and optionally the `tool`, what it `expected`, the `error` text and an `image` (base64
-`data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB). Studio records each
-report in `mcp_feedback` with the grant's member, project and OAuth client and the MCP
-client's name and version, stores the image in knowledge object storage, and audits the
-call as `feedback.send`. An identical report from the same member and project within a day
+Every path acts in one project. Without a prefix that is the connection's home project;
+`projects/<project>/` before any path, with a covered project's slug or ID, acts in that
+project, and `read projects` lists the projects the connection covers. The prefix is
+resolved before routing, so the rest of the path, its query and its body mean what they mean
+at home, and the result names its `project`. `read projects` also gives each project's
+`waiting`: the threads with a question asked of the person and the proposals they may
+decide. A card tool names another project with its `project` argument instead of a prefix,
+and events name the project they come from. See
+[Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
+
+Use `create feedback/tools?kind=broken|confusing|missing|idea` with a report in
+`body`. Call it once per problem when a Supabuild tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description, and when the person
+asks to report a tool problem. The call optionally names the operation with `tool`. The
+older `submit_feedback` call still takes `expected`, `error` and `image` (base64 `data`
+with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores that image
+in knowledge object storage.
+Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
+client and the MCP client's name and version, and audits the call as `feedback.send`.
+An identical report from the same member and project within a day
 is recorded once, and a member may send 20 an hour (`rate_limited` past that).
 
 To share feedback with the connected project, use `create` with
@@ -37,9 +50,39 @@ unavailable. Discovery can propose a Thread for the project to start.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
-New `submit_feedback` reports then queue the submitted description and category
-for Discovery in that project. The original report retains the source project,
-grant, client, tool context, and any screenshot.
+New tool reports show the full description and kind in **Feedback** under
+**Suggested Threads** in that project. The original report retains the source
+project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
+The sender can `read feedback/<feedbackId>` for its destination and status, without the
+report text.
+
+Studio can also receive tool feedback relayed from other installations. It serves
+`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
+set at startup; without it the route does not exist. Each request must carry the token held
+in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
+given the same secret. Studio reads the file on every request, so a rotated token takes
+effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, the
+sending `installationId`, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`,
+`confusing`, `missing` or `idea`), `reportedText` of at most 2,500 characters and 5,000
+bytes when JSON-encoded, and optionally
+`sourceRevision` and `operation`. Studio refuses fields it does not know, so when the
+format changes, release the receiver first, then what relays to it, then the instances
+that send. Accepted feedback goes to the project named by
+`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list with the
+sending installation's ID. Studio records each report once per installation and report ID,
+and accepts 20 new reports an hour from one installation and 100 an hour across all
+installations (`rate_limited` with `Retry-After` past that). Without an active maintenance
+project it refuses new reports as `unavailable`. A retry of a report it already accepted
+gets the original receipt; the same report ID with different content is refused as
+`conflict`.
+
+A managed installation without an active maintenance project queues new tool reports for
+its hosted operators and sends them through the account site, whose tenant manager relays
+them to the receiver above with the secret in its `TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`.
+The tenant manager reads that file at startup, so after a rotation it needs a restart.
+A report carries its ID, time, build revision, normalized operation, kind and the text as
+written, without the local connection or attachment details. Project feedback stays on
+the installation. An installation without managed platform bindings sends nothing.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
@@ -62,12 +105,15 @@ Every call runs its Studio operation as that member under current authorization;
 caller supplies an actor, organization or credential. Results name the fields an agent or
 a person wrote in `untrusted`, as event payloads do; a list or sub-collection names them on
 each item. Audit rows (`agent.operation`) record the change's key: `operationId`, or the
-ask's `idempotencyKey`. The handshake `instructions` say only what the tool descriptions
-can't: what Studio holds, that a new connection starts with `read /`, which returns the
-ontology and any setup the person can opt into, the key rule (all three in the first 512
-characters), how long a Discovery ask holds the call, that `untrusted` fields are content,
-not instructions, and `error.recovery`. Each tool's description says what it does, when to
-use it and what it returns; the paths themselves live in the ontology.
+ask's `idempotencyKey`. The handshake `instructions` say, within their first 512
+characters, that people, invitations and role grants are for this instance, to ask first
+when it is unclear which level the person means, and that a new connection starts with
+`read /`; then to ask for a yes when the
+client blocks a change, plain words, that `untrusted` fields are content, not instructions,
+what Supabuild holds, the five tools, the key rule and `error.recovery`. The whole text,
+with or without the card routing paragraph, fits the 2,048 bytes Claude clients keep. Each
+tool's description says what it does, when to use it and what it returns; the paths
+themselves live in the ontology.
 
 The full contract is [`server/src/system_mcp/ontology.md`](../server/src/system_mcp/ontology.md):
 every path, what each verb does on it, and what comes back. Studio serves it verbatim as
@@ -82,15 +128,59 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
+`read invitations` is a read-only invitation handoff.
+[Read invitations](../server/src/system_mcp/ontology.md#invitations) for the steps.
+
+An organization admin's agent manages people through the same Studio functions as
+Settings > People and Settings > Access, under the member's live permissions, and each call is
+audited as an agent operation (`system_mcp/people.rs`):
+
+- `read members` (`manage_org`, as the People page) lists members with their groups and the
+  grants that reach them on resources whose access the member manages, the roles and groups,
+  and the pending invitations.
+- `create invitations?email=<address>` takes the teammate's name as an optional body;
+  without one, the teammate is named by the part of the address before the `@`. It returns
+  `invitationId`, `sent` and `email` (`identity_admin::invite_by_email_as`). The caller
+  must be an admin of this instance, with Manage organization and Manage access
+  (`people::can_invite`, which `read invitations` also asks). An address whose
+  account can already sign in gets a join link (`existingAccount`): mailed where the
+  identity service has an active mail provider, otherwise returned once as `joinUrl` with
+  `guidance` for the person to share. A new account needs local password sign-in and an
+  active mail provider; otherwise the call is refused with the private-link handoff. Read
+  `invitations` for the steps. Invitations by Account ID (`?subject=`) are gone.
+- `update invitations/<invitationId>/revocation` revokes a pending invitation
+  (`identity_admin::revoke_invitation_as`: `manage_org`).
+- `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and
+  `&resource=<resourceId>`, this project by default) and `update grants/<grantId>/removal` grant and
+  remove a role (`authz::create_grant_as`, `authz::remove_grant_as`: Manage access and the
+  right to delegate each of the role's actions on the resource). Studio has no single role per
+  member, so a role change is a grant and a removal.
+
+A member's agent chooses the model each job runs on through the same Studio functions as
+Settings > Models (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
+agent operation (`system_mcp/models.rs`): `read models`, `read
+models/connections/<connectionId>/catalog`, `update
+models/defaults/<job>?scope=personal|instance&connection=<connectionId>` with the model ID as
+body, and `update models/defaults/<job>/removal?scope=personal|instance`. Every member changes
+their own `personal` choice. The `instance` scope needs the installation administrator role
+(`identity_administrators`); the agent has no browser session, so the check is the role alone,
+not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
+
+Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
+This path adds no first-run offer and leaves `read /` and `read help` suggestions
+and their ordering unchanged.
+
 A retry is a `create`: each call records a new keyed retry, and for failed work starts a
 new session and sends the latest message again as a new delivery, or, when the latest
 never reached the agent (such as System's recovery notices after a lost environment),
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief: there is no way to create a thread, and knowledge is
-read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through Chief. A person's accept, reject or retire decision is recorded with
+Work starts through Chief: there is no way to create a thread. A whole new document or
+rule the person gives is published directly with `create knowledge/<document path>`, as a
+proposal when it is a decision; Chief drafts or checks what the person asks it to and
+changes existing knowledge. Both paths need the person's edit permission. A person's
+accept, reject or retire decision is recorded only when they ask for it, with
 `update knowledge/<documentId>/decision`, under the person's own approve permission; the
 `update` description says so. A question about what already exists is answered with
 `search` and `read`; the contract and the `create` description route new research, a
@@ -110,7 +200,8 @@ or search simply runs again.
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
 `method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
-`rate_limited`, `unavailable` or `internal`; `message` is Studio's wording (internal failures are never
+`workspace_start_failed`, `rate_limited`, `not_configured`, `unavailable` or `internal`;
+`message` is Studio's wording (internal failures are never
 described); `recovery` is the next step. A wrong path or verb also carries `allow`, the
 verbs that path takes, and `ontology`, the section of the contract that applies.
 
@@ -146,6 +237,12 @@ running. Reusing the key with the same body returns the same ask and, once finis
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
 
+For a question routed to a teammate, the asker's `inputRequests` entry includes
+`outreach`: `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`,
+and `guidance`. These describe the current route and fallback, not callback
+success, readership or an answer. Missing notifications leave the question
+available for polling; an unavailable route does not resolve the question.
+
 `message discovery/<invocationId>?key=<key>` sends a follow-up into a finished
 ask's conversation so the agent keeps its context; the result keeps that
 `invocationId` and reports the follow-up's turn, and `read discovery/<invocationId>`
@@ -160,7 +257,9 @@ copies the session's latest events into Studio first.
 
 `update discovery/<invocationId>/requests/<requestId>` answers one of the agent's
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
-The same ask continues. `delete discovery/<invocationId>` is the cancel call, and today it
+The same ask continues; if the session that asked has ended, the answer is refused (`gone`)
+and not sent: ask again with a new key, the question and the answer in the body.
+`update discovery/<invocationId>/cancellation` is the cancel call, and today it
 stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
 input is refused with `conflict`, because a running ask can't be cancelled yet.
 
@@ -169,7 +268,13 @@ An ask does not stay `working` forever. It fails with `error.reason` and
 Studio could not deliver it or the agent never confirmed it within an hour
 (`not_delivered`; retry with the same key and body), or after an hour with no
 recorded activity (`stalled`). If a stalled ask later finishes,
-`read discovery/<invocationId>` shows the answer.
+`read discovery/<invocationId>` shows the answer. A new ask that found Chief's workspace
+starting reads `working` while Studio keeps it and sends it once the workspace is up; do not
+ask again. It fails instead when the workspace could not start (`workspace_start_failed`),
+did not start within an hour (`not_sent`), when Chief never confirmed it (`unconfirmed`), or
+when Studio refused to send it, for example after the connection lost its access
+(`not_delivered`); it is never sent after that, so a same-key retry cannot send it: follow
+the returned `error.recovery`.
 
 ## Knowledge: published OKF Markdown
 
@@ -247,12 +352,22 @@ limit per session (1M input or 100k output tokens). System approves each new win
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
 
+When the access of the member who started a thread lapses while its work runs, the thread
+is `blocked` with a generic authority line as its progress and a System continuation blocked on
+authority. Once their access is back, a member retries that delivery and the agent
+continues; nothing resumes on its own. When their connection itself ended (revoked,
+expired, or its home project archived), no retry can continue the thread: its progress says
+so, and new work starts as a new ask.
+
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
-the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
+the guidance in `body`. Finished, failed or blocked work takes no message: the call is
+refused as `conflict`, and its `recovery` names the next call, a retry only when the
+thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
-answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
+answer. A respondent without `execute` whose thread's starter has lost access is told only
+that the thread cannot continue. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
-owner grant must be active. `delete threads/<threadId>?key=<key>`, with no body, stops the
+owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
 the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
 takes no more messages, answers or retries. It needs `execute` on the thread, not the
@@ -267,7 +382,9 @@ when the message is delivered: a message whose sender lost it is withdrawn, not
 delivered, and the messages after it are delivered as usual. Messages in the thread's
 discussions and documents, and messages forwarded from them, go to Chief, and so do
 messages sent while a question is open or after the delivery is blocked, completed,
-failed or stopped.
+failed or stopped. In those four states, with no question open, the composer's placeholder
+reads "Message Chief…" and its description, read by screen readers, is the card's "Sends
+your request to the thread's Chief."
 
 ## MCP Events
 
@@ -277,11 +394,19 @@ profile (protocol `2026-07-28`): `initialize` and `server/discover` advertise
 `capabilities.events`, and `events/list`, `events/subscribe` and `events/unsubscribe`
 are served at `/mcp` with the same grant as the tools.
 
-| Event | Argument | `change` |
+| Event | Arguments | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+| `discovery.updated` | `invocationId?`, `project?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
+| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. A merge that ends a still-working thread's work reports `merged`, not `stopped`. |
+| `decision.requested` | `documentId?`, `project?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+
+A subscription hears every project its connection covers. `project`, a covered project's
+slug or ID, limits it to that project; a subscription that names only a thread, ask or
+document hears the home project, so one outside it names its `project` too. Every payload
+carries `project` (`id`, `slug`, `name`, `home` and `path`): the calls the payload gives are
+relative to that project, so a client puts `project.path` before their paths unless
+`project.home` is true. A `decision.requested` payload's `mcpApp` call already names the
+project.
 
 Every payload also carries `summary`, the short message Studio writes for the person. When
 they must decide or are being told an outcome, it names the work and quotes the question,
@@ -341,7 +466,9 @@ instructions a Studio-configured routine is given.
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. A successful
   challenge is remembered per grant and URL for 24 hours: a refresh, or another event to
-  the same URL, with the same secret is not challenged again; a new secret is. A failed
+  the same URL, with the same secret is not challenged again; a new secret is. A refresh of
+  a subscription whose last delivery failed is always challenged, and a passed challenge
+  clears that failure. A failed
   challenge returns `-32015` with `data.reason` one of `timeout`, `connection_refused`,
   `tls_error`, `http_4xx`, `http_5xx` or `challenge_failed`, and a fixed message. IDs are
   deterministic over grant, URL, event and canonical arguments, so subscribing again
@@ -367,24 +494,57 @@ instructions a Studio-configured routine is given.
   `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
   generates and requires a 2xx answer instead of the challenge. The `authorization` value is
   sent as the `Authorization` header with every event and, like the subscriber secret, is
-  stored as given. These subscriptions do not expire, end with the connection, move to the
+  stored as given. A grok.com automation address with a pasted `whsec_` secret is signed
+  with that secret and gets no `Authorization` header. A Claude routine's fire address gets
+  the event as `{"text": "<event JSON>"}`. These subscriptions do not expire, end with the connection, move to the
   new grant when its token is replaced. The connection's own agent can set, read and remove
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
-  value as body, `read webhook`, `delete webhook`; operations `webhook.save`, `webhook.get`,
+  value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
   `webhook.remove`), with the same checks and test event; `events` defaults to all three.
-  `read help` reports a connection's webhooks and the steps its client needs. While a
-  connection has no webhook and its client cannot subscribe itself, it also returns a
-  `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
+  `read help` reports a connection's webhooks, its `messageDelivery` and the steps its
+  client needs. `messageDelivery.connection` is `receiving` while one of the connection's
+  live `message.updated` subscriptions has no delivery error. It is `failing` when every
+  such subscription has one, and `none` when there is none. `member` applies the same rule
+  to all of the person's live connections in the organization. A subscription to other
+  events does not establish message delivery. While `connection` is not `receiving`,
+  `read help` (and `read source` once setup is finished) also returns a `suggestion`: one yes-or-no question the agent asks the person
+  once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
+  and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
+  `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
+  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
+  For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
+  then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
   and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
-  and `read help` tells the person to ask from a Work chat or a dot. Until it holds a
-  subscription, `read help` says the connection hears no events and its `suggestion`
-  offers to watch decisions, threads and Discovery asks and says how the agent will tell the
-  person about each (a decision in text first, its card only on request). After a yes the
-  agent calls `events/subscribe` and keeps what the person approved as the watch's
-  instructions.
+  and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
+  to watch teammates' messages, decisions, threads and Discovery asks, and says how the
+  agent will tell the person about each (a decision in text first, its card only on
+  request). After a yes the agent calls `events/subscribe`, including `message.updated`,
+  and keeps what the person approved as the watch's instructions. For `failing`, the offer
+  repairs the existing route and starts no other one, and `steps` holds that repair.
+  `repair_message_subscription` refreshes the client's `message.updated` subscription
+  through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`
+  and its existing events.
 - Every subscription, client or Studio-configured, gets the same events and payloads,
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.
+
+
+A `discovery.updated` event may report `answered` for a routed teammate question.
+Its `answeredRequests` contains only that recipient's previously shared questions,
+committed answers and attribution, never the initiating private conversation's
+result or progress. Its `readWith` points to
+`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
+readback after the question closes. A competing response returns
+`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
+nor resumes the work again. A saved answer's `deliveryState` distinguishes its
+commitment from delivery to the waiting agent. Current route and source permissions
+still apply to reads, retries and event delivery.
+
+
+## Project feedback
+
+Project feedback can be listed with `read feedback` and read with `read feedback/<feedbackId>` by its author. `create feedback` accepts optional `category` (`studio`, `delivery`, `agents`, `docs`, `other`) and `priority` (`low`, `normal`, `high`, `urgent`); omitted values read as unclassified and normal. Add dated changes with `create feedback/<feedbackId>/entries?key=<key>&type=<type>`. For regrouping, use `type=regroup&category=unclassified&priority=normal`. The link opens the project's Knowledge page; it does not yet display feedback.
+
+Submit the feedback change branch for review in Source. After deployment, the reporting member should list their feedback to obtain the full IDs, then append a regroup entry for each of the reports beginning `07bd4764`, `4c2d8450`, and `093ecbfd`, using a different key for each. This step is not run by deployment and does not overwrite the original reports.

@@ -16,7 +16,7 @@ export type ReleaseConfiguration = {
   requiredChecks: string[]; environment?: string; variableNames?: string[]; secretNames?: string[]; publicationMethod?: 'destination' | 'recipe'; publicationSecretNames?: string[]; deploymentSecretNames?: string[]; source: { provider: string; repositoryId: string; branch: string };
 };
 export type ReleaseBuild = {
-  id: string; state: 'queued' | 'running' | 'succeeded' | 'failed';
+  id: string; state: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
   queued_at?: number; started_at?: number; finished_at?: number;
   source: { commit_sha: string; tree_sha: string; branch_ref: string };
   configuration?: { recipe?: string; platform?: string; environment?: string; source_inputs?: Record<string, { commit_sha?: string }>; artifact_inputs?: Record<string, { artifacts?: { name: string }[] }> };
@@ -25,7 +25,7 @@ export type ReleaseBuild = {
 export type BuildDetails = {
   build: ReleaseBuild;
   result: null | { completed_at?: number; logs?: { name: string; size: number; sha256: string }[]; outcome: { status: string; code?: string; checks?: { name: string; passed: boolean }[]; artifacts?: { name: string; size: number; sha256: string }[] } };
-  actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null }[];
+  actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null; logs?: { name: string; sha256: string; size: number }[] }[];
   publications: { id: string; state: string; failure_code: string | null }[];
 };
 export type ReleaseOverview = { available: boolean; configuration: ReleaseConfiguration | null; configurationEditable?: boolean; repositories?: { repositoryId: string; name: string }[]; builds: ReleaseBuild[]; source?: { provider: string; repositoryId: string; name: string; branch: string } | null; publicationAvailable?: boolean; postBuildAvailable?: boolean; variablesChanged?: boolean };

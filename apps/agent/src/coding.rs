@@ -50,6 +50,8 @@ pub enum Harness {
     Claude,
     Codex,
     Cursor,
+    /// The built-in coding session (`native_coding`): the hosted model, no subscription.
+    Native,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -59,11 +61,15 @@ pub enum Input {
         operation_id: String,
         harness: Harness,
         prompt: String,
+        #[serde(default)]
+        wait_seconds: Option<u64>,
     },
     Steer {
         operation_id: String,
         attempt_id: String,
         message: String,
+        #[serde(default)]
+        wait_seconds: Option<u64>,
     },
     Inspect {
         attempt_id: String,
@@ -76,25 +82,41 @@ pub enum Input {
     },
 }
 
-/// Longest an `inspect` waits for a running session to stop.
-const INSPECT_WAIT_MAX_SECS: u64 = 120;
+/// Longest a start, a steer or an `inspect` waits for a running session to stop. Every
+/// return while the session still runs costs the minion a model call with its whole
+/// context, so a session of twenty minutes costs four calls at this limit and ten at 120 s.
+const INSPECT_WAIT_MAX_SECS: u64 = 300;
 
 /// An inspect's wait: none by default, at most `INSPECT_WAIT_MAX_SECS`.
 fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.unwrap_or(0).min(INSPECT_WAIT_MAX_SECS))
 }
 
+/// The minion's tool. It inspects and cancels; `delivery_run` starts and steers, so a
+/// session always gets its task from code and its harness from the member's request.
 /// Anthropic requires an object root; the tagged enum still validates strictly.
+///
+/// Foundry, 12 November 2026: a minion whose Codex session could not connect started a
+/// Claude session by hand for a member who had no Claude subscription. It failed in seven
+/// seconds, outside the sequence that reports why.
 pub fn tool_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"type":"string","enum":["start","steer","inspect","cancel"]},
-        "operation_id":{"type":"string","description":"Stable ID for start/steer/cancel; retry an uncertain result with the same ID and arguments."},
-        "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
-        "prompt":{"type":"string","description":"Required for start: the coding task, including the paths of any repository checkouts."},
-        "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
-        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
-        "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
+    json!({"type":"object","additionalProperties":false,"required":["action","attempt_id"],"properties":{
+        "action":{"type":"string","enum":["inspect","cancel"]},
+        "operation_id":{"type":"string","description":"Required for cancel: a stable ID; retry an uncertain result with the same ID."},
+        "attempt_id":{"type":"string","description":"The attemptId a delivery_run result named."},
+        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."}
     }})
+}
+
+/// The `coding_session` tool: [`execute`] for the two actions a model may take.
+pub async fn supervise(client: StudioClient, input: Input) -> anyhow::Result<Value> {
+    ensure!(
+        matches!(input, Input::Inspect { .. } | Input::Cancel { .. }),
+        "coding_session only inspects and cancels a session. To start one, to pass on a \
+         member's words, or to use another harness, call delivery_run with a new operationId, \
+         the words as message, and harness when the request names one."
+    );
+    execute(client, input).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -115,7 +137,7 @@ struct Attempt {
     turns: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Turn {
     #[serde(default)]
@@ -345,6 +367,9 @@ pub struct Supervisor {
     root: PathBuf,
     app: PathBuf,
     generation: u64,
+    /// The broker scope of the turn that starts or steers a session, which a built-in
+    /// coding session reserves its model calls in (`StudioClient::for_coding_session`).
+    scope: Option<Value>,
 }
 
 impl Supervisor {
@@ -356,6 +381,7 @@ impl Supervisor {
             root: sandbox_dirs().0,
             app: sandbox_dirs().1,
             generation: binding.generation,
+            scope: None,
         })
     }
 
@@ -365,6 +391,7 @@ impl Supervisor {
             root: root.into(),
             app: app.into(),
             generation,
+            scope: None,
         }
     }
 
@@ -476,6 +503,18 @@ impl Supervisor {
         Ok(running)
     }
 
+    /// Persisted attempts, including sessions that stopped before this process started.
+    fn attempts(&self) -> anyhow::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(self.root.join("attempts")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        entries
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    }
+
     /// Whether the attempt's latest turn is a live process of this generation.
     fn attempt_running(&self, id: &str) -> anyhow::Result<bool> {
         let attempt = self.attempt(id)?;
@@ -567,6 +606,22 @@ impl Supervisor {
                 }
                 command.arg(text);
             }
+            Harness::Native => {
+                command = tokio::process::Command::new("/usr/local/bin/system-agent");
+                let session = session.context("Built-in coding sessions need a native ID")?;
+                command.args([
+                    "coding-exec",
+                    "native",
+                    if resume { "--resume" } else { "--session-id" },
+                    session,
+                    "--state",
+                ]);
+                command.arg(self.root.join("native").join(session));
+                if let Some(scope) = &self.scope {
+                    command.args(["--scope", &scope.to_string()]);
+                }
+                command.arg("--").arg(text);
+            }
         }
         let home = self.root.join("home");
         std::fs::create_dir_all(&home)?;
@@ -611,17 +666,13 @@ impl Supervisor {
         // The coding process uses the member's subscription only; never the
         // installation API key that the minion's own model client uses. Read the
         // refreshed snapshot, so a subscription connected after boot reaches it.
-        for key in [
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "SYSTEM_CODEX_ACCESS_TOKEN",
-            "CODEX_ACCOUNT_ID",
-        ] {
-            if let Some(value) = crate::provider_environment::var(key)? {
-                command.env(key, value);
-            }
-        }
-        if let Ok(value) = std::env::var("CURSOR_AUTH_TOKEN") {
-            command.env("CURSOR_AUTH_TOKEN", value);
+        let snapshot = |key: &str| match key {
+            "CURSOR_AUTH_TOKEN" => Ok(std::env::var(key).ok()),
+            _ => crate::provider_environment::var(key),
+        };
+        command.envs(subscription_env(harness, snapshot)?);
+        if harness == Harness::Native {
+            command.envs(native_env(std::env::vars()));
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
@@ -694,6 +745,7 @@ impl Supervisor {
                     root,
                     app,
                     generation,
+                    scope: None,
                 };
                 match supervisor.lock() {
                     Ok(_guard) => {
@@ -749,7 +801,7 @@ impl Supervisor {
                 let attempt = Attempt {
                     attempt_id: attempt_id.clone(),
                     harness,
-                    native_session_id: (harness == Harness::Claude)
+                    native_session_id: matches!(harness, Harness::Claude | Harness::Native)
                         .then(|| uuid::Uuid::new_v4().to_string()),
                     turns: 1,
                 };
@@ -759,7 +811,9 @@ impl Supervisor {
         };
         self.launch(&attempt, 1, prompt).await?;
         drop(guard);
-        let mut receipt = self.inspect(&attempt_id)?;
+        let mut receipt = self
+            .inspect(&attempt_id)
+            .map_err(|error| applied(&attempt_id, error))?;
         receipt["replayed"] = json!(replay);
         Ok(receipt)
     }
@@ -819,6 +873,7 @@ impl Supervisor {
         self.launch(&attempt, turn, message).await?;
         drop(guard);
         self.inspect(attempt_id)
+            .map_err(|error| applied(attempt_id, error))
     }
 
     pub async fn cancel(&self, operation_id: &str, attempt_id: &str) -> anyhow::Result<Value> {
@@ -951,26 +1006,63 @@ impl Supervisor {
         } else {
             "idle"
         };
-        let heartbeat = std::fs::metadata(&output)
-            .ok()
+        let metadata = std::fs::metadata(&output).ok();
+        let heartbeat = metadata
+            .as_ref()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
+        // Growth of this size is the session's progress; liveness alone is not. Cursor
+        // (`--output-format json`) prints only when its turn ends, so it gives no size
+        // and System counts each of its reports as progress.
+        let output_bytes =
+            (attempt.harness != Harness::Cursor).then(|| metadata.map_or(0, |m| m.len()));
         if summary.session.is_some() && attempt.native_session_id.is_some() {
             ensure!(
                 summary.session == attempt.native_session_id,
                 "Native session identity changed"
             );
         }
-        Ok(
-            json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
+        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
-            "heartbeatAt":heartbeat,"events":summary.events,"completed":summary.completed,
+            "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
-            "note":"A heartbeat or exit is liveness, not validation or delivery."}),
-        )
+            "note":"A heartbeat or exit is liveness, not validation or delivery."});
+        if state == "failed" {
+            // A failed turn says why, so nobody reads the session's files to find out.
+            result["lastError"] =
+                json!(summary.last_error.unwrap_or_else(|| match turn.exit_code {
+                    Some(code) if code > 128 => format!(
+                        "The session's process was ended by signal {} and printed no error.",
+                        code - 128
+                    ),
+                    Some(code) => format!(
+                        "The session's process exited with code {code} and printed no error."
+                    ),
+                    None => "The session's process ended and printed no error.".to_owned(),
+                }));
+        }
+        Ok(result)
+    }
+
+    /// The result of a start or steer after waiting for its turn: the session's state
+    /// when it stops or `wait` ends, so a short turn costs the caller one call, not two.
+    /// With no wait, or a launch that is not running, the result is returned as it is.
+    pub async fn waited(&self, started: Value, wait: std::time::Duration) -> anyhow::Result<Value> {
+        let attempt = started["attemptId"].as_str().map(str::to_owned);
+        match attempt {
+            Some(attempt) if !wait.is_zero() && started["state"] == "running" => {
+                let mut settled = self.inspect_waiting(&attempt, wait).await?;
+                // Keep what only the launch reports.
+                if let Some(replayed) = started.get("replayed") {
+                    settled["replayed"] = replayed.clone();
+                }
+                Ok(settled)
+            }
+            _ => Ok(started),
+        }
     }
 
     /// Wait while the session runs, checking its process every second, then inspect
@@ -1005,6 +1097,43 @@ struct Summary {
     completed: bool,
     error: bool,
     last_message: Option<String>,
+    /// What the session's process said about a failure: an error event's message, or
+    /// the last lines it wrote that are not events (a crash prints those).
+    last_error: Option<String>,
+}
+
+/// Characters of a failure's own words returned to the minion.
+const ERROR_CHARS: usize = 600;
+
+fn tail(text: &str, limit: usize) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    characters[characters.len().saturating_sub(limit)..]
+        .iter()
+        .collect()
+}
+
+/// Characters of a session's final message kept from its start and from its end.
+const REPORT_PART: usize = 2000;
+
+/// A session's final message for the minion: whole when it fits, otherwise its start and
+/// its end. A report opens with what was found and changed and closes with the commit and
+/// the commands run, and the minion needs both.
+///
+/// Foundry, 11 November 2026: only the last 1,500 characters were kept, so a report
+/// arrived starting mid-sentence without its cause, changed files or commit, and the
+/// minion read them back with `git log` and `git diff` in its own shell.
+fn report(message: &str) -> String {
+    let characters: Vec<char> = message.chars().collect();
+    if characters.len() <= REPORT_PART * 2 {
+        return message.to_owned();
+    }
+    let omitted = characters.len() - REPORT_PART * 2;
+    let part = |part: &[char]| part.iter().collect::<String>();
+    format!(
+        "{}\n[{omitted} characters left out]\n{}",
+        part(&characters[..REPORT_PART]),
+        part(&characters[characters.len() - REPORT_PART..])
+    )
 }
 
 /// Bounded projection of harness stream events; raw output stays in the sandbox.
@@ -1014,22 +1143,22 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
         return Ok(summary);
     };
     use std::io::{BufRead, Read};
+    let mut plain: std::collections::VecDeque<String> = Default::default();
+    let mut said = None;
     for line in std::io::BufReader::new(file.take(OUTPUT_LIMIT)).lines() {
-        let Ok(event) = serde_json::from_str::<Value>(&line?) else {
+        let line = line?;
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            // Not an event: what the process itself printed, a crash message for example.
+            if !line.trim().is_empty() {
+                if plain.len() == 5 {
+                    plain.pop_front();
+                }
+                plain.push_back(tail(line.trim_end(), ERROR_CHARS));
+            }
             continue;
         };
         summary.events += 1;
-        let text = |v: &Value| {
-            v.as_str().map(|s| {
-                s.chars()
-                    .rev()
-                    .take(1500)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-            })
-        };
+        let text = |v: &Value| v.as_str().map(report);
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => {
                 summary.session = event["session_id"].as_str().map(Into::into)
@@ -1040,74 +1169,278 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
                 }
                 summary.completed = true;
                 summary.error = event["is_error"] == true;
+                // A failed result says why: the built-in coding session writes a sentence
+                // for the person there.
+                if summary.error {
+                    said = event["result"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| tail(text, ERROR_CHARS))
+                        .or(said);
+                }
                 summary.last_message = text(&event["result"]).or(summary.last_message);
             }
             Some("thread.started") => summary.session = event["thread_id"].as_str().map(Into::into),
             Some("item.completed") if event["item"]["type"] == "agent_message" => {
                 summary.last_message = text(&event["item"]["text"])
             }
-            Some("turn.completed") => summary.completed = true,
-            Some("turn.failed" | "error") => summary.error = true,
+            // Codex reports a dropped stream as `error` events while it reconnects, and
+            // a turn that then completes recovered from them.
+            //
+            // Foundry, 12 November 2026: Codex lost its websocket mid-turn, wrote
+            // "Reconnecting... 5/5", fell back to HTTPS and finished each turn with a
+            // report that it was blocked on a dependency. Each turn read as failed, so
+            // the report was never read and the thread told its members three harnesses
+            // could not connect.
+            Some("turn.completed") => {
+                summary.completed = true;
+                summary.error = false;
+                said = None;
+            }
+            Some("turn.failed" | "error") => {
+                summary.error = true;
+                said = [
+                    &event["message"],
+                    &event["error"]["message"],
+                    &event["error"],
+                ]
+                .into_iter()
+                .find_map(|value| value.as_str())
+                .map(|message| tail(message, ERROR_CHARS))
+                .or(said);
+            }
             _ => {}
         }
     }
+    // What the process printed outside its events explains a turn that did not complete.
+    summary.last_error = said.or_else(|| {
+        (!summary.completed && !plain.is_empty())
+            .then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS))
+    });
     Ok(summary)
 }
 
-/// How often the capture watcher looks. Saves while running stay throttled to
-/// [`crate::code_checkpoint::RUNNING_INTERVAL_SECS`] and a throttled look returns
-/// before capturing, so ticks are cheap and captures are at most about 70 s
-/// apart, leaving room for loss detection inside the agreed 120 s window.
-const CAPTURE_TICK_SECS: u64 = 10;
+/// What a built-in coding session needs from the supervisor's environment (`vars`, normally
+/// `std::env::vars()`) to reserve and send hosted model calls through the sandbox relay, and
+/// nothing else ([`crate::native_coding::SESSION_ONLY`]). Its shell commands never get these.
+/// The member's subscription credentials a harness's process gets, read with `snapshot`.
+/// The built-in session uses none, so it gets none.
+fn subscription_env(
+    harness: Harness,
+    snapshot: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Vec<(String, String)>> {
+    if harness == Harness::Native {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for key in [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "SYSTEM_CODEX_ACCESS_TOKEN",
+        "CODEX_ACCOUNT_ID",
+        "CURSOR_AUTH_TOKEN",
+    ] {
+        if let Some(value) = snapshot(key)? {
+            found.push((key.to_owned(), value));
+        }
+    }
+    Ok(found)
+}
 
-/// Attempts running at the previous look that are no longer running.
-fn finished(before: &[String], now: &[String]) -> Vec<String> {
-    before
+fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let session: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(key, _)| crate::native_coding::SESSION_ONLY.contains(&key.as_str()))
+        .collect();
+    let relay = session
         .iter()
-        .filter(|id| !now.contains(id))
-        .cloned()
+        .any(|(key, value)| key == "SYSTEM_AGENT_MODEL_BROKER_RELAY" && value == "1");
+    session
+        .into_iter()
+        .filter(|(key, _)| relay || !crate::native_coding::RELAY_ONLY.contains(&key.as_str()))
         .collect()
 }
 
-/// Code leaves the sandbox while a supervised session writes, even when the
-/// minion does not poll it, bounding what a lost sandbox can take with it; a
-/// session that ends is reported and its settled work saved. One watcher per
-/// process; failures are logged, never fatal.
+/// Live processes are normally reported about once a minute, independently of
+/// captures; reports or inspections that take longer slow that cadence.
+const CAPTURE_TICK_SECS: u64 = 10;
+
+/// Cheap local evidence, so a throttled heartbeat need not parse harness output.
+#[derive(PartialEq, Eq)]
+struct Observation {
+    turn: u32,
+    record: Turn,
+    running: bool,
+    output_modified: Option<std::time::SystemTime>,
+    output_len: Option<u64>,
+}
+
+#[derive(Default)]
+struct CaptureWatcher {
+    accepted: std::collections::HashMap<String, (Observation, String, tokio::time::Instant)>,
+    observed: std::collections::HashMap<String, (u32, String)>,
+}
+
+impl CaptureWatcher {
+    /// Failed callbacks do not update the accepted-report cache. Retry from freshly
+    /// read metadata, never by replaying a cached running receipt.
+    async fn report<F, Fut>(
+        &mut self,
+        supervisor: &Supervisor,
+        at: tokio::time::Instant,
+        mut record: F,
+    ) -> anyhow::Result<(bool, bool)>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = anyhow::Result<()>>,
+    {
+        let mut running = false;
+        let mut settled = false;
+        for id in supervisor.attempts()? {
+            let attempt = supervisor.attempt(&id)?;
+            let turn = supervisor
+                .read::<Turn>(&supervisor.turn_path(&id, attempt.turns))?
+                .unwrap_or_default();
+            let live = supervisor.alive(&turn);
+            running |= live;
+            let output = std::fs::metadata(supervisor.output_path(&id, attempt.turns)).ok();
+            let observation = Observation {
+                turn: attempt.turns,
+                record: turn,
+                running: live,
+                output_modified: output.as_ref().and_then(|m| m.modified().ok()),
+                output_len: output.map(|m| m.len()),
+            };
+            let accepted = self.accepted.get(&id);
+            let changed = accepted.is_none_or(|(prior, _, _)| {
+                prior.turn != observation.turn
+                    || prior.record != observation.record
+                    || prior.running != live
+            });
+            let due = if live {
+                changed
+                    || accepted.is_none_or(|(_, _, reported)| {
+                        at.duration_since(*reported).as_secs()
+                            >= crate::code_checkpoint::RUNNING_INTERVAL_SECS
+                    })
+            } else {
+                accepted.is_none_or(|(prior, _, _)| prior != &observation)
+            };
+            if !due {
+                continue;
+            }
+            let result = match supervisor.inspect(&id) {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), attempt = %id, "coding observation could not be inspected");
+                    continue;
+                }
+            };
+            let state = result["state"].as_str().context("coding state")?.to_owned();
+            // Settled captures follow local transitions, not callback acceptance:
+            // a dropped terminal report must not refresh checkpoints forever.
+            if self.observed.get(&id).is_none_or(|(turn, prior_state)| {
+                *turn != observation.turn || prior_state != &state
+            }) {
+                settled |= !live;
+                self.observed
+                    .insert(id.clone(), (observation.turn, state.clone()));
+            }
+            // Late output or metadata changes are not renewed evidence of work
+            // when the accepted non-live turn/state remains unchanged.
+            if !live
+                && let Some((prior, prior_state, reported)) = accepted
+                && prior.turn == observation.turn
+                && prior_state == &state
+            {
+                let reported = *reported;
+                self.accepted.insert(id, (observation, state, reported));
+                continue;
+            }
+            match record(result).await {
+                Ok(()) => {
+                    self.accepted.insert(id, (observation, state, at));
+                }
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), attempt = %id, "coding observation was not reported");
+                }
+            }
+        }
+        Ok((running, settled))
+    }
+}
+
+#[derive(Default)]
+struct CaptureSchedule {
+    task: Option<tokio::task::JoinHandle<anyhow::Result<Value>>>,
+    settled_pending: bool,
+}
+
+impl CaptureSchedule {
+    async fn update(
+        &mut self,
+        running: bool,
+        settled: bool,
+        start: impl FnOnce(bool) -> tokio::task::JoinHandle<anyhow::Result<Value>>,
+    ) {
+        self.settled_pending |= settled;
+        if self.task.as_ref().is_some_and(|task| task.is_finished()) {
+            match self.task.take().expect("finished capture").await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %format!("{error:#}"), "periodic code checkpoint failed")
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "periodic code checkpoint task failed")
+                }
+            }
+        }
+        if self.task.is_none() && (running || self.settled_pending) {
+            let settled = std::mem::take(&mut self.settled_pending);
+            self.task = Some(start(settled));
+        }
+    }
+}
+
+/// Observe process liveness on the existing capture tick. One in-flight capture
+/// cannot delay heartbeats; a stop during capture retains its settled-save intent.
 fn watch_captures(client: &StudioClient) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let client = client.clone();
         tokio::spawn(async move {
-            let mut before = Vec::new();
+            let mut watcher = CaptureWatcher::default();
+            let mut captures = CaptureSchedule::default();
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(CAPTURE_TICK_SECS)).await;
-                let observed =
-                    Supervisor::in_sandbox().and_then(|s| Ok((s.running_attempts()?, s)));
-                let (running, supervisor) = match observed {
+                let supervisor = match Supervisor::in_sandbox() {
+                    Ok(supervisor) => supervisor,
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "coding capture watcher cannot read sessions");
+                        continue;
+                    }
+                };
+                let generation = supervisor.generation;
+                let observed = watcher
+                    .report(&supervisor, tokio::time::Instant::now(), |result| {
+                        let client = &client;
+                        async move { record(client, generation, None, &result).await }
+                    })
+                    .await;
+                let (running, settled) = match observed {
                     Ok(observed) => observed,
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "coding capture watcher cannot read sessions");
                         continue;
                     }
                 };
-                let ended = finished(&before, &running);
-                for id in &ended {
-                    let reported = match supervisor.inspect(id) {
-                        Ok(result) => record(&client, supervisor.generation, None, &result).await,
-                        Err(error) => Err(error),
-                    };
-                    if let Err(error) = reported {
-                        tracing::warn!(error = %format!("{error:#}"), attempt = %id, "ended coding attempt was not reported");
-                    }
-                }
-                let active = !running.is_empty() || !ended.is_empty();
-                if active
-                    && let Err(error) =
-                        crate::code_checkpoint::save(&client, running.is_empty()).await
-                {
-                    tracing::warn!(error = %format!("{error:#}"), "periodic code checkpoint failed");
-                }
-                before = running;
+                captures
+                    .update(running, settled, |settled| {
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            crate::code_checkpoint::save(&client, settled).await
+                        })
+                    })
+                    .await;
             }
         });
     });
@@ -1120,33 +1453,83 @@ async fn record(
     operation: Option<String>,
     result: &Value,
 ) -> anyhow::Result<()> {
-    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
+    client
+        .execute("team.coding", coding_report(generation, operation, result))
+        .await?;
+    Ok(())
+}
+
+/// The `team.coding` body for an inspected attempt. System counts a report as progress
+/// when its turn, state, generation or `outputBytes` changed, and always when it has no
+/// `outputBytes`, as every Cursor report does (`team_work/minion.rs`).
+fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> Value {
+    json!({"operationId":operation,"attemptId":result["attemptId"],
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
-        "cancelled":result["cancelled"]})).await?;
-    Ok(())
+        "cancelled":result["cancelled"],"outputBytes":result["outputBytes"]})
+}
+
+/// A start, steer or cancel had its effect on `attempt_id`, and what followed failed:
+/// inspecting or waiting on the turn, System recording it, or an uncertain launch. Only
+/// the same operation ID may follow it, never other work in its place: a replay reports
+/// the same turn and launches nothing. Holds the failure, because a tool error shows the
+/// model only the outermost message.
+#[derive(Debug)]
+pub(crate) struct Applied {
+    pub(crate) attempt_id: String,
+    pub(crate) failure: String,
+}
+
+impl std::fmt::Display for Applied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The coding session took this request, but what followed failed: {}. Never start \
+             other work in its place: repeat this operation ID, or inspect attempt {}",
+            self.failure, self.attempt_id
+        )
+    }
+}
+
+/// Marks `error` as following an effect on `attempt_id`, once.
+fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<Applied>() {
+        return error;
+    }
+    let failure = format!("{error:#}");
+    error.context(Applied {
+        attempt_id: attempt_id.to_owned(),
+        failure,
+    })
 }
 
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
-    let supervisor = Supervisor::in_sandbox()?;
+    let supervisor = Supervisor {
+        scope: Some(client.broker_scope()),
+        ..Supervisor::in_sandbox()?
+    };
     watch_captures(&client);
-    let (operation, result) = match &input {
+    let (operation, started, wait) = match &input {
         Input::Start {
             operation_id,
             harness,
             prompt,
+            wait_seconds,
         } => (
             Some(operation_id.clone()),
             supervisor.start(operation_id, *harness, prompt).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Steer {
             operation_id,
             attempt_id,
             message,
+            wait_seconds,
         } => (
             Some(operation_id.clone()),
             supervisor.steer(operation_id, attempt_id, message).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Cancel {
             operation_id,
@@ -1154,6 +1537,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         } => (
             Some(operation_id.clone()),
             supervisor.cancel(operation_id, attempt_id).await?,
+            std::time::Duration::ZERO,
         ),
         Input::Inspect {
             attempt_id,
@@ -1163,41 +1547,623 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             supervisor
                 .inspect_waiting(attempt_id, inspect_wait(*wait_seconds))
                 .await?,
+            std::time::Duration::ZERO,
         ),
     };
-    record(&client, supervisor.generation, operation, &result).await?;
-    // Code leaves the sandbox after every supervised step, so a replacement
-    // continues from here. A failed checkpoint is reported, never fatal.
-    let settled = result["state"] != "running";
-    let checkpoint = crate::code_checkpoint::save(&client, settled)
-        .await
-        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-    let mut result = result;
-    result["codeCheckpoint"] = checkpoint;
-    if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
-        bail!(
-            "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
-            result["attemptId"]
-        );
+    // Start, steer and cancel had their effect on this attempt; inspect has none.
+    let effect = operation.is_some();
+    let attempt = started["attemptId"].as_str().map(str::to_owned);
+    let reported: anyhow::Result<Value> = async move {
+        let mut result = supervisor.waited(started, wait).await?;
+        record(&client, supervisor.generation, operation, &result).await?;
+        // Code leaves the sandbox after every supervised step, so a replacement
+        // continues from here. A failed checkpoint is reported, never fatal.
+        let settled = result["state"] != "running";
+        result["codeCheckpoint"] = crate::code_checkpoint::save(&client, settled)
+            .await
+            .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+        if effect && result["state"] == "uncertain_launch" {
+            bail!(
+                "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
+                result["attemptId"]
+            );
+        }
+        Ok(result)
     }
-    Ok(result)
+    .await;
+    match attempt {
+        Some(attempt) if effect => reported.map_err(|error| applied(&attempt, error)),
+        _ => reported,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn capture_watcher_reports_attempts_that_ended_since_its_last_look() {
-        use super::{CAPTURE_TICK_SECS, finished};
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(finished(&ids(&[]), &ids(&["a"])).is_empty());
-        assert!(finished(&ids(&["a"]), &ids(&["a"])).is_empty());
-        assert_eq!(finished(&ids(&["a", "b"]), &ids(&["b"])), ids(&["a"]));
+    fn a_failed_turn_reports_what_its_process_said() {
+        use super::summarize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.jsonl");
+        // A crash prints lines that are not events after the last event.
+        std::fs::write(
+            &path,
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n{\"type\":\"assistant\"}\n\nFATAL ERROR: Reached heap limit\nAborted (core dumped)\n",
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert_eq!(summary.events, 2);
+        assert_eq!(
+            summary.last_error.as_deref(),
+            Some("FATAL ERROR: Reached heap limit\nAborted (core dumped)")
+        );
+        // An error event's own message is preferred to other output.
+        std::fs::write(
+            &path,
+            "stray line\n{\"type\":\"error\",\"message\":\"rate limited\"}\n",
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.error);
+        assert_eq!(summary.last_error.as_deref(), Some("rate limited"));
+        // A process that printed nothing gives no words to pass on.
+        std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
+        assert_eq!(summarize(&path).unwrap().last_error, None);
+    }
+    #[test]
+    fn a_turn_that_completes_after_reconnecting_did_not_fail() {
+        use super::summarize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.jsonl");
+        let reconnecting = "{\"type\":\"error\",\"message\":\"Reconnecting... 5/5 (stream disconnected before completion: websocket closed by server before response.completed)\"}\n";
+        let fell_back = "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"Falling back from WebSockets to HTTPS transport.\"}}\n";
+        let said = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Blocked by dependency access.\"}}\n";
+        // What Codex wrote on Foundry: a notice outside its events, the reconnects, the
+        // fallback, the work, and the end of the turn.
+        std::fs::write(
+            &path,
+            format!(
+                "Reading additional input from stdin...\n{{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}}\n{reconnecting}{fell_back}{said}{{\"type\":\"turn.completed\"}}\n"
+            ),
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.completed && !summary.error);
+        assert_eq!(summary.last_error, None);
+        assert_eq!(
+            summary.last_message.as_deref(),
+            Some("Blocked by dependency access.")
+        );
+        // A turn that ends on the dropped stream did fail, and says so.
+        std::fs::write(
+            &path,
+            format!("{reconnecting}{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"stream disconnected before completion\"}}}}\n"),
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.error && !summary.completed);
+        assert_eq!(
+            summary.last_error.as_deref(),
+            Some("stream disconnected before completion")
+        );
+    }
+
+    #[test]
+    fn the_minions_tool_offers_only_inspect_and_cancel() {
+        let schema = super::tool_schema();
+        assert_eq!(
+            schema["properties"]["action"]["enum"],
+            serde_json::json!(["inspect", "cancel"])
+        );
+        for start_only in ["harness", "prompt", "message"] {
+            assert!(schema["properties"][start_only].is_null(), "{start_only}");
+        }
+    }
+
+    #[test]
+    fn start_and_steer_accept_a_wait() {
+        use super::Input;
+        let start: Input = serde_json::from_value(serde_json::json!({"action":"start",
+            "operation_id":"o","harness":"claude","prompt":"p","wait_seconds":120}))
+        .unwrap();
+        assert!(matches!(
+            start,
+            Input::Start {
+                wait_seconds: Some(120),
+                ..
+            }
+        ));
+        let steer: Input = serde_json::from_value(
+            serde_json::json!({"action":"steer","operation_id":"o","attempt_id":"a","message":"m"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            steer,
+            Input::Steer {
+                wait_seconds: None,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn a_long_final_report_keeps_its_start_and_its_end() {
+        use super::{REPORT_PART, report};
+        let short = "Fixed the effect in ReleaseBuilds.tsx. Commit 38ac880c.";
+        assert_eq!(report(short), short);
+        let long = format!(
+            "CAUSE {} {} COMMIT 38ac880c",
+            "a".repeat(REPORT_PART),
+            "é".repeat(REPORT_PART * 2)
+        );
+        let kept = report(&long);
+        assert!(kept.starts_with("CAUSE aaa"), "{}", &kept[..40]);
+        assert!(kept.ends_with("COMMIT 38ac880c"));
+        let omitted = long.chars().count() - REPORT_PART * 2;
+        assert!(kept.contains(&format!("[{omitted} characters left out]")));
+        assert_eq!(
+            kept.chars().count(),
+            REPORT_PART * 2
+                + format!("\n[{omitted} characters left out]\n")
+                    .chars()
+                    .count()
+        );
+    }
+    #[test]
+    fn capture_watcher_reuses_the_existing_capture_bound() {
+        use super::CAPTURE_TICK_SECS;
         const {
             assert!(
                 crate::code_checkpoint::RUNNING_INTERVAL_SECS + CAPTURE_TICK_SECS <= 70,
                 "captures stay inside the bound"
             )
         };
+    }
+
+    fn persisted_attempt(s: &Supervisor, id: &str, number: u32, turn: Turn) {
+        s.write(
+            &s.attempt_dir(id).join("attempt.json"),
+            &Attempt {
+                attempt_id: id.into(),
+                harness: Harness::Codex,
+                native_session_id: Some(format!("session-{id}")),
+                turns: number,
+            },
+        )
+        .unwrap();
+        s.write(&s.turn_path(id, number), &turn).unwrap();
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_retries_a_dropped_terminal_callback_until_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        persisted_attempt(
+            &s,
+            "att-retry",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        watcher
+            .report(&s, at, |_| std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        persisted_attempt(
+            &s,
+            "att-retry",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut reports = Vec::new();
+        let observed = watcher
+            .report(&s, at, |result| {
+                reports.push(result);
+                std::future::ready(Err(anyhow::anyhow!("dropped callback")))
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed, (false, true));
+        assert_eq!(reports[0]["state"], "failed");
+        watcher
+            .report(&s, at, |result| {
+                reports.push(result);
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(reports.len(), 2, "failed callback must remain pending");
+        assert_eq!(reports[1]["state"], "failed");
+        watcher
+            .report(&s, at, |_| async {
+                panic!("accepted terminal state was resent")
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn wait_for_capture(captures: &CaptureSchedule) {
+        while !captures.task.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_reports_through_failed_and_hung_captures_then_saves_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        persisted_attempt(
+            &s,
+            "att-capture",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        let mut watcher = CaptureWatcher::default();
+        let mut captures = CaptureSchedule::default();
+        let at = tokio::time::Instant::now();
+        let mut reports = 0;
+        let (running, settled) = watcher
+            .report(&s, at, |result| {
+                reports += 1;
+                assert_eq!(result["state"], "running");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        let mut starts = 0;
+        captures
+            .update(running, settled, |settled| {
+                starts += 1;
+                assert!(!settled);
+                tokio::spawn(async { Err(anyhow::anyhow!("capture failed")) })
+            })
+            .await;
+        wait_for_capture(&captures).await;
+
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let mut gate = Some(gate);
+        for interval in 1..=3 {
+            let seconds = interval * crate::code_checkpoint::RUNNING_INTERVAL_SECS;
+            let (running, settled) = watcher
+                .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
+                    reports += 1;
+                    assert_eq!(result["state"], "running");
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+            assert_eq!((running, settled), (true, false));
+            captures
+                .update(running, settled, |settled| {
+                    starts += 1;
+                    assert!(!settled);
+                    let gate = gate.take().expect("only one capture may be in flight");
+                    tokio::spawn(async move {
+                        gate.await.unwrap();
+                        Err(anyhow::anyhow!("slow capture failed"))
+                    })
+                })
+                .await;
+        }
+        assert_eq!(
+            reports, 4,
+            "failed or hung captures cannot delay heartbeats"
+        );
+        assert_eq!(starts, 2, "a hung capture must not launch another capture");
+
+        persisted_attempt(
+            &s,
+            "att-capture",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(1),
+                ..Default::default()
+            },
+        );
+        let stopped_at = at
+            + std::time::Duration::from_secs(
+                3 * crate::code_checkpoint::RUNNING_INTERVAL_SECS + CAPTURE_TICK_SECS,
+            );
+        let (running, settled) = watcher
+            .report(&s, stopped_at, |result| {
+                assert_eq!(result["state"], "failed");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        assert_eq!((running, settled), (false, true));
+        captures
+            .update(running, settled, |_| {
+                panic!("the running capture must finish before the settled capture")
+            })
+            .await;
+        assert!(captures.settled_pending);
+
+        release.send(()).unwrap();
+        wait_for_capture(&captures).await;
+        let (running, settled) = watcher
+            .report(&s, stopped_at, |_| async {
+                panic!("the accepted terminal state must not be renewed")
+            })
+            .await
+            .unwrap();
+        assert_eq!((running, settled), (false, false));
+        captures
+            .update(running, settled, |settled| {
+                starts += 1;
+                assert!(
+                    settled,
+                    "the stop observed in flight must retain settled intent"
+                );
+                tokio::spawn(async { Ok(Value::Null) })
+            })
+            .await;
+        assert_eq!(starts, 3);
+        assert!(!captures.settled_pending);
+        wait_for_capture(&captures).await;
+        captures
+            .update(false, false, |_| {
+                panic!("unchanged non-live attempts must not start another capture")
+            })
+            .await;
+        assert!(captures.task.is_none());
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_terminal_callback_failures_do_not_refresh_checkpoints_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        persisted_attempt(
+            &s,
+            "att-dropped",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut watcher = CaptureWatcher::default();
+        let mut captures = CaptureSchedule::default();
+        let at = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let mut checkpoints = 0;
+        for tick in 0..=6 {
+            // Output metadata can change without providing renewed evidence of work.
+            std::fs::write(s.output_path("att-dropped", 1), "\n".repeat(tick + 1)).unwrap();
+            let (running, settled) = watcher
+                .report(
+                    &s,
+                    at + std::time::Duration::from_secs(tick as u64 * 3600),
+                    |result| {
+                        attempts += 1;
+                        assert_eq!(result["state"], "failed");
+                        std::future::ready(Err(anyhow::anyhow!("terminal callback unavailable")))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!((running, settled), (false, tick == 0));
+            captures
+                .update(running, settled, |settled| {
+                    assert!(settled);
+                    checkpoints += 1;
+                    tokio::spawn(async { Ok(json!({"saved":true})) })
+                })
+                .await;
+            if captures.task.is_some() {
+                wait_for_capture(&captures).await;
+            }
+        }
+        assert_eq!(
+            attempts, 7,
+            "terminal callback remains pending until accepted"
+        );
+        assert_eq!(checkpoints, 1, "retries cannot renew checkpoint recency");
+        assert!(captures.task.is_none());
+        // A genuinely changed terminal state still earns its own settled capture.
+        persisted_attempt(
+            &s,
+            "att-dropped",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        );
+        let observed = watcher
+            .report(&s, at + std::time::Duration::from_secs(7 * 3600), |_| {
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed, (false, true));
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_reconciles_already_ended_and_uncertain_startup_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        persisted_attempt(
+            &s,
+            "att-ended",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        );
+        persisted_attempt(&s, "att-unknown", 1, Turn::default());
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        let mut states = Vec::new();
+        let observed = watcher
+            .report(&s, at, |result| {
+                states.push(result["state"].as_str().unwrap().to_owned());
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        states.sort();
+        assert_eq!(states, ["idle", "uncertain_launch"]);
+        assert_eq!(observed, (false, true));
+        // Even a changed log must not renew an unchanged non-live WRITING state.
+        std::fs::write(s.output_path("att-unknown", 1), "{\"type\":\"notice\"}\n").unwrap();
+        watcher
+            .report(&s, at + std::time::Duration::from_secs(120), |_| async {
+                panic!("non-live accepted state was renewed")
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_retries_the_latest_turn_not_a_cached_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        persisted_attempt(
+            &s,
+            "att-latest",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        watcher
+            .report(&s, at, |_| {
+                std::future::ready(Err(anyhow::anyhow!("dropped terminal callback")))
+            })
+            .await
+            .unwrap();
+        persisted_attempt(
+            &s,
+            "att-latest",
+            2,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        watcher
+            .report(&s, at, |result| {
+                assert_eq!(result["turn"], 2);
+                assert_eq!(result["state"], "running");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn capture_watcher_heartbeats_a_quiet_live_pid_without_checkpoint_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &dir.path().join("no-repos"), 3);
+        assert!(!s.app.exists(), "fixture has no repository to checkpoint");
+        persisted_attempt(
+            &s,
+            "att-quiet",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                ..Default::default()
+            },
+        );
+        // What the process printed before it went quiet. Each report carries its
+        // unchanged size, so Studio reads liveness apart from progress.
+        let printed = "{\"type\":\"thread.started\",\"thread_id\":\"session-att-quiet\"}\n";
+        std::fs::write(s.output_path("att-quiet", 1), printed).unwrap();
+        let mut watcher = CaptureWatcher::default();
+        let at = tokio::time::Instant::now();
+        let mut reports = 0;
+        for seconds in [
+            0,
+            CAPTURE_TICK_SECS,
+            crate::code_checkpoint::RUNNING_INTERVAL_SECS,
+        ] {
+            let observed = watcher
+                .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
+                    reports += 1;
+                    assert_eq!(result["state"], "running");
+                    assert_eq!(
+                        coding_report(3, None, &result)["outputBytes"],
+                        printed.len()
+                    );
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(observed, (true, false));
+        }
+        assert_eq!(
+            reports, 2,
+            "quiet live PID renews on the existing 60-second interval"
+        );
+        // A failed heartbeat is also retried against current state on the next tick.
+        let due = at + std::time::Duration::from_secs(120);
+        watcher
+            .report(&s, due, |_| {
+                std::future::ready(Err(anyhow::anyhow!("callback failed")))
+            })
+            .await
+            .unwrap();
+        persisted_attempt(
+            &s,
+            "att-quiet",
+            1,
+            Turn {
+                generation: 3,
+                pid: Some(std::process::id()),
+                exit_code: Some(1),
+                ..Default::default()
+            },
+        );
+        watcher
+            .report(&s, due, |result| {
+                assert_eq!(
+                    result["state"], "failed",
+                    "never retry stale running evidence"
+                );
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+        // Cursor prints only when its turn ends, so its report carries no size.
+        let cursor = Attempt {
+            attempt_id: "att-quiet".into(),
+            harness: Harness::Cursor,
+            native_session_id: Some("session-att-quiet".into()),
+            turns: 1,
+        };
+        s.write(&s.attempt_dir("att-quiet").join("attempt.json"), &cursor)
+            .unwrap();
+        let inspected = s.inspect("att-quiet").unwrap();
+        assert!(coding_report(3, None, &inspected)["outputBytes"].is_null());
     }
 
     #[test]
@@ -1357,6 +2323,105 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_built_in_session_runs_in_process_with_only_the_relay_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor {
+            scope: Some(json!({"sessionId":"s"})),
+            ..Supervisor::at(&dir.path().join("coding"), &app, 3)
+        };
+        let command = s
+            .command_with(Harness::Native, Some("id-1"), true, "task", &[], &[])
+            .unwrap();
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let state = dir.path().join("coding/native/id-1").display().to_string();
+        assert_eq!(
+            args,
+            [
+                "coding-exec",
+                "native",
+                "--resume",
+                "id-1",
+                "--state",
+                &state,
+                "--scope",
+                r#"{"sessionId":"s"}"#,
+                "--",
+                "task"
+            ]
+        );
+        assert!(
+            s.command_with(Harness::Native, None, false, "task", &[], &[])
+                .is_err()
+        );
+        let agent = pairs(&[
+            ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+            ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1"),
+            ("SYSTEM_SESSION_VERIFY_KEY", "other"),
+            ("ANTHROPIC_API_KEY", "secret"),
+        ]);
+        assert_eq!(
+            native_env(agent),
+            pairs(&[
+                ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+                ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1"),
+            ])
+        );
+        // Through OpenShell's Vertex provider the session gets no Studio key: it needs none.
+        let gateway = pairs(&[
+            ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+            ("SYSTEM_AGENT_PRINCIPAL", "{}"),
+            ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+            ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
+        ]);
+        assert_eq!(
+            native_env(gateway),
+            pairs(&[
+                ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+                ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
+            ])
+        );
+        // The built-in session never gets the member's subscription credentials.
+        let snapshot = |key: &str| anyhow::Ok(Some(format!("ref-{key}")));
+        assert!(
+            subscription_env(Harness::Native, snapshot)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            subscription_env(Harness::Claude, snapshot).unwrap().len(),
+            4
+        );
+        // The subscription harnesses never get the session's key or relay settings.
+        for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+            let env = command_env(harness, &[], &[]);
+            for key in crate::native_coding::SESSION_ONLY {
+                assert!(!env.contains_key(*key), "{harness:?} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_result_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("turn-1.jsonl");
+        std::fs::write(
+            &output,
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n\
+             {\"type\":\"result\",\"session_id\":\"s\",\"is_error\":true,\"result\":\"No credit left.\"}\n",
+        )
+        .unwrap();
+        let summary = summarize(&output).unwrap();
+        assert!(summary.error);
+        assert_eq!(summary.last_error.as_deref(), Some("No credit left."));
+    }
+
     const THREAD: &str = "6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90";
     const ATTEMPT: &str = "att-0123456789abcdef";
     const CONTEXT: &str = "verdict.thread.id=6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90,verdict.run.id=att-0123456789abcdef";
@@ -1434,7 +2499,12 @@ mod tests {
             (HEADERS[0], "authorization=Bearer%20x"),
             ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=staging"),
         ];
-        for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+        for harness in [
+            Harness::Claude,
+            Harness::Codex,
+            Harness::Cursor,
+            Harness::Native,
+        ] {
             assert!(trace_env(harness, &agent).is_empty(), "{harness:?}");
             assert!(trace_env(harness, &[]).is_empty(), "{harness:?}");
         }
@@ -1535,7 +2605,12 @@ mod tests {
             "unix:///run/otlp.sock",
             "relay:4318",
         ] {
-            for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+            for harness in [
+                Harness::Claude,
+                Harness::Codex,
+                Harness::Cursor,
+                Harness::Native,
+            ] {
                 for key in [OTLP_ENDPOINT, OTLP_TRACES_ENDPOINT] {
                     assert!(
                         trace_env(harness, &[(key, endpoint)]).is_empty(),
@@ -1674,6 +2749,52 @@ mod tests {
             "One primary coding session is already running"
         );
         assert_eq!(s.attempt("att-a").unwrap().turns, 1);
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_fails_after_its_turn_launched_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        let attempt = Attempt {
+            attempt_id: "att-a".into(),
+            harness: Harness::Codex,
+            native_session_id: Some("t-1".into()),
+            turns: 2,
+        };
+        s.write(&s.attempt_dir("att-a").join("attempt.json"), &attempt)
+            .unwrap();
+        // The steer was admitted and its turn launched, and the turn's output names
+        // another native session, so the inspect after the launch fails.
+        s.admit(
+            "op-steer",
+            Operation {
+                attempt_id: "att-a".into(),
+                turn: 2,
+                kind: "steer".into(),
+                fingerprint: fingerprint(&json!({"attempt":"att-a","message":"more"})),
+            },
+        )
+        .unwrap();
+        s.write(
+            &s.turn_path("att-a", 2),
+            &Turn {
+                pid: Some(1),
+                generation: 3,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            s.output_path("att-a", 2),
+            "{\"type\":\"thread.started\",\"thread_id\":\"t-2\"}\n",
+        )
+        .unwrap();
+        let error = s.steer("op-steer", "att-a", "more").await.unwrap_err();
+        assert!(error.is::<Applied>(), "{error:#}");
+        assert!(format!("{error:#}").contains("Native session identity changed"));
     }
 
     #[tokio::test]

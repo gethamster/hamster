@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.dependencies]
 system-identity = { path = "../../../packages/identity" }
+system-service-lifecycle = { path = "../../agent/extensions/service-lifecycle" }
 anyhow = "1"
 argon2 = "0.5"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
@@ -33,7 +34,8 @@ subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
-uuid = { version = "1", features = ["v4", "serde"] }
+tracing-subscriber = "0.3"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -50,8 +52,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+system-service-lifecycle.workspace = true
 tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
+system-github-authority = { path = "../../../packages/github-authority" }
 system-sandbox-credential-relay = { path = "../../../packages/sandbox-credential-relay" }
 system-product-inventory = { path = "../../../packages/product-inventory" }
 flate2 = "1"
@@ -74,6 +78,8 @@ futures = "0.3"
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
+http-body = "1"
+httpdate = "1"
 jsonschema = { version = "0.57", default-features = false }
 regex = "1"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -92,18 +98,23 @@ tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 uuid.workspace = true
 studio-core.workspace = true
 studio-db.workspace = true
 studio-identity.workspace = true
+ring = "0.17"
 zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
-ring = "0.17"
+prost.workspace = true
 studio-db = { workspace = true, features = ["test-util"] }
+system-github-authority = { path = "../../../packages/github-authority", features = ["test-util"] }
+system-identity = { workspace = true, features = ["test-util"] }
+studio-identity = { workspace = true, features = ["test-util"] }
+system-sandbox-access = { path = "../../../packages/sandbox-access", features = ["test-util"] }
 
 [lints]
 workspace = true

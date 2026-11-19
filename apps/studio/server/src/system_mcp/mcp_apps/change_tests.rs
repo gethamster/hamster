@@ -1,6 +1,7 @@
 //! A delivery thread's change reviewed from its card, over Postgres and a real Our Git remote:
 //! the thread's `sourceChange` on the member's own Git access, and `submit_change`,
-//! `approve_change` and `ask_for_changes` as the member, each refused without its permission.
+//! `approve_change` and `ask_for_changes` as the member, each refused without its permission;
+//! then the same submit, approve and reject by path (`changes/<changeId>/...`), with no card.
 use super::tests::{as_chatgpt, conforms};
 use super::*;
 use crate::system_mcp::{events, tests::call_as};
@@ -252,7 +253,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         next_step(&delivered),
         format!(
-            "Delivered. The change is ready to submit for review — open it in Studio to submit it: {}",
+            "Delivered. The change is ready to submit for review — submit it with update changes/{live}/submission?key=<key>&head={head}, or in Supabuild: {}",
             link(&live)
         )
     );
@@ -410,8 +411,12 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(next_step(&pending).starts_with("The change is awaiting your approval"));
     // The events sweep notices the submission, though the thread's own state didn't move.
-    let changed = events::store::changed_threads(&pool, &full, None, since).await?;
-    assert!(changed.iter().any(|(id, _)| *id == thread), "{changed:?}");
+    let changed =
+        events::store::changed_threads(&pool, &full, &[full.project_id], None, since).await?;
+    assert!(
+        changed.iter().any(|(_, id, _)| *id == thread),
+        "{changed:?}"
+    );
 
     // (c) Approving needs git_merge and the exact submitted commit.
     let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
@@ -498,7 +503,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         next_step(&done),
-        format!("Merged as {}: {}", &merge[..12], link(&submission))
+        format!("Merged as {}: {}", &merge, link(&submission))
     );
 
     // (f) Asking for changes is the member's own message, as Studio's composer sends it.
@@ -516,6 +521,212 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
     let ask = |thread: Uuid, operation: Uuid, approval: &str| json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": operation, "approval": approval});
+    // Exercise the two independent permissions on live delivery work, through both entry points.
+    let commenter = member(&pool, org, project, "Commenter", &["read", "comment"]).await?;
+    let executor = member(&pool, org, project, "Executor", &["read", "execute"]).await?;
+    let marker_failure = member(
+        &pool,
+        org,
+        project,
+        "Marker failure commenter",
+        &["read", "comment"],
+    )
+    .await?;
+    let projection_failure = member(
+        &pool,
+        org,
+        project,
+        "Projection failure commenter",
+        &["read", "comment", "execute"],
+    )
+    .await?;
+    sqlx::query("CREATE FUNCTION reject_card_undelivered_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture rejects delivery marker'; END; $$")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let delivery = || async {
+        anyhow::Ok(sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('work',to_jsonb(w),'deliveries',COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM team_deliveries d WHERE d.thread_id=w.thread_id),'[]'::jsonb)) FROM team_work w WHERE w.thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?)
+    };
+    let mut permission_results = Vec::new();
+    // Comment access stores a comment; execute access is also needed to send it to live work.
+    for (grant, missing, reject_marker, reject_projection) in [
+        (&commenter, "execute", false, false),
+        (&marker_failure, "execute", true, false),
+        (&projection_failure, "read", false, true),
+        (&executor, "comment", false, false),
+        (&blind, "comment", false, false),
+    ] {
+        let binding = approvals::ask_binding(&thread.to_string());
+        let approval =
+            approvals::mint(&pool, grant, ChangeAction::AskForChanges, &binding, "").await?;
+        let before = delivery().await?;
+        let operation = Uuid::new_v4();
+        if reject_marker {
+            sqlx::query(&format!(
+                "CREATE TRIGGER reject_card_undelivered_marker BEFORE UPDATE ON commands FOR EACH ROW WHEN (NEW.actor_id='{}'::uuid AND NEW.state='undelivered') EXECUTE FUNCTION reject_card_undelivered_marker()",
+                grant.actor_id
+            ))
+            .execute(&pool)
+            .await?;
+        }
+        let projection_deny = Uuid::new_v4();
+        if reject_projection {
+            // Precommit checks pass; the inserted comment revokes access for the first projection.
+            sqlx::query(&format!(
+                "CREATE FUNCTION refuse_card_postcommit_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT '{projection_deny}'::uuid,org_id,'{project}'::uuid,'user',NEW.author_id,role_id,'deny' FROM authz_grants WHERE org_id='{org}'::uuid AND subject_type='user' AND subject_id=NEW.author_id AND effect='allow' LIMIT 1; RETURN NEW; END; $$"
+            ))
+            .execute(&pool)
+            .await?;
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_card_postcommit_projection AFTER INSERT ON workspace_messages FOR EACH ROW WHEN (NEW.author_id='{}'::uuid) EXECUTE FUNCTION refuse_card_postcommit_projection()",
+                grant.actor_id
+            ))
+            .execute(&pool)
+            .await?;
+        }
+        let card = call(grant, "ask_for_changes", ask(thread, operation, &approval)).await;
+        if reject_marker {
+            sqlx::query("DROP TRIGGER reject_card_undelivered_marker ON commands")
+                .execute(&pool)
+                .await?;
+        }
+        if reject_projection {
+            sqlx::query("DROP TRIGGER refuse_card_postcommit_projection ON workspace_messages")
+                .execute(&pool)
+                .await?;
+            sqlx::query("DROP FUNCTION refuse_card_postcommit_projection()")
+                .execute(&pool)
+                .await?;
+        }
+        let card = card?;
+        let after_card = delivery().await?;
+        let stored_messages: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workspace_messages WHERE thread_id=$1 AND author_id=$2",
+        )
+        .bind(thread)
+        .bind(grant.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            stored_messages,
+            i64::from(missing == "execute" || reject_projection)
+        );
+        assert_eq!(commands(grant.actor_id).await?, stored_messages);
+        if missing == "execute" || reject_projection {
+            let stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('request',request,'state',state,'result',result) FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:message'")
+                .bind(org)
+                .bind(grant.actor_id)
+                .bind(format!("{CARD_KEY_PREFIX}{operation}"))
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(
+                stored["state"],
+                if reject_marker || reject_projection {
+                    "pending"
+                } else {
+                    "undelivered"
+                }
+            );
+            assert!(stored["result"].is_null(), "{stored}");
+            assert_eq!(stored["request"]["threadId"], thread.to_string());
+            assert_eq!(
+                stored["request"]["payload"]["text"],
+                "Make the button blue."
+            );
+            let member_state = crate::member_state(&state).await?;
+            let viewed =
+                crate::workspace::project_thread(&member_state, full.actor_id, thread).await?;
+            let comments: Vec<_> = viewed["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["authorId"] == grant.actor_id.to_string())
+                .collect();
+            assert_eq!(comments.len(), 1, "{viewed}");
+            assert_eq!(
+                comments[0]["author"],
+                if reject_projection {
+                    "Projection failure commenter"
+                } else if reject_marker {
+                    "Marker failure commenter"
+                } else {
+                    "Commenter"
+                }
+            );
+            assert_eq!(comments[0]["text"], "Make the button blue.");
+        }
+        let path = call(
+            grant,
+            "message",
+            json!({"path": format!("threads/{thread}?key={}", Uuid::new_v4()), "body": "Make the button blue."}),
+        )
+        .await?;
+        let after_path = delivery().await?;
+        if reject_projection {
+            sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+                .bind(projection_deny)
+                .execute(&pool)
+                .await?;
+        }
+        permission_results.push((
+            missing,
+            reject_projection,
+            card,
+            path,
+            before,
+            after_card,
+            after_path,
+        ));
+    }
+    sqlx::query("DROP FUNCTION reject_card_undelivered_marker()")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    for (missing, reject_projection, card, path, before, after_card, after_path) in
+        permission_results
+    {
+        assert_eq!(after_card, before, "card refusal missing {missing}: {card}");
+        assert_eq!(after_path, before, "path refusal missing {missing}: {path}");
+        assert_eq!(
+            path["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator."
+            }),
+            "path missing {missing}: {path}"
+        );
+        assert_eq!(
+            card["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": if reject_projection {
+                    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.".to_owned()
+                } else if missing == "execute" {
+                    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.".to_owned()
+                } else {
+                    format!("You need {missing} access on this thread.")
+                }
+            }),
+            "card missing {missing}: {card}"
+        );
+    }
     let ask_binding = approvals::ask_binding(&thread.to_string());
     // A finished thread's card carries the approval for asking.
     let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
@@ -638,7 +849,231 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(audited_asks, 5, "each ask is audited, refused or not");
+    assert_eq!(audited_asks, 10, "each ask is audited, refused or not");
+
+    // (g) The same steps by path, which the model calls itself: no card and no approval, on
+    // the member's own Git permissions. The thread's branch gets a new commit on the merged
+    // base.
+    let checkout = root.path().join("work");
+    let advance = |contents: &'static str| {
+        git(&checkout, &["fetch", "--quiet", bare_path, "main"])?;
+        git(
+            &checkout,
+            &["checkout", "--quiet", "-B", &branch, "FETCH_HEAD"],
+        )?;
+        let head = commit(&checkout, contents)?;
+        git(
+            &checkout,
+            &["push", "--quiet", "--force", bare_path, &branch],
+        )?;
+        anyhow::Ok(head)
+    };
+    let head = advance("second change")?;
+    let path = |grant: &Grant, verb: &'static str, path: String| {
+        let result = call(grant, verb, json!({"path": path}));
+        async move { anyhow::Ok(result.await?["structuredContent"].clone()) }
+    };
+    let code = |refused: &Value| refused["error"]["code"].clone();
+    // The list carries the recorded submissions without their patches. (Live thread branches
+    // come from the Git host's metadata API, which this fixture's `git://` remote lacks.)
+    let listed = path(&full, "read", "changes".into()).await?;
+    let merged = listed["changes"]
+        .as_array()
+        .and_then(|changes| changes.iter().find(|change| change["id"] == submission))
+        .unwrap_or_else(|| panic!("the merged submission is listed: {listed}"));
+    assert_eq!(
+        (&merged["state"], &merged["threadId"], &merged["studioUrl"]),
+        (&json!("merged"), &json!(thread), &json!(link(&submission))),
+        "{merged}"
+    );
+    assert!(merged.get("diff").is_none(), "a list carries no patch");
+    assert_eq!(listed["untrusted"], json!(["changes", "errors"]));
+    let blind_list = path(&blind, "read", "changes".into()).await?;
+    assert_eq!(code(&blind_list), "forbidden", "{blind_list}");
+    let one = path(&full, "read", format!("changes/{live}")).await?;
+    assert_eq!(
+        (
+            &one["state"],
+            &one["headSha"],
+            &one["canReview"],
+            &one["canApprove"],
+            &one["studioUrl"]
+        ),
+        (
+            &json!("available"),
+            &json!(head),
+            &json!(true),
+            &json!(false),
+            &json!(link(&live))
+        ),
+        "{one}"
+    );
+    assert!(
+        one["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("second change"),
+        "{one}"
+    );
+    let unseen = path(&blind, "read", format!("changes/{live}")).await?;
+    assert!(
+        matches!(code(&unseen).as_str(), Some("forbidden" | "not_found")),
+        "{unseen}"
+    );
+    let step = |change: &str, step: &str, key: &str, head: &str| {
+        format!("changes/{change}/{step}?key={key}&head={head}")
+    };
+    // Submitting needs Write Git, and freezes the exact head once per key.
+    let refused = path(
+        &reader,
+        "update",
+        step(&live, "submission", "path-1", &head),
+    )
+    .await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    assert_eq!(submissions().await?, 1);
+    let submitted = path(&full, "update", step(&live, "submission", "path-1", &head)).await?;
+    let submission = submitted["changeId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(submission.starts_with("submission:"), "{submitted}");
+    assert_eq!(
+        submitted,
+        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)})
+    );
+    assert_eq!(
+        path(&full, "update", step(&live, "submission", "path-1", &head)).await?,
+        submitted,
+        "a retry with the same key is the same submission"
+    );
+    assert_eq!(submissions().await?, 2);
+    // Approving needs Merge Git and the exact submitted head; no card approval is involved.
+    let refused = path(
+        &reader,
+        "update",
+        step(&submission, "approval", "path-2", &head),
+    )
+    .await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    let moved = path(
+        &full,
+        "update",
+        step(&submission, "approval", "path-2", &"b".repeat(40)),
+    )
+    .await?;
+    assert_eq!(code(&moved), "conflict", "{moved}");
+    let approved = path(
+        &full,
+        "update",
+        step(&submission, "approval", "path-3", &head),
+    )
+    .await?;
+    assert_eq!(
+        (&approved["changeId"], &approved["state"]),
+        (&json!(submission), &json!("approved")),
+        "{approved}"
+    );
+    let id: Uuid = submission["submission:".len()..].parse()?;
+    let (requested_by, approved_by): (Uuid, Uuid) =
+        sqlx::query_as("SELECT requested_by,approved_by FROM source_submissions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        (requested_by, approved_by),
+        (full.actor_id, full.actor_id),
+        "submitted and approved as the member"
+    );
+    assert_eq!(audited("changes.submit").await?, 2);
+    assert_eq!(audited("changes.approve").await?, 1);
+    // The audit row ties the connection to the change it moved: the grant and its client,
+    // the change and head the call named, and the Source operation its key derives.
+    let trail = |label: &'static str, succeeded: bool| {
+        let (pool, grant) = (pool.clone(), full.id.to_string());
+        async move {
+            AppResult::Ok(sqlx::query_scalar::<_, Value>("SELECT data FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'grantId'=$2 AND (data->>'succeeded')::boolean=$3 ORDER BY created_at DESC, id DESC LIMIT 1")
+                .bind(label).bind(grant).bind(succeeded).fetch_one(&pool).await?)
+        }
+    };
+    let submit_trail = trail("changes.submit", true).await?;
+    assert_eq!(
+        submit_trail,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.submit",
+            "operationId": "path-1", "succeeded": true, "changeId": live, "headSha": head,
+            "sourceOperationId": id, "resultChangeId": submission,
+        }),
+        "a submission's audit row names the thread's change and the submission it made"
+    );
+    assert_eq!(
+        trail("changes.approve", true).await?,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.approve",
+            "operationId": "path-3", "succeeded": true, "changeId": submission, "headSha": head,
+            "sourceOperationId": tools::change_operation("changes.approve", &full, "path-3"),
+            "resultChangeId": submission,
+        }),
+        "an approval's audit row names the submission and the head it merged"
+    );
+    let refused_trail = trail("changes.approve", false).await?;
+    assert_eq!(
+        (&refused_trail["changeId"], &refused_trail["headSha"]),
+        (&json!(submission), &json!("b".repeat(40))),
+        "a refused approval is on record against its change too: {refused_trail}"
+    );
+    let worker = tokio::spawn(crate::source::run(state.clone()));
+    let merged = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let change = path(&full, "read", format!("changes/{submission}")).await?;
+            if change["state"] != "approved" {
+                return anyhow::Ok(change);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let merged = merged??;
+    assert_eq!(
+        (&merged["state"], &merged["mergeSha"]),
+        (
+            &json!("merged"),
+            &json!(git(&bare, &["rev-parse", "main"])?)
+        ),
+        "{merged}"
+    );
+    // Rejecting needs Write Git, and deletes the thread's branch at that head.
+    let head = advance("third change")?;
+    let refused = path(&reader, "update", step(&live, "rejection", "path-4", &head)).await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    let rejected = path(&full, "update", step(&live, "rejection", "path-4", &head)).await?;
+    assert_eq!(
+        (&rejected["state"], &rejected["headSha"]),
+        (&json!("rejected"), &json!(head)),
+        "{rejected}"
+    );
+    assert!(
+        git(&bare, &["rev-parse", "--verify", "--quiet", &branch]).is_err(),
+        "the rejected branch is gone"
+    );
+    assert_eq!(audited("changes.reject").await?, 1);
+    let reject_trail = trail("changes.reject", true).await?;
+    assert_eq!(
+        (
+            &reject_trail["changeId"],
+            &reject_trail["headSha"],
+            &reject_trail["clientId"],
+            &reject_trail["sourceOperationId"]
+        ),
+        (
+            &json!(live),
+            &json!(head),
+            &json!(full.client_id),
+            &json!(tools::change_operation("changes.reject", &full, "path-4"))
+        ),
+        "{reject_trail}"
+    );
     daemon.kill().await?;
     Ok(())
 }

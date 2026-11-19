@@ -5,7 +5,7 @@
 //! acceptance of it, marked as automatic. Delivery then binds the accepted scope
 //! at an exact revision exactly as for an authored scope. Without `approve` the
 //! scope stays proposed for an authorized person to decide in Studio.
-use super::acceptance::{self, Channel, Decide, member_approval};
+use super::acceptance::{self, Channel, Decide, member_may};
 use super::okf::{self, Status};
 use super::*;
 use serde_yaml::{Mapping, Value as Yaml};
@@ -122,7 +122,7 @@ pub(crate) async fn accepted(
             )));
         }
     }
-    let Some(member) = member_approval(state, grant).await? else {
+    let Some(member) = member_may(state, grant, "approve").await? else {
         return Err(AppError::Conflict(format!(
             "Drafted scope {path} (file {}) from this request; it awaits acceptance by someone with approve on this project in Studio. No thread was started. Once it is accepted, delegate again with scopeId {}.",
             identity.file, identity.file
@@ -174,7 +174,7 @@ pub(crate) async fn accept_authored(
     if author != Some(grant.actor_id) {
         return Ok(());
     }
-    let Some(member) = member_approval(state, grant).await? else {
+    let Some(member) = member_may(state, grant, "approve").await? else {
         return Ok(());
     };
     let tag = format!("{:x}", Sha256::digest(key.as_bytes()));

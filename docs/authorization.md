@@ -14,11 +14,12 @@ An OAuth client ID is a credential identifier and may differ from its subject.
 | Actor | Lifetime | Authority |
 | --- | --- | --- |
 | Person | Existing Zitadel account | Explicit System organization and resource grants |
-| Chief (Discovery role) | Project workspace | Current workspace grant and execution generation |
+| Chief (Discovery role) | Project workspace | Current workspace grant and execution generation; knowledge writes need the asking person's own grants |
 | Delivery agent | Work thread | Current work grant and execution generation |
 | Runtime service | Installation | Assigned runtime callbacks and workspace operations |
 | Sandbox owner | Installation | Lifecycle operations and issuance for live bindings |
 | Policy service | Installation | Constrained workspace policy updates after System authorization |
+| Model broker | Platform service, shared by the hosted instances it serves | Not a principal: it presents one instance's broker authority credential and acts on behalf of no person. It can claim a call permit, renew the call's lease, and report the call's receipt and telemetry; the connection enrollment route accepts the same authority credential. It holds the platform's provider identity and each instance's authority credential. It can never act as a member. Studio's broker routes give it only permit, lease and connection fields, plus the credential of the provider connection the permit names, of any scope, for the call it claims, never organization content; the model requests it relays are those the agent sends it ([model broker contract](model-broker-contract.md)) |
 
 System reserves an agent principal before creating it in Zitadel. Retries resolve
 the same reservation. A missing or disabled established principal fails closed;
@@ -29,10 +30,16 @@ A Zitadel `tenant_admin` grant authorizes both organization administration and
 content operations, including agent execution, within that tenant. System
 projects it into its existing organization-administrator and content-steward
 permissions automatically; administrators do not need a separate content grant.
-The `tenant_member` grant remains read-only until additional resource access is
-granted. Removing or downgrading the identity grant removes its projected
-permissions, while local suspensions and independently authored grants remain
-authoritative.
+The `tenant_member` grant projects to Editor and Executor at the organization
+root, matching self-hosted invited contributors: read, comment, edit, create and
+execute. It does not grant approval, release, Git merge, access management,
+organization management or delegation. Removing the identity grant removes its
+projected permissions; downgrading it retains only the new role's permissions.
+Local suspensions and independently authored grants and denies remain authoritative.
+A member missing `approve` or `git_merge` on a project can also ask for it in a
+teammate message: `teammates?grantors=<action>` names who can grant it, and the
+grantor's assistant offers only the role System resolves for that project, saving
+the grant after the grantor confirms. Settings > Access remains the other route.
 
 Internal access tokens use Ed25519 signatures, explicit issuer and audience,
 `iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify
@@ -94,6 +101,23 @@ System returns results through the same bounded path. Delivery validates with
 `validation_run`: the runtime in the thread environment executes the
 command and records its argv, exit code, git revisions, toolchain and output tail
 through `team.validation`; a missing toolchain is recorded without running.
+The runtime drains both command and version output with fixed resident capture.
+The output tail contains at most 4,000 characters and 8,000 UTF-8 bytes.
+Invalid UTF-8 and NUL become U+FFFD. Diagnostics use each pipe independently,
+with stdout precedence, and remain available after the tail evicts early output.
+Missing-toolchain names stop at 256 characters, with an ellipsis for truncation.
+Timeout, read failure, or cancellation attempts to terminate the original process
+group and the exact child. Normal capture drains both pipes before it reaps the
+direct child. Before cleanup can reap that child, the runtime discards authority
+for further group signals. This order prevents signals to a reused process ID.
+
+Timeout and read failure allow one additional second to reap the child.
+If cleanup fails, the error retains the original cause and signal outcomes.
+
+Cancellation and incomplete cleanup use best-effort termination and child reaping
+on drop. These attempts do not guarantee termination of descendants that leave
+the original group. Normal completion requires child exit and both pipe EOFs
+within the command deadline.
 Dependency preparation is requested only by the trusted installation service,
 using current project source authority. Coding threads may restore matching
 successful artifacts through their lifecycle owner; they cannot publish shared
@@ -126,7 +150,11 @@ member's preview woke has no message to run, so Studio asks for it when it becom
 ready, deferred the same way. A thread whose runtime never asks is suspended by
 Studio 70 minutes after its last message, completion and preview use, or 60 minutes
 into a preview's hold, and in either case only 70 minutes after its generation's last
-code checkpoint, which a running coding session takes about once a minute. A runtime
+change of checkpointed code. A running coding session takes a checkpoint about once a
+minute, but a re-commit of unchanged code is not a change. Coding progress holds it
+too, and each Cursor report counts as progress, so a live Cursor session keeps its
+thread's slot until it exits, a member stops the thread, or the thread is archived.
+A runtime
 that saved no draft names no draft checkpoint,
 and Studio records the one this generation observed, else the one the thread last
 stopped with, refusing when there is neither. Every declaration names
@@ -134,11 +162,12 @@ the command that starts the app, so a sleeping thread's latest previews keep the
 link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
 that declaration ends the earlier previews. Outside a turn the runtime may call
-only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension ends
-the conversation's harness session, so every activation names the runtime's session
-by its binding, and Studio admits those three on the current generation's binding
-key alone (a turn's calls of them pass the same way). Every other capability still
-needs the conversation's current session. Only an open or an authorize with a port
+only `team.preview`, `team.suspend`, `team.code_checkpoint` and
+`team.source.authorize_remote`. A suspension ends the conversation's harness
+session, so every activation names the runtime's session by its binding, and
+Studio admits those four on the current generation's binding key alone (a turn's
+calls of them pass the same way). Every other capability still needs the
+conversation's current session. Only an open or an authorize with a port
 is preview use and defers a suspension; completion is not, so a delivered preview
 nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
@@ -161,26 +190,46 @@ above. A new thread that waits only for a kept slot first retires the suspended
 completed thread whose retention runs from longest ago (`retire_reason`
 `capacity`), ending its retention early; unfinished, failed, running or waking
 threads are never retired for room.
-Studio also suspends a completed or failed thread its runtime left running
-(`idle_one`): once 70 minutes have passed since both its completion and its last
-preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
-a thread in use without one, and never within 70 minutes of its generation's last
-code checkpoint. It names the draft checkpoint the thread holds and
-never invents one: a completed thread with none is skipped once, and if it is still
-running a period later Studio asks the lifecycle owner to retire it (`retire_reason`
-`no_checkpoint`), revokes its binding and stops its previews; its phase stays the
-owner's. A failed thread with none is left running for `team.retry`, with no skip,
-retire or hold.
+The quota has room for one project workspace beside those threads. Each project has
+its own workspace, the size of a thread sandbox, so every workspace after the first
+takes one running slot, and one kept slot while it keeps a sandbox, from the threads.
+Under a budget a workspace with no Chief traffic for 30 minutes sleeps and gives its
+running slot back, except the one used most recently
+(`STUDIO_WORKSPACE_IDLE_SECONDS` sets the period for every workspace; `0` keeps
+workspaces always on).
+Studio also asks the lifecycle owner to stop, keeping its disk, any thread that is
+not stopped and that its runtime left running (`idle_one`): once 70 minutes have
+passed since its last completion, preview use, delivery and activation, or once a
+hold reaches 60 minutes, which Studio starts itself for such a thread in use without
+one; never within 70 minutes of its generation's last code change, and never while
+its coding may still be writing. It names the draft checkpoint the thread holds and
+never invents one: a thread with none is stopped without one, and the stop revokes
+its binding as an idle-disk suspension.
+A member's `team.retry` of failed work asks for the same stop at once when the
+thread's environment is active, unless its coding may still be writing
+(`restart_for_retry`): the retried delivery waits until the sandbox has stopped, then
+wakes the same sandbox with its disk under the next generation and a new agent
+process, so state the failed process held does not fail the new session too. The
+retry needs no permission beyond `execute` on the thread, and only a retry asks.
 Studio serves no preview traffic.
-`thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
-generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line
-plain-text caption and an optional before or after side. An item sent again at the
-same index replaces it. Studio stores it in object storage
+Delivery has no walkthrough step: it takes no screenshots of its own, and Studio
+no longer has a `team.screenshot` operation, so an agent of an earlier
+release loses its `thread_screenshot` and `walkthrough_base` tools. When the
+request asks for screenshots, the coding session captures them and lists them in
+its report, and `delivery_run` sends each with `team.delivery_screenshot`, which
+no agent tool offers, to the thread before completion, for every repository, with
+or without a pull request. Studio cannot tell `delivery_run` from the delivery
+agent's model on this operation: that the model takes no screenshots rests on the
+agent offering it no tool for it. A screenshot that is not attached is named with its
+file and the reason in the completion summary. Each is a PNG of at most 1 MiB at
+an index from 0 to 7, with a one-line plain-text caption and an optional before or
+after side. An item sent again at the same index replaces it. Studio stores it in
+object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
 who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
-failed or missing-toolchain runs, and publishes
+failed or missing-toolchain runs and runs on uncommitted changes, and publishes
 an attributed OKF result and records completion in one transaction, preserving
 the thread's visibility, accepted scope revision, principal and generation.
 Identical retries return the same publication. No separate Discovery prompt is
@@ -198,9 +247,12 @@ branch (or one naming the full thread id) in that
 repository, and a failure never touches the completion. GitHub's attachment upload
 accepts no third-party App token, so the thread itself never uploads them.
 
-Private memory is scoped to one person in one organization and is served only to a
-session whose verified audience is that person alone; it is never mounted into a
-sandbox. Delivery has no memory capabilities. See the
+Private memory is scoped to one person in one organization and is served only when
+the verified audience is that person alone (`audience == [actor]`) or the
+conversation is verified as that person's own private, project-bound Chief
+session or memory-dreaming session. Thread work and other isolated conversations
+do not qualify as own sessions. Private memory is never mounted into a sandbox.
+Delivery has no memory capabilities. See the
 [private memory runbook](private-memory.md) and
 [ADR 0011](adr/0011-private-memory-and-dreaming.md).
 

@@ -1,5 +1,16 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
+pub fn feedback_maintenance_project() -> Option<uuid::Uuid> {
+    let value = studio_core::env::var("STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID").ok()?;
+    match value.trim().parse() {
+        Ok(project) => Some(project),
+        Err(_) => {
+            tracing::warn!("Invalid Studio feedback maintenance project ID");
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub federation: crate::auth::federation::FederationConfig,
@@ -127,8 +138,9 @@ impl Config {
         crate::agent_access::validate_config(&config)?;
         studio_core::model_access_config::from_env()
             .map_err(|_| anyhow::anyhow!("Invalid hosted model configuration"))?;
+        // The messages are fixed text naming the setting at fault, never a configured value.
         studio_core::model_access_vertex_config::from_env()
-            .map_err(|_| anyhow::anyhow!("Invalid native Vertex configuration"))?;
+            .map_err(|error| anyhow::anyhow!("Invalid native Vertex configuration: {error}"))?;
         Ok(config)
     }
 }

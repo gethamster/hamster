@@ -15,7 +15,10 @@ metadata:
 # Network egress
 
 Sandboxes and build sandboxes have no general internet access. Each host they may
-reach is listed in oss-sre, and the lists ship with releases. A System change that
+reach is listed in oss-sre or in System's own sandbox policies, and the lists ship
+with releases: hosted tenants get System's thread and workspace policies through
+the `delivery-thread-policies` track record, and the policies in oss-sre
+`platform-apps` are only the floor for a track without one. A System change that
 starts calling a new host is incomplete until that host is admitted everywhere the
 call runs. Otherwise it works on your machine and fails in production. Typical
 failures:
@@ -44,6 +47,26 @@ Build time (an image build or Dagger recipe makes the call):
   admitted.
 
 Moving an existing call to a different host counts too.
+
+## Admitting a package ecosystem
+
+A registry host is only one of the sources an ecosystem's installs use. When you
+admit an ecosystem, also check its other common sources and either admit each one
+or record in the change why not:
+
+- Git and GitHub dependencies: `github:owner/repo` and Git URLs in npm, pnpm, bun
+  and yarn lockfiles download tarballs from `codeload.github.com`; Cargo and Go use
+  Git hosts. A private dependency the project already has is served from its
+  checkout, not the network.
+- Install-script downloads: npm `postinstall` binaries, browsers and native
+  prebuilds, often GitHub Release assets (`release-assets.githubusercontent.com`).
+  Dependency preparation runs with scripts off, so these never come from it.
+- Redirect targets of each of these.
+
+These hosts serve arbitrary content, not one ecosystem's packages, so admitting one
+is a security decision, not a registry entry. edwin-org, 17 November 2026: npm and
+bun were admitted by their registries only, and a repository with a `github:`
+dependency and a GitHub Release `postinstall` could not install in a thread.
 
 ## What to change in oss-sre
 

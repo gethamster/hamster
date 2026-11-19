@@ -65,11 +65,23 @@ positive template version from operator-owned Access placement records. For exam
 }
 ```
 
-Omitting this optional list preserves existing enrollment. Every owner entry is
-matched as one complete tuple; mixed images/versions, unlisted templates and
-unlisted revisions are denied. Duplicate entries and incomplete tuples fail
-configuration validation. This list grants no gateway selection or creation
-authority and does not change federation, conversation or sandbox-UUID checks.
+Omitting this optional list preserves existing enrollment. A sandbox without an
+owner binding must match one entry as a complete tuple; mixed images/versions,
+unlisted templates and unlisted revisions are denied. A sandbox with an owner
+binding must run a digest-pinned image (`@sha256:<64 lowercase hex>`) from a
+repository that an entry of its own owner template enrolls; any digest and
+template revision is accepted there. A tag in the enrolled reference is part of
+the repository match, so a build published under another tag is not admitted.
+When the repositories enrolled for a template change, sandboxes placed from the
+old repository are no longer previewable until they are replaced.
+Access places owner sandboxes only from its own operator-configured templates (a
+caller cannot choose the image), and
+provisioner-assigned per-tenant images stay inside `owner_image_repository`.
+Existing sandboxes keep the image of the build that placed them, so a retained
+workspace stays previewable after a new build in the same repository. Duplicate
+entries and incomplete tuples fail configuration validation. This list grants no
+gateway selection or creation authority and does not change federation,
+conversation or sandbox-UUID checks.
 
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
@@ -83,12 +95,12 @@ retain the `pv` prefix. A file configuration serves preview hosts on its
 
 Thread sandboxes placed from a project template carry that template's name in
 their provenance. For a `thread-minion` owner binding the preview then accepts
-only an enrolled `thread-minion` image or the project's recorded snapshot
-`<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`, with `project_id` from the
-owner binding. The prefix is the optional top-level `snapshot_registry` (same
-rule as Access) or, by default, derived from each enrolled `thread-minion` image
-as Access derives it: `…/oss-foundry/dashboard/thread-minion` gives
-`…/oss-foundry/snapshots`.
+only a digest-pinned image from an enrolled `thread-minion` repository or the
+project's recorded snapshot `<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`,
+with `project_id` from the owner binding. The prefix is the optional top-level
+`snapshot_registry` (same rule as Access) or, by default, derived from each
+enrolled `thread-minion` image as Access derives it:
+`…/oss-foundry/dashboard/thread-minion` gives `…/oss-foundry/snapshots`.
 
 ### Tenant namespace source
 
@@ -145,7 +157,19 @@ network boundary; process readiness alone does not exercise those connections.
 
 `SANDBOX_PREVIEW_WEB_DIR` defaults to `/app/web`. The container runs as UID/GID
 65532. `/healthz` returns 200; control `/readyz` returns 503 until at least one
-valid tenant is enrolled. Neither endpoint proves a real product flow.
+valid tenant is enrolled; control `/version` names the component, its source commit
+and the process instance. None of them proves a real product flow. Both listeners
+share their port (`SO_REUSEPORT`), so a release can start the next instance before it
+stops this one; sessions are held in memory, so a preview opened on the old instance
+signs in again on the new one. On SIGTERM open requests finish for
+`SYSTEM_SHUTDOWN_GRACE_SECONDS` (25 by default). When
+`SYSTEM_SHUTDOWN_HANDOVER_SECONDS` is set (at most 60), the service first accepts
+and serves on both listeners exactly as before for that time, and only then stops.
+Set it where a rollout starts the next instance beside this one and still sends
+this one connections after the SIGTERM (a Kubernetes rolling update), and give the
+stop more than the handover time plus the grace (`terminationGracePeriodSeconds`).
+Do not set it on Standalone: its handoff already serves when this instance is asked
+to stop, so the time would only delay the update.
 `system-sandbox-preview check-config` validates files without opening listeners.
 
 ## User flow and APIs
@@ -377,7 +401,8 @@ For owner-managed thread and team workspaces, Studio authorizes the actual
 user, organization and conversation against the current persisted binding. The
 authorization response carries its binding ID, generation, sandbox UUID and
 owner template name. Preview checks that UUID and owner template against the
-gateway result and the enrolled immutable image/template/version tuples. It
+gateway result, and checks that the image is digest-pinned in a repository the
+owner template enrolls. It
 pins the binding in the preview grant and rechecks it on requests and lease
 renewal. Revocation or promotion ends an old preview; it never retargets the
 existing grant. Generic sandbox bindings retain their conversation-label check.

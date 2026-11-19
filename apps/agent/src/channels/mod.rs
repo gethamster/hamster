@@ -7,6 +7,7 @@ pub mod minion;
 pub mod observations;
 pub mod outreach;
 pub mod prewarm;
+pub mod version;
 
 use adam::HookContext;
 use adam_protocol::StreamEvent;

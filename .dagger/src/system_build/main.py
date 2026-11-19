@@ -102,7 +102,9 @@ class SystemBuild:
 
     @function
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
-        return await self.container(platform, source, variables).with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "host_update"]).stdout()
+        return await (self.container(platform, source, variables)
+                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "host_update"])
+                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "native_host"])).stdout()
 
     @function
     def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
@@ -132,7 +134,8 @@ class SystemBuild:
                           artifact_inputs: dagger.Directory | None = None) -> str:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}',
+                                               source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
@@ -140,20 +143,24 @@ class SystemBuild:
                      artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}',
+                                            source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
-        entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
+                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                         artifact_inputs: dagger.Directory | None = None) -> str:
+        entries = await agent.output(source, source_inputs, source_identity, platform, variables,
+                                     artifact_inputs).directory('/output').entries()
         if not any(name.endswith('.tar.gz') for name in entries):
             raise ValueError('Agent package is missing')
         return json.dumps({'native_package_verified': True})
 
     @function
     def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return agent.release(source, source_inputs, source_identity, platform, variables)
+                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                    artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
+        return agent.release(source, source_inputs, source_identity, platform, variables, artifact_inputs)
 
     @function
     async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
@@ -174,12 +181,16 @@ class SystemBuild:
         return await services.publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables)
 
     @function
-    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
-        return await services.test_tenant_image(source, platform, variables)
+    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')],
+                                  variables: str = '{}', source_identity: str = '{}') -> str:
+        return await services.test_tenant_image(source, platform, variables,
+                                               source_commit=json.loads(source_identity).get('commit_sha'))
 
     @function
-    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return services.tenant_image_output(source, platform, variables)
+    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')],
+                             variables: str = '{}', source_identity: str = '{}') -> dagger.Directory:
+        return services.tenant_image_output(source, platform, variables,
+                                            source_commit=json.loads(source_identity).get('commit_sha'))
 
     @function
     async def publish_tenant_service(self, platform: str, artifacts: dagger.Directory, execution: str,

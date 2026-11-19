@@ -1,0 +1,67 @@
+:root,
+.dark {
+  --map-part-1: var(--chart-1);
+  --map-part-2: var(--chart-2);
+  --map-part-3: var(--chart-3);
+  --map-part-4: var(--chart-4);
+  --map-part-5: var(--chart-5);
+}
+
+.map-journey-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.map-journey-bar {
+  flex: none;
+  width: var(--space-1);
+  height: var(--space-3);
+  background: var(--map-part);
+}
+
+.map-proof-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  flex: none;
+  color: var(--text-primary, var(--foreground));
+  vertical-align: middle;
+}
+
+.map-proof-cell {
+  box-sizing: border-box;
+  width: var(--space-2);
+  height: var(--space-3);
+  border: 1px solid currentColor;
+}
+
+.map-proof-cell[data-filled="true"] {
+  background: currentColor;
+}
+
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  color: var(--text-primary, var(--foreground));
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+
+.map-legend-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.map-not-built-mark {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-3);
+  border: 1px dashed currentColor;
+}

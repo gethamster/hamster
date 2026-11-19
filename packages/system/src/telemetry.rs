@@ -17,6 +17,8 @@ pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String
     let producer = match service {
         "agent" | "chief" | "owner" => "system-agent",
         "gateway" => "openshell",
+        "access" => "sandbox-access",
+        "preview" => "sandbox-preview",
         other => other,
     };
     ensure!(
@@ -101,53 +103,6 @@ fn read_environment(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
     Ok(Some(values))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{fs, io::Write};
-
-    fn producer(state: &Path, name: &str, endpoint: &str, token: &str) {
-        let dir = state.join("telemetry").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let mut environment = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(dir.join("environment"))
-            .unwrap();
-        writeln!(environment, "{ENDPOINT}={endpoint}\n{TOKEN_FILE}={token}").unwrap();
-    }
-
-    #[test]
-    fn local_inference_credential_is_separate_and_uses_the_same_endpoint() {
-        let state = tempfile::tempdir().unwrap();
-        let endpoint = "http://127.0.0.1:8123/otlp";
-        producer(state.path(), "system-agent", endpoint, "/private/agent");
-        let original = environment(state.path(), "chief").unwrap();
-        assert_eq!(original[TOKEN_FILE], "/private/agent");
-        assert!(!original.contains_key(INFERENCE_TOKEN_FILE));
-
-        producer(
-            state.path(),
-            "system-agent-inference",
-            endpoint,
-            "/private/agent-inference",
-        );
-        let configured = environment(state.path(), "chief").unwrap();
-        assert_eq!(configured[TOKEN_FILE], original[TOKEN_FILE]);
-        assert_eq!(configured[ENDPOINT], original[ENDPOINT]);
-        assert_eq!(configured[INFERENCE_TOKEN_FILE], "/private/agent-inference");
-
-        producer(state.path(), "studio", endpoint, "/private/studio");
-        producer(
-            state.path(),
-            "studio-inference",
-            "https://another.example/otlp",
-            "/private/studio-inference",
-        );
-        assert!(environment(state.path(), "studio").is_err());
-    }
-}
 pub(crate) fn apply(command: &mut Command, state: &Path, service: &str) -> Result<()> {
     command.envs(environment(state, service)?);
     Ok(())
@@ -204,4 +159,69 @@ pub(crate) fn event(state: &Path, service: &str, kind: &str, healthy: bool) {
                     .send();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Write};
+
+    fn producer(state: &Path, name: &str, endpoint: &str, token: &str) {
+        let dir = state.join("telemetry").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let mut environment = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(dir.join("environment"))
+            .unwrap();
+        writeln!(environment, "{ENDPOINT}={endpoint}\n{TOKEN_FILE}={token}").unwrap();
+    }
+
+    #[test]
+    fn delivery_uses_the_agents_system_producer() {
+        let state = tempfile::tempdir().unwrap();
+        let endpoint = "http://127.0.0.1:8123/otlp";
+        producer(state.path(), "system-agent", endpoint, "/private/agent");
+        producer(
+            state.path(),
+            "system-agent-delivery",
+            endpoint,
+            "/private/former-delivery",
+        );
+
+        let configured = environment(state.path(), "agent").unwrap();
+        assert_eq!(configured[TOKEN_FILE], "/private/agent");
+        assert!(!configured.contains_key("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE"));
+    }
+
+    #[test]
+    fn local_inference_credential_is_separate_and_uses_the_same_endpoint() {
+        let state = tempfile::tempdir().unwrap();
+        let endpoint = "http://127.0.0.1:8123/otlp";
+        producer(state.path(), "system-agent", endpoint, "/private/agent");
+        let original = environment(state.path(), "chief").unwrap();
+        assert_eq!(original[TOKEN_FILE], "/private/agent");
+        assert!(!original.contains_key(INFERENCE_TOKEN_FILE));
+
+        producer(
+            state.path(),
+            "system-agent-inference",
+            endpoint,
+            "/private/agent-inference",
+        );
+        let configured = environment(state.path(), "chief").unwrap();
+        assert_eq!(configured[TOKEN_FILE], original[TOKEN_FILE]);
+        assert_eq!(configured[ENDPOINT], original[ENDPOINT]);
+        assert_eq!(configured[INFERENCE_TOKEN_FILE], "/private/agent-inference");
+
+        producer(state.path(), "studio", endpoint, "/private/studio");
+        producer(
+            state.path(),
+            "studio-inference",
+            "https://another.example/otlp",
+            "/private/studio-inference",
+        );
+        assert!(environment(state.path(), "studio").is_err());
+    }
 }

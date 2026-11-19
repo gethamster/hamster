@@ -43,6 +43,12 @@ pub(super) async fn archived_threads(
     let draft = "a".repeat(64);
     sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) SELECT thread_id,generation,id,'runtime-ask',$2 FROM team_delivery_bindings WHERE thread_id=$1")
         .bind(stuck).bind(&draft).execute(pool).await?;
+    // Archive revokes the runtime's binding, so its writing observation may never
+    // receive a terminal update. It must not block either archive stop handshake.
+    for (thread, generation) in [(active, 1_i64), (stuck, 16)] {
+        sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'archive-writing','claude',1,'running',$2,$3)")
+            .bind(thread).bind(generation).bind(actor).execute(pool).await?;
+    }
     let sleeping = placed(pool, ids, "suspended", 2, Some("tm-archive-sleeping")).await?;
     sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now() WHERE thread_id=$1")
         .bind(sleeping)

@@ -17,7 +17,11 @@ pub struct Config {
     pub standard_workspace_policy: Option<SandboxPolicy>,
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
+    /// The revision every team workspace is wanted at (`workspace_image.rs`). None
+    /// only in an owner built without `parse`, which then replaces none for its image.
     pub workspace_image_revision: Option<String>,
+    /// The installed release's agent, delivered into each sandbox at start.
+    pub sandbox_agent: Option<super::delivery::SandboxAgent>,
     pub retain_replaced_workspaces: bool,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
@@ -35,7 +39,7 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--sandbox-agent DIR] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -98,7 +102,13 @@ impl Config {
                 .map(|p| SandboxPolicy::load(&absolute(p, "--standard-workspace-policy")?))
                 .transpose()?,
             model_provider: values.remove("model-provider"),
-            workspace_image_revision: values.remove("workspace-image-revision"),
+            workspace_image_revision: None,
+            sandbox_agent: super::delivery::SandboxAgent::locate(
+                values
+                    .remove("sandbox-agent")
+                    .map(|p| absolute(p, "--sandbox-agent"))
+                    .transpose()?,
+            )?,
             retain_replaced_workspaces: values
                 .remove("retain-replaced-workspaces")
                 .map(|value| value.parse())
@@ -113,9 +123,15 @@ impl Config {
             interval_ms: values
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
-            identity: system_identity::ServiceClient::load(&identity_file)?,
+            identity: crate::integration_config::load_service_identity(&identity_file)?,
             identity_file,
         };
+        // Installers that still name the team-workspace image digest are accepted. The
+        // digest changes on every image build, so it no longer decides a replacement.
+        values.remove("workspace-image-revision");
+        config.workspace_image_revision = Some(super::workspace_image::installed(
+            config.sandbox_agent.as_ref(),
+        ));
         if let Some(path) = values.remove("vault-dir") {
             config.vault_dir = absolute(path, "--vault-dir")?;
         }
@@ -136,14 +152,6 @@ impl Config {
                 .is_some(),
             "--first-port leaves no room for workspace ports"
         );
-        if let Some(revision) = &config.workspace_image_revision {
-            ensure!(
-                revision.strip_prefix("sha256:").is_some_and(
-                    |hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                ),
-                "workspace image revision must be an immutable image ID"
-            );
-        }
         url::Url::parse(&config.system_url).context("--system-url")?;
         ensure!(
             !config.sandbox_access.starts_with("https://") || config.sandbox_access_ca.is_some(),

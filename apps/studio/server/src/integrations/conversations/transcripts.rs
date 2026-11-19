@@ -65,6 +65,167 @@ pub(crate) async fn active(pool: &PgPool, conversation: Uuid) -> AppResult<Optio
         }))
 }
 
+/// A workspace transfer can retain the exact harness session. Confirm it through
+/// the current authenticated route before adopting the new binding; a changed
+/// binding alone does not prove that pending inputs disappeared.
+pub(crate) async fn recover_workspace_session(
+    state: &AppState,
+    conversation: &mut Conversation,
+    actor: Uuid,
+) -> AppResult<()> {
+    if conversation.thread.is_some() || conversation.application_id != "system-agent" {
+        return Ok(());
+    }
+    // Native delivery conversations can have no conversation-level thread ID;
+    // team_work owns that association. Their replacement sessions follow the
+    // normal transcript/dispatch recovery path, not workspace session adoption.
+    let delivery: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation.id)
+            .fetch_one(&state.pool)
+            .await?;
+    if delivery {
+        return Ok(());
+    }
+    let Some(route) = conversation.minion.as_ref().map(|route| route.binding) else {
+        return Ok(());
+    };
+    let row = sqlx::query("SELECT generation,harness_session_id,route_binding,state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation DESC LIMIT 1")
+        .bind(conversation.id).fetch_optional(&state.pool).await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let session: String = row.get("harness_session_id");
+    let active = row.get::<String, _>("state") == "active";
+    let recoverable =
+        row.get::<Option<String>, _>("ended_reason").as_deref() == Some(SANDBOX_REPLACED);
+    if (active
+        && (conversation.session.as_deref() != Some(session.as_str())
+            || row
+                .get::<Option<Uuid>, _>("route_binding")
+                .is_none_or(|bound| bound == route)))
+        || (!active && (!recoverable || conversation.session.is_some()))
+    {
+        return Ok(());
+    }
+    let current = super::super::clients::organization_execution(conversation.org)?;
+    if conversation.application_revision.as_deref() != Some(current.revision.as_str()) {
+        // The shared workspace now authenticates the new execution grant. An old
+        // grant cannot probe or resume its retained run. Leave generation changes
+        // to dispatch, which can create a transcript-seeded session on the current
+        // grant instead of blocking that transition with a rejected probe.
+        return Ok(());
+    }
+    // Use the send lock, without waiting when a caller already holds it. Never
+    // revive an earlier generation while another message is creating its successor.
+    let mut tx = state.pool.begin().await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("agent-send:{}", conversation.id))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Ok(());
+    }
+    let response = stream_request(state, conversation, actor, &session, 0, true)?
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                conversation = %conversation.id,
+                %session,
+                binding = %route,
+                error = %error.without_url(),
+                "Retained agent session probe is unavailable"
+            );
+            AppError::AgentSessionStarting
+        })?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    if !response.status().is_success() {
+        tracing::warn!(
+            conversation = %conversation.id,
+            %session,
+            binding = %route,
+            status = %response.status(),
+            "Retained agent session probe is unavailable"
+        );
+        // A failed probe proves neither that the session was lost nor that an
+        // earlier message was delivered. Preserve it until the route recovers.
+        return Err(AppError::AgentSessionStarting);
+    }
+    let generation: i64 = row.get("generation");
+    if readopt(&mut tx, conversation.id, generation, &session, route).await? {
+        tx.commit().await?;
+        conversation.session = Some(session);
+    }
+    Ok(())
+}
+
+/// Makes `generation`, which holds `session`, the conversation's active generation again on
+/// `route`. Refuses when a newer generation exists or the conversation names another session.
+/// The caller holds the conversation's send lock and commits only on `true`.
+async fn readopt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation: Uuid,
+    generation: i64,
+    session: &str,
+    route: Uuid,
+) -> AppResult<bool> {
+    let rebound = sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL,route_binding=$3 WHERE conversation_id=$1 AND generation=$2 AND (state='active' OR ended_reason=$4) AND NOT EXISTS(SELECT 1 FROM conversation_sessions newer WHERE newer.conversation_id=$1 AND newer.generation>$2)")
+        .bind(conversation).bind(generation).bind(route).bind(SANDBOX_REPLACED).execute(&mut **tx).await?;
+    if rebound.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let changed = sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND (harness_session_id=$2 OR harness_session_id IS NULL)")
+        .bind(conversation).bind(session).execute(&mut **tx).await?;
+    Ok(changed.rows_affected() == 1)
+}
+
+/// The replacement sandbox resumed `session` and called Studio with it, signed with the
+/// current binding's key. A transcript read can end that generation only because the
+/// binding changed (`sandbox_replaced`). A call from the harness with the exact session
+/// shows that the new sandbox holds it, so adopt it again on `route`.
+///
+/// The binding key can sign any session, so this guard is the boundary: only the latest
+/// generation of this conversation, ended as `sandbox_replaced`, with no successor and no
+/// other current session, is adopted. Returns whether it was.
+pub(crate) async fn adopt_resumed_session(
+    pool: &PgPool,
+    conversation: Uuid,
+    session: &str,
+    route: Uuid,
+) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    // Never revive a generation while a message is creating its successor.
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("agent-send:{conversation}"))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Ok(false);
+    }
+    let latest: Option<(i64, String, String, Option<String>)> = sqlx::query_as("SELECT generation,harness_session_id,state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation DESC LIMIT 1")
+        .bind(conversation)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((generation, held, state, reason)) = latest else {
+        return Ok(false);
+    };
+    if held != session || state != "ended" || reason.as_deref() != Some(SANDBOX_REPLACED) {
+        return Ok(false);
+    }
+    if !readopt(&mut tx, conversation, generation, session, route).await? {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    tracing::info!(%conversation, generation, binding = %route, "replacement sandbox resumed its harness session");
+    Ok(true)
+}
+
 /// The generation number the next binding will receive.
 pub(crate) async fn next_generation(pool: &PgPool, conversation: Uuid) -> AppResult<i64> {
     Ok(sqlx::query_scalar(
@@ -240,6 +401,7 @@ pub(crate) async fn sync(
         generation.number,
         start,
         &events,
+        route,
     )
     .await?;
     Ok(Sync::Copied(copied))
@@ -283,6 +445,7 @@ async fn store(
     generation: i64,
     start: i64,
     events: &[Value],
+    route: Option<Uuid>,
 ) -> AppResult<u64> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
     let Some(&last) = indexes.last() else {
@@ -303,7 +466,18 @@ async fn store(
         .bind(last)
         .execute(&mut *tx)
         .await?;
+    if copied > 0 {
+        crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
+            .await?;
+    }
     tx.commit().await?;
+    if copied > 0
+        && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
+            .await
+            .is_err()
+    {
+        tracing::warn!("Managed tenant workspace activity could not be recorded");
+    }
     Ok(copied)
 }
 
@@ -446,6 +620,7 @@ impl Live {
                 self.generation,
                 self.cursor,
                 &events,
+                self.conversation.minion.as_ref().map(|route| route.binding),
             )
             .await?;
             self.cursor += events.len() as i64;
@@ -613,7 +788,8 @@ async fn owner(pool: &PgPool, conversation: Uuid) -> AppResult<Uuid> {
 
 async fn sync_conversation(state: &AppState, conversation: Uuid) -> AppResult<Sync> {
     let actor = owner(&state.pool, conversation).await?;
-    let loaded = match super::load(state, actor, conversation, "read").await {
+    // Reading is not activity in the conversation's workspace; copied events are.
+    let loaded = match super::load_without_activity(state, actor, conversation, "read").await {
         Ok(loaded) => loaded,
         // Access was revoked; nothing may be read on the owner's behalf.
         Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => {
@@ -641,10 +817,7 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     let Some(conversation) = due else {
         return Ok(false);
     };
-    // New events are activity: a long turn stays on the sync schedule after its message.
-    if let Sync::Copied(1..) = sync_conversation(state, conversation).await? {
-        touch(&state.pool, conversation).await?;
-    }
+    sync_conversation(state, conversation).await?;
     Ok(true)
 }
 

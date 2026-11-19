@@ -13,12 +13,14 @@ pub(super) struct Connection {
     org_id: Uuid,
     project_id: Uuid,
     project_name: String,
+    /// The further projects this connection covers that the member can read now.
+    also_projects: Value,
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     status: String,
 }
-const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status FROM agent_connections c JOIN projects p ON p.id=c.project_id";
+const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status FROM agent_connections c JOIN projects p ON p.id=c.project_id";
 pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppResult<Connection> {
     sqlx::query_as(&format!("{PROJECTION} WHERE c.id=$1 AND c.actor_id=$2"))
         .bind(id)
@@ -51,6 +53,9 @@ pub(super) async fn list(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Create {
     project_id: Uuid,
+    /// Further projects of the same organization this connection also covers.
+    #[serde(default)]
+    also_project_ids: Vec<Uuid>,
     client_id: String,
     label: Option<String>,
 }
@@ -84,6 +89,7 @@ pub(super) async fn create(
         )
         .await?;
     insert(&mut tx, &grant, &label, Some(&token)).await?;
+    cover(&state, &mut tx, &grant, &input.also_project_ids).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -152,6 +158,133 @@ pub(super) async fn insert(
         .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(&grant.client_id).bind(label).bind(token.map(hash)).execute(&mut *conn).await?;
     audit(conn, grant, "agent_connection.create").await
 }
+/// Set the further projects a connection covers, replacing what it covered before. Each must
+/// be an active project of the connection's organization that the member can read now. The
+/// home project is always covered and is not stored again.
+pub(super) async fn cover(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    grant: &Grant,
+    projects: &[Uuid],
+) -> AppResult<()> {
+    let mut wanted: Vec<Uuid> = projects
+        .iter()
+        .copied()
+        .filter(|project| *project != grant.project_id)
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    if wanted.len() > COVERED_PROJECTS_MAX {
+        return Err(AppError::Invalid(format!(
+            "A connection covers at most {COVERED_PROJECTS_MAX} further projects."
+        )));
+    }
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM projects WHERE id=ANY($1) AND org_id=$2 AND archived_at IS NULL",
+    )
+    .bind(&wanted)
+    .bind(grant.org_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if active != wanted.len() as i64 {
+        return Err(AppError::Invalid(
+            "Choose active projects of the same organization as the connection's first project."
+                .into(),
+        ));
+    }
+    for project in &wanted {
+        state
+            .authz
+            .check_in_tx(conn, grant.actor_id, grant.org_id, *project, "read")
+            .await?;
+    }
+    sqlx::query(
+        "DELETE FROM agent_connection_projects WHERE connection_id=$1 AND NOT project_id=ANY($2)",
+    )
+    .bind(grant.id)
+    .bind(&wanted)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) SELECT $1,$2,unnest($3::uuid[]) ON CONFLICT DO NOTHING")
+        .bind(grant.id)
+        .bind(grant.org_id)
+        .bind(&wanted)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+/// Add a project the connection's own member just created through it to what the connection
+/// covers, in the creating transaction. A new project holds nothing the member had not
+/// already consented to share, so no new consent is needed; an existing project is added only
+/// by the member in Studio (`set_projects`). Returns false, changing nothing, when the
+/// connection already covers `COVERED_PROJECTS_MAX` further projects.
+pub async fn cover_created(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    connection: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    let home = sqlx::query_as::<_, Grant>("SELECT id,actor_id,org_id,project_id,client_id FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE")
+        .bind(connection).fetch_optional(&mut *conn).await?.ok_or(AppError::Unauthorized)?;
+    if home.project_id == project {
+        return Ok(true);
+    }
+    let further: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_connection_projects WHERE connection_id=$1 AND project_id<>$2",
+    )
+    .bind(connection)
+    .bind(project)
+    .fetch_one(&mut *conn)
+    .await?;
+    if further >= COVERED_PROJECTS_MAX as i64 {
+        return Ok(false);
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+    )
+    .bind(project)
+    .bind(home.org_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !active {
+        return Err(AppError::NotFound);
+    }
+    state
+        .authz
+        .check_in_tx(conn, home.actor_id, home.org_id, project, "read")
+        .await?;
+    sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(connection)
+        .bind(home.org_id)
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
+    audit(conn, &home, "agent_connection.projects").await?;
+    Ok(true)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Projects {
+    also_project_ids: Vec<Uuid>,
+}
+/// The member changes which further projects their own connection covers. The home project
+/// stays; a call in a project removed here is refused from its next request.
+pub(super) async fn set_projects(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Projects>,
+) -> AppResult<Json<Value>> {
+    let mut tx = state.pool.begin().await?;
+    let grant = sqlx::query_as::<_, Grant>("SELECT id,actor_id,org_id,project_id,client_id FROM agent_connections WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE")
+        .bind(id).bind(user.user_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    cover(&state, &mut tx, &grant, &input.also_project_ids).await?;
+    audit(&mut tx, &grant, "agent_connection.projects").await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"connection":projection(&state,id,user.user_id).await?}),
+    ))
+}
 pub(super) async fn revoke(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -197,6 +330,10 @@ pub(super) async fn reconnect(
     sqlx::query("UPDATE agent_connections SET revoked_at=COALESCE(revoked_at,now()),token_hash=NULL WHERE id=$1 AND actor_id=$2")
         .bind(id).bind(user.user_id).execute(&mut *tx).await?;
     insert(&mut tx, &grant, &old.label, Some(&token)).await?;
+    // The new connection covers what the old one did, where the member still may read it.
+    let also: Vec<Uuid> = sqlx::query_scalar("SELECT x.project_id FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=$1 AND q.archived_at IS NULL AND authz_permission_valid($2,$3,q.id,'read',false,ARRAY[]::uuid[])")
+        .bind(id).bind(grant.org_id).bind(grant.actor_id).fetch_all(&mut *tx).await?;
+    cover(&state, &mut tx, &grant, &also).await?;
     // The member set this connection's webhook in Studio; a new token keeps it.
     sqlx::query(
         "UPDATE mcp_event_subscriptions SET grant_id=$1 WHERE grant_id=$2 AND origin='studio'",

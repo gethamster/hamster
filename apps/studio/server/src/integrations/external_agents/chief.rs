@@ -3,13 +3,14 @@
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
 use super::*;
+use crate::system_mcp::links;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::time::Duration;
 use tokio::time::Instant;
 
 mod liveness;
-pub(crate) use liveness::LOST_AFTER;
+pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
 /// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
@@ -37,8 +38,8 @@ const DECISIVE: [&str; 9] = [
 ];
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run. A key
-/// belongs to its connection, which reaches one project, so the project is part of the ID:
-/// the same key sent to another project starts that project's own ask.
+/// belongs to the project its call acts in, so the project is part of the ID: the same key
+/// sent to another project starts that project's own ask.
 fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     crate::integrations::operations::validate_operation(key)?;
     let digest = format!(
@@ -55,6 +56,50 @@ fn message(args: &Value) -> AppResult<String> {
         .filter(|m| !m.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| AppError::Invalid("message is required.".into()))
+}
+
+/// Whether a `create discovery` call may start a new ask: no follow-up, and a key. Whether
+/// its key was ever sent is `queue_ask`'s to decide, under the `chief-admit` lock.
+pub(super) fn new_ask(args: &Value) -> bool {
+    !args
+        .get("continueInvocationId")
+        .is_some_and(|v| !v.is_null())
+        && args["idempotencyKey"]
+            .as_str()
+            .is_some_and(|key| crate::integrations::operations::validate_operation(key).is_ok())
+}
+
+/// Keeps a `new_ask` whose every delivery attempt found Chief's workspace starting:
+/// Studio's Chief message dispatcher sends it once the route is up, and the ask reads
+/// `working` until then. `None` when nothing was queued (`queue_ask`): the caller keeps
+/// its refusal.
+pub(super) async fn queue(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<Option<Value>> {
+    let key = args["idempotencyKey"]
+        .as_str()
+        .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
+    let (create, send) = operations(grant.project_id, key)?;
+    let conversation: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3 AND NOT isolated")
+        .bind(grant.org_id).bind(grant.actor_id).bind(&create)
+        .fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    if !super::super::conversations::admission::queue_ask(
+        state,
+        grant.org_id,
+        conversation,
+        grant.actor_id,
+        &send,
+        grant.id,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    invocation(state, grant, conversation, Some(&send))
+        .await
+        .map(Some)
 }
 
 /// The caller's own invocation: a conversation it started through MCP.
@@ -117,16 +162,42 @@ fn routed(args: &Value) -> AppResult<Uuid> {
 
 /// Someone else's ask as the teammate it asked sees it: only the questions routed to them,
 /// never the ask's messages, progress or result. `NotFound` unless a live route names them.
-async fn teammate_view(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let requests = crate::intelligence::presentation::routed_requests(
-        state,
-        grant.actor_id,
-        grant.project_id,
-        id,
-    )
-    .await?;
-    // Nothing else of the ask is the teammate's to see, not even that it finished.
-    if requests.is_empty() {
+async fn teammate_view(
+    state: &AppState,
+    grant: &Grant,
+    id: Uuid,
+    outcomes: bool,
+) -> AppResult<Value> {
+    let requests = if outcomes {
+        crate::intelligence::presentation::stored_routed_requests(
+            state,
+            grant.actor_id,
+            grant.project_id,
+            id,
+        )
+        .await?
+    } else {
+        crate::intelligence::presentation::routed_requests(
+            state,
+            grant.actor_id,
+            grant.project_id,
+            id,
+        )
+        .await?
+    };
+    let answered = if outcomes {
+        crate::intelligence::presentation::routed_outcomes(
+            state,
+            grant.actor_id,
+            grant.project_id,
+            id,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    // No private conversation status or result is disclosed by a question outcome.
+    if requests.is_empty() && answered.is_empty() {
         return Err(AppError::NotFound);
     }
     let requests: serde_json::Map<String, Value> = requests
@@ -135,9 +206,10 @@ async fn teammate_view(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<V
         .collect();
     Ok(json!({
         "invocationId": id,
-        "status": "input_required",
+        "status": if requests.is_empty() { "answered" } else { "input_required" },
         "teammateAsk": true,
         "inputRequests": requests,
+        "answeredRequests": answered,
     }))
 }
 
@@ -159,7 +231,7 @@ async fn waiting(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let mut asks = Vec::new();
     for id in ids {
         // `teammate_view` re-checks the route and answers `NotFound` once nothing waits.
-        match teammate_view(state, grant, id).await {
+        match teammate_view(state, grant, id, false).await {
             Ok(ask) => asks.push(ask),
             Err(AppError::NotFound | AppError::Forbidden | AppError::Unavailable(_)) => {}
             Err(error) => return Err(error),
@@ -213,12 +285,17 @@ fn turn_range(
     }
 }
 
-/// The delivery IDs the agent recorded receiving, each once, in the order received.
+/// Delivery IDs admitted by the agent, including a turn that fails before recording its message.
 fn received_ids(events: &[Value]) -> Vec<&str> {
     let mut ids = Vec::new();
     for id in events
         .iter()
-        .filter(|e| e["type"] == "message.received")
+        .filter(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("message.received" | "turn.started")
+            )
+        })
         .flat_map(|e| e["meta"]["deliveryIds"].as_array().into_iter().flatten())
         .filter_map(Value::as_str)
     {
@@ -251,6 +328,9 @@ async fn continuation(
                 "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
             ));
         }
+        // A new follow-up is execution demand, even before its fresh status preflight.
+        super::super::conversations::authorized(state, grant.actor_id, id, "comment").await?;
+        crate::team_work::workspace::route(state, id).await?;
         let earlier = invocation(state, grant, id, None).await?;
         if matches!(
             earlier["status"].as_str(),
@@ -265,7 +345,9 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
+/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
+/// `message` is the agent's, and may be a provider's upstream text.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
     if let Some(failed) = turn
@@ -273,10 +355,8 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         .rev()
         .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
     {
-        let text = failed["data"]["error"]["message"]
-            .as_str()
-            .or(failed["data"]["message"].as_str())
-            .unwrap_or("Chief's turn failed.");
+        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
+            .unwrap_or("Chief couldn't finish this request.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -322,14 +402,156 @@ pub(super) fn progress(turn: &[Value]) -> Value {
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
 }
 
+/// What a turn that failed had done before it stopped: its steps, its most recent tools and
+/// how many delivery threads it started. A failed ask is not an ask that never ran, and a
+/// client that reads only "failed" asks again and starts the work a second time.
+fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
+    let mut report = progress(turn);
+    let steps = report["stepsCompleted"].as_u64().unwrap_or(0);
+    let started = started_threads(turn, origin);
+    let threads = match started.len() {
+        0 => String::new(),
+        1 => " It had started 1 delivery thread.".to_owned(),
+        count => format!(" It had started {count} delivery threads."),
+    };
+    report["summary"] = json!(match (
+        steps,
+        report["recentTools"]
+            .as_array()
+            .and_then(|tools| tools.last())
+    ) {
+        (0, _) => format!("Chief stopped before it completed a step.{threads}"),
+        (_, Some(last)) => format!(
+            "Chief stopped after {steps} step(s), most recently {}.{threads}",
+            last.as_str().unwrap_or_default()
+        ),
+        _ => format!("Chief stopped after {steps} step(s).{threads}"),
+    });
+    (report, started)
+}
+
+/// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
+/// and states are Studio's own, not agent-written text, and each link is built here from
+/// Studio's origin: Chief is never left to compose one.
+fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
+    turn.iter()
+        .filter(|e| e["type"] == "action.result")
+        .filter_map(|e| {
+            let result = &e["data"]["result"];
+            let thread = result["output"]["threadId"].as_str()?;
+            (result["toolName"] == "create_thread").then(|| {
+                let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+                if let Ok(id) = Uuid::parse_str(thread) {
+                    started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
+                }
+                started
+            })
+        })
+        .collect()
+}
+
+/// Documents a turn published, from the results of its `knowledge_files` calls that published.
+/// A saved draft (`published: false`) has no `publication` and is not one. One entry per
+/// document, from the turn's latest publication of it, in the order the turn first published
+/// them: a later revision supersedes the earlier one. The IDs, revisions and links are Studio's
+/// own receipt, not agent-written text; the agent-chosen paths stay out.
+fn published(turn: &[Value]) -> Vec<Value> {
+    let mut documents: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "knowledge_files"
+    }) {
+        let receipt = &event["data"]["result"]["output"]["publication"];
+        for document in receipt["changed"].as_array().into_iter().flatten() {
+            let Some(id) = document["id"].as_str() else {
+                continue;
+            };
+            let entry = json!({
+                "documentId": id,
+                "revision": receipt["revision"],
+                "studioUrl": document["studioUrl"],
+            });
+            match documents.iter_mut().find(|known| known["documentId"] == id) {
+                Some(known) => *known = entry,
+                None => documents.push(entry),
+            }
+        }
+    }
+    documents
+}
+
+/// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
+/// had done (`progress`), what it published, and the delivery threads it started.
+fn failure(turn: &[Value], origin: &str, error: Option<Value>) -> serde_json::Map<String, Value> {
+    let (report, started) = stopped(turn, origin);
+    let mut fields = serde_json::Map::new();
+    fields.insert("status".into(), json!("failed"));
+    fields.insert(
+        "error".into(),
+        error.unwrap_or_else(
+            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
+        ),
+    );
+    fields.insert("progress".into(), report);
+    fields.insert("published".into(), json!(published(turn)));
+    if !started.is_empty() {
+        fields.insert("startedThreads".into(), json!(started));
+    }
+    let recovery = done_recovery(&Value::Object(fields.clone()), "its turn failed")
+        .unwrap_or_else(|| ASK_AGAIN.to_owned());
+    fields["error"]["recovery"] = json!(recovery);
+    fields
+}
+
+/// An ask the liveness rules declared failed (`error` from `liveness::verdict`), with what its
+/// turn had published. Its own recovery stands unless the turn did work that must not be
+/// repeated.
+fn lost(turn: &[Value], mut error: Value) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("status".into(), json!("failed"));
+    fields.insert("published".into(), json!(published(turn)));
+    if let Some(recovery) = done_recovery(
+        &Value::Object(fields.clone()),
+        "the ask stopped before Chief answered (error.message says why)",
+    ) {
+        error["recovery"] = json!(recovery);
+    }
+    fields.insert("error".into(), error);
+    fields
+}
+
+/// The recovery for a failed ask that did work that must not be repeated, decided by the one
+/// predicate the `discovery.updated` event uses (`observe::worked`); `None` when it did none.
+/// A saved document is named first: a new ask would save it a second time.
+fn done_recovery(ask: &Value, how: &str) -> Option<String> {
+    if !crate::system_mcp::events::observe::worked(ask) {
+        return None;
+    }
+    let saved = ask["published"]
+        .as_array()
+        .is_some_and(|documents| !documents.is_empty());
+    Some(if saved {
+        format!(
+            "Chief saved the documents listed in published, then {how}. Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        )
+    } else {
+        CONTINUE.to_owned()
+    })
+}
+
+/// For a turn that failed after Chief had worked on the ask.
+const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
+/// For a turn that failed before Chief did anything.
+const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
+
 /// The final reply as a result object. A caller that wants JSON asks for it in the body and
-/// parses `text` itself.
-fn result(reply: Value) -> Value {
+/// parses `text` itself. A Studio link in it on another origin is one the model composed, so
+/// it leaves on Studio's own origin (`links::pin_origin`).
+fn result(reply: Value, origin: &str) -> Value {
     let text = reply
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| reply.to_string());
-    json!({ "text": text })
+    json!({ "text": links::pin_origin(&text, origin) })
 }
 
 /// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
@@ -340,7 +562,21 @@ pub(crate) async fn invocation(
     id: Uuid,
     operation: Option<&str>,
 ) -> AppResult<Value> {
-    let history = super::super::conversations::history_as(state, grant.actor_id, id).await?;
+    // While the workspace starts, or after its start failed, the ask is read from Studio's
+    // records: an ask Studio accepted is answered, never refused.
+    let (history, starting) =
+        match super::super::conversations::history_as(state, grant.actor_id, id).await {
+            Err(error)
+                if crate::team_work::workspace::is_starting(&error)
+                    || matches!(error, AppError::WorkspaceStartFailed(_)) =>
+            {
+                (
+                    super::super::conversations::stored_history(state, grant.actor_id, id).await?,
+                    true,
+                )
+            }
+            history => (history?, false),
+        };
     let all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
@@ -364,8 +600,19 @@ pub(crate) async fn invocation(
     };
     // The ask's turn; empty until the agent records receiving it.
     let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
-    let requests =
-        crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?;
+    let mut requests = if starting {
+        // Before its first session an ask has no questions.
+        match crate::intelligence::presentation::stored_channel_requests(state, grant.actor_id, id)
+            .await
+        {
+            Err(AppError::Unavailable(_)) => Vec::new(),
+            requests => requests?,
+        }
+    } else {
+        crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?
+    };
+    crate::intelligence::outreach::question_delivery(state, grant.actor_id, id, &mut requests)
+        .await?;
     let row =
         sqlx::query("SELECT created_at,creation_operation FROM agent_conversations WHERE id=$1")
             .bind(id)
@@ -374,13 +621,13 @@ pub(crate) async fn invocation(
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
     let mut value = json!({
         "invocationId": id,
-        "createdAt": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "createdAt": liveness::asked_at(ask, created).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
     match status(events, &requests) {
         ("failed", error) => {
-            value["status"] = json!("failed");
-            value["error"] =
-                error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
+            for (field, content) in failure(events, state.config.origin(), error) {
+                value[field] = content;
+            }
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");
@@ -393,21 +640,36 @@ pub(crate) async fn invocation(
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
-            value["result"] = result(reply.unwrap_or(Value::Null));
+            value["result"] = result(reply.unwrap_or(Value::Null), state.config.origin());
+            value["published"] = json!(published(events));
+            // The delivery runs on after this answer: the client offers updates now.
+            let started = started_threads(events, state.config.origin());
+            if !started.is_empty() {
+                value["startedThreads"] = json!(started);
+            }
         }
         _ => {
             let facts =
                 liveness::facts(state, id, &deliveries, ask, range.is_some(), created).await?;
             match liveness::verdict(&facts, chrono::Utc::now()) {
                 liveness::Verdict::Failed(error) => {
-                    value["status"] = json!("failed");
-                    value["error"] = error;
+                    for (field, content) in lost(events, error) {
+                        value[field] = content;
+                    }
                 }
                 liveness::Verdict::Working {
                     last_activity,
                     stalled,
                 } => {
                     let mut report = progress(events);
+                    if facts.queued {
+                        report["summary"] = json!(match &facts.delivery {
+                            Some((_, at)) => liveness::workspace_starting_summary(
+                                chrono::Utc::now() - (*at).max(facts.asked_at)
+                            ),
+                            None => liveness::WORKSPACE_STARTING.to_owned(),
+                        });
+                    }
                     report["lastActivityAt"] =
                         json!(last_activity.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
                     if let Some(stalled) = stalled {
@@ -555,14 +817,61 @@ pub(super) async fn execute(
                 }
             };
             scoped(state, grant, conversation).await?;
-            // Delivery goes through the team workspace route, as any Chief message does.
-            super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
-                .await?;
+            if !crate::team_work::workspace::placed(state, conversation).await?
+                && let Err(error) =
+                    crate::team_work::workspace::ensure(state, grant.project_id).await
+            {
+                tracing::warn!(project=%grant.project_id, %error, "Chief workspace request pending");
+            }
+            // Delivery goes through the team workspace route, as any Chief message does. An ask
+            // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
+            // repeat with its key only reads it.
+            if let Err(error) =
+                super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
+                    .await
+            {
+                let queued = matches!(error, AppError::Unavailable(_))
+                    && super::super::conversations::admission::queued(
+                        state,
+                        grant.org_id,
+                        grant.actor_id,
+                        &send,
+                    )
+                    .await?;
+                if !queued {
+                    return Err(error);
+                }
+            }
             invocation(state, grant, conversation, Some(&send)).await
+        }
+        "chief.get" if args["requestId"].is_string() => {
+            let id = routed(args)?;
+            let request = args["requestId"].as_str().unwrap_or_default();
+            let view = teammate_view(state, grant, id, true).await?;
+            let question = view["inputRequests"]
+                .get(request)
+                .cloned()
+                .or_else(|| {
+                    view["answeredRequests"]
+                        .as_array()?
+                        .iter()
+                        .find(|q| q["requestId"] == request)
+                        .cloned()
+                })
+                .ok_or(AppError::NotFound)?;
+            Ok(json!({"invocationId":id,"question":question}))
         }
         "chief.get" => match owned(state, grant, args).await {
             Ok(id) => invocation(state, grant, id, None).await,
-            Err(AppError::NotFound) => teammate_view(state, grant, routed(args)?).await,
+            Err(AppError::NotFound) => {
+                teammate_view(
+                    state,
+                    grant,
+                    routed(args)?,
+                    args["questionOutcomes"] == true,
+                )
+                .await
+            }
             Err(error) => Err(error),
         },
         "chief.waiting" => waiting(state, grant).await,
@@ -605,9 +914,20 @@ pub(super) async fn execute(
                     )
                     .await?;
                     let held = replies.iter().any(|reply| reply["state"] == "held");
+                    let already_answered =
+                        replies.iter().any(|reply| reply["alreadyAnswered"] == true);
+                    let outcomes = crate::intelligence::presentation::routed_outcomes(
+                        state,
+                        grant.actor_id,
+                        grant.project_id,
+                        id,
+                    )
+                    .await?;
                     let answered: Vec<&String> = answers.iter().map(|(r, _, _)| r).collect();
                     // A held answer waits for the other teammates asked in the same batch.
-                    let summary = if held {
+                    let summary = if already_answered {
+                        "This question already has a committed answer. Your later response did not replace it or resume the work again."
+                    } else if held {
                         "Your answer is saved. It goes to Chief when the other teammates it asked have answered."
                     } else {
                         "Your answer reached Chief. The teammate who asked continues the work."
@@ -617,6 +937,8 @@ pub(super) async fn execute(
                         "teammateAsk": true,
                         "answered": answered,
                         "held": held,
+                        "alreadyAnswered": already_answered,
+                        "answeredRequests": outcomes,
                         "summary": summary,
                     }))
                 }
@@ -632,9 +954,17 @@ pub(super) async fn execute(
             ) {
                 return Ok(current);
             }
-            Err(AppError::Conflict(
-                r#"Cancelling a running Discovery ask is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
-            ))
+            // The route's general recovery (read it again, then retry) would loop: a retry is
+            // refused the same way until the ask finishes.
+            Err(AppError::ConflictWithRecovery {
+                message:
+                    "This ask is still running. A running Discovery ask cannot be stopped yet."
+                        .into(),
+                recovery: format!(
+                    "Do not retry the cancel. Wait for the ask to finish: read discovery/{id}. \
+                     To change its course, send a follow-up after it finishes: message discovery/{id}?key=<key>."
+                ),
+            })
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
     }
@@ -643,6 +973,200 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 11 November 2026: an ask ran 29 steps and started a delivery thread, then a
+    /// model call was cut off. The client was told only "failed" with the model error's text
+    /// and the call that starts a new ask, so it asked again.
+    #[test]
+    fn a_turn_that_failed_reports_what_it_had_done() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"research_search"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"toolName":"create_thread"}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued"}}}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"team_status","output":{"threadId":"not-a-start"}}}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"turn.failed","data":{"message":"A model call was interrupted before it finished and was not repeated, so this turn stopped."}}),
+        ];
+        assert_eq!(status(&turn, &[]).0, "failed");
+        let (report, started) = stopped(&turn, "https://studio.example");
+        assert_eq!(report["stepsCompleted"], 2);
+        assert_eq!(
+            report["summary"],
+            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 delivery thread."
+        );
+        assert_eq!(
+            started,
+            vec![
+                json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued","studioUrl":"https://studio.example/#thread=13bd2396-7067-497c-9191-b55055d70eae"})
+            ]
+        );
+        // A turn that failed before any step started nothing, and says so.
+        let (report, started) = stopped(
+            &[
+                json!({"type":"message.received"}),
+                json!({"type":"turn.failed","data":{"message":"boom"}}),
+            ],
+            "https://studio.example",
+        );
+        assert_eq!(
+            report["summary"],
+            "Chief stopped before it completed a step."
+        );
+        assert!(started.is_empty());
+        assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
+
+    /// A thread a turn started carries the link Studio builds from its configured origin,
+    /// whatever that origin is, and none when the ID is not a thread ID.
+    #[test]
+    fn a_started_thread_carries_a_link_from_the_configured_origin() {
+        let id = "13bd2396-7067-497c-9191-b55055d70eae";
+        let turn = [
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":id,"state":"queued"}}}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":"../x","state":"queued"}}}}),
+        ];
+        for origin in [
+            "https://acme.example",
+            "http://127.0.0.1:17310",
+            "http://localhost:3000",
+        ] {
+            let started = started_threads(&turn, origin);
+            assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
+            assert!(started[1].get("studioUrl").is_none());
+        }
+    }
+
+    /// A reply's Studio link on the wrong host leaves on Studio's origin; the rest of the
+    /// reply is untouched.
+    #[test]
+    fn a_reply_never_links_a_studio_page_on_another_host() {
+        let id = "5762b87d-ca6c-4753-bea9-5a0d96b50a00";
+        let origin = "https://foundry.example";
+        let text = format!(
+            "Thread: https://invented.example/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+        );
+        assert_eq!(
+            result(json!(text), origin)["text"],
+            format!(
+                "Thread: {origin}/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+            )
+        );
+    }
+
+    /// A capture's card says "saved" only from what the turn published: each changed document
+    /// of a `knowledge_files` publication, with Studio's revision and link. A saved draft
+    /// (`published: false`), another tool's result, or a turn with no call publishes nothing.
+    #[test]
+    fn a_turn_reports_only_the_documents_it_published() {
+        let document = "7b3a0c1e-2f4d-4a6b-8c9d-0e1f2a3b4c5d";
+        let draft = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"draftCheckpoint":{"checkpointId":"c"},"published":false,"baseRevision":"r0"}}}});
+        let publication = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":"r1","manifest":{},"studioUrl":"https://s/#knowledge","changed":[{"id":document,"path":"decisions/csv.md","studioUrl":"https://s/#knowledge&doc=d"}]},"accepted":false}}}});
+        let other = json!({"type":"action.result","data":{"result":{"toolName":"team_status","output":{"publication":{"revision":"r2","changed":[{"id":"x","studioUrl":"u"}]}}}}});
+        assert_eq!(
+            published(&[draft.clone(), publication, other.clone()]),
+            vec![
+                json!({"documentId":document,"revision":"r1","studioUrl":"https://s/#knowledge&doc=d"})
+            ]
+        );
+        assert!(published(&[draft, other]).is_empty());
+        assert!(published(&[json!({"type":"message.received"})]).is_empty());
+    }
+
+    /// A `knowledge_files` publication receipt changing the given documents.
+    fn publication(revision: &str, documents: &[&str]) -> Value {
+        let changed: Vec<Value> = documents
+            .iter()
+            .map(|id| json!({"id":id,"path":"p.md","studioUrl":format!("https://s/#knowledge&doc={id}&rev={revision}")}))
+            .collect();
+        json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":revision,"changed":changed},"accepted":false}}}})
+    }
+
+    #[test]
+    fn a_document_published_twice_is_listed_once_at_its_latest_revision() {
+        let turn = [
+            publication("r1", &["a"]),
+            publication("r2", &["b"]),
+            publication("r3", &["a"]),
+        ];
+        assert_eq!(
+            published(&turn),
+            vec![
+                json!({"documentId":"a","revision":"r3","studioUrl":"https://s/#knowledge&doc=a&rev=r3"}),
+                json!({"documentId":"b","revision":"r2","studioUrl":"https://s/#knowledge&doc=b&rev=r2"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_ask_says_what_its_turn_published() {
+        let failed = json!({"type":"turn.failed","data":{"message":"model call aborted"}});
+        let error = || Some(json!({"code":-32000,"message":"model call aborted"}));
+        // Published, then failed before any step completed.
+        let after_publishing = failure(
+            &[
+                json!({"type":"message.received"}),
+                publication("r1", &["a"]),
+                failed.clone(),
+            ],
+            "https://studio.example",
+            error(),
+        );
+        assert_eq!(after_publishing["status"], "failed");
+        assert_eq!(after_publishing["progress"]["stepsCompleted"], 0);
+        assert_eq!(
+            after_publishing["published"],
+            json!([{"documentId":"a","revision":"r1","studioUrl":"https://s/#knowledge&doc=a&rev=r1"}])
+        );
+        // The document is saved, so the recovery says so and never says to ask again with a new key.
+        assert_eq!(
+            after_publishing["error"]["recovery"],
+            "Chief saved the documents listed in published, then its turn failed. Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        );
+        // Worked without saving anything: continue, as before.
+        let worked = failure(
+            &[
+                json!({"type":"message.received"}),
+                json!({"type":"step.completed"}),
+                failed.clone(),
+            ],
+            "https://studio.example",
+            error(),
+        );
+        assert_eq!(worked["error"]["recovery"], CONTINUE);
+        let before_anything = failure(
+            &[json!({"type":"message.received"}), failed],
+            "https://studio.example",
+            error(),
+        );
+        assert_eq!(before_anything["published"], json!([]));
+        assert_eq!(before_anything["error"]["recovery"], ASK_AGAIN);
+    }
+
+    #[test]
+    fn an_ask_whose_session_ended_after_publishing_says_not_to_ask_again() {
+        // What `liveness::verdict` returns for a session that ended.
+        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended (gone) before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
+        let saved = lost(
+            &[
+                json!({"type":"message.received"}),
+                publication("r1", &["a"]),
+            ],
+            ended(),
+        );
+        assert_eq!(saved["status"], "failed");
+        assert_eq!(saved["published"][0]["documentId"], "a");
+        assert_eq!(saved["error"]["reason"], "session_ended");
+        assert_eq!(
+            saved["error"]["recovery"],
+            "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why). Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        );
+        // Without a publication the liveness recovery stands as it was.
+        let nothing = lost(&[json!({"type":"message.received"})], ended());
+        assert_eq!(nothing["published"], json!([]));
+        assert_eq!(nothing["error"], ended());
+    }
 
     #[test]
     fn a_working_ask_reports_its_progress() {
@@ -671,20 +1195,48 @@ mod tests {
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
-        // The sequence a Chief turn records when its model call is aborted.
-        let events = vec![
-            json!({"type":"message.received"}),
-            json!({"type":"step.started"}),
-            json!({"type":"step.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
-        ];
+        // The sequence a Chief turn records when its model call fails. The ask's error is
+        // never the event's message (here a provider's upstream text), only a coded
+        // refusal's sentence or a fixed line.
+        let failed = |data: Value| {
+            status(
+                &[
+                    json!({"type":"message.received"}),
+                    json!({"type":"step.started"}),
+                    json!({"type":"step.failed","data":data.clone()}),
+                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                ],
+                &[],
+            )
+        };
         assert_eq!(
-            status(&events, &[]),
+            failed(json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
             (
                 "failed",
-                Some(json!({"code":-32000,"message":"model call aborted"}))
+                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
             )
+        );
+        let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
+        let ask_error =
+            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code(),"retryable":true}})),
+            ask_error(refused.sentence())
+        );
+        // A failed session carries the reason the same way.
+        let session = [
+            json!({"type":"message.received"}),
+            json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code()}}}),
+        ];
+        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
+            ask_error(refused.sentence())
         );
     }
 
@@ -738,6 +1290,7 @@ mod tests {
             state: "complete".into(),
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
+            queued: false,
         };
         let mut deliveries = liveness::Deliveries {
             accepted: vec![delivery("first")],
@@ -775,11 +1328,43 @@ mod tests {
             .map(|d| deliveries.recorded(d, &received))
             .collect();
         assert_eq!(ids, [Some("u2".into()), Some("u1".into())]);
+        // A native input-response turn is not the next user message. A pending
+        // follow-up must not report that earlier turn's completed result.
+        assert_eq!(
+            deliveries.recorded(
+                &deliveries.accepted[0],
+                &[
+                    "eve:browser:eve:op:first",
+                    "eve:browser:eve:op:input-response",
+                ],
+            ),
+            None
+        );
         // Eve's own stamping, the ID Studio derived, is matched exactly.
         let eve = deliveries.accepted[1].eve.clone();
         assert_eq!(
             deliveries.recorded(&deliveries.accepted[1], &["other", &eve]),
             Some(eve)
+        );
+    }
+
+    #[test]
+    fn failed_followup_before_message_receipt_is_not_left_working() {
+        let events = vec![
+            json!({"type":"message.received","meta":{"deliveryIds":["first"]}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+            json!({"type":"turn.started","meta":{"deliveryIds":["followup"]}}),
+            json!({"type":"turn.started","meta":{"deliveryIds":["followup"]}}),
+            json!({"type":"session.failed","data":{"message":"context forbidden"}}),
+        ];
+        let received = received_ids(&events);
+        assert_eq!(received, ["first", "followup"]);
+        let (start, end) = turn_range(&events, Some(received[1]), &[], 2).unwrap();
+        let (state, error) = status(&events[start..end], &[]);
+        assert_eq!(state, "failed");
+        assert_eq!(
+            error.unwrap()["message"],
+            "Chief couldn't finish this request."
         );
     }
 
@@ -808,7 +1393,10 @@ mod tests {
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"error":{"message":"boom"}}}),
         ];
-        assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
+        assert_eq!(
+            status(&failed, &[]).1.unwrap()["message"],
+            "Chief couldn't finish this request."
+        );
     }
 
     /// Drive `settle` with scripted live-read signals and re-read results. A missing signal
@@ -1024,9 +1612,12 @@ mod tests {
 
     #[test]
     fn results_are_the_reply_text() {
-        assert_eq!(result(json!("plain")), json!({"text":"plain"}));
         assert_eq!(
-            result(json!("{\"ok\":1}")),
+            result(json!("plain"), "https://studio.example"),
+            json!({"text":"plain"})
+        );
+        assert_eq!(
+            result(json!("{\"ok\":1}"), "https://studio.example"),
             json!({"text":"{\"ok\":1}"}),
             "a reply that looks like JSON stays text, whatever the body asked for"
         );

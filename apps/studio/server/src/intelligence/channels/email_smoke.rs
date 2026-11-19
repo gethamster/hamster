@@ -1,5 +1,6 @@
 //! Rejected email advances durably without hiding pending native dispatch.
 use super::*;
+use crate::integrations::conversations::fake_harness::Environment;
 
 pub(super) async fn exercise(
     state: &AppState,
@@ -18,6 +19,7 @@ pub(super) async fn exercise(
     .await?;
     let connection = Uuid::new_v4();
     let original = studio_core::env::var("STUDIO_CHANNEL_CONNECTIONS_JSON")?;
+    let _restore = Environment::keys(&["STUDIO_CHANNEL_CONNECTIONS_JSON"]);
     let mut configured: Vec<Value> = serde_json::from_str(&original)?;
     configured.push(json!({"connectionId":connection,"organizationId":org,"provider":"email","providerWorkspace":"inbox@example.com","resourceId":resource,"trustedMta":"mx.example.com"}));
     // The owning broker smoke runs alone; this fixture configuration is process-local.
@@ -81,8 +83,5 @@ pub(super) async fn exercise(
     channels::execute(state,&context,"channelbinding.create",json!({"connectionId":connection,"provider":"email","providerWorkspace":"inbox@example.com","externalMemberId":"owner@example.com","actorId":actor,"resourceId":resource})).await?;
     channels::email_confirmations::tests::exercise(state, actor, org, resource, connection, 3)
         .await?;
-    unsafe {
-        std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON", original);
-    }
-    Ok(())
+    super::recovery_smoke::exercise(state, actor, org, resource, connection).await
 }

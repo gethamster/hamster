@@ -47,11 +47,10 @@ def output(arguments, **options):
 def images(commit, models):
     """The release image recipes, unchanged from the retired Cloud Build configs."""
     native = [f'--build-arg=SYSTEM_SOURCE_COMMIT={commit}']
-    environment = ['--file=sandboxes/environments/Dockerfile', '--platform=linux/amd64', '--build-arg=SOURCE=bundles', *native,
-                   f'--build-arg=MODEL_PROVIDER={models["environment_provider"]}',
-                   f'--build-arg=MODEL_ID={models["environment_id"]}']
+    # Environment images carry no agent (the owner delivers it), so no model profile.
+    environment = ['--file=sandboxes/environments/Dockerfile', '--platform=linux/amd64', '--build-arg=SOURCE=bundles', *native]
     return {
-        'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile']),
+        'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile', *native]),
         'sandbox-access': ('sandbox-access', 'repository', ['--file=packages/sandbox-access/Dockerfile', *RUST_SERVICE_ARGS]),
         'sandbox-preview': ('sandbox-preview', 'repository', ['--file=packages/sandbox-preview/Dockerfile', '--build-arg=WEB_BUILD_IMAGE=' + WEB_IMAGE, *RUST_SERVICE_ARGS]),
         'model-broker': ('model-broker', 'repository', ['--file=packages/model-broker/Dockerfile', *RUST_SERVICE_ARGS]),
@@ -68,18 +67,21 @@ def changed_images(paths):
     common = {'LICENSE', '.dockerignore', 'scripts/release-images.py'}
     studio = json.loads((ROOT / '.dagger/studio.json').read_text())['source_paths']
     agent = json.loads((ROOT / '.dagger/agent.json').read_text())['source_paths']
-    environment = ('sandboxes/environments', 'apps/agent', 'packages/identity',
-                   'packages/dependency-preparation/preparation.py',
-                   'apps/studio/server/examples/thread-minion')
+    environment = ('sandboxes/environments', 'packages/dependency-preparation/preparation.py')
     inputs = {
         'studio': studio,
         'agent': agent,
-        'sandbox-access': ('packages/identity', 'packages/provider-library', 'packages/sandbox-access',
+        'sandbox-access': ('packages/github-authority', 'packages/identity', 'packages/platform-telemetry',
+                           'packages/provider-library', 'packages/sandbox-access',
                            'packages/sandbox-credential-relay', 'apps/agent/extensions/sandbox-network-profile',
-                           'apps/agent/extensions/sandbox-placement-policy'),
-        'sandbox-preview': ('apps/studio/web', 'packages/identity', 'packages/sandbox-access/proto',
-                            'packages/sandbox-preview'),
-        'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation'),
+                           'apps/agent/extensions/sandbox-placement-policy',
+                           'apps/agent/extensions/service-lifecycle',
+                           'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
+                           'apps/studio/server/examples/thread-minion/github-installation.profile.yaml'),
+        'sandbox-preview': ('apps/studio/web', 'apps/agent/extensions/service-lifecycle', 'packages/identity',
+                            'packages/platform-telemetry', 'packages/sandbox-access/proto', 'packages/sandbox-preview'),
+        'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation',
+                         'apps/agent/extensions/service-lifecycle'),
         'thread-minion': environment,
         'team-workspace': environment,
     }
@@ -101,8 +103,7 @@ def plan(args):
             'Registry must be an Artifact Registry Docker repository')
     tag = args.tag or commit
     require(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', tag), 'Invalid image tag')
-    models = dict(provider=args.model_provider, id=args.model_id,
-                  environment_provider=args.environment_model_provider, environment_id=args.environment_model_id)
+    models = dict(provider=args.model_provider, id=args.model_id)
     for value in models.values():
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value), 'Invalid model profile value')
     selected = [key for name in (SETS if args.set == 'all' else [args.set]) for key in SETS[name]]
@@ -246,8 +247,6 @@ def main():
     planned.add_argument('--changed-since')
     planned.add_argument('--model-provider', required=True)
     planned.add_argument('--model-id', required=True)
-    planned.add_argument('--environment-model-provider', required=True)
-    planned.add_argument('--environment-model-id', required=True)
     built = commands.add_parser('build')
     built.add_argument('--entry', required=True)
     built.add_argument('--source-commit', required=True)

@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
-import { useActionFeedback } from "@/components/ActionFeedback";
 import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
 import { ChatComposer } from "@/components/ChatComposer";
@@ -31,10 +30,17 @@ import { SubmitField } from "@/components/SubmitField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/sonner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AccessView } from "./admin/AccessPage";
+import type { Access, AccessData } from "./admin/admin-types";
+import { AgentConsentForm, type ConsentView } from "./AgentConsent";
+import { AgentWebhook } from "./AgentWebhook";
+import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
+import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
-import type { DocumentView } from "./knowledge-types";
+import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 
 const nothing = () => {};
@@ -42,11 +48,19 @@ const nothing = () => {};
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
+  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
-    rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
-  /** The same document opened on its Activity, where the decision's receipt shows. */
-  "knowledge-document-activity": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
-    rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} initialSection="activity" />,
+    rationale="" setRationale={nothing} decisionError="" pending={false} open={nothing} decide={async () => {}} />,
+  /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
+  "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
+  /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
+  "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
+  /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
+  "project-access": data => {
+    const { admin, access } = data as { admin: AccessData; access: Access };
+    return <AccessView data={admin} base="" busy={false} mutate={async () => false} canManageOrganization projectId={access.resource.id} access={access}
+      loading={false} error="" retryable={false} reload={async () => {}} />;
+  },
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];
@@ -74,9 +88,16 @@ function Picker({ variant }: { variant?: "field" | "ghost" }) {
   const [value, setValue] = useState(variant === "field" ? "" : "auto");
   return <PillPicker ariaLabel="Release policy" variant={variant} placeholder="Choose a policy" value={value} onChange={setValue} options={POLICY} />;
 }
-function Feedback() {
-  const say = useActionFeedback();
-  return <Button variant="outline" onClick={() => say("Link copied")}>Show feedback</Button>;
+/** The toast specimen: an error, a success, and a persistent error that offers Try again. */
+export function ToastSpecimen() {
+  const saved = () => toast.success("Release settings saved.", { id: "gallery:success" });
+  return <div className="mcp-web-row">
+    <Button variant="outline" onClick={() => toast.error("The update request could not be saved. Refresh the page.", { id: "gallery:error" })}>Show error</Button>
+    <Button variant="outline" onClick={saved}>Show success</Button>
+    <Button variant="outline" onClick={() => toast.error("Studio is temporarily unavailable (503). Try again in a few minutes.", {
+      id: "gallery:retry", duration: Infinity, closeButton: true, action: { label: "Try again", onClick: saved },
+    })}>Show error with retry</Button>
+  </div>;
 }
 function AddAction() {
   const [open, setOpen] = useState(false);
@@ -104,7 +125,7 @@ function Submit() {
 function ActionMenu() {
   return <Menu.Root>
     <Menu.Trigger render={<Button variant="outline" size="sm" />}>Thread actions</Menu.Trigger>
-    <ActionMenuContent label="Thread actions" side="bottom" error="Couldn’t archive the thread">
+    <ActionMenuContent label="Thread actions" side="bottom">
       <Menu.Item className="action-menu-item">Rename</Menu.Item>
       <Menu.Separator className="action-menu-separator" />
       <Menu.Item className="action-menu-item">Archive</Menu.Item>
@@ -150,7 +171,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <DetailRow icon={<FileText size={16} />} title="Walkthrough" meta="3 screenshots" />
   </DividedList>],
   ["ConfirmInline", <DividedList card><DetailRow icon={<KeyRound size={16} />} title="DEPLOY_KEY" meta="Secret"
-    panel={<ConfirmInline label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
+    panel={<ConfirmInline autoFocus={false} label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
   ["FileList", <div className="mcp-web-stack">
     <FileList view="list" files={FILES} onOpen={nothing} /><FileList view="grid" files={FILES} onOpen={nothing} /><FileList view="table" selectedId="plan" files={FILES} onOpen={nothing} />
   </div>],
@@ -171,7 +192,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <EmptyList message="Couldn’t load threads" role="alert" action={{ label: "Try again", onClick: nothing }} />
   </div>],
   ["LoadingPulse", <div className="mcp-web-loading"><LoadingPulse label="Loading threads" /></div>],
-  ["useActionFeedback", <Feedback />],
+  ["toast", <ToastSpecimen />],
   ["MessageBubble", <div className="mcp-web-stack">
     <MessageBubble author="Jordan Kim">Holding. Ceiling lands by Friday.</MessageBubble>
     <MessageBubble author="You" outgoing>Good, keep the rollback on the thread.</MessageBubble>
@@ -180,7 +201,23 @@ const PIECES: [name: string, piece: ReactNode][] = [
   ["PersonAvatar", <div className="mcp-web-row"><PersonAvatar name="Lena Okafor" /><PersonAvatar name="Priya Sharma" /><PersonAvatar name="Marcus Rodriguez" /></div>],
 ];
 
-/** Components → Web: Studio's ready web components on one canvas, each with its name. */
+const GROUPS = [
+  { title: "Actions", names: ["Button", "PanelActions", "PanelAddAction", "BackButton", "ActionMenuContent"] },
+  { title: "Inputs and forms", names: ["Input", "SearchInput", "PillPicker", "SubmitField", "Settings"] },
+  { title: "Navigation", names: ["PageHeader", "PageTabs", "PanelContentHeader", "ListToolbar"] },
+  { title: "Lists and content", names: ["ListRow", "DividedList and DetailRow", "FileList", "Table", "MarkdownView", "EvidenceDisclosure"] },
+  { title: "Conversation", names: ["MessageBubble", "ChatComposer", "PersonAvatar"] },
+  { title: "Status and feedback", names: ["StatusPill", "ConfirmInline", "EmptyList", "LoadingPulse", "toast"] },
+];
+const WIDE_PIECES = new Set(["ListToolbar", "FileList", "MarkdownView", "MessageBubble"]);
+
+/** Components grouped by purpose, with a consistent stage for each live example. */
 export function WebCanvas() {
-  return <div className="mcp-web-canvas">{PIECES.map(([name, piece]) => <figure key={name}><figcaption>{name}</figcaption>{piece}</figure>)}</div>;
+  return <div className="mcp-web-canvas">{GROUPS.map(group => <section className="component-section" key={group.title} aria-label={group.title}>
+    <h2>{group.title}</h2>
+    <div className="component-grid">{group.names.map(name => <figure className="component-specimen" data-wide={WIDE_PIECES.has(name) || undefined} key={name}>
+      <figcaption>{name}</figcaption>
+      <div className="component-stage">{PIECES.find(([pieceName]) => pieceName === name)?.[1]}</div>
+    </figure>)}</div>
+  </section>)}</div>;
 }

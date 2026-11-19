@@ -122,6 +122,8 @@ async fn main() -> anyhow::Result<()> {
         )?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    // As `studio serve`: GitHub is set up once from Studio's settings.
+    studio::github::start(state.config.origin())?;
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local knowledge fixture ready on 127.0.0.1:18780; client grants retained privately.");
     axum::serve(listener, studio::router(state))

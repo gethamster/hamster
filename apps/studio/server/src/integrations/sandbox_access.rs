@@ -181,8 +181,8 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
-        let github_repository = crate::github::tokens::repo_provider(project);
-        let github_member = crate::github::tokens::user_provider(input.actor_id);
+        let github_repository = system_github_authority::repo_provider(project);
+        let github_member = system_github_authority::user_provider(input.actor_id);
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -310,7 +310,7 @@ async fn authorize_credential(
         return Err(AppError::Forbidden);
     }
     if input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id)
-        && input.sandbox_ref != crate::github::tokens::user_provider(input.actor_id)
+        && input.sandbox_ref != system_github_authority::user_provider(input.actor_id)
     {
         crate::model_access::router_providers::authorize_credential(
             pool,
@@ -346,7 +346,7 @@ async fn authorize_repository_credential(
         .await?;
     if !projects
         .iter()
-        .any(|project| crate::github::tokens::repo_provider(*project) == input.sandbox_ref)
+        .any(|project| system_github_authority::repo_provider(*project) == input.sandbox_ref)
     {
         return Err(AppError::Forbidden);
     }
@@ -380,8 +380,10 @@ async fn authorize_request(
     let mut tx = pool.begin().await?;
     let scoped;
     let authz = if let Some(grant) = input.external_grant_id {
-        let row=sqlx::query("SELECT actor_id,org_id,project_id FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND token_hash IS NOT NULL")
-            .bind(grant).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        // The grant acts in the conversation's own project when the connection covers it,
+        // and otherwise in its home project, where the checks below refuse the conversation.
+        let row=sqlx::query("SELECT c.actor_id,c.org_id,COALESCE((SELECT v.project_id FROM agent_conversations v WHERE v.id=$2 AND v.org_id=c.org_id AND agent_connection_covers(c.id,v.project_id)),c.project_id) AS project_id FROM agent_connections c WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL")
+            .bind(grant).bind(input.conversation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
         if row.get::<Uuid, _>("actor_id") != input.actor_id
             || row.get::<Uuid, _>("org_id") != input.organization_id
         {
@@ -490,14 +492,18 @@ async fn authorize_request(
             )
             .await?;
         // A preview port is use: while a tab stays open this is its renewal signal.
-        // `preview::resolve` stamps it too, on a member's open.
+        // `preview::resolve` stamps it too, on a member's open. A dispatch holds the row
+        // while its owner's role sync waits for the organization row held here, so the
+        // wait is bounded (`bound_waits`) and a busy one is 503; the next lease stamps it.
         if input.port.is_some() {
+            crate::team_work::bound_waits(&mut tx).await?;
             sqlx::query(
                 "UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1",
             )
             .bind(resource)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| crate::team_work::busy(error.into()))?;
         }
         let revision: i64 =
             sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
@@ -928,8 +934,8 @@ mod tests {
                 json!({"tenant_id":"tenant-a","actor_id":actor,"organization_id":org,"conversation_id":org,"operation_id":Uuid::new_v4(),"action":"credential","sandbox_ref":provider}),
             )?)
         };
-        let user = crate::github::tokens::user_provider;
-        let repo = crate::github::tokens::repo_provider;
+        let user = system_github_authority::user_provider;
+        let repo = system_github_authority::repo_provider;
         // A member writes only their own GitHub user provider.
         assert!(
             authorize_credential(&pool, "tenant-a", request(member, user(member))?)

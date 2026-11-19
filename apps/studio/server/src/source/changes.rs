@@ -17,7 +17,17 @@ use uuid::Uuid;
 mod accepted;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
+#[cfg(test)]
+mod merge_fixtures;
 mod our_git;
+mod rejection;
+pub(super) use rejection::reject;
+
+/// One pass of the Source worker that brings settled delivery threads up to date with their
+/// base branch when they don't conflict.
+pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
+    our_git::reconcile::pass(state).await
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +51,21 @@ pub(super) struct Change {
     state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_sha: Option<String>,
+    /// The live branch to open when this frozen submission is no longer current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_change_id: Option<String>,
+    /// Why a held change is still held after Studio tried to bring it up to date:
+    /// `conflict` (the thread and its base conflict, and nobody accepted the change yet),
+    /// `resolving` (Studio asked the thread to resolve that conflict), `unresolved` (the
+    /// thread did not resolve it, or can't be asked), `working` (the thread's turn is still
+    /// running) or `unavailable` (the update could not run). Absent when it was not tried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_reason: Option<String>,
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
+    #[serde(default)]
+    can_reject: bool,
     checks: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
@@ -114,6 +136,7 @@ impl Permissions {
             return Change {
                 can_review: false,
                 can_approve: false,
+                can_reject: false,
                 ..change
             };
         }
@@ -123,6 +146,7 @@ impl Permissions {
         Change {
             can_review: change.can_review && self.write,
             can_approve: change.can_approve && self.merge,
+            can_reject: change.can_reject && self.write,
             ..change
         }
     }
@@ -238,27 +262,40 @@ pub(super) async fn list(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<ChangeListQuery>,
 ) -> AppResult<Json<Value>> {
-    let permissions = authorize(&state, user.user_id, org, project).await?;
+    let (changes, errors) = list_as(&state, user.user_id, org, project, query.recorded).await?;
+    Ok(Json(json!({"changes":changes,"errors":errors})))
+}
+
+/// The project's changes `actor` may see, each with what they may do to it, and the
+/// notices of sources that could not be read.
+async fn list_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    recorded: bool,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
+    let permissions = authorize(state, actor, org, project).await?;
     let (our, github, accepted) = tokio::join!(
         async {
             if !permissions.read {
                 Ok((vec![], vec![]))
-            } else if query.recorded {
-                our_git::recorded(&state, org, project)
+            } else if recorded {
+                our_git::recorded(state, org, project)
                     .await
                     .map(|changes| (changes, vec![]))
             } else {
-                our_git::list(&state, user.user_id, org, project).await
+                our_git::list(state, actor, org, project).await
             }
         },
         async {
-            if permissions.github && !query.recorded {
-                github::list(&state, org, project).await
+            if permissions.github && !recorded {
+                github::list(state, org, project).await
             } else {
                 Ok((vec![], vec![]))
             }
         },
-        accepted::list(&state, org, project),
+        accepted::list(state, org, project),
     );
     let mut changes = Vec::new();
     let mut errors = Vec::new();
@@ -291,19 +328,19 @@ pub(super) async fn list(
             || !represented.contains(&(change.repository_id.clone(), change.head_sha.clone()))
     });
     // An authorization change while the list is being read must not leak a result.
-    let current = authorize(&state, user.user_id, org, project).await?;
+    let current = authorize(state, actor, org, project).await?;
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
     }
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(&state, user.user_id, org, project, &change, current).await {
+        match visible_change(state, actor, org, project, &change, current).await {
             Ok(access) => visible.push(access.apply(change)),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(Json(json!({"changes":visible,"errors":errors})))
+    Ok((visible, errors))
 }
 
 fn public_error(error: &AppError) -> String {
@@ -311,6 +348,7 @@ fn public_error(error: &AppError) -> String {
         AppError::Unavailable(message)
         | AppError::Conflict(message)
         | AppError::Invalid(message) => message.clone(),
+        AppError::BinderWaiting(_) | AppError::MustLinkGitHub => error.to_string(),
         _ => "Some source changes could not be loaded. Refresh to try again.".into(),
     }
 }
@@ -320,12 +358,25 @@ pub(super) async fn detail(
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
 ) -> AppResult<Json<Change>> {
-    let id = ChangeId::parse(&id)?;
-    require_change(&state, user.user_id, org, project, &id).await?;
-    let value = load(&state, org, project, id, true).await?;
-    let permissions = authorize(&state, user.user_id, org, project).await?;
-    let access = visible_change(&state, user.user_id, org, project, &value, permissions).await?;
-    Ok(Json(access.apply(value)))
+    detail_as(&state, user.user_id, org, project, &id)
+        .await
+        .map(Json)
+}
+
+/// One change with its files and patch, as `actor` may see and act on it.
+async fn detail_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: &str,
+) -> AppResult<Change> {
+    let id = ChangeId::parse(id)?;
+    require_change(state, actor, org, project, &id).await?;
+    let value = load(state, org, project, id, true).await?;
+    let permissions = authorize(state, actor, org, project).await?;
+    let access = visible_change(state, actor, org, project, &value, permissions).await?;
+    Ok(access.apply(value))
 }
 
 async fn require_change(
@@ -405,7 +456,9 @@ pub(super) async fn review(
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
-/// (frozen) for approval; any other change is only checked against its current head.
+/// (frozen) for approval; any other change is only checked against its current head. A
+/// thread its base branch has moved past is accepted as it is: Studio brings it up to date
+/// (it merges the base, or asks the thread to resolve conflicts) before it can be approved.
 async fn review_as(
     state: &AppState,
     actor: Uuid,
@@ -540,9 +593,19 @@ fn stale() -> AppError {
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
-/// The changes made by this thread, on the member's current Source permissions: none for an
-/// Our Git repository while the thread still works with nothing submitted there, which never
-/// reads Git.
+/// A thread's change as its status shows it, and the address of its pull request when it
+/// is one on GitHub.
+pub(crate) struct ThreadChange {
+    pub(crate) summary: Value,
+    pub(crate) pull_request: Option<String>,
+}
+
+/// The changes made by this thread, on the member's current Source permissions, and the
+/// addresses of the pull requests on its own delivery branch. Only a member who administers
+/// the organization reads a change on GitHub, which carries its address; any other member
+/// gets the address alone, which the thread's progress already shows its readers when its
+/// agent writes it down. One reading of the member's permissions decides which, so no pull
+/// request comes back as both. The caller checks that the member reads the thread.
 pub(crate) async fn thread_changes(
     state: &AppState,
     actor: Uuid,
@@ -550,19 +613,54 @@ pub(crate) async fn thread_changes(
     project: Uuid,
     thread: Uuid,
     pull_requests: &[String],
-) -> AppResult<Vec<Value>> {
+) -> AppResult<(AppResult<Vec<ThreadChange>>, AppResult<Vec<String>>)> {
+    let member = crate::member_state(state).await?;
+    let permissions = authorize(&member, actor, org, project).await;
+    // Without an answer, or for a project that is gone, no address is looked up, unless the
+    // member holds no permission there: `authorize` refuses that first.
+    let addressed = matches!(
+        permissions,
+        Ok(Permissions { github: false, .. }) | Err(AppError::Forbidden)
+    );
+    let addresses = async {
+        match addressed {
+            true => github::thread_pull_requests(&member, org, project, thread).await,
+            false => Ok(Vec::new()),
+        }
+    };
+    let changes = read_changes(
+        &member,
+        actor,
+        org,
+        project,
+        thread,
+        pull_requests,
+        permissions,
+    );
+    Ok(tokio::join!(changes, addresses))
+}
+
+/// The changes made by this thread on `permissions`: none for an Our Git repository while the
+/// thread still works with nothing submitted there, which never reads Git.
+async fn read_changes(
+    member: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    pull_requests: &[String],
+    permissions: AppResult<Permissions>,
+) -> AppResult<Vec<ThreadChange>> {
     use futures::{StreamExt, stream};
 
-    let member = crate::member_state(state).await?;
-    let permissions = match authorize(&member, actor, org, project).await {
+    let permissions = match permissions {
         Ok(permissions) => permissions,
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     let mut results = Vec::new();
     if permissions.read {
-        let repositories = submissions::repositories(&member, org, project, thread).await?;
-        let member = &member;
+        let repositories = submissions::repositories(member, org, project, thread).await?;
         results.extend(
             stream::iter(repositories)
                 .map(|binding| async move {
@@ -585,28 +683,17 @@ pub(crate) async fn thread_changes(
     }
     if permissions.github {
         results.extend(
-            github::thread_changes(&member, org, project, thread, pull_requests)
+            github::thread_changes(member, org, project, thread, pull_requests)
                 .await?
                 .into_iter()
                 .map(|result| result.map(Some)),
         );
     }
-    let mut changes = Vec::new();
-    let mut failure = None;
-    for result in results {
-        match result {
-            Ok(Some(change)) => changes.push(change),
-            Ok(None) | Err(AppError::NotFound | AppError::Forbidden) => {}
-            Err(error) => {
-                tracing::warn!(%thread, %error, "A repository change could not be read");
-                failure.get_or_insert(error);
-            }
-        }
-    }
+    let changes = gather(thread, results, "A repository change could not be read")?;
     if changes.is_empty() {
-        return failure.map_or(Ok(Vec::new()), Err);
+        return Ok(Vec::new());
     }
-    let permissions = authorize(&member, actor, org, project).await?;
+    let permissions = authorize(member, actor, org, project).await?;
     let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project)
         .bind(org)
@@ -614,13 +701,42 @@ pub(crate) async fn thread_changes(
         .await?;
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(&member, actor, org, project, &change, permissions).await {
-            Ok(access) => visible.push(summary(access.apply(change), access, &name)),
+        match visible_change(member, actor, org, project, &change, permissions).await {
+            Ok(access) => visible.push(ThreadChange {
+                pull_request: change.url.clone().filter(|_| change.provider == "github"),
+                summary: summary(access.apply(change), access, &name),
+            }),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
     Ok(visible)
+}
+
+/// What each repository's read found. A repository that is gone or forbidden finds nothing;
+/// another failure is logged as `unread`, and the first one fails the read only when no
+/// repository found anything.
+fn gather<T>(
+    thread: Uuid,
+    results: impl IntoIterator<Item = AppResult<impl IntoIterator<Item = T>>>,
+    unread: &str,
+) -> AppResult<Vec<T>> {
+    let mut found = Vec::new();
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(items) => found.extend(items),
+            Err(AppError::NotFound | AppError::Forbidden) => {}
+            Err(error) => {
+                tracing::warn!(%thread, %error, "{unread}");
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    match failure {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 #[cfg(test)]
@@ -636,13 +752,15 @@ pub(crate) async fn thread_change(
     Ok(
         thread_changes(state, actor, org, project, thread, &pull_requests)
             .await?
-            .pop(),
+            .0?
+            .pop()
+            .map(|change| change.summary),
     )
 }
 
 /// An Our Git thread's change: its latest submission while that is current (pending at the
-/// branch's head, or approved), otherwise the live branch unless a merged or held submission
-/// says more.
+/// branch's head, approved, or held while Studio brings its thread up to date), otherwise
+/// the live branch unless a merged submission says more.
 async fn our_git_change(
     member: &AppState,
     org: Uuid,
@@ -662,7 +780,7 @@ async fn our_git_change(
     };
     Ok(match submission {
         Some(submission)
-            if submission.state == "approved"
+            if matches!(submission.state.as_str(), "approved" | "held")
                 || (submission.state == "pending" && submission.blockers.is_empty()) =>
         {
             Some(submission)
@@ -718,14 +836,58 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
         "canReview": change.can_review, "canApprove": change.can_approve, "access": access,
+        "latestChangeId": change.latest_change_id, "heldReason": change.held_reason,
         "files": listed, "fileCount": files.len(),
         "additions": total("additions"), "deletions": total("deletions"),
         "project": project,
     })
 }
 
-/// A member's review from a card in their agent host, on their own policy: the change's exact
-/// commit submitted for approval as `operation`, which names the submission.
+/// The project's changes as the grant's member sees them from their agent, on their own
+/// policy: open and recent changes with what the member may do to each, without files or
+/// patches.
+pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let (changes, errors) = list_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        false,
+    )
+    .await?;
+    let changes: Vec<Change> = changes
+        .into_iter()
+        .map(|change| Change {
+            files: None,
+            diff: None,
+            ..change
+        })
+        .collect();
+    Ok(json!({"changes": changes, "errors": errors}))
+}
+
+/// One change as the grant's member sees it from their agent, on their own policy, with its
+/// files and patch.
+pub(crate) async fn change_as_member(
+    state: &AppState,
+    grant: &Grant,
+    change: &str,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let change = detail_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        change,
+    )
+    .await?;
+    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+}
+
+/// A member's review from their agent host, on their own policy: the change's exact commit
+/// submitted for approval as `operation`, which names the submission.
 pub(crate) async fn submit_as_member(
     state: &AppState,
     grant: &Grant,
@@ -747,18 +909,23 @@ pub(crate) async fn submit_as_member(
         input,
     )
     .await?;
-    Ok(receipt(&change))
+    // The repository lets the agent's host offer a copy of an Our Git repository elsewhere.
+    let mut receipt = receipt(&change);
+    receipt["provider"] = json!(change.provider);
+    receipt["repositoryId"] = json!(change.repository_id);
+    Ok(receipt)
 }
 
-/// A member's approval from a card in their agent host, on their own policy, at the exact
-/// submitted commit, or a pull request's exact head and base (`operation` keys its review
-/// operation).
+/// A member's approval from their agent host, on their own policy, at the exact submitted
+/// commit, or a pull request's exact head and base with the merge method they chose
+/// (`operation` keys its review operation).
 pub(crate) async fn approve_as_member(
     state: &AppState,
     grant: &Grant,
     change: &str,
     head_sha: String,
     base_sha: Option<String>,
+    merge_method: Option<String>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -766,7 +933,7 @@ pub(crate) async fn approve_as_member(
         operation_id: operation,
         head_sha,
         base_sha,
-        merge_method: None,
+        merge_method,
     };
     let change = approve_as(
         &member,
@@ -780,14 +947,83 @@ pub(crate) async fn approve_as_member(
     Ok(receipt(&change))
 }
 
-/// What a card's review or approval reports: the change it left, and where it now stands.
+/// A member's rejection of a thread's change from their agent host, on their own policy, at
+/// its exact head. `operation` names the rejection, so retrying it returns the same record.
+pub(crate) async fn reject_as_member(
+    state: &AppState,
+    grant: &Grant,
+    change: &str,
+    head_sha: String,
+    operation: Uuid,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let input = rejection::RejectInput {
+        operation_id: operation,
+        head_sha,
+    };
+    let change = rejection::reject_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        change,
+        input,
+    )
+    .await?;
+    Ok(receipt(&change))
+}
+
+/// What a review, approval or rejection from an agent host reports: the change it left, and
+/// where it now stands, with its pull request's address when it is one on GitHub.
 fn receipt(change: &Change) -> Value {
-    json!({"changeId": change.id, "state": change.state, "headSha": change.head_sha, "mergeSha": change.merge_sha})
+    let mut receipt = json!({"changeId": change.id, "state": change.state, "headSha": change.head_sha, "mergeSha": change.merge_sha});
+    if let Some(url) = change.url.as_ref().filter(|_| change.provider == "github") {
+        receipt["pullRequest"] = json!(url);
+    }
+    receipt
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Grok Run, 13 November 2026: a bot approved and merged a thread's pull request, got
+    /// back its id, state and commits with no address, and told the person there was no pull
+    /// request. An approval of a GitHub change names the pull request it merged.
+    #[test]
+    fn an_approved_pull_request_names_its_address() {
+        let change = |provider: &str, url: Option<&str>| Change {
+            id: "github:9:109".into(),
+            provider: provider.into(),
+            title: "Add a line to the README".into(),
+            repository_id: "9".into(),
+            repository: "owner/repo".into(),
+            branch: "system/8117cb86-hello".into(),
+            base_branch: "main".into(),
+            head_sha: "a".repeat(40),
+            base_sha: Some("b".repeat(40)),
+            thread_id: None,
+            url: url.map(str::to_owned),
+            author: None,
+            state: "merged".into(),
+            merge_sha: Some("c".repeat(40)),
+            latest_change_id: None,
+            held_reason: None,
+            blockers: Vec::new(),
+            can_review: true,
+            can_approve: false,
+            can_reject: false,
+            checks: Vec::new(),
+            files: None,
+            diff: None,
+        };
+        let pull = "https://github.com/owner/repo/pull/109";
+        let merged = receipt(&change("github", Some(pull)));
+        assert_eq!(merged["pullRequest"], pull, "{merged}");
+        assert_eq!(merged["mergeSha"], "c".repeat(40));
+        // An Our Git change has no pull request to name.
+        let ours = receipt(&change("our_git", None));
+        assert!(ours.get("pullRequest").is_none(), "{ours}");
+    }
     #[test]
     fn change_ids_are_bounded_provider_identities() {
         assert!(matches!(
@@ -837,9 +1073,12 @@ mod tests {
             author: None,
             state: "pending".into(),
             merge_sha: None,
+            latest_change_id: None,
+            held_reason: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,
+            can_reject: false,
             checks: Vec::new(),
             files: Some(files.clone()),
             diff: Some("secret patch".into()),

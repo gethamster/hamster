@@ -1,4 +1,4 @@
-use super::ACTIONS;
+use crate::authz::{ACTIONS, MEMBER_ACCESS, delegated_actions, tier_role_list};
 use crate::{AppState, auth::CurrentUser, error::AppResult};
 use axum::{
     Json,
@@ -43,8 +43,9 @@ pub(super) async fn handler(
             .unwrap_or(Value::Null);
     }
     let groups = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(g)||jsonb_build_object('members',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'active',m.active AND u.active,'kind',m.kind) ORDER BY u.name) FROM authz_group_members gm JOIN users u ON u.id=gm.user_id JOIN memberships m ON m.user_id=u.id AND m.org_id=gm.org_id WHERE gm.org_id=g.org_id AND gm.group_id=g.id),'[]'::jsonb)) FROM authz_groups g WHERE org_id=$1 ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
-    let roles = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(r) FROM authz_roles r WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
-    let members = sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name LIMIT 500").bind(org).fetch_all(&mut *tx).await?;
+    let roles = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(r)-'tier' FROM authz_roles r WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
+    let members = sqlx::query_scalar::<_,Value>(&format!("SELECT jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',{MEMBER_ACCESS}) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name LIMIT 500")).bind(org).fetch_all(&mut *tx).await?;
+    let tiers = tier_role_list(&mut tx, org).await?;
     let directory_sql = format!(
         "SELECT jsonb_build_object('id',r.id,'name',{RESOURCE_NAME},'kind',r.kind,'parentId',r.parent_id,'projectId',r.project_id,'context',CASE WHEN authz_permission_valid($1,$2,parent.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,parent.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(parent.data->>'title',pt.title,pp.name,pb.name,po.name) END) FROM resources r {RESOURCE_JOINS} LEFT JOIN resources parent ON parent.id=r.parent_id AND parent.org_id=r.org_id LEFT JOIN workspace_threads pt ON pt.id=parent.id LEFT JOIN projects pp ON pp.id=parent.id LEFT JOIN business_units pb ON pb.id=parent.id LEFT JOIN organizations po ON po.id=parent.id WHERE r.org_id=$1 AND (authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[])) ORDER BY r.kind,{RESOURCE_NAME},r.id LIMIT 500"
     );
@@ -63,9 +64,77 @@ pub(super) async fn handler(
         .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
+        json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"tiers":tiers,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
     ))
 }
+
+pub(super) async fn access_options(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let scope_actions = s
+        .authz
+        .access_actions_in_tx(&mut tx, u.user_id, org, project)
+        .await?;
+    let project_data = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',p.id,'name',p.name) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.org_id=$1 AND p.id=$2",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(crate::error::AppError::NotFound)?;
+    let members = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',u.id,'name',u.name,'active',m.active AND u.active,'kind',m.kind) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' AND authz_member_valid(m.org_id,u.id) ORDER BY u.name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let groups = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let role_rows = sqlx::query_as::<_, (Value, Vec<String>)>(
+        "SELECT jsonb_build_object('id',id,'name',name,'actions',actions,'builtin',builtin),actions FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' AND NOT ('manage_org'=ANY(actions)) ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut roles = Vec::with_capacity(role_rows.len());
+    for (mut role, actions) in role_rows {
+        role["canGrant"] = json!(scope_actions.can_delegate(actions.iter().map(String::as_str)));
+        roles.push(role);
+    }
+    // A project role (tier) overrides the organization one there; manage_org stays at the
+    // organization, so granting one asks for the rest of its actions.
+    let mut tiers = tier_role_list(&mut tx, org).await?;
+    for tier in &mut tiers {
+        let actions: Vec<String> = tier["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| action.as_str().map(String::from))
+            .collect();
+        let level = tier["tier"].as_i64().and_then(|t| i16::try_from(t).ok());
+        let needed = delegated_actions(actions, level, false);
+        tier["canGrant"] = json!(scope_actions.can_delegate(needed.iter().map(String::as_str)));
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"project":project_data,"members":members,"groups":groups,"roles":roles,"tiers":tiers}),
+    ))
+}
+
+#[cfg(test)]
+#[path = "admin_access_options_tests.rs"]
+mod access_options_tests;
 
 #[cfg(test)]
 mod tests {

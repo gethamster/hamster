@@ -27,12 +27,14 @@ impl Engine<'_> {
     pub(in crate::host_update) fn maybe_apply_track(&self) -> Result<Option<Value>> {
         self.require_track(self.requested_track("")?)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.state.remove("held-release.json")?;
         self.apply_track_locked(self.requested_track("")?, &BTreeMap::new(), None)
     }
     pub fn select_track(&self, track: Track) -> Result<Value> {
         self.require_track(track)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.select_track_locked(track)?;
         self.status()
     }
@@ -49,6 +51,20 @@ impl Engine<'_> {
         track: Track,
         snapshot: Option<&str>,
     ) -> Result<Option<(TrackRelease, Resolved)>> {
+        self.track_manifest(track, snapshot)?
+            .map(|(entry, manifest)| {
+                Ok((
+                    entry,
+                    stage::materialize(self.source, &self.state, manifest, &self.pem, None)?,
+                ))
+            })
+            .transpose()
+    }
+    pub(super) fn track_manifest(
+        &self,
+        track: Track,
+        snapshot: Option<&str>,
+    ) -> Result<Option<(TrackRelease, stage::Verified)>> {
         self.require_track(track)?;
         let mut envelope = Vec::new();
         if let Some(digest) = snapshot {
@@ -111,18 +127,13 @@ impl Engine<'_> {
                 && format!("{:x}", Sha256::digest(&bytes)) == artifact.sha256,
             "track target manifest checksum or size mismatch"
         );
-        let resolved = self.checked_platform(stage::resolve_bytes(
-            self.source,
-            &self.state,
-            &artifact.uri,
-            &bytes,
-            &self.pem,
-        )?)?;
-        entry.validate_native(&target, &resolved.release)?;
+        let verified = stage::verify_bytes(&artifact.uri, bytes, &self.pem)?;
+        self.check_manifest_platform(&verified.release)?;
+        entry.validate_native(&target, &verified.release)?;
         let digest = entry.digest()?;
         let value: Value = serde_json::from_slice(&envelope)?;
         self.state.write(&format!("track-{digest}.json"), &value)?;
-        Ok(Some((entry, resolved)))
+        Ok(Some((entry, verified)))
     }
 
     pub(super) fn check_track(
@@ -130,7 +141,7 @@ impl Engine<'_> {
         selection: &Selection,
         track: Track,
         entry: &TrackRelease,
-        resolved: &Resolved,
+        release: &super::super::model::ReleaseManifest,
         pins: &BTreeMap<String, String>,
     ) -> Result<()> {
         ensure!(
@@ -152,11 +163,11 @@ impl Engine<'_> {
             // Native generation remains an independent forward-only admission
             // condition. A newer publication does not authorize a downgrade.
             ensure!(
-                resolved.release.generation >= installed.generation,
+                release.generation >= installed.generation,
                 "requested track is waiting for a compatible forward release"
             );
             let switching = installed.track.is_some_and(|current| current != track);
-            for (name, artifact) in &resolved.release.artifacts {
+            for (name, artifact) in &release.artifacts {
                 if let Some(prior) = installed.artifacts.get(name) {
                     if artifact.version == prior.version {
                         ensure!(
@@ -199,7 +210,7 @@ impl Engine<'_> {
             );
             return Ok(None);
         };
-        self.check_track(&selection, track, &entry, &resolved, pins)?;
+        self.check_track(&selection, track, &entry, &resolved.release, pins)?;
         let planned = plan::build(
             &resolved.release,
             &resolved.catalog,
@@ -217,7 +228,9 @@ impl Engine<'_> {
         let held = if no_change {
             None
         } else {
-            self.host.hold(&resolved.catalog)?
+            self.host
+                .hold(&resolved.catalog, &planned.services)?
+                .map(|hold| hold.to_string())
         };
         Ok(Some(
             json!({"track":track,"manifest_digest":digest,"feature_flags":entry.feature_flags,"release_id":planned.release_id,"catalog_sha256":planned.catalog_sha256,"versions":resolved.release.artifacts.iter().map(|(id,p)|(id,&p.version)).collect::<BTreeMap<_,_>>(),"artifacts":planned.artifacts,"services":planned.services,"retired_services":planned.retired,"no_change":no_change,"held":held}),
@@ -240,14 +253,23 @@ impl Engine<'_> {
             "interrupted update requires explicit recovery"
         );
         let selection = self.initialise()?;
-        let Some((entry, resolved)) = self.track_release(track, snapshot)? else {
+        let Some((entry, verified)) = self.track_manifest(track, snapshot)? else {
             ensure!(
                 selection.track.is_none(),
                 "selected track manifest is unavailable"
             );
             return Ok(None);
         };
-        self.check_track(&selection, track, &entry, &resolved, pins)?;
+        self.check_track(&selection, track, &entry, &verified.release, pins)?;
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application updates"
+        );
+        let cleanup_held = self
+            .cleanup_candidates(&[&verified.release])
+            .err()
+            .map(|error| error.to_string());
+        let resolved = stage::materialize(self.source, &self.state, verified, &self.pem, None)?;
         let digest = entry.digest()?;
         let flags = entry.feature_flags.clone();
         let mut outcome = self.apply_resolved_policy(
@@ -257,6 +279,9 @@ impl Engine<'_> {
             Some((track, entry)),
             None,
         )?;
+        if outcome["cleanup_held"].is_null() {
+            outcome["cleanup_held"] = serde_json::to_value(cleanup_held)?;
+        }
         let selection = self.state.selection()?;
         if let Err(error) = self.cleanup_track_records(&selection) {
             outcome["cleanup_held"] = error.to_string().into();

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "build-tenant-service",
+  "checks": {
+    "test": "test-tenant-service"
+  },
+  "source_argument": "source-identity",
+  "variables_argument": "variables",
+  "publication": {
+    "function": "publish-tenant-service",
+    "variables_argument": "variables",
+    "secret_arguments": {
+      "REGISTRY_TOKEN": "registry-token"
+    },
+    "secret_versions_argument": "secret-versions"
+  },
+  "source_paths": [
+    ".dagger/pyproject.toml",
+    ".dagger/src",
+    ".dockerignore",
+    "LICENSE",
+    "apps/agent/extensions/service-lifecycle",
+    "apps/studio/web/package-lock.json",
+    "apps/studio/web/package.json",
+    "apps/studio/web/src",
+    "apps/studio/web/tsconfig.json",
+    "dagger.json",
+    "packages/identity",
+    "packages/platform-telemetry",
+    "packages/sandbox-access/proto",
+    "packages/sandbox-preview"
+  ]
+}

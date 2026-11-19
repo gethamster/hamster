@@ -12,6 +12,9 @@ use std::{
 };
 
 const PATH: &str = "/sandbox/.system-minion/provider-environment.json";
+/// Whether Studio offers this thread the built-in coding session (`hostedCoding` in its
+/// desired environment), as the owner last published it.
+const CODING_PATH: &str = "/sandbox/.system-minion/coding.json";
 const TOKEN_KEYS: &[&str] = &[
     "OPENROUTER_API_KEY",
     "TUARA_API_KEY",
@@ -73,11 +76,23 @@ fn validate_reference(value: &str) -> Result<()> {
 
 /// Called in a fresh OpenShell exec after its provider attachments converge.
 /// `--codex-account ID` supplies the Codex account the gateway does not project.
+/// With `--hosted-coding true|false`, publishes only whether the built-in coding session may
+/// start. The owner runs it as its own call: an agent from before it refuses the flag.
 pub fn main(args: &[String]) -> Result<()> {
     let account = match args {
         [] => None,
         [flag, account] if flag == "--codex-account" => Some(account.clone()),
-        _ => anyhow::bail!("usage: provider-environment [--codex-account ID]"),
+        [flag, offered] if flag == "--hosted-coding" => {
+            let offered = match offered.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => anyhow::bail!("--hosted-coding takes true or false"),
+            };
+            return write_coding(Path::new(CODING_PATH), offered);
+        }
+        _ => anyhow::bail!(
+            "usage: provider-environment [--codex-account ID | --hosted-coding true|false]"
+        ),
     };
     let mut values: BTreeMap<String, String> = std::env::vars_os()
         .filter_map(|(key, value)| {
@@ -97,14 +112,7 @@ pub fn main(args: &[String]) -> Result<()> {
 
 fn write(path: &Path, values: &BTreeMap<String, String>) -> Result<()> {
     validate(values)?;
-    let directory = path
-        .parent()
-        .context("Provider environment directory is missing")?;
-    let metadata = fs::symlink_metadata(directory)?;
-    ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-        "Provider environment directory must be private"
-    );
+    let directory = private_directory(path)?;
     let bytes = serde_json::to_vec(values)?;
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
@@ -125,6 +133,72 @@ fn write(path: &Path, values: &BTreeMap<String, String>) -> Result<()> {
         let _ = fs::remove_file(temporary);
     }
     result
+}
+
+fn private_directory(path: &Path) -> Result<&Path> {
+    let directory = path
+        .parent()
+        .context("Provider environment directory is missing")?;
+    let metadata = fs::symlink_metadata(directory)?;
+    ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        "Provider environment directory must be private"
+    );
+    Ok(directory)
+}
+
+fn write_coding(path: &Path, offered: bool) -> Result<()> {
+    let directory = private_directory(path)?;
+    let temporary = directory.join(format!(".coding-{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(&serde_json::to_vec(
+            &serde_json::json!({"hostedCoding": offered}),
+        )?)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn read_coding(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.is_file()
+        && metadata.len() <= 1024
+        && metadata.permissions().mode() & 0o077 == 0
+        && fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|value| value["hostedCoding"] == true)
+}
+
+/// Whether Studio offers this thread the built-in coding session. Absent until an owner
+/// that knows the flag publishes it, which reads as not offered.
+pub(crate) fn hosted_coding() -> bool {
+    let boot = crate::minion::boot_file("coding.json").ok().flatten();
+    offered(Path::new(CODING_PATH), boot.as_deref())
+}
+
+/// The flag a provider refresh published, else the one this generation booted with: a
+/// thread's first coding call can come before its first refresh.
+fn offered(published: &Path, boot: Option<&Path>) -> bool {
+    if fs::symlink_metadata(published).is_ok() {
+        return read_coding(published);
+    }
+    // The owner placed the boot file, like `session.json`, which is read the same way.
+    boot.and_then(|path| fs::read(path).ok())
+        .filter(|bytes| bytes.len() <= 1024)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value["hostedCoding"] == true)
 }
 
 fn read(path: &Path, key: &str) -> Result<Option<Option<String>>> {
@@ -216,6 +290,45 @@ mod tests {
         write(&path, &BTreeMap::new()).unwrap();
         assert_eq!(read(&path, ACCOUNT_KEY).unwrap(), Some(None));
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[test]
+    fn the_hosted_coding_flag_is_published_privately_and_absent_reads_as_not_offered() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.path().join("coding.json");
+        assert!(!read_coding(&path));
+        write_coding(&path, true).unwrap();
+        assert!(read_coding(&path));
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        write_coding(&path, false).unwrap();
+        assert!(!read_coding(&path));
+        write_coding(&path, true).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            !read_coding(&path),
+            "a file others can write is not trusted"
+        );
+        assert!(super::main(&["--hosted-coding".into(), "yes".into()]).is_err());
+    }
+
+    #[test]
+    fn the_boot_flag_offers_the_session_until_a_refresh_publishes_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let (published, boot) = (
+            root.path().join("coding.json"),
+            root.path().join("boot.json"),
+        );
+        assert!(!offered(&published, None));
+        assert!(!offered(&published, Some(&boot)), "no boot file");
+        fs::write(&boot, br#"{"hostedCoding":true}"#).unwrap();
+        assert!(offered(&published, Some(&boot)));
+        write_coding(&published, false).unwrap();
+        assert!(!offered(&published, Some(&boot)), "the refresh wins");
+        fs::write(&boot, br#"{"hostedCoding":false}"#).unwrap();
+        write_coding(&published, true).unwrap();
+        assert!(offered(&published, Some(&boot)));
     }
 
     #[test]

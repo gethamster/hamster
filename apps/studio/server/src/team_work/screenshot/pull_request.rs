@@ -18,8 +18,10 @@ pub(in crate::team_work) async fn publish(state: AppState, org: Uuid, thread: Uu
 }
 
 async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
-    let Some(app) = GitHubApp::get() else {
-        return Ok(());
+    let app = match GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(AppError::NotConfigured(_)) => return Ok(()),
+        Err(error) => return Err(error),
     };
     let summary: Option<String> = sqlx::query_scalar(
         "SELECT progress FROM team_work WHERE thread_id=$1 AND org_id=$2 AND state='completed'",
@@ -31,7 +33,7 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     let Some(summary) = summary else {
         return Ok(());
     };
-    let repositories: Vec<(i64, i64, String)> = sqlx::query_as("SELECT p.installation_id,p.repository_id,p.full_name FROM project_repositories p JOIN resources t ON t.project_id=p.project_id AND t.org_id=p.org_id WHERE t.id=$1 AND t.org_id=$2")
+    let repositories: Vec<(Uuid, i64, String)> = sqlx::query_as("SELECT p.project_id,p.repository_id,p.full_name FROM project_repositories p JOIN resources t ON t.project_id=p.project_id AND t.org_id=p.org_id WHERE t.id=$1 AND t.org_id=$2")
         .bind(thread).bind(org).fetch_all(&state.pool).await?;
     let names: Vec<String> = repositories
         .iter()
@@ -43,7 +45,7 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     else {
         return Ok(());
     };
-    let Some((installation, repository, _)) = repositories
+    let Some((project, repository, _)) = repositories
         .iter()
         .find(|(_, _, name)| name.eq_ignore_ascii_case(&full_name))
     else {
@@ -53,11 +55,19 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     if shots.is_empty() {
         return Ok(());
     }
-    let (installation, repository) = (*installation as u64, *repository as u64);
-    let token = app
-        .pull_request_token(installation, repository)
-        .await?
-        .token;
+    let repository = *repository as u64;
+    let grant = match crate::github::authority::Grant::load(&state.pool, org, *project, repository)
+        .await
+    {
+        Ok(Some(grant)) => grant,
+        Ok(None) => return Ok(()),
+        Err(crate::error::AppError::BinderWaiting(_)) => {
+            tracing::warn!(%thread, "the repository waits for its binder; its screenshots stay off the pull request");
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let token = app.pull_request_token(&grant).await?.token;
     let pull = app.pull_request(&token, &full_name, number).await?;
     // Only the thread's own pull request, from its branch in this repository: the summary is
     // the agent's text, and names nothing Studio would otherwise change.

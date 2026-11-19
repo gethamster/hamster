@@ -8,7 +8,15 @@ import time
 import uuid
 
 
-def reconcile(state, issuer, org, project, request, write, check_private, ca_file=None):
+def reconcile(state, issuer, org, project, request, write, check_private, ca_file=None, transport_origin=None):
+    """Reconcile the service principals and write each one's private identity file.
+
+    `transport_origin` is the identity service's own loopback listener, such as
+    `http://127.0.0.1:17314`. When given, each identity file names it as
+    `issuer_transport_origin`, so a service on this host sends its discovery, key, token
+    and introspection requests there and not through the public route. Each service still
+    verifies the public `issuer` in metadata and tokens.
+    """
     def read(name):
         path = state / name
         if not path.exists():
@@ -94,6 +102,8 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
         if ca_file is not None:
             check_private(ca_file)
             configuration["issuer_ca_file"] = str(ca_file)
+        if transport_origin is not None:
+            configuration["issuer_transport_origin"] = transport_origin
         save(f"{role}-identity.json", configuration)
     save("session-principal.json", {"issuer": issuer, "subject": actors["studio"]["subject"]})
     return {

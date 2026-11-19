@@ -14,11 +14,12 @@ import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileBrowser } from "./components/FileBrowser";
-import { type ThreadCommand } from "./api";
+import { request, type ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
+import { splitFrontmatter } from "./markdown.mjs";
 import { artifactVersions } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
@@ -29,12 +30,16 @@ import {
   jobsFor,
   artifactReviews,
 } from "./jobs.mjs";
-import type { ThreadDetail } from "./thread-shapes";
+import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
+import type { DocumentView } from "./knowledge-types";
+import { LoadingPulse } from "./components/LoadingPulse";
+import { userMessage } from "./api-errors.mjs";
+import { runAction } from "./run-action";
+import { useThreadAction } from "./thread-action";
 type Props = {
   thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
-  onError: (e: string) => void;
 };
 function PlatformIcon({ url }: { url: string }) {
   const host = new URL(url).hostname;
@@ -68,9 +73,10 @@ function PlatformIcon({ url }: { url: string }) {
     );
   return <Link2 size={18} aria-hidden="true" />;
 }
-export function ContextPanel({ thread, command, onError }: Props) {
+export function ContextPanel({ thread, command }: Props) {
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
   const links = jobsFor(thread).context;
   return (
     <section className="work-panel-ui">
@@ -82,17 +88,17 @@ export function ContextPanel({ thread, command, onError }: Props) {
       {adding && (
         <SubmitField
           onSubmit={async () => {
-            try {
+            setError("");
+            const added = await runAction(() => {
               const address = new URL(url.trim());
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
-              await command("add_link",{label,url:url.trim()});
-              setUrl("");
-              setAdding(false);
-              onError("");
-            } catch (error) {
-              onError((error as Error).message);
-            }
+              return command("add_link",{label,url:url.trim()});
+            }, { onFormError: setError });
+            if (added !== "ok") return;
+            setUrl("");
+            setAdding(false);
           }}
+          error={error}
           type="url"
           label="Link URL"
           submitLabel="Add link"
@@ -132,12 +138,46 @@ type DocumentRecord = {
   documentId?: string;
   permissions?: {edit?:boolean;approve?:boolean;review?:boolean;requestReview?:boolean};
 };
+function ArtifactContent({ title, source, children }: { title: string; source: string; children: ReactNode }) {
+  return <PageContent className="artifact-document" spacing="responsive">
+    <div className="artifact-document-scroll">
+      <PanelContentHeader title={title} />
+      {source && <p className="artifact-source">{source}</p>}
+      {children}
+    </div>
+  </PageContent>;
+}
+
+function GuidanceArtifact({ projectId, guidance }: { projectId: string; guidance: AcceptedKnowledge }) {
+  const { fileId, revision } = guidance;
+  const [result, setResult] = useState<{ content: string } | { error: string }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/documents/${encodeURIComponent(fileId)}`;
+    void request<DocumentView>(`${path}?revision=${encodeURIComponent(revision)}`, { signal: controller.signal })
+      .then(({ document }) => {
+        if (!controller.signal.aborted) setResult({ content: splitFrontmatter(document.content).body });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setResult({ error: userMessage(error, "The document is unavailable. Refresh the page.") });
+      });
+    return () => controller.abort();
+  }, [projectId, fileId, revision]);
+
+  const title = displayTitle(guidance, "Document");
+  return <ArtifactContent title={title} source={`${guidance.path} · revision ${revision}`}>
+    {guidance.appliesTo?.length > 0 && <p className="artifact-source">Applies to: {guidance.appliesTo.join(", ")}</p>}
+    {!result ? <LoadingPulse label="Loading document…" /> : "error" in result
+      ? <p role="alert">{result.error}</p>
+      : <MarkdownView content={result.content} frontmatter={false} omitTitle={title} />}
+  </ArtifactContent>;
+}
+
 function ArtifactDocument({
   thread,
   record,
   command,
   currentUserId,
-  onError,
   onOpenRecord,
   toolbar,
   onAddReviewer,
@@ -147,6 +187,7 @@ function ArtifactDocument({
   record: DocumentRecord;
   onOpenRecord?: (id: string) => void;
 }) {
+  const runThreadAction = useThreadAction();
   const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
   const versions = artifactVersions(record);
   const historical = selectedVersion === "latest" ? undefined : versions.find((v: {version: number}) => String(v.version) === selectedVersion);
@@ -157,12 +198,10 @@ function ArtifactDocument({
   const revision = String(historical?.revision || record.knowledgeRevision || "").slice(0, 8);
   const source = [record.path, revision && `revision ${revision}`, record.deleted && "removed from published knowledge"].filter(Boolean).join(" · ");
   return (
-    <PageContent className="artifact-document" spacing="responsive">
-      <div className="artifact-document-scroll">
-        <PanelContentHeader title={displayTitle({ title: displayed.title, path: record.path }, "Document")} />
-        {source && <p className="artifact-source">{source}</p>}
+    <>
+      <ArtifactContent title={displayTitle({ title: displayed.title, path: record.path }, "Document")} source={source}>
         <MarkdownView content={displayed.content || displayed.body || ""} omitTitle={displayed.title ?? undefined} />
-      </div>
+      </ArtifactContent>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
           <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
@@ -171,11 +210,8 @@ function ArtifactDocument({
               draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
               name={memberName(thread.members, review.reviewerId, "Reviewer")}
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
-              onDecision={async (status,comment)=>{
-                try{await command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1});onError("");return true;}
-                catch(error){onError((error as Error).message);return false;}
-              }}
-              onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError((error as Error).message);}}}
+              onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1})}
+              onCancel={() => { void runThreadAction(() => command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId}), { toastId: "artifact:cancel-review" }); }}
             />
           ))}
           {!historical && canRequestReview && !record.deleted && <ArtifactApprovalAction
@@ -184,25 +220,22 @@ function ArtifactDocument({
             excludedReviewerIds={reviews.map((review:{reviewerId:string})=>review.reviewerId)}
             onAddReviewer={onAddReviewer}
             onRequest={async reviewerId=>{
-              try {
-                await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
-                onError("");onOpenRecord?.(record.id);
-              }catch(error){onError((error as Error).message);}
+              if (await runThreadAction(() => command("request_review",{artifactId:record.id,reviewerId,version:record.version||1}), { toastId: "artifact:request-approval" }) === "ok") onOpenRecord?.(record.id);
             }}
           />
           }
         </div>, toolbar
       )}
-    </PageContent>
+    </>
   );
 }
 export function ThreadArtifacts({
   thread,
   command,
   currentUserId,
-  onError,
   selectedRecordId,
   onOpenRecord,
+  onOpenGuidance,
   browsing = false,
   toolbar,
   onAddReviewer,
@@ -211,18 +244,22 @@ export function ThreadArtifacts({
   onAddReviewer: () => void;
   browsing?: boolean;
   selectedRecordId?: string;
-  onOpenRecord?: (id: string) => void;
+  onOpenRecord: (id: string) => void;
+  onOpenGuidance: (id: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState("");
+  const jobArtifacts = jobsFor(thread).artifacts;
   const documents: DocumentRecord[] = [
-    ...jobsFor(thread).artifacts,
-    ...thread.records.artifacts.filter((a: {id:string}) => !jobsFor(thread).artifacts.some((b: {id:string}) => a.id === b.id)),
+    ...jobArtifacts,
+    ...thread.records.artifacts.filter((a: {id:string}) => !jobArtifacts.some((b: {id:string}) => a.id === b.id)),
   ];
-  const selected =
-    !browsing &&
-    documents.find(
-      (document) => document.id === (selectedRecordId || selectedId),
-    );
+  const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).map(record => ({
+    id: `guidance:${record.fileId}`,
+    title: displayTitle(record),
+    producer: "Accepted guidance",
+    record,
+  })) : [];
+  const selected = !browsing && documents.find(document => document.id === selectedRecordId);
+  const selectedGuidance = !browsing && guidance.find(document => document.id === selectedRecordId);
   return (
     <section className="work-panel-ui artifact-workspace">
       {selected ? (
@@ -234,16 +271,15 @@ export function ThreadArtifacts({
           onAddReviewer={onAddReviewer}
           command={command}
           currentUserId={currentUserId}
-          onError={onError}
           onOpenRecord={onOpenRecord}
         />
+      ) : selectedGuidance && thread.projectId ? (
+        <GuidanceArtifact key={`${thread.projectId}:${selectedGuidance.id}:${selectedGuidance.record.revision}`}
+          projectId={thread.projectId} guidance={selectedGuidance.record} />
       ) : (
         <FileBrowser key={thread.id}
-          files={documents}
-          onOpen={(id) => {
-            setSelectedId(id);
-            onOpenRecord?.(id);
-          }}
+          files={[...documents, ...guidance]}
+          onOpen={id => guidance.some(document => document.id === id) ? onOpenGuidance(id) : onOpenRecord(id)}
         />
       )}
     </section>
@@ -255,12 +291,11 @@ export function ReleaseReview({
   thread,
   command,
   currentUserId,
-  onError,
   onFollowUp,
 }: Props & {
   toolbar: HTMLElement | null;
   onOpenArtifact: (id: string) => void;
-  onFollowUp: (text: string) => void;
+  onFollowUp: (text: string) => Promise<void>;
 }) {
   const actor = currentUserId;
   const jobs = jobsFor(thread);
@@ -295,7 +330,7 @@ export function ReleaseReview({
             review={{reviewerId:member.id,status:review?.decision?.replaceAll("-","_") || "pending",comment:review?.comment}}
             editable={!["deploying","verifying","verified"].includes(lifecycle.release.status)} cancellable={false}
             onCancel={() => {}}
-            onDecision={async (status,comment)=>{try{await command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision});onError("");return true;}catch(error){onError((error as Error).message);return false;}}}/>
+            onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision})}/>
         })}</div>
         </div>, toolbar
       )}
@@ -305,7 +340,7 @@ export function ReleaseReview({
         {released && releasedDate && <div className="release-signal-meta"><time dateTime={releasedDate}>{releasedAt}</time></div>}
       </div>
       <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} context="release" />
-      {released && <ReleaseLifecycle thread={thread} command={command} currentUserId={currentUserId} onError={onError} onFollowUp={onFollowUp} />}
+      {released && <ReleaseLifecycle thread={thread} command={command} currentUserId={currentUserId} onFollowUp={onFollowUp} />}
       <section className="release-artifacts" aria-label="Release artifacts">
         <PanelContentHeader title="Artifacts" />
 

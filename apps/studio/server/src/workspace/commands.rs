@@ -18,10 +18,53 @@ pub(crate) async fn command(
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(input): Json<Command>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(
-        execute_as(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await?,
-    ))
+) -> Result<Json<Value>, CommandFailure> {
+    let origin = CommandOrigin::BrowserHuman;
+    // A message or forward's own request, to recognise its message if an earlier request stored it.
+    let message = is_message(&input.action).then(|| {
+        (
+            command_kind(&input.action),
+            command_request(id, &input, origin),
+            input.operation_id.clone(),
+        )
+    });
+    let (result, message_committed) =
+        execute_tracked(&state, user.user_id, id, input, origin).await;
+    let error = match result {
+        Ok(view) => return Ok(Json(view)),
+        Err(error) => error,
+    };
+    let stored = match message {
+        Some(_) if message_committed => true,
+        Some((kind, request, operation)) => {
+            match message_stored(&state, user.user_id, id, &operation, &kind, &request).await {
+                Ok(stored) => stored,
+                Err(lookup) => {
+                    tracing::warn!(operation = %operation, %lookup, "could not read whether a thread message is stored");
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    Err(CommandFailure { error, stored })
+}
+
+/// A browser command's error answer. When the request's message or forward is in the
+/// thread, its body also carries `"stored": true`, so the sender's browser never guesses
+/// from the status whether the server kept its message.
+pub(crate) struct CommandFailure {
+    pub(crate) error: AppError,
+    stored: bool,
+}
+impl axum::response::IntoResponse for CommandFailure {
+    fn into_response(self) -> axum::response::Response {
+        let (status, mut body) = self.error.answer();
+        if self.stored {
+            body["stored"] = json!(true);
+        }
+        (status, Json(body)).into_response()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,39 +126,25 @@ async fn execute_as(
     input: Command,
     origin: CommandOrigin,
 ) -> AppResult<Value> {
-    if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
-        && protected_human_action(&input.action)
-    {
-        return Err(AppError::Invalid(
-            "Request an authenticated Studio review or acceptance decision for this exact version."
-                .into(),
-        ));
+    execute_tracked(state, actor, id, input, origin).await.0
+}
+
+/// The kind a command's operation is claimed under.
+fn command_kind(action: &str) -> String {
+    if is_external(action) {
+        format!("external:{action}")
+    } else {
+        action.into()
     }
-    let action = permission(&input.action)?;
-    let mut tx = state.pool.begin().await?;
-    let org: Uuid =
-        sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
-    state
-        .authz
-        .check_in_tx(&mut tx, actor, org, id, action)
-        .await?;
-    if input.action == "answer_question" && origin == CommandOrigin::Agent {
-        state
-            .authz
-            .check_in_tx(&mut tx, actor, org, id, "execute")
-            .await?;
-    }
-    let resource = sqlx::query(
-        "SELECT org_id,version FROM resources WHERE id=$1 AND kind='thread' FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
+}
+
+/// The commands that store a thread message.
+fn is_message(action: &str) -> bool {
+    matches!(action, "message" | "forward_message")
+}
+
+/// The request a command's operation is claimed with; its hash is the operation's content.
+fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
     let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
     if input.action == "answer_question" {
         request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
@@ -124,147 +153,238 @@ async fn execute_as(
             "agent"
         });
     }
-    let kind = if is_external(&input.action) {
-        format!("external:{}", input.action)
-    } else {
-        input.action.clone()
-    };
-    if input.action == "build" {
-        require_recorded_build(&state.pool, org, actor, id, &input.operation_id).await?;
-    }
-    let receipt =
-        claim_operation(&mut tx, org, actor, &input.operation_id, &kind, &request).await?;
-    let replaying = receipt
-        .as_ref()
-        .is_some_and(|value| value["__pending"] == true);
-    if receipt.is_some() && !replaying {
-        tx.commit().await?;
-        return project_thread(state, actor, id).await;
-    }
-    if !replaying
-        && input
-            .expected_version
-            .is_some_and(|v| v != resource.get::<i64, _>("version"))
-    {
-        return Err(AppError::Conflict(
-            "This thread changed. Refresh it before applying your change.".into(),
-        ));
-    }
-    if is_external(&input.action) {
-        // Reserve before I/O. Service reconciliation retains this operation identity.
-        let dispatched_payload = if input.action == "forward_message" {
-            forward_payload(
-                state,
-                &mut tx,
-                actor,
-                org,
-                id,
-                &input.payload,
-                &input.operation_id,
-            )
-            .await?
-        } else {
-            let mut payload = input.payload.clone();
-            if let Some(object) = payload.as_object_mut() {
-                object.remove("provenance");
-            }
-            payload
-        };
-        if input.action == "message" || input.action == "forward_message" {
-            let message = Command {
-                action: "message".into(),
-                operation_id: input.operation_id.clone(),
-                expected_version: input.expected_version,
-                payload: dispatched_payload.clone(),
-            };
-            store_message(state, &mut tx, actor, org, id, &message).await?;
+    request
+}
+
+/// The command's result, and whether this request committed its message.
+async fn execute_tracked(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+    origin: CommandOrigin,
+) -> (AppResult<Value>, bool) {
+    let mut message_committed = false;
+    let result = async {
+        if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
+            && protected_human_action(&input.action)
+        {
+            return Err(AppError::Invalid(
+                "Request an authenticated Studio review or acceptance decision for this exact version."
+                    .into(),
+            ));
         }
-        if input.action == "answer_question" {
-            validate_answer(&mut tx, actor, id, &input.payload).await?;
-        }
-        if input.action == "release" || input.action == "accept" {
-            super::reviews::validate_release_reviews(&mut tx, id).await?;
-        }
-        audit(
-            &mut tx,
-            org,
-            actor,
-            id,
-            &input.action,
-            json!({"operationId":input.operation_id,"state":"pending","resourceId":input.payload.get("resourceId")}),
-        )
-        .await?;
-        tx.commit().await?;
-        let thread = project_thread(state, actor, id).await?;
-        let dispatched_action = if input.action == "forward_message" {
-            "message"
-        } else {
-            input.action.as_str()
-        };
-        let dispatched = if origin == CommandOrigin::BrowserHuman {
-            crate::integrations::dispatch_human(
-                state,
-                actor,
-                &thread,
-                dispatched_action,
-                &dispatched_payload,
-                &input.operation_id,
-            )
-            .await
-        } else {
-            crate::integrations::delivery::dispatch(
-                state,
-                actor,
-                &thread,
-                dispatched_action,
-                &dispatched_payload,
-                &input.operation_id,
-            )
-            .await
-        };
-        let patch = match dispatched {
-            Ok(patch) => patch,
-            Err(error) => {
-                if dispatched_action == "message" {
-                    mark_undelivered(state, org, actor, &input.operation_id).await;
-                }
-                return Err(error);
-            }
-        };
-        projection::record_backend_state(&state.pool, id, &patch).await?;
+        let action = permission(&input.action)?;
         let mut tx = state.pool.begin().await?;
-        finish_operation(&mut tx, org, actor, &input.operation_id, &patch).await?;
-        audit(
-            &mut tx,
-            org,
-            actor,
-            id,
-            &input.action,
-            json!({"operationId":input.operation_id,"state":"confirmed","resourceId":input.payload.get("resourceId")}),
+        let org: Uuid =
+            sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        state
+            .authz
+            .check_in_tx(&mut tx, actor, org, id, action)
+            .await
+            .map_err(|error| match error {
+                AppError::Forbidden if input.action == "message" => AppError::ThreadMessagePermission {
+                    permission: Some("comment"),
+                    message_committed: false,
+                },
+                error => error,
+            })?;
+        if input.action == "answer_question" && origin == CommandOrigin::Agent {
+            state
+                .authz
+                .check_in_tx(&mut tx, actor, org, id, "execute")
+                .await?;
+        }
+        let resource = sqlx::query(
+            "SELECT org_id,version FROM resources WHERE id=$1 AND kind='thread' FOR UPDATE",
         )
-        .await?;
-        tx.commit().await?;
-        return project_thread(state, actor, id).await;
-    }
-    mutate(state, &mut tx, actor, org, id, &input).await?;
-    if !matches!(input.action.as_str(), "pin" | "unpin") {
-        sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+        let request = command_request(id, &input, origin);
+        let kind = command_kind(&input.action);
+        if input.action == "build" {
+            require_recorded_build(&state.pool, org, actor, id, &input.operation_id).await?;
+        }
+        let receipt =
+            claim_operation(&mut tx, org, actor, &input.operation_id, &kind, &request).await?;
+        let replaying = receipt
+            .as_ref()
+            .is_some_and(|value| value["__pending"] == true);
+        if receipt.is_some() && !replaying {
+            tx.commit().await?;
+            message_committed = is_message(&input.action);
+            return project_thread(state, actor, id).await;
+        }
+        if !replaying
+            && input
+                .expected_version
+                .is_some_and(|v| v != resource.get::<i64, _>("version"))
+        {
+            return Err(AppError::Conflict(
+                "This thread changed. Refresh it before applying your change.".into(),
+            ));
+        }
+        if is_external(&input.action) {
+            // Reserve before I/O. Service reconciliation retains this operation identity.
+            let dispatched_payload = if input.action == "forward_message" {
+                forward_payload(
+                    state,
+                    &mut tx,
+                    actor,
+                    org,
+                    id,
+                    &input.payload,
+                    &input.operation_id,
+                )
+                .await?
+            } else {
+                let mut payload = input.payload.clone();
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("provenance");
+                }
+                payload
+            };
+            if is_message(&input.action) {
+                let message = Command {
+                    action: "message".into(),
+                    operation_id: input.operation_id.clone(),
+                    expected_version: input.expected_version,
+                    payload: dispatched_payload.clone(),
+                };
+                store_message(state, &mut tx, actor, org, id, &message).await?;
+            }
+            if input.action == "answer_question" {
+                validate_answer(&mut tx, actor, id, &input.payload).await?;
+            }
+            if input.action == "release" || input.action == "accept" {
+                super::reviews::validate_release_reviews(&mut tx, id).await?;
+            }
+            audit(
+                &mut tx,
+                org,
+                actor,
+                id,
+                &input.action,
+                json!({"operationId":input.operation_id,"state":"pending","resourceId":input.payload.get("resourceId")}),
+            )
             .await?;
-        audit(
-            &mut tx,
-            org,
-            actor,
-            id,
-            &input.action,
-            json!({"operationId":input.operation_id,"artifactId":input.payload.get("artifactId"),"resourceId":input.payload.get("resourceId")}),
-        )
-        .await?;
+            tx.commit().await?;
+            message_committed = is_message(&input.action);
+            let thread = project_thread(state, actor, id).await?;
+            let dispatched_action = if input.action == "forward_message" {
+                "message"
+            } else {
+                input.action.as_str()
+            };
+            let dispatched = if origin == CommandOrigin::BrowserHuman {
+                crate::integrations::dispatch_human(
+                    state,
+                    actor,
+                    &thread,
+                    dispatched_action,
+                    &dispatched_payload,
+                    &input.operation_id,
+                )
+                .await
+            } else {
+                crate::integrations::delivery::dispatch(
+                    state,
+                    actor,
+                    &thread,
+                    dispatched_action,
+                    &dispatched_payload,
+                    &input.operation_id,
+                )
+                .await
+            };
+            let patch = match dispatched {
+                Ok(patch) => patch,
+                Err(error) => {
+                    if dispatched_action == "message" {
+                        mark_undelivered(state, org, actor, &input.operation_id).await;
+                    }
+                    return Err(error);
+                }
+            };
+            projection::record_backend_state(&state.pool, id, &patch).await?;
+            let mut tx = state.pool.begin().await?;
+            finish_operation(&mut tx, org, actor, &input.operation_id, &patch).await?;
+            audit(
+                &mut tx,
+                org,
+                actor,
+                id,
+                &input.action,
+                json!({"operationId":input.operation_id,"state":"confirmed","resourceId":input.payload.get("resourceId")}),
+            )
+            .await?;
+            tx.commit().await?;
+            return project_thread(state, actor, id).await;
+        }
+        mutate(state, &mut tx, actor, org, id, &input).await?;
+        if !matches!(input.action.as_str(), "pin" | "unpin") {
+            sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            audit(
+                &mut tx,
+                org,
+                actor,
+                id,
+                &input.action,
+                json!({"operationId":input.operation_id,"artifactId":input.payload.get("artifactId"),"resourceId":input.payload.get("resourceId")}),
+            )
+            .await?;
+        }
+        finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
+        tx.commit().await?;
+        project_thread(state, actor, id).await
     }
-    finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
-    tx.commit().await?;
-    project_thread(state, actor, id).await
+    .await;
+    (
+        result.map_err(|error| committed_message_error(error, message_committed)),
+        message_committed,
+    )
+}
+
+/// True when the thread holds this request's message: an earlier request claimed the same
+/// operation ID with the same content and stored it.
+async fn message_stored(
+    state: &AppState,
+    actor: Uuid,
+    thread: Uuid,
+    operation: &str,
+    kind: &str,
+    request: &Value,
+) -> AppResult<bool> {
+    let hash = super::request_hash(request)?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_messages m JOIN resources r ON r.id=m.thread_id JOIN commands c ON c.org_id=r.org_id AND c.actor_id=m.author_id AND c.operation_id=m.operation_id WHERE m.thread_id=$1 AND m.author_id=$2 AND m.operation_id=$3 AND c.kind=$4 AND c.payload_hash=$5)")
+        .bind(thread).bind(actor).bind(operation).bind(kind).bind(hash).fetch_one(&state.pool).await?)
+}
+
+// Only the command owner's successful commit (or completed message receipt) sets
+// this fact; later projection failures and best-effort delivery markers cannot erase it.
+fn committed_message_error(error: AppError, message_committed: bool) -> AppError {
+    match error {
+        AppError::Forbidden if message_committed => AppError::ThreadMessagePermission {
+            permission: None,
+            message_committed: true,
+        },
+        AppError::ThreadMessagePermission { permission, .. } if message_committed => {
+            AppError::ThreadMessagePermission {
+                permission,
+                message_committed: true,
+            }
+        }
+        error => error,
+    }
 }
 
 fn permission(action: &str) -> AppResult<&'static str> {
@@ -537,12 +657,8 @@ async fn mutate(
                 .authz
                 .grant_participant(tx, org, id, actor, target, false)
                 .await?;
-            if role == "reviewer" {
-                state
-                    .authz
-                    .grant_participant_role_in_tx(tx, org, id, actor, target, "Reviewer")
-                    .await?;
-            }
+            // A member and a reviewer both hold the Contributor role on the thread, which
+            // includes review and approve; `role` records how the thread lists them.
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
         }
         "remove_participant" => {
@@ -882,7 +998,7 @@ pub(super) async fn set_parents(
             .await?;
         let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
         if parent_kind.as_deref() != Some(required) || *parent == id {
-            return Err(AppError::Invalid("Invalid thread hierarchy.".into()));
+            return Err(AppError::Invalid("That move is not allowed. Put initiatives under goals, and briefs under initiatives.".into()));
         }
     }
     sqlx::query("DELETE FROM workspace_thread_parents WHERE child_id=$1")
@@ -939,7 +1055,7 @@ pub(crate) async fn review_in_transaction(
     .ok_or(AppError::NotFound)?;
     if version != expected_version {
         return Err(AppError::Conflict(
-            "The proposed review thread changed.".into(),
+            "The review thread changed. Reload the page and try again.".into(),
         ));
     }
     super::reviews::review(state, tx, human.user_id, org, thread, "review", payload).await?;
@@ -961,6 +1077,86 @@ pub(crate) async fn review_in_transaction(
 }
 #[cfg(test)]
 mod external_human_tests {
+    #[test]
+    fn committed_message_permission_does_not_depend_on_delivery_marker() {
+        use super::{AppError, committed_message_error};
+
+        for permission in [Some("comment"), Some("execute"), None] {
+            for message_committed in [false, true] {
+                let error = committed_message_error(
+                    AppError::ThreadMessagePermission {
+                        permission,
+                        message_committed,
+                    },
+                    true,
+                );
+                assert!(matches!(
+                    error,
+                    AppError::ThreadMessagePermission {
+                        permission: actual,
+                        message_committed: true,
+                    } if actual == permission
+                ));
+                assert!(matches!(
+                    committed_message_error(
+                        AppError::ThreadMessagePermission {
+                            permission,
+                            message_committed,
+                        },
+                        false,
+                    ),
+                    AppError::ThreadMessagePermission {
+                        permission: actual,
+                        message_committed: actual_committed,
+                    } if actual == permission && actual_committed == message_committed
+                ));
+            }
+        }
+        assert!(matches!(
+            committed_message_error(AppError::Forbidden, true),
+            AppError::ThreadMessagePermission {
+                permission: None,
+                message_committed: true,
+            }
+        ));
+        // The command owner leaves this fact false before commit and for other actions.
+        assert!(matches!(
+            committed_message_error(AppError::Forbidden, false),
+            AppError::Forbidden
+        ));
+        assert!(matches!(
+            committed_message_error(AppError::NotFound, true),
+            AppError::NotFound
+        ));
+        assert!(matches!(
+            committed_message_error(AppError::Conflict("unchanged".into()), true),
+            AppError::Conflict(message) if message == "unchanged"
+        ));
+    }
+
+    #[test]
+    fn execution_commands_do_not_require_comment_permission() {
+        for action in [
+            "retry",
+            "stop",
+            "build",
+            "feedback",
+            "finding",
+            "resolve_finding",
+        ] {
+            assert_eq!(super::permission(action).unwrap(), "execute", "{action}");
+        }
+        for action in [
+            "message",
+            "forward_message",
+            "add_link",
+            "remove_link",
+            "answer_question",
+        ] {
+            assert_eq!(super::permission(action).unwrap(), "comment", "{action}");
+        }
+    }
+
     #[test]
     fn external_permission_never_records_human_approval() {
         for action in [

@@ -1,16 +1,20 @@
 //! Studio owns hosted connection selection, finite admission and current authorization.
 pub use studio_core::model_access_config as config;
+pub(crate) mod coding;
 mod connections;
 mod permits;
-pub(crate) use permits::{aggregate, interactive_window, reserve_output, reserve_selected};
+pub(crate) use permits::{
+    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected,
+};
 pub(crate) mod router_providers;
 mod routes;
+pub(crate) mod sessions;
 #[cfg(test)]
 pub(crate) mod smoke;
 pub mod vertex;
 use crate::{
     AppState,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
 };
 pub use routes::router;
 use serde_json::{Value, json};
@@ -33,14 +37,29 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .filter(|n| *n >= 0)
         .ok_or(AppError::Forbidden)
 }
+/// A refused model admission. The 403 body stays generic, so the log names the check.
+pub(crate) fn denied(check: &'static str) -> AppError {
+    tracing::warn!(check, "hosted model admission denied");
+    AppError::Forbidden
+}
+/// No active default hosted model connection: an administrator's step, not a permission
+/// failure. A 4xx keeps it final, and its code reaches the person as its sentence.
+pub(crate) fn no_hosted_connection(provider: &str) -> AppError {
+    tracing::warn!(
+        provider,
+        "hosted model admission denied: no active default connection"
+    );
+    ModelRefusal::HostedModelNotTurnedOn.into()
+}
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 fn random() -> AppResult<String> {
     use base64::Engine;
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Model admission is unavailable.".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| {
+        AppError::Unavailable("Model access is unavailable. Try again in a few minutes.".into())
+    })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 fn route(provider: &str) -> AppResult<()> {

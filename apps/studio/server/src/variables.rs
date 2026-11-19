@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+pub(crate) mod agent;
 mod environment;
+mod preview_links;
 mod resolution;
 pub(crate) mod secret_store;
 mod secrets;
@@ -44,6 +46,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/delivery-environment",
             put(environment::select),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/preview-links",
+            put(preview_links::set),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/{id}",
@@ -107,7 +113,7 @@ impl Input {
             && !resolution::delivery_name_allowed(&self.name)
         {
             return Err(AppError::Invalid(
-                "This name is reserved for delivery runtime or provider settings.".into(),
+                "Studio reserves this name. Enter a different variable name.".into(),
             ));
         }
         Ok(())
@@ -124,16 +130,8 @@ fn projection(row: &PgRow) -> Value {
     result
 }
 
-async fn authorize(
-    state: &AppState,
-    user: &CurrentUser,
-    org: Uuid,
-    project: Uuid,
-) -> AppResult<()> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
+async fn authorize(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppResult<()> {
+    state.authz.check(actor, org, org, "manage_org").await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
             .bind(project)
@@ -151,15 +149,22 @@ async fn list(
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    authorize(&state, &user, org, project).await?;
+    list_in(&state, user.user_id, org, project).await.map(Json)
+}
+
+/// The project's variables with values, its secrets as metadata only, the delivery
+/// environment and preview links, as Settings > Variables and secrets shows them.
+async fn list_in(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppResult<Value> {
+    authorize(state, actor, org, project).await?;
     let rows = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 ORDER BY environment,name")
         .bind(project).fetch_all(&state.pool).await?;
-    let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision FROM projects WHERE id=$1 AND org_id=$2")
+    let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision,preview_links FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    Ok(Json(
+    Ok(
         json!({"projectId":project,"buildSecretsAvailable":secret_store::available(),"variables":rows.iter().map(projection).collect::<Vec<_>>(),
-        "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")}}),
-    ))
+        "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")},
+        "previewLinks":{"enabled":selection.get::<bool,_>("preview_links"),"offered":crate::team_work::preview::offered(),"sizePage":crate::team_work::instance_settings_page(state)}}),
+    )
 }
 
 async fn save(
@@ -168,18 +173,72 @@ async fn save(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
+    match save_in(&state, user.user_id, org, project, input, Mode::Save).await? {
+        Saved::Written(row) | Saved::Replayed(row) => Ok(Json(row)),
+        Saved::Taken { .. } => Err(AppError::Internal(anyhow::anyhow!(
+            "a variable save by name reported a taken name"
+        ))),
+    }
+}
+
+/// Which row a variable write may change.
+enum Mode {
+    /// Settings: create the name, or change it at `expected_revision`.
+    Save,
+    /// Create only, as the row with this id: a retry with the same id returns that row.
+    Create(Uuid),
+    /// Change only the row with this id, at `expected_revision`.
+    Update(Uuid),
+}
+
+/// What a variable write did.
+pub(crate) enum Saved {
+    Written(Value),
+    /// `Mode::Create` found the row its own id made before: nothing changed.
+    Replayed(Value),
+    /// `Mode::Create` found another row with this name and environment: nothing changed.
+    Taken {
+        id: Uuid,
+        kind: String,
+        revision: i64,
+    },
+}
+
+async fn save_in(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    input: Input,
+    mode: Mode,
+) -> AppResult<Saved> {
     input.validate()?;
-    authorize(&state, &user, org, project).await?;
+    authorize(state, actor, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let consumers: Vec<&str> = input.consumers.iter().map(Consumer::name).collect();
-    let prior = sqlx::query("SELECT id,kind,revision FROM project_variables WHERE project_id=$1 AND environment=$2 AND name=$3 FOR UPDATE")
+    let prior = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 AND environment=$2 AND name=$3 FOR UPDATE")
         .bind(project).bind(&input.environment).bind(&input.name).fetch_optional(&mut *tx).await?;
-    let row = match prior {
-        Some(prior) => {
+    let row = match (prior, mode) {
+        (Some(prior), Mode::Create(id)) if prior.get::<Uuid, _>("id") == id => {
+            return Ok(Saved::Replayed(projection(&prior)));
+        }
+        (Some(prior), Mode::Create(_)) => {
+            return Ok(Saved::Taken {
+                id: prior.get("id"),
+                kind: prior.get("kind"),
+                revision: prior.get("revision"),
+            });
+        }
+        (Some(prior), Mode::Update(id)) if prior.get::<Uuid, _>("id") != id => {
+            return Err(AppError::Conflict(
+                "The variable changed or no longer exists; reload it.".into(),
+            ));
+        }
+        (Some(prior), Mode::Save | Mode::Update(_)) => {
             if prior.get::<String, _>("kind") != "variable" {
                 return Err(AppError::Forbidden);
             }
@@ -189,22 +248,26 @@ async fn save(
                 ));
             }
             sqlx::query("UPDATE project_variables SET value=$2,consumers=$3,revision=revision+1,updated_by=$4,updated_at=now() WHERE id=$1 RETURNING id,name,environment,kind,value,consumers,revision")
-                .bind(prior.get::<Uuid,_>("id")).bind(&input.value).bind(&consumers).bind(user.user_id).fetch_one(&mut *tx).await?
+                .bind(prior.get::<Uuid,_>("id")).bind(&input.value).bind(&consumers).bind(actor).fetch_one(&mut *tx).await?
         }
-        None => {
-            if input.expected_revision.is_some() {
+        (None, mode) => {
+            if input.expected_revision.is_some() || matches!(mode, Mode::Update(_)) {
                 return Err(AppError::Conflict("The variable no longer exists.".into()));
             }
-            sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers,updated_by) VALUES($1,$2,$3,'variable',$4,$5,$6) ON CONFLICT(project_id,environment,name) DO NOTHING RETURNING id,name,environment,kind,value,consumers,revision")
-                .bind(project).bind(&input.environment).bind(&input.name).bind(&input.value).bind(&consumers).bind(user.user_id).fetch_optional(&mut *tx).await?
-                .ok_or_else(|| AppError::Conflict("The variable was created concurrently; reload it.".into()))?
+            let id = match mode {
+                Mode::Create(id) => id,
+                _ => Uuid::new_v4(),
+            };
+            sqlx::query("INSERT INTO project_variables(id,project_id,environment,name,kind,value,consumers,updated_by) VALUES($7,$1,$2,$3,'variable',$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id,name,environment,kind,value,consumers,revision")
+                .bind(project).bind(&input.environment).bind(&input.name).bind(&input.value).bind(&consumers).bind(actor).bind(id).fetch_optional(&mut *tx).await?
+                .ok_or_else(|| AppError::Conflict("Someone else just created this variable. Reload the page and try again.".into()))?
         }
     };
-    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.variable.save",
+    Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.save",
         json!({"name":input.name,"environment":input.environment,"consumers":consumers,"revision":row.get::<i64,_>("revision")})).await?;
     let result = projection(&row);
     tx.commit().await?;
-    Ok(Json(result))
+    Ok(Saved::Written(result))
 }
 
 #[derive(Deserialize)]
@@ -219,17 +282,29 @@ async fn remove(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Query(expected): Query<Revision>,
 ) -> AppResult<StatusCode> {
-    authorize(&state, &user, org, project).await?;
+    remove_in(&state, user.user_id, org, project, id, expected.revision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_in(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+) -> AppResult<()> {
+    authorize(state, actor, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let row = sqlx::query("DELETE FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='variable' RETURNING name,environment")
-        .bind(id).bind(project).bind(expected.revision).fetch_optional(&mut *tx).await?
+        .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The variable changed or no longer exists; reload it.".into()))?;
-    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.variable.delete",
+    Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.delete",
         json!({"name":row.get::<String,_>("name"),"environment":row.get::<String,_>("environment")})).await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

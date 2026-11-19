@@ -10,23 +10,124 @@ Members who cannot administer the organization see only Dependencies and Telemet
 Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
+Installation administrators can select **Manage App** below the connected
+installations. Creating an App with no organization uses the administrator's
+personal GitHub account; the new App is public. Changing Apps requires no
+connected installations or members. Disconnecting GitHub for everyone removes
+project repository selections as well as installation and member connections.
+Review the confirmation before continuing, then reconnect GitHub and choose
+project repositories again.
+Disconnecting one installation also removes its project repository selections.
+
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
 
+## GitHub setup from chat
+
+An organization administrator can connect GitHub with `update github/installations`,
+then choose repositories with `update source/repositories`. Each member authorizes
+their own GitHub identity even when another member has already connected the
+organization's installation.
+
+`read source` and `read source/repositories` report the member's device
+authorization progress independently of that installation. All authorization
+guidance comes from the same decision, including selected-repository binder
+recovery. Unknown member authorization calls for retrying the read, regardless of
+the device row. With known authorization, a waiting attempt reports waiting and
+its absolute expiry, without starting another attempt or returning its code or link.
+Expired and failed attempts need new authorization only when the member is known
+to be missing authorization; `githubDeviceDetail` retains the failure context.
+Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
+
+Device attempts use the existing per-organization, per-member storage for their
+handle, absolute expiry and progress; no new schema or durable identity marker is
+added. The public `userCode` and `verificationUri` are returned only once, by the
+live authorization-start response, and are not persisted. Another process or a
+Studio restart can report waiting and absolute expiry but cannot redisplay them.
+If the person has the original code and verification URI, use them; otherwise wait
+until the attempt finishes or expires. Missing display metadata must never instruct
+restarting authorization while the attempt is still waiting.
+The stored expiry and the start response use the same absolute deadline, anchored
+before the request to GitHub, including any later connection-pool wait.
+Readers can show expired after the approval deadline while an accepted redemption
+is finalizing; a successful settlement of the same waiting handle reports connected.
+The secret device code stays in the GitHub App holder's memory, not in Studio's SQL
+metadata. Key-mode processes claim only handles they hold; Access-mode processes
+can redeem through the remote holder. A missing local secret never ends an attempt.
+Claims reserve a 60-second lease and renew it every 20 seconds through redemption
+and finalization. Healthy renewal prevents overlapping claims; if renewal fails or
+stalls beyond the lease, the original work continues unfenced and another worker
+can claim the same handle. Nothing fences or cancels that work.
+Pending approval returns to the current polling interval. Any process may expire
+a waiting row after its approval deadline only once its claim lease has lapsed.
+While the same handle remains waiting, an accepted redemption records its actual
+finalization outcome, connected or failed, even after the approval deadline.
+If its lease lapses and another worker expires the attempt first, the unfenced
+finalization can still write the credential, but its settlement and connected notice
+are suppressed. The person sees an expired attempt and can start a new one.
+In key mode, restarting the holder loses the secret; the attempt cannot complete
+and expires after its deadline and last lease lapse.
+A new attempt replaces the previous one for that organization and member.
+Successful settlement removes the attempt, and normal cleanup removes old attempts.
+
+The updated holder increases its interval by five seconds for every GitHub `slow_down`
+and enforces it before contacting GitHub, including for older Studio clients.
+An older holder does not have the new in-flight guard. Studio keeps the returned
+interval in the existing `poll_seconds` field; `next_poll_at` represents either the
+next scheduled poll or an active claim's lease. An older holder that sends no interval
+leaves Studio's existing pace unchanged; adaptive feedback needs the holder upgrade too.
+Plain pending polls stay quiet; other OAuth outcomes log a safe result
+code and the interval, never an approval code, secret, token or handle.
+The Access-mode holder is the separately released `sandbox-access` executable;
+upgrading Studio alone does not replace its compiled GitHub authority.
+
+Failure notification delivery never blocks a replacement code: before each send
+and retry, Studio checks the stored handle, effective progress and absolute expiry
+against the failure being delivered. A replaced attempt is dropped while the row
+shows its replacement; currency can only be checked while a matching row exists.
+Success is emitted at handle-matched settlement without a durable marker. Once the
+row is gone, delayed or retried success cannot be distinguished as the latest
+attempt's outcome. No notification lock or database transaction is held across
+delivery; a request already in flight when its attempt changes is not recalled.
+Personal identity callbacks retain their personal purpose: they never become
+installation recovery because the member is an administrator. Personal failure
+notifications keep the member's existing cross-organization subscriptions and
+include no organization's pending device code or verification link.
+
+A rejected repository selection includes an authorization `refreshStep` only when
+the member's repository reach is missing or stale. Input errors, including more
+than ten repositories or a nonexistent base branch, require correcting the
+selection, not reauthorizing GitHub. A repository not listed because GitHub did not
+list its account on that call is not called out of reach: the refusal names the
+account, asks to call again when GitHub was unavailable or else to follow that
+account's step in `unreachableAccounts`, and asks for no new authorization.
+
+If the member who bound a selected repository was deleted, an authorized
+organization administrator can claim that repository by naming it again in one
+`update source/repositories` call. Studio checks that administrator's current
+GitHub access before changing the binding. A surviving binder is never replaced
+by repeating the selection, and the bot still requires a nonempty selection.
+
 ## Git permissions
 
 Git access uses Studio's normal role and project grants. In **Settings →
 Organization → Roles**, select **Read Git**, **Write Git**, or **Merge Git**
-when defining a role. Assign the role to a person or group in **Access**.
+when defining a role. Choose the project in Settings’ **Project** selector,
+then assign the role to a person or group in **Organization → Access**.
+Project access does not offer roles that include **Manage organization**.
+Guests receive direct access to work artifacts, not projects.
+View and Manage access let a member open the selected project's Access page. Granting or revoking a role additionally requires delegation authority for every permission in that role; changing inheritance requires the broader delegation ceiling.
+People, Groups, and Roles still require **Manage organization**.
+Inherited organization grants are visible but cannot be changed on this page.
 Organization grants inherit into projects; explicit denials, grant expiration,
 and suspended membership apply to Git as they do to other project operations.
 
 | Permission | Operations |
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
-| Write Git | Push branches permitted by the Git host and submit changes for review |
+| Write Git | Push branches permitted by the Git host, and accept or reject thread changes in Releases |
 | Merge Git | Push fast-forward updates to the repository's base branch and approve reviewed Source changes or imported revisions |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
@@ -51,16 +152,44 @@ permissions remain in Studio's role model. Each human Git authorization checks
 the current verified ZITADEL identity and Studio grant, including revocation;
 an email-domain allowlist alone does not grant project access.
 
-The Git edge must apply [the authorization configuration](../deploy/git-access.nginx.conf)
-to every repository route. Adapt its two private loopback ports to the
-installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
+Studio serves `/git/` itself. It authorizes each request, then forwards it to the
+Git service on loopback, so an installation needs no Git rules in its edge: the
+edge passes `/git/` to Studio like any other path. A clone or push is large and
+slow, so on `/git/` the edge must allow large request bodies, must not buffer
+requests or responses, and must allow a transfer to run for an hour. Without `STUDIO_GIT_AUTH_URL`
+Studio answers `/git/` with 404. Pushes use the canonical
+`/git/<owner>/<repository>.git` form.
+
+Studio can also start the Git service itself. `STUDIO_OUR_GIT_PROGRAM` names the
+service program; the Studio image sets it. Where `STUDIO_GIT_AUTH_URL` is also set,
+Studio starts it as its own child process on the address in
+`STUDIO_GIT_AUTH_URL`, gives it the `source`, `delivery` and `read` principals from
+`STUDIO_OUR_GIT_MERGE_TOKEN`, `STUDIO_OUR_GIT_DELIVERY_TOKEN` and
+`STUDIO_OUR_GIT_READ_TOKEN`, and starts it again when it stops. The service reads
+its storage settings (`WALGIT__STORE__*`, `WALGIT__CACHE__*`) from Studio's
+environment. Keep its cache directory on disk, not in memory.
+
+The service shares Studio's memory limit, and a container that reaches its limit
+is stopped whole. Studio therefore stops the service when the container's memory
+that cannot be dropped reaches 80% of the limit, and lets at most two Git transfers
+run per repository at once. While the service restarts, `/git/` answers 503. This
+guard is not absolute: a jump to the limit in less than a fifth of a second still
+stops the container. Give Studio room for the service: a 400 MB push used about
+430 MiB.
+
+The Git service starts its answer to an accepted push before it has read the whole
+upload. nginx stops sending an upload once the answer starts, so Studio holds an
+accepting answer until it has forwarded the upload. A refusal goes back at once.
+
+An edge that already applies [the authorization configuration](../deploy/git-access.nginx.conf)
+keeps working: Studio still serves the two internal routes that file calls. Do not
+add that file to a new installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
 `/_auth/me` URL and `STUDIO_BOOTSTRAP_ORGANIZATION_ID` to the owning organization.
 `STUDIO_GIT_SERVICE_PRINCIPALS_JSON` explicitly lists existing installation
 service principals whose Git credentials retain their host-level authority.
-Never put human email addresses in that list. The edge forwards the original
-credential to Studio, which verifies it with the private Git service rather
-than trusting caller-supplied identity headers. Keep the Git service private so
-clients cannot bypass the edge. Authorization failures deny the operation.
+Never put human email addresses in that list. Studio verifies the original
+credential with the private Git service rather than trusting caller-supplied
+identity headers. Keep the Git service private so clients cannot bypass Studio. Authorization failures deny the operation.
 
 The receive-pack route also passes through Studio, which reads only the bounded
 Git command prelude and streams the pack unchanged. Configure the existing
@@ -86,8 +215,9 @@ commands as an authorized attempt; the Git receive result determines whether
 the push actually succeeded. Other host protections still evaluate normally.
 The merger principal must not bypass protected refs beyond the base branch.
 
-Install the receive-pack proxy before any broader canonical-repository nginx
-regex; route both URL families through it. Keep request buffering disabled.
+Where an edge still carries the nginx rules, install the receive-pack proxy before
+any broader canonical-repository nginx regex, route both URL families through it,
+and keep request buffering disabled.
 Compressed receive-pack bodies and malformed or oversized command preludes
 are rejected; the Git pack itself is streamed.
 
@@ -102,10 +232,12 @@ The request contains `operationId` (UUID), `fullName` (`owner/repository`),
 `baseBranch`, and `token`. Keep the operation ID and public configuration fixed
 when retrying. A completed retry returns the existing repository identity.
 
-The installation supplies `STUDIO_OUR_GIT_URL`, the Our Git server's base URL
-with no credentials, query, or fragment. It may include the path Our Git is
-served under, such as `https://example.com/git/`; Studio resolves every
-repository and API path beneath it. `STUDIO_OUR_GIT_ALLOWED_IPS` optionally
+An installation that holds an Our Git credential (`STUDIO_OUR_GIT_MERGE_TOKEN` or
+`STUDIO_OUR_GIT_ENROLL_TOKEN`) serves Our Git under `/git/` on its public origin
+(`STUDIO_PUBLIC_ORIGIN`), and Studio resolves every repository and API path
+beneath that base. `STUDIO_OUR_GIT_URL` names another base URL instead, with no
+credentials, query, or fragment, as local development does for its own Our Git
+host. Without a credential or that setting the installation has no Our Git. `STUDIO_OUR_GIT_ALLOWED_IPS` optionally
 supplies a JSON list of exact service IP addresses. Plain HTTP requires explicit
 private addresses. Loopback, link-local, wildcard, and multicast addresses are
 not valid credential destinations. Existing sandbox-access configuration must
@@ -150,10 +282,127 @@ When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
 `GET .../source/our-git/available` (organization administration). Choose
 repositories and their base branches, then save the selection. Studio enrolls
-any newly selected repository with installation access, and **Create
+any newly selected repository with installation access. The list leaves out, and
+installation access refuses, a repository under another organization's own owner
+(`system-<organization id>`); repositories under any other owner are the
+installation's and every organization may connect them. **Create
 repository** creates a new one. Administrators can still enroll a repository
 directly through `POST .../source/our-git` (with a delivery token) or
 `POST .../source/our-git/installation`.
+
+## Import from another Git host
+
+A project needs no GitHub connection. An organization administrator can start
+its Our Git repository as a copy of a repository on GitHub, GitLab, Bitbucket,
+Gitea or Forgejo: `POST …/source/our-git/create` takes an optional `from` with
+`kind`, `remote` (the repository's HTTPS address) and `token` (an access token
+that can read it). Studio copies the branch named by `baseBranch`, with its
+history, into the new repository. Studio reads the branch with the token before
+it creates anything, so a wrong address, branch or token leaves no repository.
+The address rules are the same as for an export. The token is used for this one
+copy and is not stored. To keep the other host updated after each merge, connect
+it as an export target; the Settings form offers this in the same step.
+
+The copy runs inside the request, for at most ten minutes for each of the fetch
+and the push. If the copy fails after the repository was reserved, import again
+with a new name; an unfinished repository that is resumed gets a first commit,
+not the copy.
+
+## Export to another Git host
+
+An Our Git repository can keep a copy on GitHub, GitLab, Bitbucket, Gitea or
+Forgejo. Our Git owns the base branch. Studio pushes it to the other host after
+each merge and never reads a change back, so a commit made directly on the other
+host is not part of the project.
+
+An organization administrator connects the copy with
+`PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export`.
+The request contains `kind` (`github`, `gitlab`, `bitbucket` or `gitea`; use
+`gitea` for Forgejo), `remote` (the repository's HTTPS address, with no
+credential in it) and `token` (an access token that can write to that
+repository). Studio reads the repository with the token before it stores
+anything, so a wrong address, or a token that cannot read the repository, is
+refused at once. A token that can read but not write is found at the first push,
+which reports `failed`. `DELETE` on the same
+path removes the copy's connection and revokes the stored token; the repository
+on the other host is not changed.
+
+An organization administrator's agent can set up the same flow through the System
+MCP. By default the access token does not pass through chat or the MCP.
+`create source/our-git/repositories?key=<key>` creates a repository in Our Git
+with a first commit, enrolls it and selects it, as the Source settings "Create
+repository" flow does. `update source/export?kind=<host>&remote=<address>` with
+no body checks the host kind and the address with the same rules as the request
+above, but without a token and without contacting the other host.
+It stores nothing, and returns `connectUrl`: the Source settings page with the
+export form filled in (`#settings/projects/{project}/source?export=<kind>&remote=<address>`).
+The person checks the host shown, pastes the token and saves; the form never
+submits itself. The agent then waits with `read source?wait=export&remote=<address>`,
+which holds up to 45 seconds until the copy is `current`, `failed` or `diverged`.
+A person who prefers to paste the token in chat can: the same call with the token
+as body runs the request above for the selected repository. The agent says first
+that the token then stays in the chat's history. A token for the address already
+connected replaces the stored one; another address is refused until the export
+is removed, so one call cannot move the team's export.
+`update source/export/removal` removes the connection as `DELETE` does. After an
+agent submits a change in an Our Git repository with no copy, the result carries
+an `exportOffer`; a change submitted before the copy is connected gets its pull
+request once the copy exists.
+
+The token is kept in the project secret store, never in PostgreSQL. An
+operator's installation sets `STUDIO_PROJECT_SECRETS_GCLOUD` and
+`STUDIO_PROJECT_SECRETS_PROJECT`. A hosted tenant gets
+`STUDIO_PROJECT_SECRETS_SECRET` instead, as
+[Build variables and secrets](managed-releases.md#build-variables-and-secrets) describes. An installation
+without that store reports `exportAvailable: false` in the Source status and
+refuses the request. Studio accepts only a host whose every address is public,
+and connects Git to the address it checked. Only the selected repository of a
+project that is not archived is pushed. A hosted tenant's Studio reaches
+public addresses on port 443 only, so a host on another port works only on an
+installation with open outbound access. For a Git host on a developer's own
+machine, `STUDIO_DEV_SOURCE_EXPORT=loopback` admits a loopback address, and only
+while Studio itself is bound to a loopback address with a local origin.
+
+The Source status lists each copy under `exports` with its `state`:
+
+- `pending`: connected, and the first push has not finished.
+- `current`: the other host has the newest merged revision.
+- `failed`: the push did not complete. Studio tries again after one minute, then
+  waits twice as long after each failure, up to about one hour. Check the address
+  and that the token can write. Saving the target again starts a push at once.
+- `diverged`: the branch on the other host has commits that Our Git does not
+  have. Studio never forces a push. Remove those commits on the other host, or
+  connect an empty repository. Studio tries again every ten minutes.
+
+### Pull requests on the other host
+
+When a change is submitted for approval, Studio pushes the thread's branch
+(`threads/<thread>`) to the other host and opens a pull request there into the
+base branch. The pull request is a copy for people who work on that host. Its
+text links to the thread, and the change in Supabuild shows `url`, the pull
+request's address. Review, approval and merge stay in Supabuild; Studio reads
+nothing back from the pull request.
+
+- A new submission of the same thread updates the same branch and pull request.
+- A rejected change closes its pull request.
+- After the merge in Supabuild, the base branch push brings the same commits to
+  the other host. GitHub, GitLab and Bitbucket then show the pull request as
+  merged. Gitea and Forgejo do not, so Studio adds a note with the merge commit
+  and closes it.
+
+The token must be able to write pull requests as well as repository contents.
+Studio calls the host's own API with it: `api.github.com` for GitHub, `/api/v3`
+on a GitHub Enterprise host, `/api/v4` on a GitLab host, `api.bitbucket.org` for
+Bitbucket Cloud and `/api/v1` on a Gitea or Forgejo host. Bitbucket Server and a
+GitLab under a path prefix get the base branch but no pull requests. A call that
+fails is tried again after one minute, then with longer waits up to about one
+hour. Replacing or removing the export target leaves the pull requests on the
+old host as they are.
+
+Protect the base branch on the other host so that only the token can write to
+it. Do not merge the pull request there: a commit that only the other host has
+makes the copy `diverged`. A commit that reaches Our Git outside a Supabuild merge is pushed with the
+next merge.
 
 ## Commit authorship
 
@@ -161,7 +410,15 @@ Thread commits are authored as the member who started the thread, for both
 providers. A member with a linked GitHub account commits as their GitHub
 `id+login@users.noreply.github.com` identity, so Our Git commits mirrored to
 GitHub attribute to the same account. Otherwise Studio uses the member's name
-and email. Without either, Our Git commits use `System delivery`.
+and email. Without either, Our Git commits use `System delivery`. On GitHub,
+the thread pushes its branch and opens the pull request with that member's own
+GitHub account, so they need write access to the repository on GitHub; Studio
+asks GitHub whether that member can push to each repository the thread lists.
+When the member can push to none of the repositories a delivery run would check
+out, the run stops before any checkout and asks the member; when GitHub does not
+answer, the work runs and a refused push is reported as blocked. A team whose
+members cannot have write access on GitHub can use Our Git with a copy on GitHub
+instead.
 
 ## Merged revisions
 
@@ -194,21 +451,76 @@ needs under `/sandbox/repos`. Each checkout uses its repository’s base branch
 and has a local `threads/<thread UUID>` branch. Chief can inspect connected
 repositories through its read-only research tools.
 
-Push the Thread branch in each changed repository, then submit the exact commit
-in Releases. The API is `POST .../source/our-git/submissions` with
-`operationId`, `threadId`, `repositoryId`, and `headSha`. A single-repository
-Thread can omit `repositoryId`.
-Source verifies the advertised head and that it includes the current base, and
-freezes the base, head, and tree. `GET` on the same collection lists submissions;
-`GET .../submissions/{id}` shows the frozen diff. Approve with
+Push the Thread branch in each changed repository. A fresh checkout starts the
+branch from the current base branch; a resumed Thread tracks its pushed branch.
+
+**Releases → Changes** lists each Thread branch with only its own changes: the
+file list, line counts, and patch compare its head with the merge base of the
+branch and the current base branch, never with the base branch's tip, so commits
+that reached the base after the Thread started do not appear as removals. This
+applies to held changes too.
+
+**Accept** submits the exact head for review. The API is
+`POST .../source/our-git/submissions` with `operationId`, `threadId`,
+`repositoryId`, and `headSha` (Releases uses
+`POST .../releases/changes/{id}/review`). A single-repository Thread can omit
+`repositoryId`. Source verifies the advertised head and that it includes the
+current base, and freezes the base, head, and tree. `GET` on the same collection
+lists submissions; `GET .../submissions/{id}` shows the frozen diff. Approve with
 `POST .../submissions/{id}/approve` and the exact `headSha`. Reading requires
-Read Git, submission requires Write Git, and approval requires Merge Git on
+Read Git, accepting requires Write Git, and approval requires Merge Git on
 the project. A delivery push does not approve itself.
+
+A member's connected agent can take the same steps through the System MCP path
+tools, with no card and without opening Studio: `read changes` and
+`read changes/<changeId>` list and show changes, and
+`update changes/<changeId>/submission`, `/approval` and `/rejection` (each with
+`?key=<key>&head=<headSha>`) accept, approve and reject at the exact head. They
+run with that member's own Read Git, Write Git and Merge Git, under the same
+checks as the endpoints above, and are audited as agent operations naming the
+member, the agent connection and its client, the change and its head, and the
+Source operation ID. There is no separate consent and no self-approval
+restriction: an agent connected as a member with Merge Git can approve, and so
+merge into the base branch, a change that the same agent wrote. See
+[agent integrations](agent-integrations.md#source-changes-by-path).
+
+**Reject** (`POST .../releases/changes/{id}/reject` with `operationId` and the
+exact `headSha`) is available to any member with Write Git for a Thread change
+that is available, held, or awaiting approval. Studio records the rejection on
+`source_submissions` (state `rejected`, `rejected_by`, `rejected_at`) with a
+`source.reject` audit event, removes the change from the open list (it appears
+under Completed as Rejected), and deletes the Thread branch only while it still
+points at the rejected head. Retrying the same operation returns the same
+rejection. A change that is approved or already in the base branch cannot be
+rejected, and nothing merged is deleted. If the branch cannot be deleted, the
+rejection stands and retrying it deletes the branch.
+
+### Keeping Thread branches current
+
+The base branch can move while a Thread works. Every 30 seconds, Studio's
+persistent Source worker checks the 20 most recently updated Our Git Threads of
+each active project whose turn has settled (no queued, running, or waiting work).
+For a Thread branch that no longer contains the base, it merges the base into the
+branch with `git merge-tree`. If there is no conflict, it creates a deterministic
+merge commit (first parent the Thread head, second the base, authored by the
+Source principal and dated at the later of the two) and fast-forwards
+`threads/<thread>` to it with a lease on the old head. The Git host refuses
+force-pushes on every branch, so Studio merges rather than rebasing the Thread's
+commits. The coding session pulls the updated branch before its next push.
+
+A pending or held submission of that head is frozen again at the new base, head,
+and tree and returns to **Awaiting approval**; an approval of the earlier head
+does not carry over. An approved submission is left to the merge worker. Only a
+real conflict leaves the change held: its review names the conflicting paths and
+the next step (ask the Thread to merge the base branch and resolve them, or
+reject the change). Studio retries a conflicting Thread once its head or the base
+moves.
 
 Studio's persistent Source worker records a deterministic merge identity before
 pushing. It checks the expected base atomically and leaves changed inputs held
 for reconciliation. A restart or uncertain push retries the same identity; an
-already applied merge is recorded without pushing again. Finalized commit and
+already applied merge is recorded without pushing again, including when the base
+has moved past it since. Finalized commit and
 tree evidence goes into the Source merged-revision ledger even when managed
 Releases is disabled. For Studio-managed Our Git releases, the private
 `POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must

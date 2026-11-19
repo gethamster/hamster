@@ -18,6 +18,72 @@ const MAX_REPOSITORY_JSON: usize = 64 * 1024;
 /// Checkpoints kept per thread; older ones and their parts are pruned.
 const KEEP: i64 = 3;
 
+/// Read retained code for an explicitly requested restore in a delivery thread.
+/// Reauthorize every part; possession of a checkpoint UUID grants no access.
+pub(crate) async fn read_for_restore(
+    state: &AppState,
+    context: &ExecutionContext,
+    destination: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let checkpoint = id(args, "checkpointId")?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            context.actor_id,
+            context.organization_id,
+            destination,
+            "execute",
+        )
+        .await?;
+    let row = sqlx::query("SELECT c.*,w.project_id FROM team_code_checkpoints c JOIN team_work w ON w.thread_id=c.thread_id WHERE c.id=$1 AND w.org_id=$2")
+        .bind(checkpoint).bind(context.organization_id).fetch_optional(&mut *tx).await?
+        .ok_or(AppError::NotFound)?;
+    let source: Uuid = row.get("thread_id");
+    let project: Uuid = row.get("project_id");
+    if context.project_id != Some(project)
+        || !crate::intelligence::knowledge::accessible(state, &mut tx, context, source).await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let allowed = crate::source::checkpoint_directories(
+        state,
+        &mut tx,
+        context,
+        source,
+        destination,
+        project,
+    )
+    .await?;
+    let repositories: Value = row.get("repositories");
+    if !repositories.as_array().is_some_and(|entries| {
+        entries.iter().all(|entry| {
+            entry["dir"]
+                .as_str()
+                .is_some_and(|dir| allowed.iter().any(|v| v == dir))
+        })
+    }) {
+        return Err(AppError::Forbidden);
+    }
+    let metadata = json!({"id":checkpoint,"sourceThreadId":source,
+        "digest":row.get::<String,_>("digest"),"parts":row.get::<i64,_>("parts"),
+        "generation":row.get::<i64,_>("generation"),
+        "savedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+    if args.get("part").is_none() {
+        return Ok(metadata);
+    }
+    let part = bounded(args, "part", 0..=MAX_PARTS - 1)?;
+    // Keep the authorization transaction while looking up the exact source part.
+    let row = sqlx::query("SELECT p.sha256,p.object FROM team_code_checkpoints c JOIN team_code_checkpoint_parts p ON p.thread_id=c.thread_id AND p.digest=c.digest WHERE c.id=$1 AND p.part=$2 AND p.part<c.parts")
+        .bind(checkpoint).bind(part).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let object = serde_json::from_value(row.get("object")).map_err(anyhow::Error::from)?;
+    let data = Storage::configured()?.read(&object).await?;
+    Ok(json!({"part":part,"sha256":row.get::<String,_>("sha256"),
+        "data":base64::engine::general_purpose::STANDARD.encode(data)}))
+}
+
 fn hex64<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
     args[key]
         .as_str()
@@ -135,14 +201,15 @@ async fn commit(
     // A digest already committed had its parts verified then, and they stay while
     // its row exists (pruning removes only parts without a checkpoint row). The
     // row lock keeps a concurrent commit from pruning it before the upsert, so an
-    // unchanged re-commit only records when this work was last captured.
+    // unchanged re-commit only records when this work was last captured. The code
+    // changed (`progressed_at`) only when the digest was not already the latest.
     let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_code_checkpoints WHERE thread_id=$1 AND digest=$2 AND size=$3 AND parts=$4 FOR UPDATE)")
         .bind(binding.thread).bind(digest).bind(size).bind(count)
         .fetch_one(&mut *tx).await?;
     if !known {
         verify(state, storage, binding, digest, count, size).await?;
     }
-    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now() RETURNING id")
+    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now(),progressed_at=CASE WHEN team_code_checkpoints.created_at=(SELECT max(created_at) FROM team_code_checkpoints WHERE thread_id=$2) THEN team_code_checkpoints.progressed_at ELSE now() END RETURNING id")
         .bind(Uuid::new_v4()).bind(binding.thread).bind(digest).bind(size).bind(count)
         .bind(binding.generation).bind(&binding.sandbox_id).bind(repositories)
         .fetch_one(&mut *tx).await?;

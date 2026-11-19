@@ -1,0 +1,389 @@
+//! Process entry: configuration, logging, the database pool and the HTTP server.
+use crate::{AppState, authz::Authorization, config::Config};
+use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
+use studio_db::MigrateMode;
+use system_service_lifecycle::{
+    listener,
+    shutdown::{self, Shutdown},
+};
+use tracing_subscriber::{EnvFilter, prelude::*};
+
+/// Log target of the events below, kept as it was when they lived in the `studio` binary,
+/// so log filters and error telemetry operations do not change.
+const LOG_TARGET: &str = "studio";
+
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
+
+/// Runs the `studio` command: the server, or one of its maintenance subcommands.
+///
+/// The runtime and every task future are built here, in the library, so their generic
+/// code (Tokio tasks, Hyper and Axum serving, the spawned loops) is compiled once with
+/// the library rather than again in the binary.
+#[tokio::main]
+pub async fn main() -> anyhow::Result<()> {
+    crate::platform_telemetry::resolve_source_revision();
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                // `system_identity` says why an identity call failed; `studio` does not match it.
+                EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
+            }),
+        ))
+        .with(
+            crate::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
+        )
+        .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => serve().await,
+        ["migrate"] => {
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&std::env::var("DATABASE_URL")?)
+                .await?;
+            studio_db::migrate(&pool).await?;
+            tracing::info!(target: LOG_TARGET, "Studio schema is current");
+            Ok(())
+        }
+        ["db", "reset", "--confirm", database] => {
+            studio_db::reset_local(&std::env::var("DATABASE_URL")?, database).await?;
+            tracing::info!(target: LOG_TARGET, database, "Local Studio database reset");
+            Ok(())
+        }
+        ["transcripts", "backfill"] => backfill().await,
+        ["memory", "reindex"] => reindex_memory().await,
+        ["foundry", "cutover", org, actor] => foundry_cutover(org, actor, None, None).await,
+        ["foundry", "cutover", org, actor, "--keep-extra", project] => {
+            foundry_cutover(org, actor, Some(project), None).await
+        }
+        ["foundry", "cutover", org, actor, "--apply", confirmation] => {
+            foundry_cutover(org, actor, None, Some(confirmation)).await
+        }
+        [
+            "foundry",
+            "cutover",
+            org,
+            actor,
+            "--keep-extra",
+            project,
+            "--apply",
+            confirmation,
+        ] => foundry_cutover(org, actor, Some(project), Some(confirmation)).await,
+        _ => anyhow::bail!(USAGE),
+    }
+}
+
+async fn foundry_cutover(
+    org: &str,
+    actor: &str,
+    retained_project: Option<&str>,
+    confirmation: Option<&str>,
+) -> anyhow::Result<()> {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var("DATABASE_URL")?)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let result = crate::project_cutover::run(
+        &pool,
+        org.parse()?,
+        actor.parse()?,
+        retained_project.map(str::parse).transpose()?,
+        confirmation,
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+/// Rebuilds the derived private-memory recall projection from each owner's head manifest
+/// (ADR 0011), as after a database restore.
+async fn reindex_memory() -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let storage = crate::knowledge_files::Storage::configured()?;
+    let (owners, facts) = crate::intelligence::memory::store::reindex_all(&state, &storage).await?;
+    tracing::info!(target: LOG_TARGET, owners, facts, "Private memory recall projection rebuilt");
+    Ok(())
+}
+
+/// Copies every live harness session into Studio once (ADR 0008), reporting the conversations
+/// whose sandbox is already gone.
+async fn backfill() -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let report = crate::integrations::backfill_transcripts(&state).await?;
+    tracing::info!(target: LOG_TARGET,
+        conversations = report.conversations,
+        events = report.events,
+        unrecoverable = report.lost.len(),
+        "Transcript backfill complete"
+    );
+    for conversation in &report.lost {
+        tracing::warn!(target: LOG_TARGET, %conversation, "Harness session is gone; earlier history is unrecoverable");
+    }
+    Ok(())
+}
+
+/// Keeps a pooled connection only when it is outside a server transaction.
+///
+/// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
+/// dropped before it completes, and its rollback guard does nothing at that
+/// depth. Reusing the connection would run later queries inside that stray
+/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
+/// A bare string runs over the simple protocol, where `now()` equals
+/// `statement_timestamp()` unless an earlier statement opened the transaction.
+async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    use sqlx::{Executor, Row};
+    let idle: bool = conn
+        .fetch_one("SELECT now() = statement_timestamp()")
+        .await?
+        .try_get(0)?;
+    if !idle {
+        tracing::warn!(target: LOG_TARGET, "Discarded a pooled connection left inside a transaction");
+    }
+    Ok(idle)
+}
+
+async fn serve() -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    // The proxy also carries Studio's own token checks to the identity service, so it
+    // starts before anything that makes them.
+    let (proxy_child, own_proxy) = crate::proxy_child::start(config.bind)?.unzip();
+    studio_identity::sandbox_access::require()?;
+    crate::github::start(config.origin())?;
+    crate::team_work::capacity::require()?;
+    let mode = match std::env::var("STUDIO_MIGRATE") {
+        Ok(value) => value.parse()?,
+        Err(_) => MigrateMode::default(),
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        // The check below replaces the idle ping, so an acquire stays one round trip.
+        .test_before_acquire(false)
+        .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, mode).await?;
+    if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
+        let role_sync = studio_identity::auth::role_sync();
+        let studio_identity::auth::identity::RetiredOwners {
+            installation_authority,
+            bootstrap_grants,
+        } = studio_identity::auth::identity::retire_former_owners(&pool, &identity, role_sync)
+            .await?;
+        if installation_authority > 0 || bootstrap_grants > 0 {
+            tracing::info!(
+                target: LOG_TARGET,
+                installation_authority,
+                bootstrap_grants,
+                "Removed installation authority and first-owner Admin grants from former owners"
+            );
+        }
+    }
+    let state = AppState {
+        pool: pool.clone(),
+        config: config.clone(),
+        authz: Arc::new(Authorization::new(pool.clone()).await?),
+    };
+    let tenant_activity = crate::tenant_activity::start(state.clone())?;
+    let hosted_feedback = crate::tenant_activity::hosted_feedback::start(state.clone())?;
+    let platform_telemetry = crate::platform_telemetry::start(pool.clone());
+    crate::telemetry::retire_installation_projects(&state).await?;
+    let team_state = state.clone();
+    let team_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = crate::team_work::dispatch_one(&team_state).await {
+                tracing::warn!(target: LOG_TARGET, error = %error, "Team delivery awaits reconciliation");
+            }
+            if let Err(error) = crate::team_work::reconcile_one(&team_state).await {
+                tracing::warn!(target: LOG_TARGET, %error, "Team lifecycle reconciliation pending");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    let chief_state = state.clone();
+    let chief_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = crate::integrations::dispatch_chief_message(&chief_state).await {
+                tracing::warn!(target: LOG_TARGET, %error, "Chief message delivery awaits reconciliation");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    // Catch-up copies of sessions nobody is reading live (a turn that runs on after its caller
+    // left) run on their own, so a slow harness read never delays team dispatch.
+    let transcript_state = state.clone();
+    let transcript_sync = tokio::spawn(async move {
+        loop {
+            match crate::integrations::sync_conversation_transcripts(&transcript_state).await {
+                Err(error) if crate::team_work::workspace::is_starting(&error) => {
+                    tracing::debug!(target: LOG_TARGET, %error, "Conversation transcript sync pending");
+                }
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "Conversation transcript sync pending")
+                }
+                Ok(_) => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    // Private memory dreaming claims one owner at a time on its own loop.
+    let dreaming = tokio::spawn(crate::intelligence::memory::dreaming::run(state.clone()));
+    let signals_discovery = crate::signal_discovery::start(state.clone())?;
+    let alerts = crate::alerts::start(state.clone());
+    let workspace_state = state.clone();
+    let workspace_sweep = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            crate::team_work::workspace::ENSURE_INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = crate::team_work::workspace::ensure_all(&workspace_state).await {
+                tracing::warn!(target: LOG_TARGET, %error, "Team workspace sweep pending");
+            }
+        }
+    });
+    // Idle conversations move to the organization's current Agent so retained owners drain.
+    let owner_state = state.clone();
+    let owner_move = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            crate::integrations::current_owner::INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = crate::integrations::current_owner::move_idle(&owner_state).await {
+                tracing::warn!(target: LOG_TARGET, %error, "Moving conversations to the current Agent pending");
+            }
+        }
+    });
+    // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
+    let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
+    // Every legacy coding sign-in becomes a provider connection before readers rely on it.
+    if let Err(error) = crate::providers::import_all_legacy(&state.pool).await {
+        tracing::warn!(target: LOG_TARGET, %error, "Importing legacy coding subscriptions pending");
+    }
+    // Installation tokens for project repositories, renewed before they expire.
+    let github_rotation = tokio::spawn(crate::github::tokens::run(state.clone()));
+    // Device codes members started for GitHub: any pod finishes them, so a release loses none.
+    let github_devices = tokio::spawn(crate::github::device::run(state.clone()));
+    let source_merges = tokio::spawn(crate::source::run(state.clone()));
+    let dependency_preparations = tokio::spawn(crate::dependency_preparations::run(state.clone()));
+    // Product vocabulary: scan project code when it moves, for term anchors.
+    let vocabulary_watch = tokio::spawn(crate::vocabulary::watch(state.clone()));
+    // Continuations from before migration 0117 are linked to their recovery; the task
+    // stops once none is left.
+    let continuation_links = tokio::spawn(crate::team_work::link_continuations(state.clone()));
+    // Our Git repositories created before migration 0121 get the base-branch rules
+    // creation now sets; the task stops once none is left to check.
+    let our_git_policies = tokio::spawn(crate::source::converge_policies(state.clone()));
+    // Organizations created before migration 0156 get the Read only, Contributor and Admin roles
+    // new organizations are seeded with; each run adds only what is missing.
+    let tier_roles = tokio::spawn(crate::authz::converge_tier_roles(state.pool.clone()));
+    // Members who accepted an email invitation before recovery verified addresses can
+    // still hold an unverified one, which Our Git refuses; verify them once.
+    let member_emails = tokio::spawn(crate::auth::email_verification::heal_at_startup(
+        state.clone(),
+    ));
+    let update_poller = crate::system_updates::start_poller();
+    let our_git_child = crate::our_git_child::start()?;
+    let shutdown = Shutdown::on_signal()?;
+    // A replacement Studio binds the same port before this one stops, so requests stay
+    // answered during an update.
+    let listener = listener::bind_shared(config.bind)?;
+    tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
+    let mut app = crate::router(state);
+    // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
+    // may count the header on requests that carry the secret.
+    if let Some(own_proxy) = own_proxy {
+        app = app.layer(axum::Extension(own_proxy));
+    }
+    // Open requests finish after a stop request, but a stream that never ends (an event
+    // stream, a transcript) must not hold the process until the platform kills it: the
+    // telemetry flush below would be lost and the port would stay shared for that long.
+    let served = shutdown
+        .bound(
+            shutdown::grace(),
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown.requested()),
+        )
+        .await;
+    match served {
+        Some(result) => result?,
+        None => {
+            tracing::warn!(target: LOG_TARGET, "Requests were still open when the shutdown grace ended")
+        }
+    }
+    if let Some(exporter) = platform_telemetry {
+        if let Err(error) = crate::platform_telemetry::flush(&pool).await {
+            tracing::warn!(target: LOG_TARGET, %error, "Final telemetry flush unavailable");
+        }
+        exporter.abort();
+    }
+    if let Some(reporter) = tenant_activity {
+        reporter.abort();
+    }
+    if let Some(sender) = hosted_feedback {
+        sender.abort();
+    }
+    team_dispatch.abort();
+    chief_dispatch.abort();
+    transcript_sync.abort();
+    dreaming.abort();
+    alerts.abort();
+    if let Some(worker) = signals_discovery {
+        worker.abort();
+    }
+    workspace_sweep.abort();
+    owner_move.abort();
+    event_sweep.abort();
+    github_rotation.abort();
+    github_devices.abort();
+    source_merges.abort();
+    dependency_preparations.abort();
+    vocabulary_watch.abort();
+    continuation_links.abort();
+    our_git_policies.abort();
+    tier_roles.abort();
+    if let Some(child) = our_git_child {
+        child.abort();
+    }
+    if let Some(child) = proxy_child {
+        child.abort();
+    }
+    member_emails.abort();
+    if let Some(poller) = update_poller {
+        poller.abort();
+    }
+    Ok(())
+}

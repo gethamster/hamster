@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, Circle, X } from 'lucide-react';
-import { ApiError, request } from './api';
+import { request } from './api';
 import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { EmptyList } from './components/EmptyList';
@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -22,16 +23,18 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const [artifactComponent, setArtifactComponent] = useState<string | null>(null);
  useEffect(() => { setArtifactComponent(null); }, [selected]);
  const pending=useRef(false), generation=useRef(0), refreshedAt=useRef(0);
- async function refresh(signal?:AbortSignal) {
+ // A ref, because the poll closure outlives this render.
+ const shown=useRef(data); shown.current=data;
+ async function refresh(started:boolean,signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
   try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted){if(failure instanceof ApiError&&[401,403].includes(failure.status))setData(null);setError((failure as Error).message)}}
+  catch(failure){if(current===generation.current&&!signal?.aborted){const outcome=failedReadOutcome(failure,{shown:!!shown.current,started});if(outcome==='refused'){setData(null);setError(userMessage(failure))}else if(outcome==='in-place')setError(userMessage(failure))}}
   finally{if(current===generation.current){pending.current=false;setBusy(false)}}
  }
  useEffect(() => {
   if (!visible) { setBusy(false); return; }
   const controller = new AbortController();
-  const poll = () => { if (!document.hidden) void refresh(controller.signal); };
+  const poll = () => { if (!document.hidden) void refresh(false, controller.signal); };
   if (Date.now() - refreshedAt.current >= 10000) poll();
   const timer = window.setInterval(poll, 10000);
   document.addEventListener('visibilitychange', poll);
@@ -49,7 +52,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const removed=previous?.components.filter(component=>!active?.components.some(current=>current.id===component.id))??[];
  return <div className="release-workspace" aria-busy={busy}>
   {data?.policy==='automatic'&&<p className="text-sm text-muted-foreground">Automatic promotion</p>}
-  {error&&<div role="alert" className="release-notice"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh()}>Try again</Button></div>}
+  {error&&<div role="alert" className="release-notice"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh(true)}>Try again</Button></div>}
   {!data&&!error&&<LoadingPulse label="Loading tracks…" />}
   {data&&!data.available&&<EmptyList message="System tracks aren’t connected to this installation."/>}
   {data?.available&&<>

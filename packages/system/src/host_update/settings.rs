@@ -1,6 +1,6 @@
 //! Settings uses the existing updater process and its maintenance lease.
 use super::{
-    engine::{Desired, Engine},
+    engine::{Desired, Engine, Hold},
     plan::Request as PlanRequest,
 };
 use crate::update_settings::{self as wire, Action, Schedule, Status};
@@ -207,7 +207,10 @@ impl Engine<'_> {
                     Ok(())
                 })();
                 if let Err(error) = result {
-                    settings.status.phase = if self.state.path("journal.json")?.exists() {
+                    settings.status.phase = if waiting(&error) {
+                        // The checked release stays on offer to install again.
+                        "checked"
+                    } else if self.state.path("journal.json")?.exists() {
                         "recovery_required"
                     } else {
                         "failed"
@@ -253,7 +256,7 @@ impl Engine<'_> {
                 json!({"status":"held","reason":"waiting for a manual update or the configured nightly time"}),
             ));
         }
-        settings.last_night = Some(night);
+        let prior_night = settings.last_night.replace(night);
         settings.status.request_id = None;
         settings.status.error = None;
         settings.status.phase = "checking".into();
@@ -272,12 +275,19 @@ impl Engine<'_> {
                 Ok(Some(value))
             }
             Err(error) => {
-                settings.status.phase = if self.state.path("journal.json")?.exists() {
-                    "recovery_required"
+                if waiting(&error) {
+                    // Nothing was installed or stopped. The phase reads `checked`, though this
+                    // path stores no release to install; a nightly update may try again tonight.
+                    settings.status.phase = "checked".into();
+                    settings.last_night = prior_night;
                 } else {
-                    "failed"
+                    settings.status.phase = if self.state.path("journal.json")?.exists() {
+                        "recovery_required"
+                    } else {
+                        "failed"
+                    }
+                    .into();
                 }
-                .into();
                 settings.status.error = Some(format!("{error:#}").chars().take(2048).collect());
                 self.publish_settings(&mut settings)?;
                 Ok(Some(
@@ -311,6 +321,10 @@ impl Engine<'_> {
 }
 fn night_due(schedule: &Schedule, last: Option<&str>, today: &str, minute: u32) -> bool {
     schedule.enabled && last != Some(today) && minute >= u32::from(schedule.minute_utc)
+}
+/// A hold that clears on its own, which Settings shows without reporting a failure.
+fn waiting(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<Hold>(), Some(Hold::Wait(_)))
 }
 #[cfg(test)]
 mod tests {

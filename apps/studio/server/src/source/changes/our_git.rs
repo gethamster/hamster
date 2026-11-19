@@ -2,6 +2,7 @@ use super::{AppError, AppResult, Change};
 use crate::{
     AppState,
     source::{RepositoryBinding, git::Checkout, submissions},
+    team_work::base_conflict::Asked,
 };
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -9,9 +10,11 @@ use uuid::Uuid;
 
 #[path = "our_git_metadata.rs"]
 mod metadata;
+#[path = "our_git_reconcile.rs"]
+pub(super) mod reconcile;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(rows.iter().map(project_submission).collect())
 }
@@ -33,10 +36,12 @@ pub(super) async fn list(
                 if item.state != "merged"
                     && item.head_sha != item.base_sha.clone().unwrap_or_default() =>
             {
+                // A held submission stands for its thread until Studio has brought the thread
+                // up to date, so the live branch is not listed beside it.
                 if !changes.iter().any(|existing| {
                     existing.thread_id == item.thread_id
                         && existing.repository_id == item.repository_id
-                        && existing.head_sha == item.head_sha
+                        && (existing.head_sha == item.head_sha || existing.state == "held")
                 }) {
                     changes.push(item);
                 }
@@ -153,17 +158,21 @@ fn project_submission(row: &Value) -> Change {
         head_sha: text(row, "head"),
         base_sha: Some(text(row, "base")),
         thread_id: thread,
-        url: None,
+        // The copy of this change as a pull request on the export target's host.
+        url: row["url"].as_str().map(str::to_owned),
         author: row["author"].as_str().map(str::to_owned),
         state: state.into(),
         merge_sha: row["merge"].as_str().map(str::to_owned),
         blockers: if state == "held" {
-            vec!["Source changed. Reconcile the thread and review its new revision.".into()]
+            vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()]
         } else {
             Vec::new()
         },
         can_review: state == "pending",
         can_approve: state == "pending",
+        can_reject: matches!(state, "pending" | "held"),
+        latest_change_id: None,
+        held_reason: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -174,6 +183,105 @@ fn text(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or_default().into()
 }
 
+async fn recorded_submission(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Change> {
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    Ok(project_submission(&row))
+}
+
+/// What became of a held change whose reader asked Studio to bring its thread up to date.
+enum Hold {
+    /// The thread now contains its base, at this merge commit.
+    Released(String),
+    /// Still held: why, when Studio tried to bring it up to date.
+    Kept(Option<Kept>),
+}
+
+/// Why a change is still held.
+struct Kept {
+    reason: &'static str,
+    /// The blocker that says what happens next.
+    blocker: String,
+    /// Whether accepting the change can move it on.
+    accept: bool,
+}
+
+impl Kept {
+    fn apply(self, mut change: Change) -> Change {
+        change.held_reason = Some(self.reason.into());
+        change.blockers = vec![self.blocker];
+        change
+    }
+}
+
+/// Bring a held change's thread up to date for the reader who is waiting on it. `checkout`
+/// holds the base and the thread, and comes back with the merge commit when one was made.
+async fn release(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    binding: &RepositoryBinding,
+    checkout: Checkout,
+) -> (Option<Checkout>, Hold) {
+    let base = &binding.base_branch;
+    let (checkout, update) =
+        reconcile::bring_up_to_date_now(state, org, project, thread, binding, checkout).await;
+    let hold = match update.map(|update| match update {
+        reconcile::Update::Tried(brought) => (Some(brought.merge), brought.asked),
+        reconcile::Update::Working => (None, None),
+    }) {
+        Ok((Some(reconcile::Merge::Clean { commit, .. }), _)) => Hold::Released(commit),
+        Ok((Some(reconcile::Merge::Conflict(paths)), asked)) => {
+            let next = match asked {
+                Some(asked) => Next::Asked(asked),
+                // Nobody accepted the change yet: say whether accepting it can start its thread.
+                None => Next::Accept(
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT state FROM team_work WHERE thread_id=$1",
+                    )
+                    .bind(thread)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .ok()
+                    .flatten(),
+                ),
+            };
+            Hold::Kept(Some(Kept {
+                reason: next.reason(),
+                blocker: conflict_blocker(base, &paths, &next),
+                accept: next.accepts(),
+            }))
+        }
+        Ok((None, _)) => Hold::Kept(Some(Kept {
+            reason: "working",
+            blocker: format!(
+                "{base} moved after this thread started. Studio brings the thread up to date when its current turn ends."
+            ),
+            accept: true,
+        })),
+        // An approved submission belongs to the merge worker, which holds or lands it; a
+        // conflict its thread resolved has returned for approval.
+        Ok((Some(reconcile::Merge::Current | reconcile::Merge::Merged), _)) => Hold::Kept(None),
+        Err(error) => {
+            tracing::warn!(%thread, %error, "A held thread could not be brought up to date for its reader");
+            Hold::Kept(Some(Kept {
+                reason: "unavailable",
+                blocker: format!(
+                    "{base} moved after this thread started, and Studio could not bring the thread up to date. Refresh to try again."
+                ),
+                accept: true,
+            }))
+        }
+    };
+    (checkout, hold)
+}
+
 pub(super) async fn submission(
     state: &AppState,
     org: Uuid,
@@ -181,10 +289,31 @@ pub(super) async fn submission(
     id: Uuid,
     detail: bool,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
-        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    let mut change = project_submission(&row);
-    if detail {
+    let mut change = recorded_submission(state, org, project, id).await?;
+    // A held submission waits for nothing its reader can do, so the read brings its thread
+    // up to date and returns it for approval instead of leaving that to the next pass.
+    if detail
+        && change.state == "held"
+        && let Some(thread) = change.thread_id
+        && let Ok(repository) = change.repository_id.parse::<Uuid>()
+        && let Ok(binding) =
+            submissions::repository(state, org, project, thread, Some(repository)).await
+        && let Some(remote) = binding.remote.as_deref()
+        && let Some(checkout) =
+            Checkout::fetch_if_exists(remote, &binding.base_branch, &change.branch).await?
+    {
+        match release(state, org, project, thread, &binding, checkout)
+            .await
+            .1
+        {
+            Hold::Released(_) | Hold::Kept(None) => {
+                change = recorded_submission(state, org, project, id).await?;
+            }
+            Hold::Kept(Some(kept)) => change = kept.apply(change),
+        }
+    }
+    // A rejected change's thread branch is retired; its record stands without a diff.
+    if detail && change.state != "rejected" {
         let id = change
             .repository_id
             .parse()
@@ -227,6 +356,11 @@ pub(super) async fn submission(
         {
             change.can_approve = false;
             change.can_review = false;
+            change.latest_change_id = Some(format!(
+                "thread:{}:{}",
+                change.thread_id.ok_or(AppError::NotFound)?,
+                change.repository_id
+            ));
             change.blockers.push(
                 "Source changed since this review was submitted. Review the new revision.".into(),
             );
@@ -254,15 +388,33 @@ pub(super) async fn thread(
     )
     .await?
     .ok_or(AppError::NotFound)?;
-    read_thread(
+    let change = read_thread(
         &checkout,
-        binding,
+        binding.clone(),
         thread,
-        title,
+        title.clone(),
         "refs/heads/submission",
         detail,
     )
-    .await
+    .await?;
+    if !detail || change.state != "held" {
+        return Ok(change);
+    }
+    // A held change can be neither reviewed nor submitted, so the read brings the thread
+    // up to date itself instead of leaving its reader to wait for the next pass.
+    match release(state, org, project, thread, &binding, checkout).await {
+        (Some(checkout), Hold::Released(commit)) => {
+            read_thread(&checkout, binding, thread, title, &commit, true).await
+        }
+        (_, Hold::Kept(Some(kept))) => {
+            // Accepting a change whose thread can't start again would leave it held for good.
+            let accept = kept.accept;
+            let mut change = kept.apply(change);
+            change.can_review = accept;
+            Ok(change)
+        }
+        _ => Ok(change),
+    }
 }
 
 async fn read_thread(
@@ -304,6 +456,72 @@ async fn read_thread(
     Ok(change)
 }
 
+/// What happens next for a thread that conflicts with its base.
+enum Next {
+    /// Nobody accepted the change yet. Carries the state of the thread's work, if it has any.
+    Accept(Option<String>),
+    /// A member accepted the change: what Studio's ask of the thread came to.
+    Asked(Asked),
+}
+
+impl Next {
+    /// Why the change stays held: `conflict` until someone accepts it, `resolving` while
+    /// its thread works on the conflict, `unresolved` when its thread did not or can't.
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Accept(_) => "conflict",
+            Self::Asked(Asked::Now | Asked::Working) => "resolving",
+            Self::Asked(_) => "unresolved",
+        }
+    }
+
+    /// Whether accepting the change starts its thread again: nobody accepted it yet, and
+    /// its work can take Studio's message.
+    fn accepts(&self) -> bool {
+        matches!(self, Self::Accept(Some(work)) if !matches!(work.as_str(), "stopped" | "failed" | "blocked"))
+    }
+}
+
+const START_AGAIN: &str = "Reject the change and start the work again in a new thread.";
+
+/// A held thread that can't be brought up to date: where it conflicts and what happens next.
+fn conflict_blocker(base_branch: &str, paths: &[String], next: &Next) -> String {
+    let listed = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    let more = paths.len().saturating_sub(5);
+    let where_ = match (listed.is_empty(), more) {
+        (true, _) => String::new(),
+        (false, 0) => format!(" in {listed}"),
+        (false, more) => format!(" in {listed} and {more} more"),
+    };
+    let step = match next {
+        Next::Accept(Some(work)) if work == "stopped" => {
+            format!("The thread was stopped and takes no more messages. {START_AGAIN}")
+        }
+        Next::Accept(Some(work)) if matches!(work.as_str(), "failed" | "blocked") => {
+            "Open the thread and retry it. Then accept the change.".into()
+        }
+        Next::Accept(None) => format!(
+            "No delivery agent works on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
+        ),
+        Next::Accept(Some(_)) => format!(
+            "Accept the change, and Studio starts the thread again to merge {base_branch} and resolve the conflicts."
+        ),
+        Next::Asked(Asked::Now | Asked::Working) => format!(
+            "Studio asked the thread to merge {base_branch} and resolve the conflicts. The change returns for approval when the thread finishes."
+        ),
+        Next::Asked(Asked::Before) => format!(
+            "Studio asked the thread to resolve the conflicts, and the thread finished without resolving them. {START_AGAIN}"
+        ),
+        Next::Asked(Asked::Later(reason)) => {
+            format!("Studio can’t start the thread again to resolve the conflicts yet. {reason}")
+        }
+        Next::Asked(Asked::Refused(reason)) => {
+            format!("Studio can’t start the thread again to resolve the conflicts. {reason}")
+        }
+    };
+    format!("This thread conflicts with the current {base_branch}{where_}. {step}")
+}
+
 fn project_thread_change(
     binding: RepositoryBinding,
     thread: Uuid,
@@ -328,6 +546,9 @@ fn project_thread_change(
         blockers: Vec::new(),
         can_review: true,
         can_approve: false,
+        can_reject: true,
+        latest_change_id: None,
+        held_reason: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -336,19 +557,29 @@ fn project_thread_change(
         metadata::State::Merged => {
             change.state = "merged".into();
             change.can_review = false;
+            change.can_reject = false;
         }
+        // A held change can still be accepted: Studio then brings its thread up to date.
         metadata::State::Held => {
             change.state = "held".into();
-            change.can_review = false;
-            change.blockers.push("Reconcile this thread with the current source branch before submitting it for review.".into());
+            change.blockers.push(format!(
+                "{} moved after this thread started. Studio brings the thread up to date automatically unless they conflict.",
+                change.base_branch
+            ));
         }
         metadata::State::Available => {}
     }
     change
 }
 
+/// The thread's own changes: its head against where it last met the base branch, never
+/// against the base's current tip, whose newer commits would read as reverted.
 async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> {
-    let base = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let current = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let merge_base = checkout
+        .run(&["merge-base", current, &change.head_sha], None, None)
+        .await?;
+    let base = merge_base.as_str();
     let diff = checkout
         .run(
             &[
@@ -403,6 +634,56 @@ mod integration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A conflict says who acts next: the reader accepts the change, Studio's ask of the
+    /// thread is under way, or the thread can't start again and the change is rejected.
+    #[test]
+    fn a_conflict_names_the_step_that_moves_the_change_on() {
+        let paths = ["owner.rs".to_owned()];
+        let said = |next: Next| (next.reason(), conflict_blocker("main", &paths, &next));
+        for work in ["ready", "completed"] {
+            assert!(Next::Accept(Some(work.into())).accepts());
+            let (reason, text) = said(Next::Accept(Some(work.into())));
+            assert_eq!(reason, "conflict");
+            assert!(
+                text.contains("in owner.rs. Accept the change, and Studio starts the thread again"),
+                "{text}"
+            );
+        }
+        assert!(!Next::Accept(Some("stopped".into())).accepts());
+        assert!(
+            !Next::Asked(Asked::Now).accepts(),
+            "an accepted change is not accepted twice"
+        );
+        let (_, stopped) = said(Next::Accept(Some("stopped".into())));
+        assert!(
+            stopped.contains("takes no more messages. Reject the change and start the work again")
+                && !stopped.contains("Accept the change"),
+            "{stopped}"
+        );
+        let (reason, asked) = said(Next::Asked(Asked::Now));
+        assert_eq!(reason, "resolving");
+        assert!(
+            asked.contains("Studio asked the thread to merge main and resolve the conflicts"),
+            "{asked}"
+        );
+        let (reason, unresolved) = said(Next::Asked(Asked::Before));
+        assert_eq!(reason, "unresolved");
+        assert!(
+            unresolved.contains("finished without resolving them"),
+            "{unresolved}"
+        );
+        let (reason, later) = said(Next::Asked(Asked::Later(
+            "The thread failed. Open the thread and retry it.".into(),
+        )));
+        assert_eq!(reason, "unresolved");
+        assert!(
+            later.ends_with(
+                "resolve the conflicts yet. The thread failed. Open the thread and retry it."
+            ),
+            "{later}"
+        );
+    }
+
     #[test]
     fn file_stats_keep_spaces_and_binary_files() {
         let files = parse_stats("4\t2\tfile with spaces.rs\0-\t-\timage.png\0");

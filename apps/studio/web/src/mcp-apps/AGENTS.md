@@ -13,10 +13,11 @@ capture to a merged change. A task here is usually "update this flow". Judge it 
 and valuable where the person meets it, in their host, at that moment. Prefer small, real, key screens shown in
 context over new surfaces, and keep one step per screen.
 
-The user journeys are Gherkin (BDD) journeys, stored as JSON in [`../flows`](../flows/README.md), one file per
-flow: each step with the bot it's seen in, its screens (a real card, a Studio web screen, a chat, a wireframe or
-what's missing), its Given / When / Then with a `# Falsifier:` comment, and any friction. The page renders each flow
-as a Gherkin Feature and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`). Read the flow before
+The user journeys are Given/When/Then scenarios, each with a falsifier, stored as JSON in [`../flows`](../flows/README.md),
+one file per flow; they are not Gherkin files and nothing parses or runs them. Each step of ours carries the platform it
+is cast on, its screens from the code (a real card, a Studio web screen, our own page drawn from its source, or what
+must be true), its Given / When / Then and falsifier, and any friction; under `observed` sits what each platform
+recorded. The page renders each flow as an artboard, with scenario details on each step. Read the flow before
 changing a step.
 
 ## What each host actually gets
@@ -25,7 +26,7 @@ Which host a connection is comes from its OAuth client (`studio-identity` `agent
 `classify`): its redirects first (a host's own HTTPS callback pins it, `HOST_REDIRECTS`; a loopback callback never
 pins), then its configured provider, then its registered name (`registered_kind`).
 
-- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the six card tools and the view
+- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the seven card tools and the view
   whether pinned or not, and pinning decides the rest: only a pinned host is `routed` (its model gets the routing
   instructions) and `decides` (its card may carry the person's own actions). The card renders in our iframe. The
   host draws its own chrome around it and passes its theme, style variables and fonts in `hostContext`, which
@@ -67,10 +68,10 @@ pins), then its configured provider, then its registered name (`registered_kind`
   shows two by default (`max = 2`), primary first; Capture's question options allow three (`MAX_OPTION_BUTTONS`),
   a known exception. All card copy comes from `CARD_WORDS` and `THREAD_WORDS` in
   [`../mcp-apps-cards.mjs`](../mcp-apps-cards.mjs); reuse a word there before adding one.
-- **The index shows our bare card and never imitates host chrome.** Host chrome (titles, expand, the fullscreen
-  frame) and fonts are drawn by ChatGPT and Claude, differ per host and change without us, so the index sends the
-  view no host styling and draws no host frame around a card (`../McpAppCard.tsx`); a flow step's bordered frame only
-  says where the person is. The real host look is checked in the hosts.
+- **Journey frames show the conversation in its agent.** The journey canvas surrounds captured text and the
+  real card with a reference agent frame. It uses the supplied visual references for conversation layout, while
+  the card itself keeps its own view bundle (`../McpAppCard.tsx`). Actual host chrome, fonts, and sandbox behavior
+  remain part of live-host verification. The real host look is checked in the hosts.
 - **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
   resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
@@ -83,7 +84,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The status pill sits beside the title, on its first line.
 - Pills and affordances carry the information, not prose.
 - Expand is a small icon button at the top right, on the title's first line, never in the button row.
-- At most two actions inline, primary first.
+- At most two actions inline, primary first; Capture's question options allow three (see Decisions).
 - One filled primary; any other action is outline.
 - Buttons are pills; chips and tags are not.
 - One relation chip inline; the rest fold into +N.
@@ -125,7 +126,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
 
 ## Keeping the flows true
 
-The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass ("Copy as Gherkin" on the page gives the whole `.feature`). Swap a wireframe or missing screen for the real one once it exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Given/When/Then and falsifier say what must become true; read them before changing what the step covers. Swap a wireframe or missing screen for the real one once it exists.
 `apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier. After a page change, run `npm --prefix apps/studio/web run test:dev-components`.
 
 Link to the flow files from docs and reviews; never copy their text, which goes stale.
@@ -135,8 +136,12 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - Card copy follows Studio's typography rule: `…` and `’` in user-facing strings.
 - Card result shapes are additive within a view version; bump `web/chatgpt-view-version` for any breaking change
   to the shell, CSP, the `_meta` the view reads, or the bridge protocol (`mcp_apps.rs` `VIEW_VERSION`).
-- The six card tools reach nothing the path tools don't: each is one path call under the connection's own grant
-  (`mcp_apps.rs` module docs). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
+- A card acts in the connection's home project unless its call names another with `project` (`mcp_apps.rs`
+  `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
+  call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
+- The seven card tools reach nothing the path tools don't: each is one path call under the connection's own grant
+  (`mcp_apps.rs` module docs). They are drift to fold into paths: a new capability is a path route, never a card tool
+  ([system-mcp-routes](../../../../../.agents/skills/system-mcp-routes/SKILL.md)). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card

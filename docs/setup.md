@@ -12,7 +12,7 @@ The CLI entrypoint is in `apps/cli`, with its orchestration library in
 `cargo install --locked --path packages/system --bin system`.
 Studio (`apps/studio`) owns shared product state and authorization; the native
 agent (`apps/agent`) calls those APIs. Adam is the agent SDK; Releases and Signals are upstream services with their own
-state. System runs its native Discovery and Delivery roles through Adam and OpenShell. The older Horde Run integration remains separate and still has callers. The six component directories and
+state. System runs its native Discovery and Delivery roles through Adam and OpenShell; Settings → Models sets each role's model, and both fall back to the Default row ([Connections](model-studio-admission.md#connections)). The older Horde Run integration remains separate and still has callers. The six component directories and
 `distribution` declare how the services are composed; they do not grant access
 to another component's database.
 
@@ -150,6 +150,25 @@ project `system-operations`, and diagnostic Thread `<scope>-operations`.
 Original application identity is diagnostic correlation, not a grant to act
 on that application. Delivery owns the journal cursor and durable outbox;
 repeated configuration must retain the original observation identities.
+
+Studio creates no project or Chief workspace for installation telemetry. Startup
+archives a previously generated private System Operations project when it matches
+the configured installation binding and has no repository. Its stored identity,
+conversations, and telemetry remain retained; the existing archive lifecycle stops
+its workspace and prevents further execution. Customer project Discovery reads
+only that project's Product telemetry. Provider diagnostics use the explicit
+private Platform Operations connection.
+
+Ordinary project Chief workspaces are always on by default where the installation
+sets no thread sandbox budget. Where it sets one (`STUDIO_THREAD_SANDBOX_CONCURRENCY`
+and `STUDIO_THREAD_SANDBOX_LIMIT`), a workspace with no Chief traffic for 30 minutes
+sleeps, so its sandbox's room goes back to the threads; the next message wakes it.
+The workspace used most recently stays on, so an installation with one project is
+unchanged.
+`STUDIO_WORKSPACE_IDLE_SECONDS` sets the period for every workspace (at least 5
+seconds), and `0` keeps workspaces always on. Sleeping
+retains sandbox files and stored conversation history. Telemetry ingestion and
+diagnostic visibility run independently of Chief compute.
 
 A separate producer credential grants only `observations:create` within that
 operator scope. The bootstrap helper copies it and an immutable destination

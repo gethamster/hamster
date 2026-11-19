@@ -7,6 +7,8 @@ pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]
 mod list_smoke;
+#[cfg(test)]
+mod message_stored_smoke;
 mod projection;
 mod reviews;
 #[cfg(test)]
@@ -209,26 +211,53 @@ pub async fn create_thread_in_context(
     input: CreateThread,
     parent: Option<Uuid>,
 ) -> AppResult<Value> {
-    validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
+    let mut tx = state.pool.begin().await?;
+    let id = create_thread_in_tx(state, &mut tx, actor, input, parent, None).await?;
+    tx.commit().await?;
+    project_thread(state, actor, id).await
+}
+
+pub(crate) async fn create_thread_in_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    input: CreateThread,
+    parent: Option<Uuid>,
+    feedback_title: Option<&str>,
+) -> AppResult<Uuid> {
+    if feedback_title.is_none() {
+        validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
+    }
     attachments::check_ids(&input.attachment_ids)?;
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
-        return Err(AppError::Invalid("Invalid thread type.".into()));
+        return Err(AppError::Invalid(
+            "Studio does not support this thread type. Choose another type.".into(),
+        ));
     }
-    let mut tx = state.pool.begin().await?;
-    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     if let Some(parent) = parent {
         let project: Option<Uuid> = sqlx::query_scalar(
             "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind IN ('organization','business_unit','project','thread','conversation')",
-        ).bind(parent).bind(input.org_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        ).bind(parent).bind(input.org_id).fetch_optional(&mut **tx).await?.ok_or(AppError::Forbidden)?;
         if project != input.project_id {
             return Err(AppError::Forbidden);
         }
     }
+    // Delivery belongs to its team even when initiated from private Discovery.
+    // Goals and initiatives retain their explicit parent scope.
+    let parent = if input.thread_kind == "work" {
+        Some(input.project_id.unwrap_or(input.org_id))
+    } else {
+        parent
+    };
+    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     state
         .authz
-        .check_in_tx(&mut tx, actor, input.org_id, scope, "create")
+        .check_in_tx(tx, actor, input.org_id, scope, "create")
         .await?;
     let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea,"threadKind":input.thread_kind,"parentThreadIds":input.parent_thread_ids});
+    if let Some(title) = feedback_title {
+        request["title"] = json!(title);
+    }
     if let Some(parent) = parent {
         request["scopeParentId"] = json!(parent);
     }
@@ -236,7 +265,7 @@ pub async fn create_thread_in_context(
         request["attachmentIds"] = json!(input.attachment_ids);
     }
     if let Some(result) = claim_operation(
-        &mut tx,
+        tx,
         input.org_id,
         actor,
         &input.operation_id,
@@ -245,23 +274,24 @@ pub async fn create_thread_in_context(
     )
     .await?
     {
-        let id = payload_id(&result, "id")?;
-        tx.commit().await?;
-        return project_thread(state, actor, id).await;
+        return payload_id(&result, "id");
     }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',$6,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).bind(parent.is_none()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',$6,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).bind(parent.is_none()).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,$2,$3,$4)")
         .bind(id)
         .bind(&input.thread_kind)
-        .bind(input.idea.trim().chars().take(85).collect::<String>())
+        .bind(feedback_title.map_or_else(
+            || input.idea.trim().chars().take(85).collect::<String>(),
+            str::to_owned,
+        ))
         .bind(input.idea.trim())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     if parent.is_none() {
         state
             .authz
-            .grant_owner_in_tx(&mut tx, input.org_id, id, actor)
+            .grant_owner_in_tx(tx, input.org_id, id, actor)
             .await?;
     }
     sqlx::query(
@@ -269,11 +299,11 @@ pub async fn create_thread_in_context(
     )
     .bind(id)
     .bind(actor)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     commands::set_parents(
         state,
-        &mut tx,
+        tx,
         actor,
         input.org_id,
         id,
@@ -283,9 +313,9 @@ pub async fn create_thread_in_context(
     .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     let opening = Uuid::new_v4();
-    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut **tx).await?;
     attachments::link(
-        &mut tx,
+        tx,
         input.org_id,
         id,
         actor,
@@ -295,7 +325,7 @@ pub async fn create_thread_in_context(
     )
     .await?;
     audit(
-        &mut tx,
+        tx,
         input.org_id,
         actor,
         id,
@@ -303,17 +333,15 @@ pub async fn create_thread_in_context(
         json!({"threadKind":input.thread_kind}),
     )
     .await?;
-    // Save an identity receipt transactionally, then return the complete current projection.
     finish_operation(
-        &mut tx,
+        tx,
         input.org_id,
         actor,
         &input.operation_id,
         &json!({"id":id}),
     )
     .await?;
-    tx.commit().await?;
-    project_thread(state, actor, id).await
+    Ok(id)
 }
 
 /// The message a thread was created with: its id and text. The agent is shown its text as
@@ -346,6 +374,12 @@ pub(crate) fn payload_id(value: &Value, key: &str) -> AppResult<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| AppError::Invalid(format!("Provide a valid {key}.")))
 }
+/// The content hash an operation is claimed with.
+pub(crate) fn request_hash(request: &Value) -> AppResult<String> {
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(request).map_err(anyhow::Error::from)?,
+    )))
+}
 pub(crate) async fn claim_operation(
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
@@ -355,9 +389,7 @@ pub(crate) async fn claim_operation(
     request: &Value,
 ) -> AppResult<Option<Value>> {
     validate_text(operation, 200, "Provide a stable operation ID.")?;
-    let hash = hex::encode(Sha256::digest(
-        serde_json::to_vec(request).map_err(anyhow::Error::from)?,
-    ));
+    let hash = request_hash(request)?;
     let inserted=sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(org).bind(actor).bind(operation).bind(kind).bind(&hash).bind(request).execute(&mut **tx).await?.rows_affected();
     if inserted == 1 {
         return Ok(None);
@@ -365,7 +397,7 @@ pub(crate) async fn claim_operation(
     let row=sqlx::query("SELECT kind,payload_hash,result,state FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 FOR UPDATE").bind(org).bind(actor).bind(operation).fetch_one(&mut **tx).await?;
     if row.get::<String, _>("kind") != kind || row.get::<String, _>("payload_hash") != hash {
         return Err(AppError::Conflict(
-            "This operation ID was already used with different content.".into(),
+            "Studio already used this request with different content. Reload the page and try again.".into(),
         ));
     }
     if let Some(result) = row.get::<Option<Value>, _>("result") {

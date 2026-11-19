@@ -12,13 +12,25 @@ RUN apps/studio/web/node_modules/.bin/tsc --project packages/sandbox-preview/web
 
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
+COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
 COPY packages/identity ./packages/identity
+COPY packages/platform-telemetry ./packages/platform-telemetry
 COPY packages/sandbox-access/proto ./packages/sandbox-access/proto
 COPY packages/sandbox-preview ./packages/sandbox-preview
-RUN cargo build --locked --release --manifest-path packages/sandbox-preview/Cargo.toml --target-dir /build/target
+# The registry and target caches outlive this layer, one pair per architecture, so a
+# source change recompiles these crates instead of every dependency. The binary
+# leaves the target cache in the same step. Source snapshots can preserve mtimes
+# older than the cached target; refresh them so Cargo recompiles the current source.
+ARG TARGETARCH
+RUN --mount=type=cache,id=sandbox-preview-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=sandbox-preview-cargo-target-${TARGETARCH},target=/build/target,sharing=locked \
+    test -n "$TARGETARCH" \
+    && find /build -path /build/target -prune -o -type f -exec touch {} + \
+    && cargo build --locked --release --manifest-path packages/sandbox-preview/Cargo.toml --target-dir /build/target \
+    && mkdir /out && cp target/release/system-sandbox-preview /out/
 
 FROM ${RUNTIME_IMAGE}
-COPY --from=build /build/target/release/system-sandbox-preview /usr/local/bin/system-sandbox-preview
+COPY --from=build /out/system-sandbox-preview /usr/local/bin/system-sandbox-preview
 COPY --from=web /build/packages/sandbox-preview/web/dist /app/web
 COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 65532:65532

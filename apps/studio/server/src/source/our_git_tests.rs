@@ -1,5 +1,26 @@
 use super::*;
 
+/// Our Git is under `/git/` on the installation's public origin once it holds a credential;
+/// a named address replaces that, and without either there is no Our Git.
+#[test]
+fn our_git_is_under_the_public_origin_unless_named() {
+    let origin = || Some("https://studio.example".to_owned());
+    assert_eq!(
+        default_base(None, origin(), true).as_deref(),
+        Some("https://studio.example/git/")
+    );
+    assert_eq!(
+        default_base(None, Some("https://studio.example/".into()), true).as_deref(),
+        Some("https://studio.example/git/")
+    );
+    assert_eq!(
+        default_base(Some("http://10.0.0.4:17420/".into()), origin(), true).as_deref(),
+        Some("http://10.0.0.4:17420/")
+    );
+    assert_eq!(default_base(None, origin(), false), None);
+    assert_eq!(default_base(None, None, true), None);
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_source_enrollment_is_scoped_replayable_and_keeps_credentials_out_of_postgres()
@@ -13,6 +34,12 @@ async fn postgres_source_enrollment_is_scoped_replayable_and_keeps_credentials_o
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     use crate::model_access::smoke::{body, get, http, seed};
     use axum::http::StatusCode;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "STUDIO_OUR_GIT_URL",
+        "STUDIO_OUR_GIT_ALLOWED_IPS",
+        "STUDIO_SANDBOX_ACCESS_URL",
+    ]);
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "source-enrollment-test");
         std::env::set_var("STUDIO_OUR_GIT_URL", "https://source.example.test/");

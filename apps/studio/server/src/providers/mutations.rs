@@ -127,7 +127,7 @@ async fn create_with_source(
         )
     {
         return Err(AppError::Conflict(
-            "Provider operation identity was reused.".into(),
+            "Supabuild already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     let new = row.get::<String, _>("state") != "active";
@@ -165,7 +165,32 @@ pub(super) async fn connect(
         None => context_org(&state.pool, actor).await?,
     };
     let access = crate::sandbox_access::SandboxAccess::from_env()
-        .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+        .ok_or_else(|| connection_error(crate::sandbox_access::Error::NotConfigured))?;
+    // A finished sign-in's token exists only in this request, so a save that did not
+    // reach the gateway is tried again before the member must sign in again.
+    let mut pause = SAVE_RETRY;
+    for _ in 1..SAVE_ATTEMPTS {
+        match access
+            .connect_provider(
+                &name,
+                &resolved,
+                prepared.credentials.clone(),
+                prepared.material.clone(),
+                prepared.expires_at,
+                row.get("revision"),
+                actor,
+                org,
+            )
+            .await
+        {
+            Err(error) if transient(&error) => {
+                tracing::warn!(%error, step = "save_to_sandbox_gateway", "provider save did not reach the gateway; retrying");
+                tokio::time::sleep(pause).await;
+                pause *= 2;
+            }
+            result => return result.map_err(connection_error),
+        }
+    }
     access
         .connect_provider(
             &name,
@@ -181,18 +206,56 @@ pub(super) async fn connect(
         .map_err(connection_error)
 }
 
+const SAVE_ATTEMPTS: u32 = 3;
+const SAVE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A save that did not reach the gateway or got no answer, which is safe to repeat:
+/// each step replaces the provider in place.
+pub(super) fn transient(error: &crate::sandbox_access::Error) -> bool {
+    use crate::sandbox_access::Error;
+    use tonic::Code;
+    matches!(
+        error,
+        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded)
+    )
+}
+
+/// The credentials were accepted (an API key, or a finished sign-in); the
+/// failure is in saving them to the sandbox gateway. Say what failed and what
+/// helps, and log the cause (never the credentials).
 pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError {
-    tracing::warn!(%error, "provider connection failed");
+    use crate::sandbox_access::Error;
+    use tonic::Code;
+    tracing::warn!(%error, step = "save_to_sandbox_gateway", "provider connection failed");
     let message = match error {
-        crate::sandbox_access::Error::ExecutionScopeMismatch => {
-            "This provider uses a different execution scope. Disconnect it and create a new connection for this installation."
+        Error::ExecutionScopeMismatch => {
+            "This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".to_owned()
         }
-        crate::sandbox_access::Error::Status(tonic::Code::ResourceExhausted) => {
-            "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect."
+        Error::Status(Code::ResourceExhausted) => {
+            "The sandbox gateway has reached its operation limit. Wait a minute and try again. If it keeps failing, contact support@tryhamster.com with the instance address.".to_owned()
         }
-        _ => "Could not connect this provider. Check the credentials and retry.",
+        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted | Code::Cancelled) => {
+            "Could not save the credentials: the sandbox gateway did not respond. Retry in a moment.".to_owned()
+        }
+        Error::ProfileRefused => {
+            "Could not save the credentials: the sandbox gateway refused this provider's setup. Contact support@tryhamster.com with the instance address. Signing in again will not help.".to_owned()
+        }
+        Error::NotConfigured | Error::Status(Code::Unauthenticated | Code::PermissionDenied) => {
+            "Could not save the credentials: this installation's sandbox access is not set up. An administrator needs to check sandbox access.".to_owned()
+        }
+        Error::Status(Code::InvalidArgument | Code::FailedPrecondition) => {
+            "Could not save the credentials: the sandbox gateway rejected them. Check them, or sign in again.".to_owned()
+        }
+        Error::Status(code) => format!(
+            "Could not save the credentials to the sandbox gateway ({code:?}). Retry, and report it if it keeps failing."
+        ),
+        // Only sandbox access's GitHub routes answer over HTTP; a provider
+        // save reaching one is outside the contract.
+        Error::Http { .. } | Error::Decode => {
+            "Could not save the credentials to the sandbox gateway. Retry, and report it if it keeps failing.".to_owned()
+        }
     };
-    AppError::Unavailable(message.into())
+    AppError::Unavailable(message)
 }
 pub(super) async fn select(state: &AppState, id: Uuid) -> AppResult<()> {
     activate(state, id, false).await
@@ -314,7 +377,9 @@ async fn replace_with_source(
             "revoked" | "revoking"
         )
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     let old_scope = before.get::<String, _>("scope");
     let scope = args.scope.as_deref().unwrap_or(&old_scope);
@@ -364,7 +429,9 @@ async fn save_replacement(
             "revoked" | "revoking"
         )
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     if !repository::can_manage(state, user, &row).await? {
         return Err(AppError::Forbidden);
@@ -393,7 +460,9 @@ async fn begin_drain(state: &AppState, before: &PgRow, phase: &str) -> AppResult
         .fetch_one(&mut *tx)
         .await?;
     if row.get::<i64, _>("revision") != before.get::<i64, _>("revision") {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     let current: String = row.get("state");
     let staged_reconnect = phase == "pending"
@@ -433,7 +502,9 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
                 || row.get::<String, _>("state") != draining.get::<String, _>("state")
             {
-                return Err(AppError::Conflict("Reload the changed provider.".into()));
+                return Err(AppError::Conflict(
+                    "This provider changed. Reload the page and try again.".into(),
+                ));
             }
             if !repository::can_manage(state, user, &row).await? {
                 return Err(AppError::Forbidden);
@@ -441,8 +512,12 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             if row.get::<Option<String>, _>("legacy_kind").as_deref() == Some("codex") {
                 return Ok(Ok(()));
             }
-            let access = crate::sandbox_access::SandboxAccess::from_env()
-                .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+            let access = crate::sandbox_access::SandboxAccess::from_env().ok_or_else(|| {
+                AppError::Unavailable(
+                    "Supabuild cannot reach the sandbox service. Try again in a few minutes."
+                        .into(),
+                )
+            })?;
             let org = match row.get::<Option<Uuid>, _>("org_id") {
                 Some(org) => org,
                 None => context_org(&state.pool, user.user_id).await?,
@@ -530,7 +605,9 @@ pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) 
     if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
         || row.get::<String, _>("state") != "revoking"
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     if !repository::can_manage(state, user, &row).await? {
         return Err(AppError::Forbidden);

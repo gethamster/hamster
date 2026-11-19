@@ -45,8 +45,10 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert_eq!(grants,repeated,"unchanged admin synchronization must preserve grants");
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;tx.commit().await?;
-        s.authz.check(user,org,org,"read").await?;
-        for action in ["manage_org", "comment", "execute", "manage_access"] {
+        for action in ["read", "comment", "edit", "create", "execute", "approve", "release", "git_merge"] {
+            s.authz.check(user,org,org,action).await?;
+        }
+        for action in ["manage_access", "manage_org", "delegate"] {
             assert!(s.authz.check(user,org,org,action).await.is_err(),"member downgrade must revoke {action}");
         }
         let mut tx=pool.begin().await?;
@@ -58,6 +60,9 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert!(!active,"provider role must not reactivate a locally suspended membership");
         assert!(s.authz.check(user,org,org,"manage_org").await.is_err());
         sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','manual' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&pool).await?;
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;
@@ -67,6 +72,64 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert!(s.authz.check(user,org,org,"execute").await.is_err(),"provider-owned execution grant must be revoked");
         let provider:i64=sqlx::query_scalar("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).fetch_one(&pool).await?;
         assert_eq!(provider,0);Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_identity_member_converges_from_viewer_without_overriding_local_policy()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_member_convergence",|pool| async move {
+        let s=state(pool.clone()).await?;
+        let owner=Uuid::new_v4();let user=Uuid::new_v4();let invited=Uuid::new_v4();
+        for id in [owner,user,invited] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity test')").bind(id).execute(&pool).await?;
+        }
+        let org=s.authz.bootstrap_org(owner).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
+        for id in [user,invited] {
+            sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)").bind(org).bind(id).execute(&pool).await?;
+        }
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','tenant_identity' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&pool).await?;
+        let local_allow=Uuid::new_v4();let local_deny=Uuid::new_v4();
+        for (id,role,effect) in [(local_allow,"Reviewer","allow"),(local_deny,"Executor","deny")] {
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,$4,'manual' FROM authz_roles WHERE org_id=$2 AND name=$5").bind(id).bind(org).bind(user).bind(effect).bind(role).execute(&pool).await?;
+        }
+        let mut tx=pool.begin().await?;
+        s.authz.grant_invited_member_in_tx(&mut tx,org,invited).await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;
+        tx.commit().await?;
+        let hosted:Vec<String>=sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='tenant_identity' AND g.resource_id=$1 ORDER BY r.name").bind(org).bind(user).fetch_all(&pool).await?;
+        let self_hosted:Vec<String>=sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='invitation' AND g.resource_id=$1 ORDER BY r.name").bind(org).bind(invited).fetch_all(&pool).await?;
+        assert_eq!(hosted,self_hosted,"hosted members must receive the self-hosted invited contributor roles");
+        for action in ["comment","edit","create","approve"] {
+            s.authz.check(user,org,org,action).await?;
+        }
+        for action in ["read","execute"] {
+            assert!(s.authz.check(user,org,org,action).await.is_err(),"explicit local Executor deny must override projected {action} access");
+        }
+        let before:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,effect,source FROM authz_grants WHERE org_id=$1 AND subject_id=$2 ORDER BY id").bind(org).bind(user).fetch_all(&pool).await?;
+        assert!(before.contains(&(local_allow,"allow".into(),"manual".into())));
+        assert!(before.contains(&(local_deny,"deny".into(),"manual".into())));
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;
+        tx.commit().await?;
+        let after:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,effect,source FROM authz_grants WHERE org_id=$1 AND subject_id=$2 ORDER BY id").bind(org).bind(user).fetch_all(&pool).await?;
+        assert_eq!(before,after,"repeated member sync must preserve projected and local grants");
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        let mut tx=pool.begin().await?;
+        s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;
+        tx.commit().await?;
+        let active:bool=sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).fetch_one(&pool).await?;
+        assert!(!active,"member sync must preserve local suspension");
+        for action in ["read","comment","edit","create","execute","approve"] {
+            assert!(s.authz.check(user,org,org,action).await.is_err(),"local suspension must deny {action}");
+        }
+        let local:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,effect,source FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='manual' ORDER BY id").bind(org).bind(user).fetch_all(&pool).await?;
+        assert_eq!(local,before.into_iter().filter(|(_,_,source)|source=="manual").collect::<Vec<_>>(),"suspended member sync must preserve independent grants and denies");
+        Ok(())
     }).await
 }
 #[tokio::test]

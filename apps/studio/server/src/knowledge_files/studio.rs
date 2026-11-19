@@ -11,12 +11,17 @@ use axum::{
 use futures::{StreamExt, TryStreamExt};
 use std::collections::HashMap;
 
+mod browse;
+
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/projects/{project}/knowledge/search", get(search))
+        .route(
+            "/api/v1/projects/{project}/knowledge/search",
+            get(browse::search),
+        )
         .route(
             "/api/v1/projects/{project}/knowledge/documents",
-            get(list).post(create),
+            get(browse::list).post(create),
         )
         .route(
             "/api/v1/projects/{project}/knowledge/documents/{id}",
@@ -313,34 +318,6 @@ async fn run(
         }
         other => other,
     }
-}
-
-async fn search(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(project): Path<Uuid>,
-    Query(query): Query<HashMap<String, String>>,
-) -> AppResult<Json<Value>> {
-    let args = json!({"query":query.get("q").cloned().unwrap_or_default(),"standing":query.get("standing"),"limit":25});
-    Ok(Json(
-        run(&state, &user, project, "knowledge.search", args).await?,
-    ))
-}
-
-async fn list(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(project): Path<Uuid>,
-    Query(query): Query<HashMap<String, String>>,
-) -> AppResult<Json<Value>> {
-    let types: Vec<&str> = query
-        .get("type")
-        .map(|t| t.split(',').collect())
-        .unwrap_or_default();
-    let args = json!({"types":types,"standing":query.get("standing"),"limit":500});
-    Ok(Json(
-        run(&state, &user, project, "knowledge.list", args).await?,
-    ))
 }
 
 async fn document(

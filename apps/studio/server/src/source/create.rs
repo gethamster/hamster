@@ -21,19 +21,21 @@ pub(super) struct Creation {
     name: String,
     #[serde(default = "default_branch")]
     base_branch: String,
+    /// Copy this branch from a repository on another Git host, not a first commit.
+    from: Option<super::import_remote::Import>,
 }
 fn default_branch() -> String {
     "main".into()
 }
 
 pub(super) fn available() -> bool {
-    [
-        "STUDIO_OUR_GIT_URL",
-        "STUDIO_OUR_GIT_MERGE_TOKEN",
-        "STUDIO_OUR_GIT_DELIVERY_TOKEN",
-    ]
-    .iter()
-    .all(|name| studio_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    our_git::configured_base().is_some()
+        && [
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+            "STUDIO_OUR_GIT_DELIVERY_TOKEN",
+        ]
+        .iter()
+        .all(|name| studio_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 fn name(input: &str) -> AppResult<String> {
     let name = input.trim().to_ascii_lowercase();
@@ -54,7 +56,7 @@ fn credential(key: &str) -> AppResult<String> {
     })?;
     if token.is_empty() || token.len() > 65536 || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(AppError::Unavailable(
-            "Invalid Our Git installation credential.".into(),
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
         ));
     }
     Ok(token)
@@ -71,7 +73,12 @@ impl Host {
     /// The Our Git base a stored remote was enrolled under: the remote without
     /// its `<owner>/<repository>.git` tail, so a path prefix such as `/git/` is kept.
     fn for_remote(remote: &str, full_name: &str) -> AppResult<Self> {
-        let invalid = || AppError::Unavailable("Invalid stored Our Git remote.".into());
+        let invalid = || {
+            AppError::Unavailable(
+                "Studio cannot use the saved Our Git address. Reconnect the source in Settings."
+                    .into(),
+            )
+        };
         let mut base = url::Url::parse(remote).map_err(|_| invalid())?;
         let path = base
             .path()
@@ -105,13 +112,15 @@ impl Host {
     ) -> AppResult<reqwest::Response> {
         let mut auth =
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                AppError::Unavailable("Invalid Our Git installation credential.".into())
+                AppError::Unavailable(
+                    "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
+                )
             })?;
         auth.set_sensitive(true);
         let url = self
             .base
             .join(path.trim_start_matches('/'))
-            .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
+            .map_err(|_| AppError::Invalid("Use a repository name of 1–64 letters, numbers, hyphens, or underscores, starting with a letter or number.".into()))?;
         let mut request = self
             .http
             .request(method, url)
@@ -137,30 +146,35 @@ impl Host {
     }
     async fn body(mut response: reqwest::Response) -> AppResult<Value> {
         if response.status() != StatusCode::OK {
-            return Err(AppError::Unavailable("Our Git refused the request.".into()));
+            return Err(AppError::Unavailable(
+                "Our Git refused the request. Ask an Our Git administrator to check your access."
+                    .into(),
+            ));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| AppError::Unavailable("Our Git response was interrupted.".into()))?
+            .map_err(|_| AppError::Unavailable("Our Git stopped responding. Try again.".into()))?
         {
             if bytes.len() + chunk.len() > 65536 {
                 return Err(AppError::Unavailable(
-                    "Our Git response exceeds its limit.".into(),
+                    "Our Git sent more data than Studio can read. Ask an administrator for help."
+                        .into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::Unavailable("Invalid Our Git response.".into()))
+        serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::Unavailable("Our Git sent a response Studio cannot read. Ask an administrator to check Our Git.".into())
+        })
     }
     async fn principal(&self, token: &str) -> AppResult<String> {
         let value = self.json("api/v1/me", token).await?;
         let name = value["principal"].as_str().unwrap_or("");
         if value["anonymous"] != false || value["write"] != true || !literal_principal(name) {
             return Err(AppError::Unavailable(
-                "Our Git needs an authenticated writer with a literal principal.".into(),
+                "Our Git cannot create the repository with this account. Ask an administrator to check the Our Git setup.".into(),
             ));
         }
         Ok(name.into())
@@ -396,6 +410,29 @@ pub(super) async fn create(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Creation>,
 ) -> AppResult<Json<Value>> {
+    create_in(&state, user, org, project, input).await
+}
+
+impl Creation {
+    /// A new repository with a first commit on `main`.
+    pub(super) fn named(operation_id: Uuid, name: &str) -> Self {
+        Self {
+            operation_id,
+            name: name.to_owned(),
+            base_branch: default_branch(),
+            from: None,
+        }
+    }
+}
+
+/// What the HTTP handler runs; the System MCP runs it too, under the member's own authority.
+pub(super) async fn create_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: Creation,
+) -> AppResult<Json<Value>> {
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
@@ -404,6 +441,15 @@ pub(super) async fn create(
         return Err(AppError::Invalid("Provide a creation operation ID.".into()));
     }
     let label = name(&input.name)?;
+    if input.from.is_some() && !super::config::valid_branch(&input.base_branch) {
+        return Err(AppError::Invalid(
+            "Enter the name of the branch to copy.".into(),
+        ));
+    }
+    let import = match &input.from {
+        Some(from) => Some(from.check(state, &input.base_branch).await?),
+        None => None,
+    };
     let full_name = format!(
         "system-{}/{}-{}",
         org.simple(),
@@ -417,7 +463,7 @@ pub(super) async fn create(
         token: credential("STUDIO_OUR_GIT_DELIVERY_TOKEN")?,
     };
     let prepared = our_git::reserve(
-        &state,
+        state,
         user,
         org,
         project,
@@ -432,14 +478,14 @@ pub(super) async fn create(
             .fetch_one(&state.pool)
             .await?;
     if active {
-        return our_git::activate(&state, user, org, project, enrollment, prepared).await;
+        return our_git::activate(state, user, org, project, enrollment, prepared).await;
     }
     let remote = prepared.public.get("remote").expect("validated remote");
     let host = Host::new()?;
     let principal = host.principal(&host.token).await?;
     if principal.eq_ignore_ascii_case(&host.principal(&enrollment.token).await?) {
         return Err(AppError::Unavailable(
-            "Delivery must use a different Our Git principal from Source.".into(),
+            "Delivery and Source need different Our Git accounts. Ask an administrator to change one of them.".into(),
         ));
     }
     let path = format!("{}/api", enrollment.full_name);
@@ -465,37 +511,42 @@ pub(super) async fn create(
             .bind(input.operation_id)
             .fetch_one(&state.pool)
             .await?;
-    let blob = git
-        .run(
-            &["hash-object", "-w", "--stdin"],
-            Some(&format!("# {label}\n")),
-            None,
-        )
-        .await?;
-    let tree = git
-        .run(
-            &["mktree"],
-            Some(&format!("100644 blob {blob}\tREADME.md\n")),
-            None,
-        )
-        .await?;
-    let seed = git
-        .run(
-            &["commit-tree", &tree],
-            Some(&format!(
-                "Initialize Source repository {} for project {project}\n",
-                input.operation_id
-            )),
-            Some(&created.to_rfc3339()),
-        )
-        .await?;
+    let seed = match &import {
+        Some(source) => source.fetch(git.path(), &enrollment.base_branch).await?,
+        None => {
+            let blob = git
+                .run(
+                    &["hash-object", "-w", "--stdin"],
+                    Some(&format!("# {label}\n")),
+                    None,
+                )
+                .await?;
+            let tree = git
+                .run(
+                    &["mktree"],
+                    Some(&format!("100644 blob {blob}\tREADME.md\n")),
+                    None,
+                )
+                .await?;
+            git.run(
+                &["commit-tree", &tree],
+                Some(&format!(
+                    "Initialize Source repository {} for project {project}\n",
+                    input.operation_id
+                )),
+                Some(&created.to_rfc3339()),
+            )
+            .await?
+        }
+    };
     let refs = git
         .run(&["ls-remote", "--refs", "origin"], None, None)
         .await?;
     let expected_ref = format!("{seed}\trefs/heads/{}", enrollment.base_branch);
     if !refs.is_empty() && refs != expected_ref {
         return Err(AppError::Conflict(
-            "This creation operation found different repository contents.".into(),
+            "A repository with this name already has other contents. Enter a different name."
+                .into(),
         ));
     }
     if protect(&host, &path, &enrollment.base_branch, &principal).await? == Protection::Absent {
@@ -505,20 +556,18 @@ pub(super) async fn create(
     }
     checked(&state.pool, input.operation_id).await?;
     if refs.is_empty() {
-        git.run(
-            &[
-                "push",
-                "--porcelain",
-                &format!("--force-with-lease=refs/heads/{}:", enrollment.base_branch),
-                "origin",
-                &format!("{seed}:refs/heads/{}", enrollment.base_branch),
-            ],
-            None,
-            None,
-        )
-        .await?;
+        let lease = format!("--force-with-lease=refs/heads/{}:", enrollment.base_branch);
+        let pushed = format!("{seed}:refs/heads/{}", enrollment.base_branch);
+        let push = ["push", "--porcelain", &lease, "origin", &pushed];
+        match &import {
+            // A whole branch needs more time than a first commit.
+            Some(_) => super::import_remote::push(git.path(), &push).await?,
+            None => {
+                git.run(&push, None, None).await?;
+            }
+        }
     }
-    our_git::activate(&state, user, org, project, enrollment, prepared).await
+    our_git::activate(state, user, org, project, enrollment, prepared).await
 }
 
 #[cfg(test)]
@@ -690,6 +739,9 @@ mod tests {
     async fn postgres_created_repositories_converge_from_the_legacy_policy_once()
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("our_git_policy", |pool| async move {
+            let _environment = crate::integrations::conversations::fake_harness::Environment::keys(
+                &["STUDIO_OUR_GIT_MERGE_TOKEN"],
+            );
             unsafe { std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-token") };
             let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
             let (owner, org, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

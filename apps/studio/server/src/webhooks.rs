@@ -4,11 +4,14 @@
 //! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
 //! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
 //! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
-//! webhooks reuse it unchanged.
+//! webhooks reuse it, and a Claude routine gets the event as its `text`. `cargo dev`
+//! explicitly allows loopback callbacks on a loopback-bound server with a local origin;
+//! signatures and delivery checks remain.
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -188,12 +191,13 @@ pub enum Delivery {
     Failed(Failure),
 }
 
-/// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
+/// Which callback addresses may be contacted. Default installations use public HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressPolicy {
     Public,
-    /// Tests only: plain HTTP to a loopback listener.
-    #[cfg(test)]
+    /// Explicit local-development server: public HTTPS plus loopback callbacks.
+    Development,
+    /// Plain HTTP must resolve entirely to loopback, even in development.
     Loopback,
 }
 
@@ -212,7 +216,39 @@ impl Default for Sender {
     }
 }
 
+fn loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 impl Sender {
+    /// cargo dev opts in explicitly, and only a loopback-bound, local-origin server
+    /// can honor the opt-in. Ordinary installations keep public HTTPS callbacks.
+    pub fn for_config(config: &crate::config::Config) -> Self {
+        Self::development(
+            studio_core::env::var("STUDIO_DEV_WEBHOOKS").as_deref() == Ok("loopback"),
+            config.bind,
+            config.origin(),
+        )
+    }
+
+    fn development(enabled: bool, bind: SocketAddr, origin: &str) -> Self {
+        let local = enabled
+            && bind.ip().is_loopback()
+            && url::Url::parse(origin).is_ok_and(|url| loopback_host(&url));
+        Self {
+            policy: if local {
+                AddressPolicy::Development
+            } else {
+                AddressPolicy::Public
+            },
+            retry_waits: RETRY_WAITS,
+        }
+    }
     /// Tests only: deliver to a loopback HTTP listener without waiting between retries.
     #[cfg(test)]
     pub fn loopback() -> Self {
@@ -227,7 +263,9 @@ impl Sender {
         let parsed = url::Url::parse(url).context("invalid callback URL")?;
         let scheme_ok = match self.policy {
             AddressPolicy::Public => parsed.scheme() == "https",
-            #[cfg(test)]
+            AddressPolicy::Development => {
+                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback_host(&parsed))
+            }
             AddressPolicy::Loopback => parsed.scheme() == "http",
         };
         if !scheme_ok {
@@ -242,7 +280,8 @@ impl Sender {
         Ok(parsed)
     }
 
-    /// One signed POST. `headers` are added beside the Standard Webhooks headers.
+    /// One signed POST. `headers`, and any the receiver's API requires, are added beside the
+    /// Standard Webhooks headers.
     pub async fn post(
         &self,
         url: &str,
@@ -251,66 +290,145 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
-        if body.len() > MAX_BODY {
-            return Err(PostError::new(
-                Failure::Refused,
-                anyhow!("event body exceeds 256 KiB"),
-            ));
-        }
-        let url = self
-            .check_url(url)
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let client = self
-            .pinned(&url)
-            .await
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let timestamp = chrono::Utc::now().timestamp();
-        let mut request = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("webhook-id", id)
-            .header("webhook-timestamp", timestamp.to_string())
-            .header("webhook-signature", secret.sign(id, timestamp, body));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let mut response = request
-            .body(body.to_vec())
-            .send()
-            .await
-            .map_err(PostError::transport)?;
-        let status = response.status().as_u16();
-        match status {
-            410 | 413 => Ok(Outcome::Rejected(status)),
-            200..=299 => {
-                let mut read = Vec::new();
-                while let Some(chunk) = response.chunk().await.map_err(|error| {
-                    let failure = if error.is_timeout() {
-                        Failure::Timeout
-                    } else {
-                        Failure::Response
-                    };
-                    PostError::new(failure, error)
-                })? {
-                    if read.len() + chunk.len() > MAX_RESPONSE {
-                        return Err(PostError::new(
-                            Failure::Response,
-                            anyhow!("callback response is too large"),
-                        ));
-                    }
-                    read.extend_from_slice(&chunk);
-                }
-                Ok(Outcome::Delivered(read))
+        self.post_if(url, id, secret, headers, body, false, &|| async {
+            Ok(true)
+        })
+        .await
+        .map(|outcome| outcome.expect("unconditional POST"))
+    }
+
+    async fn post_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        raw: bool,
+        current: &F,
+    ) -> Result<Option<Outcome>, PostError>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
+        let observation = headers
+            .iter()
+            .any(|(name, _)| *name == crate::system_mcp::events::SUBSCRIPTION_HEADER)
+            .then(|| crate::system_mcp::telemetry::Trace::new("outbound", "events/delivery"));
+        let result = async {
+            if body.len() > MAX_BODY {
+                return Err(PostError::new(
+                    Failure::Refused,
+                    anyhow!("event body exceeds 256 KiB"),
+                ));
             }
-            _ => Err(PostError::new(
-                Failure::Status(status),
-                anyhow!("callback answered {status}"),
-            )),
+            let url = self
+                .check_url(url)
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let body = if raw {
+                Cow::Borrowed(body)
+            } else {
+                receiver_body(&url, body)
+                    .map_err(|error| PostError::new(Failure::Refused, error))?
+            };
+            let client = self
+                .pinned(&url)
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let timestamp = chrono::Utc::now().timestamp();
+            let required = if raw { &[][..] } else { receiver_headers(&url) };
+            let mut request = client
+                .post(url)
+                .header("content-type", "application/json")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", timestamp.to_string())
+                .header("webhook-signature", secret.sign(id, timestamp, &body));
+            for (name, value) in headers.iter().chain(required) {
+                request = request.header(*name, *value);
+            }
+            if !current()
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?
+            {
+                return Ok(None);
+            }
+            let mut response = request
+                .body(body.into_owned())
+                .send()
+                .await
+                .map_err(PostError::transport)?;
+            let status = response.status().as_u16();
+            match status {
+                410 | 413 => Ok(Some(Outcome::Rejected(status))),
+                200..=299 => {
+                    let mut read = Vec::new();
+                    while let Some(chunk) = response.chunk().await.map_err(|error| {
+                        let failure = if error.is_timeout() {
+                            Failure::Timeout
+                        } else {
+                            Failure::Response
+                        };
+                        PostError::new(failure, error)
+                    })? {
+                        if read.len() + chunk.len() > MAX_RESPONSE {
+                            return Err(PostError::new(
+                                Failure::Response,
+                                anyhow!("callback response is too large"),
+                            ));
+                        }
+                        read.extend_from_slice(&chunk);
+                    }
+                    Ok(Some(Outcome::Delivered(read)))
+                }
+                _ => Err(PostError::new(
+                    Failure::Status(status),
+                    anyhow!("callback answered {status}"),
+                )),
+            }
         }
+        .await;
+        if let Some(trace) = observation {
+            match &result {
+                Ok(Some(Outcome::Delivered(_)) | None) => {}
+                Ok(Some(Outcome::Rejected(status))) => trace.failure(
+                    "rejected",
+                    "http",
+                    &status.to_string(),
+                    "MCP event receiver rejected delivery",
+                ),
+                Err(error) => {
+                    let code = match error.failure {
+                        Failure::Timeout => "timeout",
+                        Failure::Tls => "tls",
+                        Failure::Connect => "connect",
+                        Failure::Refused => "refused",
+                        Failure::Response => "response",
+                        Failure::Status(_) => "http_status",
+                    };
+                    trace.failure(
+                        "provider_error",
+                        "transport",
+                        code,
+                        error.failure.describe(),
+                    );
+                }
+            }
+            trace.finish(true);
+        }
+        result
     }
 
     /// A client that connects only to a vetted address of the URL's host.
     async fn pinned(&self, url: &url::Url) -> Result<reqwest::Client> {
+        let loopback = Self {
+            policy: AddressPolicy::Loopback,
+            retry_waits: self.retry_waits,
+        };
+        let addresses = if self.policy == AddressPolicy::Development && url.scheme() == "http" {
+            &loopback
+        } else {
+            self
+        };
         let port = url
             .port_or_known_default()
             .context("callback has no port")?;
@@ -320,12 +438,12 @@ impl Sender {
             .connect_timeout(CONNECT_TIMEOUT);
         match url.host().context("callback has no host")? {
             url::Host::Domain(host) => {
-                let address = self.vetted_address(host, port).await?;
+                let address = addresses.vetted_address(host, port).await?;
                 // Connect to the vetted address only; TLS still verifies the host name.
                 client = client.resolve(host, address);
             }
-            url::Host::Ipv4(ip) => self.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
-            url::Host::Ipv6(ip) => self.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
+            url::Host::Ipv4(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
+            url::Host::Ipv6(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
         }
         Ok(client.build()?)
     }
@@ -339,29 +457,109 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Delivery {
+        self.deliver_if(url, id, secret, headers, body, &|| async { Ok(true) })
+            .await
+            .expect("unconditional delivery")
+    }
+
+    /// Recheck currency before every POST, including retries; stale messages are dropped.
+    pub(crate) async fn deliver_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
+        self.deliver_formatted_if(url, id, secret, headers, body, false, current)
+            .await
+    }
+
+    /// Send the caller's exact JSON bytes to a custom API, retaining address and retry checks.
+    pub(crate) async fn raw_deliver_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
+        self.deliver_formatted_if(url, id, secret, headers, body, true, current)
+            .await
+    }
+
+    async fn deliver_formatted_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        raw: bool,
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         if body.len() > MAX_BODY {
             tracing::warn!(
                 id,
                 size = body.len(),
                 "webhook event exceeds 256 KiB; dropped"
             );
-            return Delivery::TooLarge;
+            return Some(Delivery::TooLarge);
         }
         let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
-            match self.post(url, id, secret, headers, body).await {
-                Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
-                Ok(Outcome::Rejected(410)) => return Delivery::Gone,
-                Ok(Outcome::Rejected(_)) => return Delivery::TooLarge,
+            match current().await {
+                Ok(true) => {}
+                Ok(false) => return None,
                 Err(error) => {
-                    tracing::warn!(id, attempt, %error, "webhook delivery failed");
+                    tracing::warn!(id, attempt, %error, "webhook currency could not be verified; attempt not sent");
+                    last = Failure::Refused;
+                    continue;
+                }
+            }
+            if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
+                trace.attribute("mcp.retry_count", serde_json::json!(attempt));
+            }
+            match self
+                .post_if(url, id, secret, headers, body, raw, current)
+                .await
+            {
+                Ok(None) => return None,
+                Ok(Some(Outcome::Delivered(_))) => return Some(Delivery::Delivered),
+                Ok(Some(Outcome::Rejected(410))) => return Some(Delivery::Gone),
+                Ok(Some(Outcome::Rejected(_))) => return Some(Delivery::TooLarge),
+                Err(error) => {
+                    if raw {
+                        tracing::warn!(
+                            id,
+                            attempt,
+                            failure = error.failure.describe(),
+                            "webhook delivery failed"
+                        );
+                    } else {
+                        tracing::warn!(id, attempt, %error, "webhook delivery failed");
+                    }
                     last = error.failure;
                 }
             }
         }
-        Delivery::Failed(last)
+        Some(Delivery::Failed(last))
     }
 
     async fn vetted_address(&self, host: &str, port: u16) -> Result<SocketAddr> {
@@ -378,7 +576,7 @@ impl Sender {
     fn vet(&self, host: &str, ips: &[IpAddr]) -> Result<()> {
         let allowed = |ip: IpAddr| match self.policy {
             AddressPolicy::Public => is_public(ip),
-            #[cfg(test)]
+            AddressPolicy::Development => is_public(ip) || ip.is_loopback(),
             AddressPolicy::Loopback => ip.is_loopback(),
         };
         if let Some(bad) = ips.iter().find(|ip| !allowed(**ip)) {
@@ -428,3 +626,139 @@ pub fn is_public(ip: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Headers a known receiver's API requires beyond `Authorization`, which the webhook settings
+/// carry. A Claude routine's API trigger (`/v1/claude_code/routines/<id>/fire`) is an Anthropic
+/// API endpoint: it refuses a POST without `anthropic-version`. No other receiver gets them.
+fn receiver_headers(url: &url::Url) -> &'static [(&'static str, &'static str)] {
+    if claude_routine(url) {
+        &[("anthropic-version", "2023-06-01")]
+    } else {
+        &[]
+    }
+}
+
+/// A Claude routine's API trigger, matched on the exact host and path.
+pub(crate) fn claude_routine(url: &url::Url) -> bool {
+    let path = url.path();
+    url.scheme() == "https"
+        && url.host_str() == Some("api.anthropic.com")
+        && url.port().is_none()
+        && path.starts_with("/v1/claude_code/routines/")
+        && path.ends_with("/fire")
+}
+
+/// A grok.com automation's webhook trigger (`grok.com/webhook/automation/<id>`). Grok verifies
+/// a Standard Webhooks signature made with the trigger's own `whsec_` signing secret.
+pub(crate) fn grok_automation(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("grok.com")
+        && url.port().is_none()
+        && url.path().starts_with("/webhook/automation/")
+}
+
+/// The most characters of `text` a Claude routine's API trigger accepts.
+const CLAUDE_FIRE_TEXT: usize = 65_536;
+
+/// What a receiver gets for one event. A Claude routine's API trigger reads the run's input
+/// only from a `text` string and ignores every other field, so it gets `{"text": <the event
+/// JSON>}`, or nothing when that is longer than it accepts. Every other receiver gets the
+/// event's bytes unchanged.
+fn receiver_body<'a>(url: &url::Url, body: &'a [u8]) -> Result<Cow<'a, [u8]>> {
+    if !claude_routine(url) {
+        return Ok(Cow::Borrowed(body));
+    }
+    let text = std::str::from_utf8(body).context("event is not UTF-8")?;
+    if text.chars().count() > CLAUDE_FIRE_TEXT {
+        bail!("event exceeds the 65,536 characters a Claude routine accepts");
+    }
+    Ok(Cow::Owned(serde_json::to_vec(
+        &serde_json::json!({ "text": text }),
+    )?))
+}
+
+#[cfg(test)]
+mod receiver_header_tests {
+    use super::{Cow, grok_automation, receiver_body, receiver_headers};
+    use serde_json::{Value, json};
+
+    fn url(address: &str) -> url::Url {
+        url::Url::parse(address).unwrap()
+    }
+
+    const ROUTINE: &str = "https://api.anthropic.com/v1/claude_code/routines/trig_01abc/fire";
+
+    #[test]
+    fn only_claude_routine_triggers_get_anthropic_headers() {
+        let routine =
+            url::Url::parse("https://api.anthropic.com/v1/claude_code/routines/trig_01abc/fire")
+                .unwrap();
+        assert_eq!(
+            receiver_headers(&routine),
+            &[("anthropic-version", "2023-06-01")]
+        );
+        for other in [
+            "https://example.com/v1/claude_code/routines/trig_01abc/fire",
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com.example.com/v1/claude_code/routines/t/fire",
+            "https://api.anthropic.com:8443/v1/claude_code/routines/t/fire",
+        ] {
+            assert!(
+                receiver_headers(&url::Url::parse(other).unwrap()).is_empty(),
+                "{other}"
+            );
+        }
+    }
+
+    /// Anthropic reads a fired run's input only from `text` and ignores other fields, so a
+    /// Claude routine gets the whole event as that text, and no more than it accepts.
+    #[test]
+    fn a_claude_routine_gets_the_event_as_its_text() {
+        let event = r#"{"eventId":"evt_1","name":"message.updated","data":{"body":"say \"hi\"\n"},"cursor":null}"#;
+        let sent: Value =
+            serde_json::from_slice(&receiver_body(&url(ROUTINE), event.as_bytes()).unwrap())
+                .unwrap();
+        assert_eq!(sent, json!({ "text": event }));
+        let longest = format!(r#""{}""#, "é".repeat(65_534));
+        assert!(receiver_body(&url(ROUTINE), longest.as_bytes()).is_ok());
+        let longer = format!(r#""{}""#, "é".repeat(65_535));
+        assert!(receiver_body(&url(ROUTINE), longer.as_bytes()).is_err());
+    }
+
+    /// Every receiver that is not a Claude routine gets the event's bytes unchanged.
+    #[test]
+    fn other_receivers_get_the_event_byte_for_byte() {
+        let event = b"{ \"eventId\" : \"evt_1\",\n\"text\":\"t\" }";
+        for other in [
+            "https://example.com/hook",
+            "https://api2.cursor.sh/automations/webhook/abc",
+            "https://grok.com/webhook/automation/abc",
+            "https://example.com/v1/claude_code/routines/trig_01abc/fire",
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com.example.com/v1/claude_code/routines/t/fire",
+            "https://api.anthropic.com:8443/v1/claude_code/routines/t/fire",
+        ] {
+            let sent = receiver_body(&url(other), event).unwrap();
+            assert!(
+                matches!(sent, Cow::Borrowed(sent) if sent == event),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_grok_chat_automation_addresses_are_grok_automations() {
+        assert!(grok_automation(&url(
+            "https://grok.com/webhook/automation/abc123"
+        )));
+        for other in [
+            "https://api2.cursor.sh/automations/webhook/abc",
+            "https://grok.com.example.com/webhook/automation/abc",
+            "https://grok.com:8443/webhook/automation/abc",
+            "https://grok.com/webhook/other/abc",
+            "http://grok.com/webhook/automation/abc",
+        ] {
+            assert!(!grok_automation(&url(other)), "{other}");
+        }
+    }
+}

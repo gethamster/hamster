@@ -33,7 +33,8 @@ async fn operation(
         return Err(AppError::Invalid("Unsupported agent operation.".into()));
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    // This adapter names no project: it acts in the connection's home project.
+    let grant = agent_access::home_grant(&state, input.grant_id).await?;
     perform(&state, guard, &grant, &input.operation, &input.arguments)
         .await
         .map(Json)
@@ -88,7 +89,48 @@ where
 {
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
-    let first = perform(state, guard, grant, operation, arguments).await?;
+    let new_ask = operation == "chief.start" && chief::new_ask(arguments);
+    let mut first = perform(state, guard, grant, operation, arguments).await;
+    // Readiness rejections certify that no input was delivered. Each retry uses the
+    // same operation and releases its revocation guard before waiting again.
+    while operation == "chief.start"
+        && first
+            .as_ref()
+            .is_err_and(crate::team_work::workspace::is_starting)
+    {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        report(started.elapsed(), Some("Chief is starting.".into())).await;
+        tokio::time::sleep(remaining.min(std::time::Duration::from_secs(1))).await;
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let guard = agent_access::operation_guard(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+        first = perform(state, guard, &current, operation, arguments).await;
+    }
+    // A new ask the workspace refused at every try while starting is kept, not dropped:
+    // Studio's Chief message dispatcher sends it once the route is up. One it did not
+    // queue keeps its refusal.
+    if new_ask
+        && first.as_ref().is_err_and(|error| {
+            matches!(error, AppError::Unavailable(_))
+                && crate::team_work::workspace::is_starting(error)
+        })
+    {
+        let guard = agent_access::operation_guard(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+        let scoped = scoped_state(state, &current);
+        if let Some(queued) = chief::queue(&scoped, &current, arguments).await.transpose() {
+            first = queued;
+            agent_access::audit_operation(&scoped, &current, operation, arguments, first.is_ok())
+                .await?;
+        }
+        guard.commit().await?;
+    }
+    let first = first?;
     if operation != "chief.start" || first["status"] != "working" {
         return Ok(first);
     }
@@ -117,7 +159,7 @@ where
     let invocation = json!({ "invocationId": first["invocationId"] });
     let reread = || async {
         let guard = agent_access::operation_guard(state, grant.id).await?;
-        let grant = agent_access::active_grant(state, grant.id).await?;
+        let grant = agent_access::active_grant(state, grant.id, grant.project_id).await?;
         perform(state, guard, &grant, "chief.get", &invocation).await
     };
     let next = || async {
@@ -146,6 +188,30 @@ fn scoped_state(state: &AppState, grant: &Grant) -> AppState {
     }
 }
 
+/// The authority a queued `create discovery` ask is sent under, checked again at dispatch
+/// exactly as the create checked it (`perform`, then `chief.start`): the connection is live
+/// and covers the ask's project, and its member may still read the ask's conversation.
+/// Studio then loads the conversation for `comment` under the returned state. The guard is
+/// held until the send ends, so a revocation waits for it.
+pub(crate) async fn queued_authority(
+    state: &AppState,
+    grant: Uuid,
+    conversation: Uuid,
+) -> AppResult<(AppState, OperationGuard)> {
+    let project: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten()
+            .ok_or(AppError::NotFound)?;
+    let guard = agent_access::operation_guard(state, grant).await?;
+    let grant = agent_access::active_grant(state, grant, project).await?;
+    let authorized = scoped_state(state, &grant);
+    scoped(&authorized, &grant, conversation).await?;
+    Ok((authorized, guard))
+}
+
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     workspace::payload_id(args, key)
 }
@@ -154,6 +220,32 @@ fn text<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
         .as_str()
         .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
 }
+/// `read threads?state=&limit=&offset=`: the listing narrowed to one attention state, then
+/// paged. The route's schema has already checked the values; no query keeps the whole list.
+/// ponytail: filters after loading every thread; page in SQL if a project's list gets large.
+fn select_threads(threads: Value, args: &Value) -> Value {
+    let Value::Array(items) = threads else {
+        return threads;
+    };
+    let wanted = args["state"].as_str().map(|state| match state {
+        "needsYou" => "Needs you",
+        "working" => "Working",
+        _ => "Done",
+    });
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"]
+        .as_u64()
+        .map_or(usize::MAX, |limit| limit as usize);
+    Value::Array(
+        items
+            .into_iter()
+            .filter(|item| wanted.is_none_or(|state| item["state"] == state))
+            .skip(offset)
+            .take(limit)
+            .collect(),
+    )
+}
+
 fn operation_id(args: &Value) -> AppResult<&str> {
     let operation = text(args, "operationId")?;
     super::operations::validate_operation(operation)?;
@@ -215,7 +307,28 @@ pub(crate) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    let started = std::time::Instant::now();
+    let result = execute_observed(state, grant, operation, args).await;
+    let component = if operation.starts_with("team.") {
+        "delivery"
+    } else if operation.starts_with("chief.") {
+        "discovery"
+    } else {
+        "studio"
+    };
+    crate::platform_telemetry::result(component, operation, started.elapsed(), &result);
+    result
+}
+
+async fn execute_observed(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
     match operation {
+        "collaboration.decisions" => decisions::read(state, grant, args).await,
+        "collaboration.feature" => features::read(state, grant, args).await,
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {
             crate::team_work::external(state, grant, operation, args).await
         }
@@ -231,6 +344,8 @@ pub(crate) async fn execute(
         | "vocabulary.glossary"
         | "vocabulary.terms"
         | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
+        "teammates.list" | "messages.send" | "messages.list" | "messages.get"
+        | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
@@ -278,13 +393,14 @@ pub(crate) async fn execute(
             ))
         }
         "threads.list" => {
-            workspace::list_threads(
+            let threads = workspace::list_threads(
                 state,
                 grant.actor_id,
                 Some(grant.org_id),
                 Some(grant.project_id),
             )
-            .await
+            .await?;
+            Ok(select_threads(threads, args))
         }
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;
@@ -379,10 +495,58 @@ pub(crate) async fn execute(
 }
 
 mod chief;
+pub(crate) mod decisions;
+pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
+    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    invocation as discovery_invocation,
 };
 #[cfg(test)]
 mod held_ask_smoke;
 #[cfg(test)]
 mod smoke;
+
+#[cfg(test)]
+mod select_threads_tests {
+    use super::select_threads;
+    use serde_json::json;
+
+    #[test]
+    fn a_state_filters_and_limit_with_offset_pages() {
+        let threads = json!([
+            {"id":"a","state":"Done"},
+            {"id":"b","state":"Needs you"},
+            {"id":"c","state":"Working"},
+            {"id":"d","state":"Needs you"},
+        ]);
+        let ids = |got: serde_json::Value| -> Vec<String> {
+            got.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({}))),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"state":"needsYou"})
+            )),
+            ["b", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"limit":2,"offset":1})
+            )),
+            ["b", "c"]
+        );
+        assert_eq!(
+            ids(select_threads(threads, &json!({"state":"done","offset":1}))),
+            Vec::<String>::new()
+        );
+    }
+}

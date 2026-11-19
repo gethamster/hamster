@@ -1,28 +1,44 @@
 ---
 name: live-eval
 description: >-
-  Use to validate a change live before merging: bring up or reuse a `cargo dev`
-  stack and drive it through the real System MCP (OAuth, Discovery and Delivery
-  agents included) with one-off calls or scratch scenario scripts, without
-  committing tests. "Live validation" means this, not database tests.
+  Validate the affected real user journey on the requested running target.
+  For tenant iteration, smoke-test the deployed revision through normal
+  authentication while watching correlated traces. Use cargo dev for a
+  requested local-stack target.
 metadata:
   audience: "contributors"
 ---
 
 # Live eval
 
-Validate a change the way a person's agent host would use it: against a running
-`cargo dev` stack, through `<origin>/mcp`, with a real OAuth grant, real Discovery and
-Delivery agents and real models. Database-backed `postgres_*` tests, even when they call
-the MCP handler, are not live validation; they skip the transport, the host's tool
-listing, the agents and the models.
+Validate the requested target through its real user-facing interface and normal
+authentication. For tenant iteration, use the deployed tenant on the intended
+revision. Exercise the affected journey and watch its correlated traces and
+errors while the smoke runs. Use the existing System MCP at `<origin>/mcp` when
+the change affects that interface, including real agents and models when the
+journey requires them.
+
+## Deployed tenant smoke
+
+Confirm the tenant's installed revision and runtime selection. Reuse its normal
+authenticated session and existing smoke or eval tools. Record the start time,
+operation or trace IDs, result, and completion time. Use `read signals` to select
+the project's telemetry scope, then inspect `signals/traces` and `signals/errors`
+for the smoke window. Read `signals/traces/<traceId>` for a correlated trace.
+Report a missing trace source explicitly and repair failures in the affected
+operation before rerunning its smoke.
+
+Complete tenant iteration when the intended revision serves the tenant and the
+affected journey passes with its trace evidence. Report commit creation,
+acceptance on `main`, build, deployment readiness, and smoke completion times.
+The local-stack commands below apply when a local stack is the requested target.
 
 Scenarios are throwaway by default: write them in the session scratchpad, run them, and
 report what was observed. Committed tests stay the repository's choice
 ([verified-delivery](../verified-delivery/SKILL.md)); this skill exists so checking a
 change does not require writing one.
 
-## 1. Get a stack on the intended revision
+## 1. Get a local stack on the intended revision
 
 `cargo dev` runs the whole stack; see `apps/cli/README.md`. Slots let stacks run side by
 side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×1000`).
@@ -33,6 +49,10 @@ side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×100
   `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open`. The first start builds everything and
   takes a while; it needs a `.env` (copy `.env.example`), gcloud application-default
   credentials for the models, and about 20 GiB of free disk.
+- For Studio or MCP-only checks (OAuth, setup, source, GitHub connect) that start no
+  Discovery or Delivery work, `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open --no-sandboxes`
+  skips the sandbox images, OpenShell gateway and sandbox placement, so it starts much
+  faster. Anything that needs a sandbox fails there; restart without the option.
 - A stack serves the revision it was started from. After changing or merging code,
   stop it (Ctrl-C or stop the background task) and start it again before testing.
 - Never stop, reset or reuse another person's slot. `cargo dev reset` only on your own,
@@ -87,6 +107,51 @@ second member, for permission and multi-person journeys. Examples worth reusing 
 Discovery asks and delivery threads call real models and can take minutes. Say before
 running a scenario that starts agent work, keep it to the asks the change needs, and let
 it finish rather than replaying it.
+
+## Onboarding, end to end
+
+`onboarding/onboarding_eval.py` runs the public prompt ("Set up Hamster OSS for me: connect
+<account MCP URL> and start onboarding.") with Claude Code as the agent, and grades the chat.
+The account server is `dashboard-dev`; its tenant manager reports the instance ready at this slot.
+`onboarding/mcp_shim.py` plays the client's connector UI: sign-in approval, and adding the
+instance server followed by a restart. A script plays the person. It approves sign-ins and
+the card page over HTTP. It asks you at the terminal only for the GitHub App install, GitHub
+connect, and the coding sign-in (entering the code the agent shows, or pasting back a code
+when the page gives one).
+
+1. Start a fresh slot (nothing connected) with a GitHub App: `cargo dev github-app`, then
+   `SUPABUILD_DEV_SLOT=N cargo dev up --no-open`.
+   Put `STUDIO_PROVIDER_SIGNIN=hosted` in `.env` first, so the Claude sign-in is the one
+   hosted members get (a code to paste back), not a loopback listener only a local
+   browser can reach.
+2. In oss-dashboard, build `cargo build -p dashboard-dev` and start
+   `dashboard-dev up --state-dir <dir> --tenant-origin http://localhost:<slot web port>`.
+   Wait for `Ready: http://localhost:<port>`; that Vite origin also serves `/mcp` and OAuth.
+   Without Stripe keys, funding uses an invitation code. Each run mints one with a new person,
+   and the person's first message includes it.
+3. Run, with the same slot:
+   ```sh
+   SUPABUILD_DEV_SLOT=N python3 -I .agents/skills/live-eval/onboarding/onboarding_eval.py \
+     --account-origin http://localhost:<dashboard port> \
+     --dashboard-dev <oss-dashboard target>/debug/dashboard-dev --dashboard-state <dir> \
+     --repo <owner/throwaway-repo> [--judge]
+   ```
+
+Graders check the tool trace and an independent `read source`. They cover these rules:
+- the agent reads state first;
+- it creates at most one instance;
+- it starts GitHub connect, the coding sign-in and the repository choice in chat;
+- it sends no Settings link while `source` is listed;
+- it sends one step per message;
+- it does not claim progress without reading state again;
+- the run ends with `ready: true`.
+
+`--judge` adds an LLM grade of the messages. The run directory under the slot's state
+directory keeps `transcript.jsonl` and `report.json`. Run it after changing the account MCP or
+the instance setup paths.
+
+This eval does not cover real tenant provisioning, DNS and TLS, Stripe's hosted page, or a
+hosted client's own UI. The release canary covers those.
 
 ## 4. Decide and report
 

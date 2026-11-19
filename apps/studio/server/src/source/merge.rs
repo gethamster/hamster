@@ -14,12 +14,33 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub async fn run(state: AppState) {
+    // Approved merges never wait behind a slow pass over delivery threads.
+    tokio::join!(
+        merges(&state),
+        current_threads(&state),
+        super::export::run(&state)
+    );
+}
+
+async fn merges(state: &AppState) {
     let mut ticks = tokio::time::interval(std::time::Duration::from_secs(2));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Err(error) = reconcile(&state).await {
+        if let Err(error) = reconcile(state).await {
             tracing::warn!(%error,"Our Git source merge remains pending");
+        }
+    }
+}
+
+/// Every 30 seconds, bring settled delivery threads up to date with their base.
+async fn current_threads(state: &AppState) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(30));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if let Err(error) = super::changes::reconcile_threads(state).await {
+            tracing::warn!(%error, "Some delivery threads could not be brought up to date");
         }
     }
 }
@@ -89,7 +110,18 @@ async fn reconcile_submission(
         .await?;
     let merge: Option<String> = row.get("merge_sha");
     if let Some(merge) = merge {
-        if actual != merge {
+        // A merge that landed before the base moved on is already applied.
+        let applied = actual == merge
+            || checkout
+                .exit(
+                    &["merge-base", "--is-ancestor", &merge, &actual],
+                    None,
+                    None,
+                )
+                .await?
+                .0
+                == 0;
+        if !applied {
             if actual != base {
                 hold(tx, id).await?;
                 return Ok(());
@@ -137,6 +169,12 @@ async fn reconcile_submission(
             .bind(id)
             .execute(&mut **tx)
             .await?;
+        crate::team_work::end_merged_in_tx(
+            tx,
+            project,
+            crate::team_work::MergedChange::Submission(thread),
+        )
+        .await?;
     } else {
         if actual != base {
             hold(tx, id).await?;

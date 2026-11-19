@@ -266,6 +266,142 @@ where
 }
 
 #[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; local harness, no model calls"]
+async fn postgres_s3_dreaming_retries_starting_workspace_in_same_run() -> anyhow::Result<()> {
+    isolated("memory_starting_retry", |w| async move {
+        use crate::integrations::conversations::fake_harness::{Environment, Harness};
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let harness = Harness::default();
+        let (runtime, server) = harness.serve().await?;
+        // SAFETY: isolated database smokes run serially; Environment restores these.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({w.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        }
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase) VALUES($1,$2,'starting')")
+            .bind(w.project).bind(w.org).execute(&w.state.pool).await?;
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, "I prefer concise project updates").await?;
+        sqlx::query("UPDATE memory_dream_owners SET next_due_at=now()-interval '1 day' WHERE org_id=$1 AND owner_id=$2")
+            .bind(w.org).bind(w.alice).execute(&w.state.pool).await?;
+
+        dreaming::tick(&w.state).await?;
+        let (run, run_state, run_conversation, operation, error): (Uuid, String, Uuid, String, Option<String>) =
+            sqlx::query_as("SELECT id,state,conversation_id,dispatch_operation,error FROM memory_dream_runs WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(run_state, "proposing", "startup must not fail a scheduled run");
+        assert!(error.as_deref().is_some_and(|e| e.starts_with("Dispatch pending:")));
+        let evidence: (String, i64, Option<Uuid>) =
+            sqlx::query_as("SELECT state,attempts,run_id FROM memory_evidence WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(evidence, ("claimed".into(), 0, Some(run)));
+        assert!(harness.messages.lock().unwrap().is_empty());
+
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
+            .bind(w.project).execute(&w.state.pool).await?;
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)")
+            .bind(Uuid::new_v4()).bind(w.project).bind(format!("{runtime}/sandboxes/test/"))
+            .execute(&w.state.pool).await?;
+        sqlx::query("UPDATE memory_dream_runs SET updated_at=now()-interval '16 seconds' WHERE id=$1")
+            .bind(run).execute(&w.state.pool).await?;
+        dreaming::tick(&w.state).await?;
+        let resumed: (Uuid, String, Uuid, String, Option<String>) =
+            sqlx::query_as("SELECT id,state,conversation_id,dispatch_operation,error FROM memory_dream_runs WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(resumed, (run, "proposing".into(), run_conversation, operation, None));
+        assert_eq!(harness.messages.lock().unwrap().len(), 1);
+        let evidence_after: (String, i64, Option<Uuid>) =
+            sqlx::query_as("SELECT state,attempts,run_id FROM memory_evidence WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(evidence_after, evidence);
+        dreaming::tick(&w.state).await?;
+        assert_eq!(harness.messages.lock().unwrap().len(), 1, "successful dispatch is not retried");
+        server.abort();
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_client_memory_requires_active_membership_and_private_ownership()
+-> anyhow::Result<()> {
+    isolated("memory_client_membership", |w| async move {
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(w.org).bind(w.bob).execute(&w.state.pool).await?;
+        assert!(matches!(
+            w.state.authz.check(w.bob, w.org, w.project, "read").await,
+            Err(AppError::Forbidden)
+        ));
+        let snapshot = "SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,owner_id) FROM memory_heads t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,owner_id,fact_id) FROM memory_fact_index t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,owner_id,revision) FROM memory_publications t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM memory_suppressions t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,actor_id,operation_id) FROM commands t))";
+        for (case, operation) in [
+            ("read", "memory.recall"),
+            ("search", "memory.search"),
+            ("create", "memory.remember"),
+            ("update", "memory.remember"),
+            ("delete", "memory.forget"),
+        ] {
+            let body = format!("Private memory for the {case} membership case");
+            let seeded = w.client(w.bob, "memory.remember", explicit(&format!("seed-{case}"), &body)).await?;
+            let args = match case {
+                "read" => json!({}),
+                "search" => json!({"query":"membership"}),
+                "create" => explicit("allowed-create", "Another private membership fact"),
+                "update" => json!({"operationId":"allowed-update","factId":seeded["factId"],"expectedVersion":1,"body":"Updated private membership fact","origin":"explicit"}),
+                "delete" => json!({"operationId":"allowed-delete","factId":seeded["factId"],"expectedVersion":1}),
+                _ => unreachable!(),
+            };
+            let before: Value = sqlx::query_scalar(snapshot).fetch_one(&w.state.pool).await?;
+            if matches!(case, "read" | "search" | "update" | "delete") {
+                let foreign = w.client(w.alice, operation, args.clone()).await;
+                if matches!(case, "read" | "search") {
+                    assert!(bodies(&foreign?).is_empty(), "{case}: another owner's memory");
+                } else {
+                    assert!(matches!(foreign, Err(AppError::NotFound)), "{case}: {foreign:?}");
+                }
+                let after: Value = sqlx::query_scalar(snapshot).fetch_one(&w.state.pool).await?;
+                assert_eq!(after, before, "{case}: foreign owner changed stored memory");
+            }
+            let stale = w.ctx(w.bob, w.org).await?;
+            sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+                .bind(w.org).bind(w.bob).execute(&w.state.pool).await?;
+            let denied = w.client(w.bob, operation, args.clone()).await;
+            assert!(matches!(denied, Err(AppError::Forbidden)), "{case}: {denied:?}");
+            let denied = w.as_channel(&stale, Channel::Client, operation, args.clone()).await;
+            assert!(matches!(denied, Err(AppError::Forbidden)), "{case}: stale context {denied:?}");
+            let after: Value = sqlx::query_scalar(snapshot).fetch_one(&w.state.pool).await?;
+            assert_eq!(after, before, "{case}: inactive member changed stored memory");
+            sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
+                .bind(w.org).bind(w.bob).execute(&w.state.pool).await?;
+            let allowed = w.client(w.bob, operation, args).await?;
+            match case {
+                "read" | "search" => assert!(bodies(&allowed).contains(&body), "{case}: {allowed}"),
+                "create" => assert_eq!(allowed["outcome"], "created"),
+                "update" => {
+                    assert_eq!(allowed["outcome"], "updated");
+                    assert_eq!(allowed["version"], 2);
+                    assert!(bodies(&w.client(w.bob, "memory.search", json!({"query":"Updated private membership"})).await?)
+                        .contains(&"Updated private membership fact".to_owned()));
+                }
+                "delete" => {
+                    assert_eq!(allowed["outcome"], "forgotten");
+                    assert!(!bodies(&w.client(w.bob, "memory.recall", json!({"limit":50})).await?).contains(&body));
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
 async fn postgres_s3_explicit_memory_is_durable_private_and_receipted() -> anyhow::Result<()> {
     isolated("memory_explicit", |w| async move {

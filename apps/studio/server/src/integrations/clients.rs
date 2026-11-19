@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use uuid::Uuid;
 mod retained_transport;
+pub(crate) mod signals_scope;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +115,10 @@ impl Clients {
         Ok(self.private_signals(self.grant(project, tenant)?).is_some())
     }
 
+    pub(crate) fn product_telemetry(&self, project: &str, tenant: &str) -> AppResult<bool> {
+        Ok(!self.uses_private_signals(project, tenant)?)
+    }
+
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
         if self.signals.is_none()
             && !self
@@ -189,7 +194,12 @@ impl Clients {
             tenant_id: conversation.tenant.clone(),
             project_id: conversation.backend_project.clone(),
             application_id: Some(conversation.application_id.clone()),
-            application_revision: conversation.application_revision.clone(),
+            // A workspace generation accepts only the revision it booted with.
+            application_revision: conversation
+                .minion
+                .as_ref()
+                .and_then(|route| route.revision.clone())
+                .or_else(|| conversation.application_revision.clone()),
         };
         // A thread minion verifies only its own generation's derived key.
         let key = conversation
@@ -305,17 +315,32 @@ impl Clients {
         body: &Value,
     ) -> AppResult<Value> {
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Diagnosis)?;
-        json_response(
+        let product = self.product_telemetry(project, tenant)?;
+        let mut body = body.clone();
+        if product {
+            // Older Signals rejects this field before mutation; current Signals
+            // enforces it in the same transaction as the diagnostic operation.
+            let fields = body.as_object_mut().ok_or(AppError::Forbidden)?;
+            if fields.get("scope").is_some_and(|scope| scope != "product") {
+                return Err(AppError::Forbidden);
+            }
+            fields.insert("scope".into(), Value::String("product".into()));
+        }
+        let data = json_response(
             self.http
                 .post(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .header("Idempotency-Key", operation)
-                .json(body)
+                .json(&body)
                 .send()
                 .await,
         )
-        .await
+        .await?;
+        if product && signals_scope::contains_internal_scope(&data) {
+            return Err(AppError::Forbidden);
+        }
+        Ok(data)
     }
     pub async fn signals(
         &self,
@@ -325,6 +350,12 @@ impl Clients {
         operation: &str,
         body: &Value,
     ) -> AppResult<Value> {
+        if self.product_telemetry(project, tenant)?
+            && let ["v1", "findings", id, "resolutions"] = segments
+        {
+            self.signals_read(project, tenant, &["v1", "findings", id])
+                .await?;
+        }
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
         json_response(
             self.http
@@ -375,50 +406,103 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
-        if query.iter().any(|(name, _)| *name == "project_id") {
+        if query
+            .iter()
+            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
+        {
             return Err(AppError::Invalid(
                 "Signals project scope comes from Studio.".into(),
             ));
         }
+        let product = self.product_telemetry(project, tenant)?;
+        if product && let ["v1", "findings", id, "resolutions"] = segments {
+            Box::pin(self.signals_read(project, tenant, &["v1", "findings", id])).await?;
+        }
+        let query = if product {
+            signals_scope::query(query)?
+        } else {
+            query.to_vec()
+        };
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
-        json_response(
+        let data = json_response(
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .query(&[("project_id", project)])
-                .query(query)
+                .query(&query)
                 .send()
                 .await,
         )
-        .await
+        .await?;
+        if product {
+            signals_scope::response(data, segments, tenant, project)
+        } else {
+            Ok(data)
+        }
     }
 }
 pub async fn json_response(
     response: Result<reqwest::Response, reqwest::Error>,
 ) -> AppResult<Value> {
-    let mut response = response.map_err(|_| {
+    let (status, bytes) = receive(response).await?;
+    interpret(status, &bytes)
+}
+
+/// Why a backend request ended without a complete response.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    /// No connection was made: the backend did not receive the request.
+    Unreached,
+    /// The request was sent and no response arrived: the backend may have acted.
+    Lost,
+    /// The response began and was cut off.
+    Interrupted,
+    TooLarge,
+}
+
+impl From<Transport> for AppError {
+    fn from(transport: Transport) -> Self {
         AppError::Unavailable(
-            "Backend response was lost; retry with the same operation ID to reconcile.".into(),
+            match transport {
+                Transport::Unreached | Transport::Lost => {
+                    "Backend response was lost; retry with the same operation ID to reconcile."
+                }
+                Transport::Interrupted => {
+                    "Backend response was interrupted; reconcile the original operation."
+                }
+                Transport::TooLarge => "Backend response exceeds the supported size.",
+            }
+            .into(),
         )
+    }
+}
+
+/// Reads a backend response's status and bounded body.
+pub(crate) async fn receive(
+    response: Result<reqwest::Response, reqwest::Error>,
+) -> Result<(reqwest::StatusCode, Vec<u8>), Transport> {
+    use system_service_lifecycle::wait::{Reach, reach_of};
+    let mut response = response.map_err(|error| match reach_of(&error) {
+        Reach::Unreached => Transport::Unreached,
+        _ => Transport::Lost,
     })?;
     let status = response.status();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| {
-        AppError::Unavailable(
-            "Backend response was interrupted; reconcile the original operation.".into(),
-        )
-    })? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| Transport::Interrupted)? {
         if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err(AppError::Unavailable(
-                "Backend response exceeds the supported size.".into(),
-            ));
+            return Err(Transport::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok((status, bytes))
+}
+
+/// What a backend's complete response means to the caller.
+pub(crate) fn interpret(status: reqwest::StatusCode, bytes: &[u8]) -> AppResult<Value> {
     if !status.is_success() {
         if matches!(status.as_u16(), 401 | 403) {
-            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
             let rejection = match body["error"].as_str() {
                 Some("Session access denied.") => "session_owner",
                 Some("This deployment does not accept a forwarded principal.") => {
@@ -435,13 +519,13 @@ pub async fn json_response(
         // The lifecycle owner has not (re)published this environment's route, for
         // example just after it restarted: it forwarded nothing to the agent.
         if status.as_u16() == 503
-            && serde_json::from_slice::<Value>(&bytes).unwrap_or_default()["code"]
+            && serde_json::from_slice::<Value>(bytes).unwrap_or_default()["code"]
                 == "environment_not_ready"
         {
             return Err(AppError::AgentSessionStarting);
         }
         if status.as_u16() == 409 {
-            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
             match body["code"].as_str() {
                 // Eve guarantees these rejections have not delivered this message.
                 // A starting session must retain its original delivery identity.
@@ -459,7 +543,7 @@ pub async fn json_response(
                 "The backend rejected a conflicting operation or version.".into(),
             ),
             400 | 422 => {
-                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
                 let message = match body["error"].as_str() {
                     Some("metric_query_too_wide") => {
                         "Narrow the time range, service, or metric labels."
@@ -468,6 +552,15 @@ pub async fn json_response(
                         "Select a service or label with matching histogram buckets."
                     }
                     Some("select_telemetry_scope") => "Select a telemetry source or environment.",
+                    Some("invalid_trace_query" | "invalid_error_window") => {
+                        "Use RFC 3339 start and end times, start before end, within the last 30 days."
+                    }
+                    Some("invalid_metric_query") => {
+                        "Use a metric name and type from the metrics list, an aggregation that type supports, and RFC 3339 start and end times within the last 30 days."
+                    }
+                    Some("invalid_cursor" | "invalid_error_cursor") => {
+                        "Send the cursor with the same filters, or start again without it."
+                    }
                     _ => "The backend rejected this request.",
                 };
                 AppError::Invalid(message.into())
@@ -477,7 +570,7 @@ pub async fn json_response(
             ),
         });
     }
-    serde_json::from_slice(&bytes).map_err(|_| {
+    serde_json::from_slice(bytes).map_err(|_| {
         AppError::Unavailable(
             "Backend returned an unreadable receipt; reconcile the original operation.".into(),
         )
@@ -486,7 +579,11 @@ pub async fn json_response(
 pub fn endpoint(base: &url::Url, segments: &[&str]) -> AppResult<url::Url> {
     let mut url = base.clone();
     url.path_segments_mut()
-        .map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?
+        .map_err(|_| {
+            AppError::Unavailable(
+                "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+            )
+        })?
         .pop_if_empty()
         .extend(segments);
     Ok(url)
@@ -499,20 +596,33 @@ fn optional_base(key: &str) -> AppResult<Option<url::Url>> {
 }
 /// A thread or team environment's route, validated when the owner activated it.
 fn environment_route(value: &str) -> AppResult<url::Url> {
-    let url =
-        url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    let url = url::Url::parse(value).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     let name = url
         .path()
         .strip_prefix("/sandboxes/")
         .and_then(|rest| rest.strip_suffix('/'))
-        .ok_or_else(|| AppError::Unavailable("Invalid backend URL.".into()))?;
-    crate::team_work::minion::owner_route(value, name)
-        .map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+            )
+        })?;
+    crate::team_work::minion::owner_route(value, name).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     Ok(url)
 }
 fn base(value: &str) -> AppResult<url::Url> {
-    let url =
-        url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    let url = url::Url::parse(value).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     let private = url.scheme() == "http"
         && url.host_str().is_some_and(|h| {
             matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")

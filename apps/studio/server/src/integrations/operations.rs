@@ -11,7 +11,16 @@ use uuid::Uuid;
 pub use studio_core::operation_ids::validate_operation;
 /// Proof that this caller holds the current `dispatching` reservation.
 #[derive(Debug, PartialEq)]
-pub struct Lease(DateTime<Utc>);
+pub struct Lease {
+    until: DateTime<Utc>,
+    was_pending: bool,
+}
+impl Lease {
+    /// State observed under the same row lock that grants this dispatch lease.
+    pub(super) fn was_pending(&self) -> bool {
+        self.was_pending
+    }
+}
 #[derive(Debug, PartialEq)]
 pub enum Reservation {
     Complete(Value),
@@ -95,9 +104,10 @@ async fn begin_for(
             "This operation is still being reconciled. Retry with the same operation ID.".into(),
         ));
     }
-    let lease=sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 RETURNING lease_until").bind(org).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
+    let was_pending = row.get::<&str, _>("state") == "pending";
+    let until=sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 RETURNING lease_until").bind(org).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Reservation::Held(Lease(lease)))
+    Ok(Reservation::Held(Lease { until, was_pending }))
 }
 /// Reserves immutable input without claiming dispatch. The caller commits its admission.
 pub(super) async fn reserve_in_tx(
@@ -156,7 +166,7 @@ pub(super) async fn finish_as(
     status: &str,
     data: Option<&Value>,
 ) -> AppResult<()> {
-    let updated=sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$6").bind(org).bind(actor).bind(operation).bind(status).bind(data).bind(lease.0).execute(&state.pool).await?;
+    let updated=sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$6").bind(org).bind(actor).bind(operation).bind(status).bind(data).bind(lease.until).execute(&state.pool).await?;
     if updated.rows_affected() == 0 {
         tracing::warn!(
             operation,
@@ -176,7 +186,7 @@ pub(super) async fn record_event_delivery(
     delivery: &str,
 ) -> AppResult<()> {
     let updated = sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{eventDeliveryId}',to_jsonb($5::text)) WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$4")
-        .bind(org).bind(actor).bind(operation).bind(lease.0).bind(delivery).execute(&state.pool).await?;
+        .bind(org).bind(actor).bind(operation).bind(lease.until).bind(delivery).execute(&state.pool).await?;
     if updated.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "The message dispatch lease changed.".into(),

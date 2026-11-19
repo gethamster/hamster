@@ -69,15 +69,13 @@ impl GitHubApp {
         serde_json::from_slice(&bytes).map_err(|_| unavailable())
     }
     /// Read the final merged PR and tree using a repository-scoped App token.
-    pub async fn merged_revision(
+    pub(crate) async fn merged_revision(
         &self,
-        installation: u64,
+        grant: &crate::github::authority::Grant,
         repository: &Repository,
         branch: &str,
     ) -> AppResult<Option<MergedCommit>> {
-        let token = self
-            .installation_token(installation, Some(&[repository.id]))
-            .await?;
+        let token = self.token_for(grant, None).await?;
         self.read_merged_revision(&token.token, repository, branch)
             .await
     }

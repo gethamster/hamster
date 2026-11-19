@@ -10,6 +10,19 @@ pub(crate) struct Selection {
     pub context_window_tokens: Option<u64>,
     pub connection_id: Uuid,
     pub connection_revision: i64,
+    /// The work this selection serves (`discovery`, `delivery` or `system`). The saved row
+    /// can be Default's while the work is Chief's.
+    #[serde(skip)]
+    pub work: &'static str,
+    /// Whether the person's own choices apply to this work.
+    #[serde(skip)]
+    pub personal: bool,
+    /// The reasoning level a call names; absent leaves the model on its own default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// The output one call asks for, sized for the reasoning level in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
 }
 impl Selection {
     pub fn wire_provider(&self) -> &str {
@@ -23,13 +36,104 @@ impl Selection {
         }
     }
 }
-async fn private_thread(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&state.pool).await?)
+/// Whether this conversation is a thread's work (it has a `team_work` row), and whether that
+/// work runs in its thread's serving environment, which makes it a delivery.
+async fn thread_work(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<(bool, bool)> {
+    Ok(sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=$1),EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&mut *conn).await?)
 }
-async fn personal_chief(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+async fn personal_chief(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?)
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&mut *conn).await?)
+}
+
+/// Whether model calls go through the hosted transport (the broker) instead of credentials
+/// placed in the sandbox.
+fn hosted_transport() -> AppResult<bool> {
+    let vertex = crate::model_access::vertex::from_env()?;
+    Ok(vertex.as_ref().is_some_and(|cfg| cfg.brokered)
+        || (vertex.is_none() && crate::model_access::config::from_env()?.is_some()))
+}
+
+/// Whether a delivery thread may use the built-in coding session (`hostedCoding` in its
+/// desired environment): model calls go through the hosted transport with the
+/// installation's Vertex binding, so its calls can reserve the coding budget class.
+/// A Vertex configuration Studio cannot read admits no coding session; it does not fail
+/// the owner's whole desired-state read.
+/// Off while the operator's off-switch (`model_access::coding::SWITCH`) is off.
+pub(crate) fn hosted_coding() -> bool {
+    crate::model_access::coding::switched_on()
+        && hosted_coding_from(crate::model_access::vertex::from_env())
+}
+
+fn hosted_coding_from(vertex: AppResult<Option<crate::model_access::vertex::Config>>) -> bool {
+    match vertex {
+        Ok(vertex) => hosted_coding_with(vertex.as_ref()),
+        Err(error) => {
+            tracing::error!(%error, "hosted coding is off: Studio cannot read the Vertex configuration");
+            false
+        }
+    }
+}
+
+fn hosted_coding_with(vertex: Option<&crate::model_access::vertex::Config>) -> bool {
+    vertex.is_some_and(|cfg| cfg.brokered)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostedProviderUnusableReason {
+    ProviderNotSupportedOnHostedTransport,
+    HostedProviderTransportNotConfigured,
+}
+
+impl HostedProviderUnusableReason {
+    fn refusal(self) -> ModelRefusal {
+        match self {
+            Self::ProviderNotSupportedOnHostedTransport => {
+                ModelRefusal::ProviderNotSupportedOnHostedTransport
+            }
+            Self::HostedProviderTransportNotConfigured => {
+                ModelRefusal::HostedProviderTransportNotConfigured
+            }
+        }
+    }
+
+    pub(super) fn code(self) -> &'static str {
+        self.refusal().code()
+    }
+
+    pub(super) fn message(self) -> &'static str {
+        self.refusal().sentence()
+    }
+
+    pub(super) fn error(self) -> AppError {
+        self.refusal().into()
+    }
+}
+
+pub(super) fn hosted_provider_unusable_reason(
+    library: &str,
+) -> AppResult<Option<HostedProviderUnusableReason>> {
+    if !hosted_transport()? {
+        return Ok(None);
+    }
+    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic") {
+        return Ok(Some(
+            HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
+        ));
+    }
+    if studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+        return Ok(Some(
+            HostedProviderUnusableReason::HostedProviderTransportNotConfigured,
+        ));
+    }
+    Ok(None)
 }
 
 /// The public installation fallback, from the same validated native configuration.
@@ -39,30 +143,49 @@ pub(super) fn installation_default() -> AppResult<Option<Value>> {
     }))
 }
 
+/// Delivery is a thread's work, Discovery is all other agent work in a project (Chief), and
+/// each falls back to Default (`system`).
 pub(crate) async fn selected(
     state: &AppState,
     context: &ExecutionContext,
-    specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
-    let delivery = private_thread(state, context).await?;
-    let private = delivery || personal_chief(state, context).await?;
-    let role = if let Some(specialist) = specialist {
-        match specialist {
-            "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
-                "discovery"
-            }
-            "delivery-steward" => "delivery",
-            _ => return Err(AppError::Forbidden),
-        }
-    } else if delivery {
+    let mut conn = state.pool.acquire().await?;
+    selected_on(&mut conn, context).await
+}
+
+/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
+/// connection: it then waits for no second connection of the pool while it holds rows that
+/// other model calls wait for.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<Option<Selection>> {
+    let (thread, delivery) = thread_work(conn, context).await?;
+    // A personal provider reaches the owner's Chief only through the hosted transport,
+    // which resolves its credential per call. Without it, Chief runs in the project's
+    // shared workspace, which never carries personal credentials, so the choice could
+    // never run there: use the instance default instead.
+    let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
+    // System has two agents, Chief and a thread's delivery agent.
+    let role = if delivery {
         "delivery"
-    } else {
+    } else if thread {
+        // A thread's work that is not a delivery here, such as work started before thread
+        // environments existed, is not Chief's: it keeps Default.
         "system"
+    } else {
+        "discovery"
     };
-    for_scope(state, context, private, role).await
+    Ok(for_scope(conn, context, private, role)
+        .await?
+        .map(|selection| Selection {
+            work: role,
+            personal: private,
+            ..selection
+        }))
 }
 pub(super) async fn for_scope(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     private: bool,
     role: &str,
@@ -70,21 +193,21 @@ pub(super) async fn for_scope(
     if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
         let configured: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
-                .fetch_one(&state.pool)
+                .fetch_one(&mut *conn)
                 .await?;
         return if configured {
             Err(AppError::Unavailable(
-                "Model settings are unavailable.".into(),
+                "Model settings are unavailable. Try again in a few minutes.".into(),
             ))
         } else {
             Ok(None)
         };
     }
-    let row=sqlx::query("SELECT d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
-        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
+    let row=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
+        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
-    let allowed = crate::providers::selected(
-        &state.pool,
+    let allowed = crate::providers::selected_on(
+        &mut *conn,
         context.organization_id,
         private.then_some(context.actor_id),
     )
@@ -98,19 +221,19 @@ pub(super) async fn for_scope(
         || allowed.get(&row.get::<String, _>("slot")) != Some(&name)
         || !model_for_library(&library, &model)
     {
+        // Saved rows are not updated when their provider is switched or revoked, so a stale
+        // Discovery row leaves Chief on Default, what it ran on before Discovery applied to
+        // it. Default's own row still refuses.
+        if role == "discovery" && row.get::<String, _>("role") == "discovery" {
+            tracing::debug!(connection_id = %row.get::<Uuid, _>("connection_id"), "Discovery model row unavailable; using Default");
+            return Box::pin(for_scope(conn, context, private, "system")).await;
+        }
         return Err(AppError::Unavailable(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
         ));
     }
-    if (crate::model_access::vertex::from_env()?.is_some_and(|cfg| cfg.brokered)
-        || (crate::model_access::vertex::from_env()?.is_none()
-            && crate::model_access::config::from_env()?.is_some()))
-        && (!matches!(
-            library.as_str(),
-            "openrouter" | "tuara" | "openai" | "anthropic"
-        ) || studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none())
-    {
-        return Err(AppError::Unavailable("This installation's hosted model transport does not support the selected provider yet.".into()));
+    if let Some(reason) = hosted_provider_unusable_reason(&library)? {
+        return Err(reason.error());
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
     Ok(Some(Selection {
@@ -119,13 +242,16 @@ pub(super) async fn for_scope(
         model_id: model,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
+        work: "system",
+        personal: false,
+        reasoning_effort: None,
+        max_output_tokens: None,
     }))
 }
 pub(crate) async fn native(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
-    specialist: Option<&str>,
 ) -> AppResult<Value> {
     if !matches!(
         args["role"].as_str(),
@@ -133,10 +259,24 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    let mut selection = selected(state, context, specialist).await?;
+    let mut selection = selected(state, context).await?;
     if let Some(selected) = &mut selection {
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
+        let advertised =
+            super::catalog::advertised_reasoning(&selected.provider, &selected.model_id).await;
+        let saved = if selected.work == "discovery" {
+            let mut conn = state.pool.acquire().await?;
+            super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?
+        } else {
+            None
+        };
+        let applied = super::reasoning::applied(
+            super::reasoning::wanted(selected.work, saved).as_deref(),
+            &advertised,
+        );
+        selected.reasoning_effort = applied.effort;
+        selected.max_output_tokens = Some(applied.max_output_tokens);
     }
     // An agent names its packaged model so the window follows what that model advertises
     // when no Settings choice applies.
@@ -166,19 +306,19 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
             model.len() <= 128
                 && !model.contains('/')
                 && !model.contains(':')
-                && (library != "gcp" || model == "gemini-4-argon")
+                && (library != "gcp"
+                    || studio_core::model_access_vertex_config::supports_model(model))
         }
 }
 
-/// Recheck the same selection and lock its credential record through admission.
+/// Recheck the same selection and lock its credential record through admission. Every read
+/// is on `conn`, the admission's own transaction.
 pub(crate) async fn authorize_selected(
-    state: &AppState,
-    context: &ExecutionContext,
     conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
     expected: &Selection,
-    specialist: Option<&str>,
 ) -> AppResult<()> {
-    let current = selected(state, context, specialist)
+    let current = selected_on(&mut *conn, context)
         .await
         .map_err(authorization_error)?;
     if current.as_ref().is_none_or(|c| {
@@ -187,24 +327,28 @@ pub(crate) async fn authorize_selected(
             || c.model_id != expected.model_id
             || c.provider != expected.provider
     }) {
-        return Err(AppError::Forbidden);
+        return Err(crate::model_access::denied(
+            "selection: current model selection differs from the reserved one",
+        ));
     }
     let live: bool = sqlx::query_scalar("SELECT tenant_id=$3 AND state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
         .bind(expected.connection_id).bind(expected.connection_revision).bind(tenant()?).fetch_one(conn).await?;
     if !live {
-        return Err(AppError::Forbidden);
+        return Err(crate::model_access::denied(
+            "selection: provider connection is not active and selected",
+        ));
     }
     Ok(())
 }
 
+/// The call's stored selection is still the current one and its connection is live. Every
+/// read is on `conn`.
 pub(crate) async fn authorize_call(
-    state: &AppState,
-    context: &ExecutionContext,
     conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
     row: &PgRow,
 ) -> AppResult<()> {
-    let scope: Value = row.get("scope");
-    let current = selected(state, context, scope["specialist"].as_str())
+    let current = selected_on(&mut *conn, context)
         .await
         .map_err(authorization_error)?
         .ok_or(AppError::Forbidden)?;
@@ -228,5 +372,52 @@ fn authorization_error(error: AppError) -> AppError {
     match error {
         AppError::Unavailable(_) => AppError::Forbidden,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod hosted_coding_tests {
+    use super::hosted_coding_with;
+    use crate::model_access::vertex::{Binding, Config, MODEL};
+
+    fn vertex(brokered: bool) -> Config {
+        let policy: studio_core::model_access_config::Policy = serde_json::from_str(
+            r#"{"max_calls":12,"duration_seconds":600,"max_input_bytes":1048576,"max_output_bytes":524288,"max_output_tokens":2048,"aggregate":{"max_calls":100,"max_input_bytes":16777216,"max_output_bytes":8388608,"window_seconds":3600}}"#,
+        )
+        .unwrap();
+        let mut cfg = Config::new(
+            "tenant-fixture".into(),
+            Binding {
+                project_id: "system-test".into(),
+                location: "global".into(),
+                model_id: MODEL.into(),
+                service_account: "test-vertex@system-test.iam.gserviceaccount.com".into(),
+            },
+            "isolated-hosted-coding-authority-0000000000".into(),
+            policy,
+        )
+        .unwrap();
+        cfg.brokered = brokered;
+        cfg
+    }
+
+    /// Only the hosted transport with a Vertex binding admits the built-in coding session:
+    /// not native Vertex (sandbox credentials), and not a broker without a Vertex binding.
+    #[test]
+    fn hosted_coding_needs_the_brokered_vertex_binding() {
+        assert!(hosted_coding_with(Some(&vertex(true))));
+        assert!(!hosted_coding_with(Some(&vertex(false))));
+        assert!(!hosted_coding_with(None));
+    }
+
+    /// A Vertex configuration Studio cannot read turns the session off; it is no error.
+    #[test]
+    fn unreadable_vertex_configuration_means_no_hosted_coding() {
+        use super::hosted_coding_from;
+        assert!(!hosted_coding_from(Err(crate::error::AppError::Invalid(
+            "Invalid Vertex transport.".into()
+        ))));
+        assert!(hosted_coding_from(Ok(Some(vertex(true)))));
+        assert!(!hosted_coding_from(Ok(None)));
     }
 }

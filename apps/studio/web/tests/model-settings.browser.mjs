@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import refusals from '../src/model-refusals.json' with { type: 'json' };
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -12,12 +13,19 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
-const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
+const noReasoning = { supported: [], default: null, adjustable: false };
+const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault,
+  reasoning: [], reasoningOptions: { personal: noReasoning, instance: noReasoning } };
+const reasoningWrites = [];
+const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
 const writes = [];
+let saveFailure = '';
 await page.route('**/api/**', route => reply(route, []));
+const catalogRequests = [];
 await page.route('**/api/v1/models/settings', route => {
   if (route.request().method() === 'POST') {
+    if (saveFailure) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: saveFailure }) });
     const input = route.request().postDataJSON();
     writes.push(input);
     settings = { ...settings, defaults: [
@@ -28,9 +36,19 @@ await page.route('**/api/v1/models/settings', route => {
   }
   return reply(route, settings);
 });
-await page.route('**/api/v1/models/catalog?*', route => reply(route, {
-  models: [{ id: 'particle-ai/particle-1', name: 'Particle' }],
-}));
+await page.route('**/api/v1/models/reasoning', route => {
+  const input = route.request().postDataJSON();
+  reasoningWrites.push(input);
+  settings = { ...settings, reasoning: [
+    ...settings.reasoning.filter(item => item.scope !== input.scope),
+    ...(input.effort ? [input] : []),
+  ] };
+  return reply(route, { saved: true });
+});
+await page.route('**/api/v1/models/catalog?*', route => {
+  catalogRequests.push(new URL(route.request().url()).searchParams.get('connectionId'));
+  return reply(route, { models: [{ id: 'particle-ai/particle-1', name: 'Particle' }] });
+});
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
@@ -42,7 +60,7 @@ try {
     await page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
     await page.reload();
   };
-  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault']) {
+  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault', 'reasoning', 'reasoningOptions']) {
     settings = Object.fromEntries(Object.entries(complete).filter(([key]) => key !== field));
     await open();
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -50,7 +68,20 @@ try {
     await dialog.getByRole('button', { name: 'Appearance', exact: true }).click();
     await dialog.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-    await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'No projects available', exact: true }).waitFor();
+  }
+  for (const eligibility of [
+    { usable: undefined },
+    ...[null, 'false', 0].map(usable => ({ usable })),
+    { usable: false, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured' },
+    { usable: false, unusableReason: 0, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: 0 },
+  ]) {
+    settings = { ...complete, connections: [{ ...connection, ...eligibility }] };
+    await open();
+    await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('alert')
+      .getByText('Model settings are unavailable. Update the Studio server and reload.').waitFor();
   }
   settings = complete;
   await open();
@@ -67,7 +98,6 @@ try {
   await defaultModel.getByText('Installation default unavailable', { exact: true }).waitFor();
 
   const personalDefault = { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' };
-  const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true };
   settings = { ...complete, connections: [connection], defaults: [personalDefault] };
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
@@ -76,6 +106,35 @@ try {
   const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
   await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await discovery.getByText('Personal', { exact: true }).waitFor();
+  // The installation default takes no reasoning level, so Discovery says how to get one.
+  await discovery.getByText('Choose a provider and model above to set how much the model reasons.', { exact: true }).waitFor();
+
+  // Discovery offers the levels its model advertises, and saves the one the person picks.
+  const particle = { supported: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'high', adjustable: true };
+  settings = { ...settings, reasoningOptions: { personal: particle, instance: noReasoning } };
+  await open();
+  const reasoning = discovery.getByRole('combobox', { name: 'Discovery reasoning', exact: true });
+  await reasoning.filter({ hasText: 'Model default · High' }).waitFor();
+  assert.equal(await defaultModel.getByRole('combobox', { name: 'Default reasoning', exact: true }).count(), 0, 'only Discovery has a reasoning level');
+  await reasoning.click();
+  await page.getByRole('option', { name: 'Max', exact: true }).waitFor();
+  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Model default · High', 'Low', 'Medium', 'High', 'Extra', 'Max']);
+  await page.getByRole('option', { name: 'Low', exact: true }).click();
+  await reasoning.filter({ hasText: 'Low' }).waitFor();
+  assert.deepEqual(reasoningWrites, [{ scope: 'personal', role: 'discovery', effort: 'low' }]);
+  // A level saved for an earlier model shows that this model does not offer it.
+  settings = { ...settings, reasoning: [{ scope: 'personal', role: 'discovery', effort: 'minimal' }] };
+  await open();
+  await reasoning.filter({ hasText: 'Minimal · not offered by this model' }).waitFor();
+  await reasoning.click();
+  await page.getByRole('option', { name: 'Model default · High', exact: true }).click();
+  await reasoning.filter({ hasText: 'Model default · High' }).waitFor();
+  assert.deepEqual(reasoningWrites.at(-1), { scope: 'personal', role: 'discovery', effort: null });
+  settings = { ...settings, reasoning: [], reasoningOptions: { personal: { supported: [], default: null, adjustable: true }, instance: noReasoning } };
+  await open();
+  await discovery.getByText('This model does not offer reasoning levels.', { exact: true }).waitFor();
+  settings = { ...complete, connections: [connection], defaults: [personalDefault] };
+  await open();
 
   await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
   await provider.filter({ hasText: 'Use installation default · Vertex AI' }).waitFor();
@@ -83,6 +142,15 @@ try {
   assert.equal(await defaultModel.getByText('particle-ai/particle-1', { exact: true }).count(), 0);
 
   await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+  // A failed save shows at the page, not as a toast, and puts the saved choice back.
+  saveFailure = 'Reload the changed model default.';
+  await provider.click();
+  await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
+  await dialog.getByRole('alert').getByText('Reload the changed model default.', { exact: true }).waitFor();
+  await provider.filter({ hasText: 'OpenRouter' }).waitFor();
+  assert.equal(await page.locator('li[data-sonner-toast]').count(), 0, 'a failed save is not toasted');
+  assert.deepEqual(writes, []);
+  saveFailure = '';
   await provider.click();
   await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
   await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
@@ -94,6 +162,72 @@ try {
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await defaultModel.getByText('Instance', { exact: true }).waitFor();
+
+  const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
+  const unavailableConnection = { ...connection, usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage };
+  settings = { ...complete, connections: [unavailableConnection] };
+  await open();
+  await dialog.getByText(transportMessage, { exact: true }).waitFor();
+  await provider.click();
+  assert.equal(await page.getByRole('option', { name: 'OpenRouter — Unavailable', exact: true }).getAttribute('aria-disabled'), 'true');
+  await page.keyboard.press('Escape');
+  const catalogCount = catalogRequests.length;
+  const writeCount = writes.length;
+  settings = { ...settings, defaults: [personalDefault] };
+  await open();
+  await defaultModel.getByRole('status').getByText(transportMessage, { exact: true }).waitFor();
+  assert.ok(await defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true }).isDisabled());
+  await discovery.getByRole('status').getByText(transportMessage, { exact: true }).waitFor();
+  assert.equal(catalogRequests.length, catalogCount, 'unusable saved defaults must not load the catalog');
+  assert.equal(writes.length, writeCount, 'unusable saved defaults must not be silently rewritten');
+  await provider.click();
+  await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  assert.equal(writes.at(-1).connectionId, null, 'an unusable saved default can still be cleared');
+
+  const unsupportedMessage = "This installation's hosted model transport does not support the selected provider yet.";
+  settings = { ...complete, connections: [{ ...unavailableConnection, unusableReason: 'provider_not_supported_on_hosted_transport', unusableMessage: unsupportedMessage }], defaults: [personalDefault] };
+  await open();
+  await defaultModel.getByRole('status').getByText(unsupportedMessage, { exact: true }).waitFor();
+  assert.ok(await defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true }).isDisabled());
+  settings = { ...complete, connections: [connection] };
+  await open();
+  await provider.click();
+  await page.getByRole('option', { name: 'OpenRouter', exact: true }).click();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).click();
+  await page.getByRole('option', { name: 'Particle · particle-ai/particle-1', exact: true }).click();
+  await defaultModel.getByText('Personal', { exact: true }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' }, 'usable connections still save model choices');
+  // An admin whose only provider is a personal Codex: the instance tab explains
+  // that personal providers don't cover shared work, and names the fallback.
+  const codex = { ...connection, id: 'codex', libraryId: 'codex', name: 'Codex' };
+  const shots = process.env.MODEL_SETTINGS_SHOTS;
+  for (const [installation, label, text] of [
+    [installationDefault, 'Using the installation default', 'Team chats and other members use gemini-4-argon.'],
+    [null, 'No instance model providers', 'Connect a provider with Entire instance access'],
+  ]) {
+    settings = { ...complete, canManageInstance: true, installationDefault: installation, connections: [codex] };
+    await open();
+    await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+    await dialog.getByText(label, { exact: true }).waitFor();
+    await dialog.getByText(text, { exact: false }).waitFor();
+    assert.equal(await dialog.getByText(label === 'No instance model providers' ? 'Using the installation default' : 'No instance model providers', { exact: true }).count(), 0);
+    if (shots) await dialog.screenshot({ path: `${shots}/instance-${installation ? 'installation' : 'none'}.png` });
+    await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+    assert.equal(await dialog.getByText(label, { exact: true }).count(), 0, 'personal tab has no instance notice');
+    if (shots) await dialog.screenshot({ path: `${shots}/personal-${installation ? 'installation' : 'none'}.png` });
+  }
+  // Members who can't manage the instance get no admin notice.
+  settings = { ...complete, installationDefault: null, connections: [codex] };
+  await open();
+  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await dialog.getByText('Only an instance administrator can change these defaults.', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('No instance model providers', { exact: true }).count(), 0);
+
+  settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
+    defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
+  await open();
+  await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), 'Model settings should fit the narrow dialog');
   assert.deepEqual(errors, []);

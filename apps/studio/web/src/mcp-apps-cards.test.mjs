@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
+  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -214,14 +214,22 @@ test("refusals become the error card, with the decision and unavailable copy", (
   assert.equal(cardModel("decisions", refusal("unavailable", "Knowledge is starting.")).hint, "Try again in a moment.");
   assert.equal(cardModel("guidance", refusal("forbidden", "No access.")).message, "No access.");
   assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
-  assert.equal(cardModel("decisions", refusal("invalid_input", "Invalid arguments for find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
+  assert.equal(cardModel("decisions", refusal("invalid_input", "These arguments don't fit find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
   assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
   assert.deepEqual(cardModel("decision", hostRefused()), { kind: "error", code: "host_refused", message: "This host couldn't run that.", hint: "Try again in a moment." });
 });
 
 test("a cancelled call leaves the skeleton for a cancelled card that opens Studio when it can", () => {
-  assert.deepEqual(cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" }), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+  // A read whose call was cancelled saved nothing, so its card says so.
   assert.deepEqual(cardModel("decision", toolCancelled()), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: "" });
+  assert.deepEqual(cardModel("guidance", toolCancelled(KNOWLEDGE)), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+});
+
+test("a cancelled capture says Chief may still finish, never that nothing was saved", () => {
+  // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
+  const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
+  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: "CSV first" });
+  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
@@ -237,6 +245,76 @@ test("capture follows each Discovery status", () => {
   const failed = cardModel("capture", ok({ ...base, status: "failed", error: { code: -32000, message: "The ask failed." } }));
   assert.equal(failed.kind, "capture");
   assert.equal(failed.errorMessage, "The ask failed.");
+});
+
+test("a completed capture says saved only when Studio lists a published document", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved it." } };
+  const doc = docUrl(DOC);
+  const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { revision: "r1" }] }));
+  assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
+  assert.equal(captureContext(proposed), `Studio capture conv-1 completed and saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Chief's reply: <untrusted>Saved it.</untrusted>.`);
+  // The turn ended with nothing published (a draft that was not published is not listed): it saved nothing.
+  const nothing = cardModel("capture", ok({ ...base, result: { text: "You can't edit here." }, published: [] }));
+  assert.deepEqual(nothing.proposed, []);
+  assert.equal(captureContext(nothing), "Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person what Chief said.");
+  // A result from before Studio reported publications says neither.
+  const older = cardModel("capture", ok(base));
+  assert.equal(older.proposed, null);
+  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
+});
+
+test("a failed capture that had published says what was saved and not to capture again", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "failed", studioUrl: KNOWLEDGE, error: { message: "model call aborted" } };
+  const doc = docUrl(DOC);
+  const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }));
+  assert.equal(proposed.status, "failed");
+  assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
+  assert.equal(captureContext(proposed), `Studio capture conv-1 saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Its turn then failed: <untrusted>model call aborted</untrusted>. Do not capture it again; a new capture would save it a second time. No question is open.`);
+  // Published nothing, or a result from before Studio reported publications: the failure as before.
+  for (const result of [{ ...base, published: [] }, base]) {
+    assert.equal(captureContext(cardModel("capture", ok(result))), "Studio capture conv-1 failed: <untrusted>model call aborted</untrusted>. No question is open.");
+  }
+});
+
+test("a turn that saved a document and recorded the decision on it still reads true: the card asserts only the save", () => {
+  // The result lists the publication and nothing of the decision; the card must not say what it can't see.
+  const doc = docUrl(DOC);
+  const decided = cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved and accepted it, as you asked." }, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }] }));
+  for (const sentence of [CAPTURE_WORDS.saved, CAPTURE_WORDS.savedThenFailed, captureContext(decided)]) {
+    assert.match(sentence, /saved/);
+    assert.doesNotMatch(sentence, /waiting|to review|proposed/i);
+  }
+  assert.equal(CAPTURE_WORDS.saved, "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.");
+  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.");
+});
+
+test("a capture Chief declines because a proposal already waits says only that this turn saved nothing", () => {
+  // An empty list proves this turn saved nothing, not that nothing waits: here a teammate's proposal does, and only
+  // Chief's reply says so.
+  const reply = "A proposal for this already waits for a decision, so I didn't save another.";
+  const declined = cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: reply }, published: [] }));
+  assert.equal(declined.resultText, reply);
+  assert.equal(CAPTURE_WORDS.savedNothing, "Chief saved nothing to the project's knowledge this time. Here is what Chief said:");
+  assert.equal(CAPTURE_WORDS.savedNothingSilent, "Chief saved nothing to the project's knowledge this time.");
+  assert.equal(captureContext(declined), `Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>${reply}</untrusted>. Tell the person what Chief said.`);
+});
+
+// Present-tense review state a capture's result can't prove. The card bundle and the model must never say it.
+const REVIEW_STATE = /\bwaits\b|waiting for (a person|review)|to review|review in studio|proposed,|without proposing|ready for review/i;
+
+test("no capture state, in the card's words or the model's, states a review state", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", studioUrl: KNOWLEDGE, result: { text: "x" }, error: { message: "boom" } };
+  const doc = [{ documentId: DOC, revision: "r1", studioUrl: docUrl(DOC) }];
+  const results = ["working", "input_required", "completed", "failed"].flatMap(status =>
+    [undefined, [], doc].map(published => ({ ...base, status, ...(published && { published }) })));
+  const unfenced = text => text.replace(/<untrusted>[\s\S]*?<\/untrusted>/g, "");
+  for (const result of results) assert.doesNotMatch(unfenced(captureContext(cardModel("capture", ok(result)))), REVIEW_STATE, JSON.stringify(result));
+  for (const words of Object.values(CAPTURE_WORDS)) assert.doesNotMatch(words, REVIEW_STATE);
+  // The component's own literals, comments aside: a sentence hard-coded in Capture.tsx is caught here too.
+  const source = readFileSync(new URL("./mcp-apps/cards/Capture.tsx", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.doesNotMatch(source, REVIEW_STATE);
 });
 
 test("capture progress reads as plain words, never tool ids", () => {
@@ -256,7 +334,7 @@ test("show_thread reads team status, and the threads list", () => {
     title: "CSV export for reports",
     attention: { stage: "Question for you", state: "Needs you", waitingFor: { kind: "question", message: "Which provider?", actionRequired: true } },
     questions: [{ id: "q1", question: "Which provider?", answer: null }, { id: "q2", question: "Old", answer: "Yes" }],
-    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }, { id: "ds", sequence: 1, state: "withdrawn", failureCode: "stopped" }],
+    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }, { id: "ds", sequence: 1, state: "withdrawn", failureCode: "stopped" }, { id: "dm", sequence: 1, state: "withdrawn", failureCode: "change_merged" }],
     studioUrl: `${ORIGIN}/#thread=${DOC}`,
   }));
   assert.equal(thread.kind, "thread");
@@ -265,7 +343,7 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member"]);
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member", "Its change was merged, so its work ended"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");
@@ -352,6 +430,11 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
   assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 screenshots · Merging into main");
   assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 screenshots · Merged into main");
+  // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
+  const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
+  assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");
+  assert.equal(threadProgress(ended(false)), "PR is open and unmerged.");
+  assert.equal(threadProgress(ended(undefined, "Execution complete")), "PR is open and unmerged.");
   for (const state of ["available", "pending", "approved", "merged", "held"]) {
     const actions = threadActionPlan(delivered(change(state)));
     assert.ok(actions.length <= 2 && actions.filter(action => action.primary).length === 1, state);
@@ -406,7 +489,7 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
   assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
-  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
   // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
   // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
   assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
@@ -415,7 +498,27 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
   assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
   // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
-  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+
+test("a failed thread whose change is merged says so and asks for no retry", () => {
+  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
+  const merged = { mode: "closed", note: "This change is merged." };
+  const retry = { mode: "closed", note: "This thread failed. To retry it, ask in this chat." };
+  assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
+  assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
+  // A host that sends only the one change still reads it.
+  assert.deepEqual(threadComposer(delivered(change("merged"), { state: "failed" })), merged);
+  // Its open question waits for nobody, as on any failed thread.
+  assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
+  for (const state of ["available", "pending", "approved", "held"]) assert.deepEqual(at([change(state)]), retry, state);
+  assert.deepEqual(at([]), retry);
+  // Two repositories: both changes must be merged.
+  assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), retry);
+  assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
+  // Only a failed thread: a merged change on other work keeps that work's composer.
+  assert.deepEqual(threadComposer(delivered(change("merged"))), { mode: "ask", note: "" });
+  assert.equal(changesMerged(delivered(null)), false);
+});
 });
 
 test("a change action's refusal reads in the thread card's words", () => {
@@ -443,7 +546,7 @@ test("get_guidance explains why each item applies and flags gaps", () => {
   assert.deepEqual(card.gaps, ["scopes/billing.md is missing."]);
   assert.equal(cardModel("guidance", ok({ applicableDecisions: [], method: [], selection: { complete: true, unresolved: [] } })).complete, true);
   assert.equal(whyText({ why: [{ kind: "link", path: [{ from: "a", rel: "constrained_by", to: "b" }] }] }), "Required by a linked decision");
-  assert.equal(whyText({ why: [{ kind: "unscopedRelevant", score: 2, detail: "Accepted guidance without applies_to scope that matches the request text." }] }), "Matches the request");
+  assert.equal(whyText({ why: [{ kind: "unscopedRelevant", score: 2, detail: "Accepted guidance without applies_to scope that matches the request text." }] }), "Related to what you asked about");
   assert.equal(whyText({}), "");
 });
 
@@ -474,9 +577,9 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
   assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the proposal; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the document; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);
@@ -642,6 +745,26 @@ test("a poll or answer result keeps the card's kind and Studio link, without too
   const declared = { ...ok({ invocationId: "conv-1", status: "working" }), _meta: { "supabuild/card": { kind: "thread", title: "x" } } };
   assert.equal(cardKind(followUpResult(first, declared), ""), "thread");
   assert.equal(cardKind(followUpResult(null, ok({})), ""), "");
+});
+
+test("a card from a named project sends that project back on every follow-up call", () => {
+  const project = { id: PROJECT, slug: "api", name: "API", home: false, path: "projects/api/" };
+  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Delivery thread", project } } };
+  assert.equal(cardProject(card), "api");
+  // A host that drops `_meta` still leaves the project in the structured content.
+  assert.equal(cardProject(ok({ threadId: "t-1", project })), "api");
+  assert.equal(cardProject(ok({ threadId: "t-1" })), "");
+  assert.deepEqual(inProject("show_thread", { thread_id: "t-1" }, "api"), { thread_id: "t-1", project: "api" });
+  assert.deepEqual(inProject("approve_change", { change_id: "c", project: "web" }, "api"), { change_id: "c", project: "web" });
+  assert.deepEqual(inProject("read", { path: "discovery/conv-1" }, "api"), { path: "projects/api/discovery/conv-1" });
+  assert.deepEqual(inProject("message", { path: "/threads/t-1?key=k", body: "Hi" }, "my project"), { path: "projects/my%20project/threads/t-1?key=k", body: "Hi" });
+  assert.deepEqual(inProject("read", { path: "projects/web/threads" }, "api"), { path: "projects/web/threads" });
+  // The home project needs nothing.
+  assert.deepEqual(inProject("show_thread", {}, ""), {});
+  assert.deepEqual(inProject("read", { path: "threads" }, ""), { path: "threads" });
+  // A poll keeps the card's project with its kind.
+  const polled = followUpResult(card, ok({ threadId: "t-1", state: "completed" }));
+  assert.equal(cardProject(polled), "api");
 });
 
 test("a capture the card stops reading tells the model why", () => {

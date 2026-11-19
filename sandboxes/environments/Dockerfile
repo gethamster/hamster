@@ -3,12 +3,24 @@
 #   --target thread-minion   one sandbox per thread (Delivery, coding harnesses, apps)
 #   --target team-workspace  one shared sandbox per project (Chief / Discovery)
 #
-# Always a release build with the model profile from build arguments. The source is
-# either the verified Git bundles a release pipeline supplies (SOURCE=bundles, the
-# default; context: system.bundle and sdk.bundle) or the working tree `cargo dev`
-# builds (SOURCE=checkout; context: the System checkout plus named contexts `adam`
-# and `override`). Both produce the same layout. TARGETARCH selects amd64 or arm64.
+# The images carry the operating system, toolchains and dependency tooling, never the
+# agent: the lifecycle owner delivers the installed release's agent into each sandbox
+# at start (apps/agent/src/minion_owner/delivery.rs). What they offer it is sandbox
+# contract `contract` (beside this file; apps/agent/scripts/sandbox_bundle.py describes
+# it), installed as /usr/local/share/system-sandbox/contract; /usr/local/bin/system-agent is the launcher
+# that runs the delivered agent (agent-launcher.c). A Studio or agent release therefore
+# never waits for these images; only a contract change does.
+#
+# The source is either the verified Git bundle a release pipeline supplies
+# (SOURCE=bundles, the default; context: system.bundle) or the working tree `cargo dev`
+# builds (SOURCE=checkout). Both produce the same layout. TARGETARCH selects amd64 or
+# arm64.
+#
+# WORKSPACE_HELPER=external skips compiling kata-workspace and leaves an empty
+# placeholder, for a build that installs its own helper over it (the managed build
+# installs the Kata layer's helper; .dagger/src/system_build/environments.py).
 ARG SOURCE=bundles
+ARG WORKSPACE_HELPER=compiled
 
 FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS base
 ENV RUSTUP_TOOLCHAIN=1.99.0
@@ -19,69 +31,54 @@ ENV RUSTUP_TOOLCHAIN=1.99.0
 ENV NODE_USE_ENV_PROXY=1
 WORKDIR /src
 
+# The System files the images take: the contract, its launcher and the dependency restore.
 FROM base AS source-checkout
-COPY --from=override adam-override.toml adam-override.toml
-COPY --from=adam . adam
-COPY packages/identity system/packages/identity
-COPY apps/agent system/apps/agent
-COPY packages/dependency-preparation system/packages/dependency-preparation
-COPY apps/studio/server/examples/thread-minion/entry.sh system/apps/studio/server/examples/thread-minion/entry.sh
-COPY apps/studio/server/examples/thread-minion/app system/apps/studio/server/examples/thread-minion/app
+COPY sandboxes/environments/contract sandboxes/environments/agent-launcher.c ./
+COPY packages/dependency-preparation/preparation.py preparation.py
 
 FROM base AS source-bundles
 ARG SYSTEM_SOURCE_COMMIT
-COPY system.bundle sdk.bundle /inputs/
+COPY system.bundle /inputs/
 RUN test -n "$SYSTEM_SOURCE_COMMIT" \
  && git clone --quiet /inputs/system.bundle system \
  && test "$(git -C system rev-parse HEAD)" = "$SYSTEM_SOURCE_COMMIT" \
  && test -z "$(git -C system status --porcelain)" \
- && git clone --quiet --mirror /inputs/sdk.bundle /sdk.git \
- && git config --global url.file:///sdk.git.insteadOf https://github.com/gethamster/adam.git \
- && rev=$(sed -n 's|.*adam.git?rev=\([0-9a-f]\{40\}\)#.*|\1|p' system/apps/agent/Cargo.lock | head -1) \
- && test -n "$rev" && git clone --quiet /sdk.git adam && git -C adam checkout --quiet "$rev" \
- && : > adam-override.toml
+ && cp system/sandboxes/environments/contract system/sandboxes/environments/agent-launcher.c \
+      system/packages/dependency-preparation/preparation.py . \
+ && rm -rf system
 
 FROM source-${SOURCE} AS source
 
-FROM source AS builder
-ARG MODEL_PROVIDER
-ARG MODEL_ID
-# `cargo dev` passes 1: an edit then recompiles System's crates in ~15 s instead of ~50 s.
-# Releases keep Cargo's release default (0).
-ARG CARGO_INCREMENTAL=0
-RUN test -n "$MODEL_PROVIDER" && test -n "$MODEL_ID"
-# Not --locked: a checkout build patches only Adam's lockfile entries to the copied source.
-RUN --mount=type=cache,id=system-environment-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=system-environment-target,target=/build/target \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --config "$PWD/adam-override.toml" \
-      --manifest-path system/apps/agent/Cargo.toml --bin system-agent --target-dir /build/target \
- && cargo build --release --manifest-path adam/Cargo.toml --locked -p adam-sandbox-openshell \
-      --bin adam-openshell-file --target-dir /build/target \
- && mkdir -p /out && cp /build/target/release/system-agent /build/target/release/adam-openshell-file /out/
-# Authored definitions for in-sandbox placement: Delivery for threads, Discovery for the
-# team workspace, both with the configured model and the local process backend.
-RUN export SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER="$MODEL_PROVIDER" \
-      SYSTEM_AGENT_MODEL_ID="$MODEL_ID" SYSTEM_AGENT_SANDBOX_BACKEND=process \
- && SYSTEM_AGENT_ROLE=delivery /out/system-agent adam-compile system/apps/agent/delivery \
- && mkdir -p /out/delivery /out/discovery && cp -R system/apps/agent/delivery/.adam /out/delivery/.adam \
- && /out/system-agent adam-compile system/apps/agent \
- && cp -R system/apps/agent/.adam /out/discovery/.adam \
- && printf "SYSTEM_AGENT_MODEL_PROVIDER='%s'\nSYSTEM_AGENT_MODEL_ID='%s'\n" "$MODEL_PROVIDER" "$MODEL_ID" > /out/model.env
-RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/extensions \
-      system/apps/agent/agent system/apps/agent/delivery \
-      adam/crates -type f \( -name "*.rs" -o -name "*.md" -o -name "Cargo.toml" \) -print0 \
-    | sort -z | xargs -0 sha256sum > /out/source.sha256 \
- && sha256sum adam-override.toml system/packages/identity/Cargo.toml system/apps/agent/Cargo.toml \
-      system/apps/agent/Cargo.lock adam/Cargo.lock >> /out/source.sha256 \
- && sha256sum /out/system-agent /out/adam-openshell-file > /out/binary.sha256 \
- && cp -R system/apps/studio/server/examples/thread-minion/app /out/app \
- && cp system/apps/studio/server/examples/thread-minion/entry.sh /out/entry.sh
+FROM source AS launcher
+RUN mkdir -p /out \
+ && gcc -O2 -Wall -Wextra -Werror -static -o /out/system-agent agent-launcher.c \
+ && strip /out/system-agent \
+ && grep -Eqx '[1-9][0-9]{0,3}' contract && cp contract /out/contract
+
+# Export only the Linux agent and its compiled definitions for local packaging.
+FROM scratch AS sandbox-agent-build
+COPY --from=builder /out/system-agent /system-agent
+COPY --from=builder /out/delivery/.adam /delivery/
+COPY --from=builder /out/discovery/.adam /discovery/
+
+# sccache's pinned upstream release, verified by digest.
+FROM base AS compiler-cache
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) musl=x86_64-unknown-linux-musl digest=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;; \
+      arm64) musl=aarch64-unknown-linux-musl digest=3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d ;; \
+      *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/sccache.tgz "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-$musl.tar.gz"; \
+    echo "$digest  /tmp/sccache.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/sccache.tgz -C /tmp "sccache-v0.19.0-$musl/sccache"; \
+    install -D -m 755 "/tmp/sccache-v0.19.0-$musl/sccache" /sccache/bin/sccache; \
+    rm -rf /tmp/sccache.tgz "/tmp/sccache-v0.19.0-$musl"; \
+    /sccache/bin/sccache --version | grep -qx 'sccache 0.19.0'
 
 # Pinned coding harnesses and a Node runtime for the native architecture.
 # Archive digests pin the registry and official upstream artifacts.
-FROM base AS compiler-cache
-RUN cargo install sccache --version '=0.19.0' --locked --no-default-features --root /sccache
-
 FROM base AS tools
 ARG TARGETARCH
 RUN set -eu; mkdir -p /tools /x; cd /x; \
@@ -223,6 +220,7 @@ RUN set -eu; cd /x; \
       pnpm@12.16.1+sha512.091d1dee7927575661b25dab3c2ae31cafc1c54d6b71ed6a6600cf0c1cb10434a447eae14015f1b23e2e6bedeed79df94a932e2164d2832280dce3fb32f656d1 \
       yarn@4.18.1+sha512.b2e1e7524f654f2749d32b4ebcb4622473cb5bcbc485df2007e12a154e50162a4d795526768bc5f5b8f81717bfd79deb2472813d86fb5ae2eb551fa9c872b08f; \
     PATH="/tools:$PATH" $corepack pnpm --version; \
+    test -x "$COREPACK_HOME/v1/pnpm/12.16.1/pnpm-native"; \
     chmod -R a+rX /usr/local/toolchains "$COREPACK_HOME"; \
     rm -rf /root/.cache /tmp/node-compile-cache
 
@@ -237,26 +235,60 @@ RUN set -eu; cd /x; \
     rm nvm.tgz; chmod -R a+rX /usr/local/toolchains/nvm; \
     cd /usr/local/toolchains && sha256sum nvm/nvm.sh nvm/nvm-exec >> /tools/toolchains.sha256
 
+# The lifecycle owner uses this helper to transfer retained workspaces when an
+# environment image changes. Build the owning implementation, pinned to source.
+FROM rust:1.98.1-alpine@sha256:7cc1c22d77d9432f7fe012a70e6d3e555af54c2a6832700ed7d553f1769ae89f AS workspace-helper-compiled
+RUN apk add --no-cache build-base perl
+ARG CARGO_BUILD_JOBS=2
+ADD https://github.com/gethamster/oss-openshell-kata.git#4399b31a01457811076ae8fa5021945bb3c3be64 /src
+WORKDIR /src
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked --bin kata-workspace \
+    && install -D target/release/kata-workspace /out/kata-workspace \
+    && test "$(/out/kata-workspace protocol)" = "openshell-kata-workspace/1"
+
+FROM base AS workspace-helper-external
+RUN install -D -m 755 /dev/null /out/kata-workspace
+
+FROM workspace-helper-${WORKSPACE_HELPER} AS workspace-helper
+
+# A new base here, or a new workspace helper above, reaches running team workspaces
+# only when WORKSPACE_IMAGE_REVISION is raised
+# (apps/agent/src/minion_owner/workspace_image.rs); new workspaces always get it.
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os
 
 # The files both environments share, gathered so each target installs its OS packages
-# before copying them: a source edit then leaves the package layer cached.
+# before copying them.
 FROM scratch AS shared
-COPY --from=builder /out/system-agent /usr/local/bin/system-agent
-COPY --from=builder /out/source.sha256 /out/binary.sha256 /out/model.env /usr/local/share/system-minion/
-COPY --from=builder /out/entry.sh /usr/local/bin/system-minion-entry
+COPY --from=workspace-helper /out/kata-workspace /usr/local/bin/kata-workspace
 COPY --from=tools /tools/rg /usr/local/bin/rg
 COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
 
-FROM os AS team-workspace
+# The files that come from the System source: the contract, its launcher and (thread
+# only) the dependency restore. Each target adds them last, over its `-base` stage, so
+# a System commit changes only that top layer. The managed build builds the `-base`
+# stages without the source and adds these on top of them and of their Kata guests
+# (.dagger/src/system_build/environments.py).
+FROM scratch AS team-workspace-system
+COPY --from=launcher /out/system-agent /usr/local/bin/system-agent
+COPY --from=launcher /out/contract /usr/local/share/system-sandbox/contract
+
+FROM team-workspace-system AS thread-minion-system
+COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
+
+# /sandbox belongs to the sandbox user (uid 1000); the owner delivers the agent there.
+FROM os AS team-workspace-base
 COPY --from=shared / /
+RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
-COPY --from=builder --chown=1000:1000 /out/discovery/.adam/ /sandbox/.adam/
 
-FROM os AS thread-minion
+FROM team-workspace-base AS team-workspace
+COPY --from=team-workspace-system / /
+
+FROM os AS thread-minion-base
 COPY --from=compiler-cache /sccache/bin/sccache /usr/bin/sccache
-COPY --from=source /src/system/packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
 
 # git clones and pushes the project's GitHub repositories; gh opens pull requests.
 # Both reach GitHub only with credential placeholders the gateway substitutes. gh
@@ -320,11 +352,12 @@ RUN mkdir -p /usr/local/share/system-minion \
  && printf '%s\n' '[build]' 'incremental = false' '' '[profile.dev]' 'debug = "line-tables-only"' \
       '' '[profile.dev.package."*"]' 'debug = false' > /usr/local/share/system-minion/cargo-config.toml
 COPY --from=shared / /
+RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
-COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
-COPY --from=builder --chown=1000:1000 /out/delivery/.adam/ /sandbox/.adam/
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /usr/local/bin/
 COPY --from=tools /tools/cursor-agent /opt/cursor-agent
 RUN ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
-COPY --from=builder /out/app/ /usr/local/share/system-minion/app/
+
+FROM thread-minion-base AS thread-minion
+COPY --from=thread-minion-system / /

@@ -2,10 +2,23 @@
 mod admin;
 mod admin_policy;
 mod identity_roles;
+mod people_access;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_roles;
+mod tier_guard;
+mod tiers;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
-    ProjectInput, RenameInput, UnitInput, create_project_in_tx, create_unit_in_tx, rename_in_tx,
+    GrantInput, ProjectInput, RenameInput, UnitInput, change_group_membership_as,
+    change_membership_as, create_grant_as, create_project_in_tx, create_unit_in_tx,
+    remove_grant_as, rename_in_tx,
+};
+pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
+pub use people_access::{MEMBER_ACCESS, tiers as tier_role_list};
+pub use tiers::{
+    ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
+    delegated_actions, tier_roles,
 };
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);
@@ -85,6 +98,36 @@ impl serde::Serialize for Permissions<'_> {
         serializer.collect_map(self.0.iter().copied())
     }
 }
+/// Ordinary and delegable actions at one access-management scope.
+struct AccessActions {
+    effective: Vec<bool>,
+    delegable: Vec<bool>,
+}
+impl AccessActions {
+    fn allows(&self, action: &str) -> bool {
+        ACTIONS
+            .iter()
+            .zip(&self.effective)
+            .any(|(asked, allowed)| *asked == action && *allowed)
+    }
+
+    fn can_delegate<'a>(&self, actions: impl Iterator<Item = &'a str>) -> bool {
+        delegation_allowed(actions, |action| {
+            ACTIONS
+                .iter()
+                .zip(&self.delegable)
+                .any(|(asked, allowed)| *asked == action && *allowed)
+        })
+    }
+}
+
+fn delegation_allowed<'a>(
+    mut actions: impl Iterator<Item = &'a str>,
+    mut allows: impl FnMut(&str) -> bool,
+) -> bool {
+    allows("delegate") && actions.all(allows)
+}
+
 impl Authorization {
     pub async fn new(pool: PgPool) -> AppResult<Self> {
         DefaultModel::from_str(MODEL)
@@ -109,6 +152,15 @@ impl Authorization {
             resource_scope: self.resource_scope,
             approved_read_sources: self.approved_read_sources.clone(),
             callback_reads: self.callback_reads,
+        }
+    }
+    /// The same policy without a project scope, for a connection that covers several
+    /// projects: the caller then names each project and checks it on its own.
+    pub fn across_projects(&self) -> Self {
+        Self {
+            project_scope: None,
+            external_grant: None,
+            ..self.clone()
         }
     }
     /// A side-effect-free authority callback must coexist with its caller's guarded dispatch.
@@ -432,15 +484,96 @@ impl Authorization {
         let delegated: Vec<&str> = std::iter::once("delegate")
             .chain(actions.iter().map(String::as_str))
             .collect();
-        if self
+        let allowed = self
             .evaluate_all(conn, actor, org, resource, &delegated, true)
-            .await?
-            .contains(&false)
-        {
+            .await?;
+        if !delegation_allowed(actions.iter().map(String::as_str), |action| {
+            delegated
+                .iter()
+                .zip(&allowed)
+                .any(|(asked, allowed)| *asked == action && *allowed)
+        }) {
             return Err(AppError::Forbidden);
         }
         Ok(())
     }
+    /// Nonlocking decisions for an access projection's existing read-only snapshot.
+    async fn access_actions_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+    ) -> AppResult<AccessActions> {
+        let effective = self
+            .evaluate_all(conn, actor, org, resource, ACTIONS, false)
+            .await?;
+        let mut actions = AccessActions {
+            effective,
+            delegable: Vec::new(),
+        };
+        if !actions.allows("manage_access") {
+            return Err(AppError::Forbidden);
+        }
+        actions.delegable = self
+            .evaluate_all(conn, actor, org, resource, ACTIONS, true)
+            .await?;
+        Ok(actions)
+    }
+    /// Delegable (actor, role) pairs in the caller's read-only policy snapshot. Like audience
+    /// filtering, this batches the SQL policy predicate without enforcers or revision locks.
+    /// Saving a grant must still use `require_delegation_in_tx` under the mutation guard. A
+    /// tier role below the organization does not ask for `manage_org`, as when it is granted.
+    pub async fn delegable_roles_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        actors: &[Uuid],
+        roles: &[Uuid],
+    ) -> AppResult<Vec<(Uuid, Uuid)>> {
+        if actors.len() > 500 || roles.len() > 500 {
+            return Err(AppError::Invalid(
+                "Authorization batches are limited to 500 actors and roles.".into(),
+            ));
+        }
+        let (project, scope, _, _) = self.query_scopes(org, "manage_access")?;
+        Ok(sqlx::query_as(
+            "WITH requested AS MATERIALIZED (
+                SELECT r.id FROM resources r
+                LEFT JOIN projects p ON p.id=COALESCE(r.project_id,r.id) AND p.org_id=r.org_id
+                WHERE r.org_id=$1 AND r.id=$2 AND r.kind=ANY($5) AND p.archived_at IS NULL
+                  AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project'))
+                  AND ($7::uuid IS NULL OR EXISTS(WITH RECURSIVE a AS (
+                    SELECT r.id,r.parent_id,ARRAY[r.id] seen
+                    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id
+                    WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128
+                  ) SELECT 1 FROM a WHERE a.id=$7))
+            ), managers AS MATERIALIZED (
+                SELECT actor,r.id AS resource FROM requested r CROSS JOIN unnest($3::uuid[]) actor
+                WHERE authz_permission_valid($1,actor,r.id,'manage_access',false,ARRAY[]::uuid[])
+                  AND authz_permission_valid($1,actor,r.id,'delegate',true,ARRAY[]::uuid[])
+            )
+            SELECT m.actor,role.id FROM managers m
+            JOIN authz_roles role ON role.org_id=$1 AND role.id=ANY($4)
+            WHERE role.actions <@ $8::text[] AND NOT EXISTS (
+                SELECT 1 FROM unnest(role.actions) action
+                WHERE NOT (action='manage_org' AND role.tier IS NOT NULL AND m.resource<>$1)
+                  AND NOT authz_permission_valid($1,m.actor,m.resource,action,true,ARRAY[]::uuid[])
+            )",
+        )
+        .bind(org)
+        .bind(resource)
+        .bind(actors)
+        .bind(roles)
+        .bind(RESOURCE_KINDS)
+        .bind(project)
+        .bind(scope)
+        .bind(ACTIONS)
+        .fetch_all(&mut *conn)
+        .await?)
+    }
+
     pub async fn filter_visible(
         &self,
         actor: Uuid,
@@ -614,11 +747,16 @@ impl Authorization {
         if !active {
             return Ok(());
         }
-        for role in INVITED_MEMBER_ROLES {
-            self.internal_grant(conn, org, org, user, role, "invitation", false)
-                .await?;
-        }
-        Ok(())
+        self.internal_tier_grant(
+            conn,
+            org,
+            org,
+            user,
+            INVITED_MEMBER_TIER,
+            "invitation",
+            false,
+        )
+        .await
     }
     pub async fn grant_owner_in_tx(
         &self,
@@ -629,15 +767,7 @@ impl Authorization {
     ) -> AppResult<()> {
         if resource == org {
             return self
-                .internal_grant(
-                    conn,
-                    org,
-                    resource,
-                    creator,
-                    "Content steward",
-                    "owner",
-                    true,
-                )
+                .internal_tier_grant(conn, org, resource, creator, ADMIN_TIER, "owner", true)
                 .await;
         }
         let parent: Option<Uuid> =
@@ -725,6 +855,8 @@ impl Authorization {
         )
         .await
     }
+    /// Give a thread participant the Contributor tier on `resource`. The actor must be able
+    /// to delegate each of its actions there.
     pub async fn grant_participant_role_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -732,19 +864,10 @@ impl Authorization {
         resource: Uuid,
         actor: Uuid,
         target: Uuid,
-        role: &str,
     ) -> AppResult<()> {
-        if !["Editor", "Reviewer"].contains(&role) {
-            return Err(AppError::Invalid(
-                "Select a supported participant role.".into(),
-            ));
-        }
-        let actions: Vec<String> =
-            sqlx::query_scalar("SELECT actions FROM authz_roles WHERE org_id=$1 AND name=$2")
-                .bind(org)
-                .bind(role)
-                .fetch_one(&mut *conn)
-                .await?;
+        let (role_id, actions) = tier_role(conn, org, PARTICIPANT_TIER).await?;
+        // manage_org exists only at the organization; a participant tier is below it.
+        let actions = delegated_actions(actions, Some(PARTICIPANT_TIER), resource == org);
         self.require_delegation_in_tx(conn, actor, org, resource, &actions)
             .await?;
         let valid: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
@@ -755,8 +878,8 @@ impl Authorization {
         if !valid {
             return Err(AppError::Forbidden);
         }
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','participant' FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(target).bind(role).execute(&mut *conn).await?;
-        let id:Uuid=sqlx::query_scalar("SELECT g.id FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type='user' AND g.subject_id=$3 AND r.name=$4 AND g.source='participant'").bind(org).bind(resource).bind(target).bind(role).fetch_one(&mut *conn).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','participant') ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(target).bind(role_id).execute(&mut *conn).await?;
+        let id:Uuid=sqlx::query_scalar("SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type='user' AND subject_id=$3 AND role_id=$4 AND effect='allow' AND source='participant'").bind(org).bind(resource).bind(target).bind(role_id).fetch_one(&mut *conn).await?;
         let mut requirements = actions;
         requirements.push("delegate".into());
         sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5) ON CONFLICT(grant_id) DO UPDATE SET issuer_id=excluded.issuer_id,authority_resource_id=excluded.authority_resource_id,required_actions=excluded.required_actions").bind(id).bind(org).bind(actor).bind(resource).bind(requirements).execute(&mut *conn).await?;
@@ -766,11 +889,29 @@ impl Authorization {
             actor,
             resource,
             "access.participant",
-            json!({"subjectId":target,"role":role}),
+            json!({"subjectId":target,"tier":PARTICIPANT_TIER}),
         )
         .await?;
         Ok(())
     }
+    /// Grant the organization's tier role `tier`, as `internal_grant` does.
+    #[allow(clippy::too_many_arguments)]
+    async fn internal_tier_grant(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        tier: i16,
+        source: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let (role_id, _) = tier_role(conn, org, tier).await?;
+        self.grant_role_id(conn, org, resource, user, role_id, source, delegable)
+            .await
+    }
+    /// Grant the role named `role`; a missing role is refused, never skipped.
+    #[allow(clippy::too_many_arguments)]
     async fn internal_grant(
         &self,
         conn: &mut PgConnection,
@@ -778,6 +919,27 @@ impl Authorization {
         resource: Uuid,
         user: Uuid,
         role: &str,
+        source: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let role_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2")
+                .bind(org)
+                .bind(role)
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        self.grant_role_id(conn, org, resource, user, role_id, source, delegable)
+            .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn grant_role_id(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        role_id: Uuid,
         source: &str,
         delegable: bool,
     ) -> AppResult<()> {
@@ -791,7 +953,7 @@ impl Authorization {
         if !active {
             return Err(AppError::Forbidden);
         }
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',$6,$7 FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role).bind(delegable).bind(source).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'allow',$6,$7) ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role_id).bind(delegable).bind(source).execute(&mut *conn).await?;
         Self::bump_in_tx(
             conn,
             org,
@@ -852,7 +1014,7 @@ impl Authorization {
             self.remove_participant_in_tx(tx, org, resource, target, actor)
                 .await
         } else {
-            self.grant_participant_role_in_tx(tx, org, resource, actor, target, "Editor")
+            self.grant_participant_role_in_tx(tx, org, resource, actor, target)
                 .await
         }
     }
@@ -911,27 +1073,10 @@ impl Authorization {
     ) -> AppResult<()> {
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
-        seed_roles(&mut *conn, org).await?;
-        self.internal_grant(
-            &mut *conn,
-            org,
-            org,
-            user,
-            "Organization administrator",
-            "bootstrap",
-            true,
-        )
-        .await?;
-        self.internal_grant(
-            &mut *conn,
-            org,
-            org,
-            user,
-            "Content steward",
-            "bootstrap",
-            true,
-        )
-        .await?;
+        tiers::seed_tier_roles_in_tx(conn, org).await?;
+        // The founder is the organization's first Admin.
+        self.internal_tier_grant(&mut *conn, org, org, user, ADMIN_TIER, "bootstrap", true)
+            .await?;
         Ok(())
     }
     pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
@@ -950,9 +1095,13 @@ impl Authorization {
         for r in rows {
             let id = r.get::<Uuid, _>("id");
             let org = r.get::<Uuid, _>("org_id");
-            if self.check(user, org, id, "read").await.is_ok() {
+            let permissions = self
+                .permissions(user, org, id, &["read", "manage_access"])
+                .await?;
+            if permissions.allows("read") {
                 let backend_project: Option<String> = r.get("backend_project_id");
-                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git"),"archived":r.get::<bool,_>("archived")}))
+                let can_manage_access = permissions.allows("manage_access");
+                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git"),"canManageAccess":can_manage_access,"archived":r.get::<bool,_>("archived")}))
             }
         }
         Ok(values)
@@ -976,36 +1125,34 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
     }
 }
 
-/// Built-in roles an accepted invitation grants at the organization: read, comment,
-/// create and edit work, and run agents and builds.
-const INVITED_MEMBER_ROLES: [&str; 2] = ["Editor", "Executor"];
+/// The tier an accepted invitation grants at the organization.
+const INVITED_MEMBER_TIER: i16 = CONTRIBUTOR_TIER;
+/// The tier a thread participant holds on the thread.
+const PARTICIPANT_TIER: i16 = CONTRIBUTOR_TIER;
 
-async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
-    let templates: Vec<(&str, Vec<&str>)> = vec![
-        ("Organization administrator", vec!["manage_org"]),
-        (
-            "Content steward",
-            ACTIONS
-                .iter()
-                .copied()
-                .filter(|a| *a != "manage_org")
-                .collect(),
-        ),
-        ("Viewer", vec!["read"]),
-        ("Commenter", vec!["read", "comment"]),
-        ("Editor", vec!["read", "comment", "edit", "create"]),
-        ("Reviewer", vec!["read", "comment", "review", "approve"]),
-        ("Executor", vec!["read", "execute"]),
-        ("Release manager", vec!["read", "release"]),
-    ];
-    for (name, actions) in templates {
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;
-    }
-    Ok(())
+/// The id and actions of the organization's tier role `tier`.
+pub(crate) async fn tier_role(
+    conn: &mut PgConnection,
+    org: Uuid,
+    tier: i16,
+) -> AppResult<(Uuid, Vec<String>)> {
+    sqlx::query_as("SELECT id,actions FROM authz_roles WHERE org_id=$1 AND tier=$2")
+        .bind(org)
+        .bind(tier)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "This organization has no access tier roles yet. Restart Studio to add them."
+                    .into(),
+            )
+        })
 }
 
 #[cfg(test)]
 mod smoke;
+#[cfg(test)]
+mod tier_smoke;
 
 #[cfg(test)]
 mod bootstrap_identity_tests {

@@ -325,7 +325,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         assert!(record.lock().unwrap().revoke_on_summary.is_none());
 
         record.lock().unwrap().revoke_on_summary =
-            Some((pool.clone(), org, thread, actor, "Viewer"));
+            Some((pool.clone(), org, thread, actor, "Read only"));
         assert!(matches!(
             crate::workspace::project_thread(&state, actor, thread).await,
             Err(AppError::Forbidden)

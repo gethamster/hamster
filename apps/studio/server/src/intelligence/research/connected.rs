@@ -7,13 +7,33 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 const TREE_REF: &str = "refs/heads/research";
 const MAX_OUTPUT: usize = 128 * 1024;
+/// Stderr bytes kept from a failed git command, and characters of it that reach the log.
+const MAX_STDERR_READ: usize = 16 * 1024;
+const MAX_STDERR_LOG: usize = 600;
 const DEADLINE: Duration = Duration::from_secs(30);
+/// How long a fetched branch answers reads before it is fetched again. An agent reads a
+/// repository in bursts of many calls; they share one fetch and see one commit.
+const MIRROR_FRESH: Duration = Duration::from_secs(30);
+/// How old a fetched branch may be and still answer when the remote cannot be reached.
+/// The result names its commit, so the reader knows what it was shown.
+const MIRROR_USABLE: Duration = Duration::from_secs(600);
+/// A mirror is replaced after this long, so the objects of old commits do not accumulate.
+const MIRROR_LIFETIME: Duration = Duration::from_secs(6 * 3600);
+const MIRRORS: usize = 32;
+/// Characters of a matching line a search returns; the agent reads around the line for more.
+const EXCERPT_CHARS: usize = 300;
 
 fn provider_slug(provider: Provider) -> &'static str {
     match provider {
@@ -122,15 +142,9 @@ pub(super) async fn execute(
         "research.read" => {
             let path = argument(args, "path", 2048)?;
             repository::relative(path)?;
-            Request::Read(path)
+            Request::Read(path, super::read_window(args))
         }
-        "research.search" => {
-            let query = argument(args, "query", 256)?;
-            if query.contains(['\0', '\n', '\r']) {
-                return Err(AppError::Invalid("Search for text on one line.".into()));
-            }
-            Request::Search(query, knowledge::limit(args)? as usize)
-        }
+        "research.search" => Request::Search(Search::parse(args)?),
         _ => {
             return Err(AppError::Invalid(
                 "Use research read or search for a connected repository.".into(),
@@ -245,37 +259,195 @@ pub(in super::super) async fn revalidate(
 }
 
 enum Request<'a> {
-    Read(&'a str),
-    Search(&'a str, usize),
+    Read(&'a str, (usize, usize)),
+    Search(Search<'a>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// Matching lines, each with its path and line number.
+    Lines,
+    /// Paths of the files that contain a match.
+    Files,
+    /// Paths of the repository's text files, by name.
+    Paths,
+}
+
+struct Search<'a> {
+    query: &'a str,
+    mode: Mode,
+    regex: bool,
+    /// A Git pathspec that limits the search to a directory or a glob.
+    within: Option<String>,
+    limit: usize,
+}
+
+impl<'a> Search<'a> {
+    /// A limit out of range is brought into range: the agent gets a bounded answer, not a refusal.
+    fn parse(args: &'a Value) -> AppResult<Self> {
+        let mode = match args["mode"].as_str() {
+            None | Some("lines") => Mode::Lines,
+            Some("files") => Mode::Files,
+            Some("paths") => Mode::Paths,
+            Some(_) => {
+                return Err(AppError::Invalid(
+                    "Search mode must be lines, files or paths.".into(),
+                ));
+            }
+        };
+        let query = match args["query"].as_str() {
+            // A path listing needs no text: every file under `path` is listed.
+            None | Some("") if mode == Mode::Paths => "",
+            _ => argument(args, "query", 256)?,
+        };
+        if query.contains(['\0', '\n', '\r']) {
+            return Err(AppError::Invalid("Search for text on one line.".into()));
+        }
+        let within = match args["path"]
+            .as_str()
+            .map(|path| path.trim_start_matches('/'))
+        {
+            None | Some("") => None,
+            // A leading colon would select Git pathspec options.
+            Some(path)
+                if path.len() > 512
+                    || path.starts_with(':')
+                    || path.contains(['\0', '\n', '\r']) =>
+            {
+                return Err(AppError::Invalid(
+                    "Search path must be a repository directory or glob, such as apps/studio or **/*.rs.".into(),
+                ));
+            }
+            Some(path) => Some(format!(":(glob){path}")),
+        };
+        let (default, most) = if mode == Mode::Lines {
+            (10, 50)
+        } else {
+            (50, 200)
+        };
+        let limit = args["limit"]
+            .as_u64()
+            .map_or(default, |limit| limit.clamp(1, most) as usize);
+        Ok(Self {
+            query,
+            mode,
+            regex: args["regex"] == true,
+            within,
+            limit,
+        })
+    }
+}
+
+/// A bare repository holding one fetched branch. It contains no credential: the remote and
+/// its authorization are passed to each fetch and never stored.
+struct Mirror {
+    directory: tempfile::TempDir,
+    created: Instant,
+    fetched: Option<Instant>,
+}
+
+type SharedMirror = Arc<tokio::sync::Mutex<Mirror>>;
+static MIRROR_SET: LazyLock<std::sync::Mutex<HashMap<String, SharedMirror>>> =
+    LazyLock::new(Default::default);
+
+/// The mirror of one remote branch, created on first use. The least recently created
+/// mirror leaves the set when it is full; a read in flight keeps its own until it ends.
+async fn mirror(remote: &str, branch: &str) -> AppResult<SharedMirror> {
+    let key = format!("{remote}\n{branch}");
+    let existing = MIRROR_SET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned();
+    if let Some(existing) = existing
+        && existing.lock().await.created.elapsed() < MIRROR_LIFETIME
+    {
+        return Ok(existing);
+    }
+    let directory = tempfile::tempdir().map_err(|err| AppError::Internal(err.into()))?;
+    git(
+        directory.path(),
+        None,
+        &["init", "--bare", "--quiet"],
+        false,
+    )
+    .await?;
+    let created = Arc::new(tokio::sync::Mutex::new(Mirror {
+        directory,
+        created: Instant::now(),
+        fetched: None,
+    }));
+    let mut set = MIRROR_SET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if set.len() >= MIRRORS && !set.contains_key(&key) {
+        let oldest = set
+            .iter()
+            .filter_map(|(key, mirror)| Some((key.clone(), mirror.try_lock().ok()?.created)))
+            .min_by_key(|(_, created)| *created)
+            .map(|(key, _)| key);
+        if let Some(oldest) = oldest {
+            set.remove(&oldest);
+        }
+    }
+    set.insert(key, created.clone());
+    Ok(created)
+}
+
+/// Read the branch at its fetched commit. Calls within `MIRROR_FRESH` share one fetch, where
+/// each call used to fetch the whole repository again and failed whenever that fetch did.
 async fn inspect(
     remote: &str,
     authorization: &str,
     branch: &str,
     request: Request<'_>,
 ) -> AppResult<(String, Value)> {
-    let directory = tempfile::tempdir().map_err(|err| AppError::Internal(err.into()))?;
-    let repo = directory.path();
-    let branch = format!("+refs/heads/{branch}:{TREE_REF}");
-    git(repo, None, &["init", "--bare", "--quiet"], false).await?;
-    git(
-        repo,
-        Some(authorization),
-        &[
-            "fetch",
-            "--no-tags",
-            "--depth=1",
-            "--no-recurse-submodules",
-            "--quiet",
-            "--",
-            remote,
-            &branch,
-        ],
-        false,
-    )
-    .await?;
-    read_tree(repo, TREE_REF, request).await
+    let mirror = mirror(remote, branch).await?;
+    // The lock covers the fetch and the read, so a read never sees a half-written fetch.
+    let mut mirror = mirror.lock().await;
+    let directory = mirror.directory.path().to_owned();
+    let refspec = format!("+refs/heads/{branch}:{TREE_REF}");
+    let fetch = async {
+        git(
+            &directory,
+            Some(authorization),
+            &[
+                "fetch",
+                "--no-tags",
+                "--depth=1",
+                "--no-recurse-submodules",
+                "--quiet",
+                "--",
+                remote,
+                &refspec,
+            ],
+            false,
+        )
+        .await
+        .map(|_| ())
+    };
+    refresh(&mut mirror, fetch).await?;
+    read_tree(&directory, TREE_REF, request).await
+}
+
+/// Run `fetch` unless the mirror was fetched within `MIRROR_FRESH`. A failed fetch is not
+/// an error while the last fetched commit is younger than `MIRROR_USABLE`.
+async fn refresh(mirror: &mut Mirror, fetch: impl Future<Output = AppResult<()>>) -> AppResult<()> {
+    if mirror.fetched.is_some_and(|at| at.elapsed() < MIRROR_FRESH) {
+        return Ok(());
+    }
+    match fetch.await {
+        Ok(()) => mirror.fetched = Some(Instant::now()),
+        Err(error)
+            if mirror
+                .fetched
+                .is_some_and(|at| at.elapsed() < MIRROR_USABLE) =>
+        {
+            tracing::warn!(%error, "answering repository research from the last fetched commit");
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 async fn read_tree(
@@ -287,7 +459,7 @@ async fn read_tree(
     let commit = String::from_utf8(commit).map_err(|_| unavailable())?;
     let commit = commit.trim();
     let result = match request {
-        Request::Read(path) => {
+        Request::Read(path, window) => {
             let object = format!("{commit}:{path}");
             let (content, truncated) =
                 git(repo, None, &["cat-file", "blob", &object], false).await?;
@@ -299,30 +471,45 @@ async fn read_tree(
             let hash = version(&content);
             let content = String::from_utf8(content)
                 .map_err(|_| AppError::Invalid("Repository files must be UTF-8 text.".into()))?;
-            json!({"path": path, "content": content, "version": hash})
+            super::read_result(path, &content, &hash, window)
         }
-        Request::Search(query, limit) => {
-            let (matches, truncated) = git(
-                repo,
-                None,
-                &[
-                    "grep",
-                    "--null",
-                    "--line-number",
-                    "--fixed-strings",
-                    "--no-textconv",
-                    "--no-recurse-submodules",
-                    "-I",
-                    "-e",
-                    query,
-                    commit,
-                    "--",
-                ],
-                true,
-            )
-            .await?;
-            let (matches, more) = search_matches(&matches, commit, limit);
-            json!({"results": matches, "truncated": truncated || more})
+        Request::Search(search) => {
+            let lines = search.mode == Mode::Lines;
+            // A path listing matches every line, so it names each text file once.
+            let (pattern, literal) = match search.mode {
+                Mode::Paths => ("", true),
+                _ => (search.query, !search.regex),
+            };
+            let mut args = vec![
+                "grep",
+                "--null",
+                "--no-textconv",
+                "--no-recurse-submodules",
+                "-I",
+            ];
+            args.push(if lines {
+                "--line-number"
+            } else {
+                "--files-with-matches"
+            });
+            args.push(if literal {
+                "--fixed-strings"
+            } else {
+                "--extended-regexp"
+            });
+            args.extend(["-e", pattern, commit, "--"]);
+            if let Some(within) = &search.within {
+                args.push(within);
+            }
+            let (output, truncated) = git(repo, None, &args, true).await?;
+            if lines {
+                let (matches, more) = search_matches(&output, commit, search.limit);
+                json!({"results": matches, "truncated": truncated || more})
+            } else {
+                let named = (search.mode == Mode::Paths).then(|| search.query.to_lowercase());
+                let (files, more) = matched_paths(&output, commit, named.as_deref(), search.limit);
+                json!({"files": files, "truncated": truncated || more})
+            }
         }
     };
     Ok((commit.to_owned(), result))
@@ -358,16 +545,87 @@ fn search_matches(mut input: &[u8], commit: &str, limit: usize) -> (Vec<Value>, 
             matches.push(json!({
                 "path": path,
                 "line": line,
-                "excerpt": text.chars().take(512).collect::<String>(),
+                "excerpt": text.chars().take(EXCERPT_CHARS).collect::<String>(),
             }));
         }
     }
     (matches, false)
 }
 
+/// Paths from `git grep --files-with-matches --null`, optionally only those whose name
+/// contains `named` (lower case), up to `limit`.
+fn matched_paths(
+    input: &[u8],
+    commit: &str,
+    named: Option<&str>,
+    limit: usize,
+) -> (Vec<String>, bool) {
+    let prefix = format!("{commit}:");
+    let mut paths = Vec::new();
+    for path in input
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let path = path.strip_prefix(prefix.as_bytes()).unwrap_or(path);
+        let Ok(path) = std::str::from_utf8(path) else {
+            continue;
+        };
+        if named.is_some_and(|named| !path.to_lowercase().contains(named)) {
+            continue;
+        }
+        if paths.len() == limit {
+            return (paths, true);
+        }
+        paths.push(path.to_owned());
+    }
+    (paths, false)
+}
+
 fn split_byte(input: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
     let index = input.iter().position(|byte| *byte == separator)?;
     Some((&input[..index], &input[index + 1..]))
+}
+
+/// The log line for a failed git subcommand: its name, exit status and redacted stderr.
+/// Callers never see it; the answer stays "Studio could not read the connected repository."
+fn failure_note(
+    subcommand: Option<&str>,
+    status: &std::process::ExitStatus,
+    stderr: &[u8],
+    authorization: Option<&str>,
+) -> String {
+    format!(
+        "git {} failed ({status}): {}",
+        subcommand.unwrap_or("?"),
+        redact_stderr(&String::from_utf8_lossy(stderr), authorization)
+    )
+}
+
+/// Remove anything in git's stderr that could hold a credential, then cap its length.
+fn redact_stderr(stderr: &str, authorization: Option<&str>) -> String {
+    static USERINFO: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@]*@").expect("valid regex")
+    });
+    static SECRET_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(authorization|bearer|basic|token|password|secret)[^\n]*")
+            .expect("valid regex")
+    });
+    let mut text = stderr.to_owned();
+    for secret in authorization.into_iter().flat_map(|value| {
+        let token = value.rsplit(' ').next().unwrap_or(value);
+        [value, token]
+    }) {
+        if secret.len() >= 4 {
+            text = text.replace(secret, "[redacted]");
+        }
+    }
+    let text = USERINFO.replace_all(&text, "${1}[redacted]@");
+    let text = SECRET_LINE.replace_all(&text, "${1} [redacted]");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.char_indices().nth(MAX_STDERR_LOG) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    }
 }
 
 async fn git(
@@ -381,9 +639,21 @@ async fn git(
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| AppError::Internal(err.into()))?;
+    let stderr = child.stderr.take().map(|mut pipe| {
+        tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            let _ = (&mut pipe)
+                .take(MAX_STDERR_READ as u64)
+                .read_to_end(&mut bytes)
+                .await;
+            // Keep draining so git never blocks on a full pipe.
+            let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+            bytes
+        })
+    });
     tokio::time::timeout(DEADLINE, async {
         let mut bytes = Vec::new();
         child
@@ -407,6 +677,18 @@ async fn git(
         } else if args.first() == Some(&"cat-file") {
             Err(AppError::NotFound)
         } else {
+            let stderr = match stderr {
+                Some(task) => tokio::time::timeout(Duration::from_secs(1), task)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            tracing::warn!(
+                "{}",
+                failure_note(args.first().copied(), &status, &stderr, authorization)
+            );
             Err(AppError::Unavailable(
                 "Studio could not read the connected repository.".into(),
             ))
@@ -430,18 +712,209 @@ mod tests {
         git(repo, None, &["commit", "--quiet", "-m", "fixture"], false).await?;
         std::fs::write(repo.join("a:b"), "uncommitted")?;
 
-        let (commit, read) = read_tree(repo, "HEAD", Request::Read("a:b")).await?;
-        assert_eq!(read["content"], "  needle\nneedle\n");
+        let whole = (1, 200);
+        let (commit, read) = read_tree(repo, "HEAD", Request::Read("a:b", whole)).await?;
+        assert_eq!(read["content"], "  needle\nneedle");
+        assert_eq!(read["totalLines"], 2);
+        assert_eq!(read["truncated"], false);
         assert!(matches!(commit.len(), 40 | 64));
-        let (searched, results) = read_tree(repo, "HEAD", Request::Search("needle", 1)).await?;
+        let (_, second) = read_tree(repo, "HEAD", Request::Read("a:b", (2, 1))).await?;
+        assert_eq!(second["content"], "needle");
+        assert_eq!(
+            (&second["startLine"], &second["endLine"]),
+            (&json!(2), &json!(2))
+        );
+        assert_eq!(second["version"], read["version"]);
+        let search = |args: Value| async move {
+            let search = Search::parse(&args)?;
+            read_tree(repo, "HEAD", Request::Search(search)).await
+        };
+        let (searched, results) = search(json!({"query":"needle","limit":1})).await?;
         assert_eq!(searched, commit);
         assert_eq!(
             results["results"],
             json!([{"path":"a:b","line":1,"excerpt":"  needle"}])
         );
         assert_eq!(results["truncated"], true);
-        let (_, no_matches) = read_tree(repo, "HEAD", Request::Search("uncommitted", 1)).await?;
+        let (_, no_matches) = search(json!({"query":"uncommitted","limit":1})).await?;
         assert_eq!(no_matches, json!({"results":[],"truncated":false}));
+        Ok(())
+    }
+
+    /// The agent finds files by name, files by content, and lines by pattern within a
+    /// directory, then reads the lines it needs: it never has to read a whole file to look.
+    #[tokio::test]
+    async fn searches_by_path_pattern_and_file_without_reading_files() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let repo = directory.path();
+        git(repo, None, &["init", "--quiet"], false).await?;
+        for (path, content) in [
+            (
+                "apps/studio/decisions.rs",
+                "pub fn receipts() {}\nfn summary() {}\n",
+            ),
+            ("apps/studio/graph.rs", "fn receipts_of() {}\n"),
+            ("apps/agent/Decision_Items.md", "receipts are listed here\n"),
+            ("docs/empty.md", "\n"),
+        ] {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, content)?;
+        }
+        git(repo, None, &["add", "--all"], false).await?;
+        git(repo, None, &["commit", "--quiet", "-m", "fixture"], false).await?;
+        let search = |args: Value| async move {
+            let search = Search::parse(&args)?;
+            read_tree(repo, "HEAD", Request::Search(search))
+                .await
+                .map(|(_, result)| result)
+        };
+
+        let files = search(json!({"query":"receipts","mode":"files"})).await?;
+        assert_eq!(
+            files,
+            json!({"files":["apps/agent/Decision_Items.md","apps/studio/decisions.rs","apps/studio/graph.rs"],"truncated":false})
+        );
+        let within =
+            search(json!({"query":"receipts","mode":"files","path":"apps/studio"})).await?;
+        assert_eq!(
+            within["files"],
+            json!(["apps/studio/decisions.rs", "apps/studio/graph.rs"])
+        );
+        let globbed = search(json!({"query":"receipts","path":"**/*.rs","limit":1})).await?;
+        assert_eq!(globbed["results"][0]["path"], "apps/studio/decisions.rs");
+        assert_eq!(globbed["truncated"], true);
+        let pattern = search(json!({"query":"fn (summary|receipts_of)\\(","regex":true})).await?;
+        assert_eq!(
+            pattern["results"],
+            json!([
+                {"path":"apps/studio/decisions.rs","line":2,"excerpt":"fn summary() {}"},
+                {"path":"apps/studio/graph.rs","line":1,"excerpt":"fn receipts_of() {}"}
+            ])
+        );
+        // A literal search does not read the query as a pattern.
+        let literal = search(json!({"query":"fn (summary|receipts_of)\\("})).await?;
+        assert_eq!(literal["results"], json!([]));
+
+        let named = search(json!({"query":"decision","mode":"paths"})).await?;
+        assert_eq!(
+            named["files"],
+            json!(["apps/agent/Decision_Items.md", "apps/studio/decisions.rs"])
+        );
+        let listed = search(json!({"mode":"paths","path":"apps/studio/*.rs"})).await?;
+        assert_eq!(
+            listed["files"],
+            json!(["apps/studio/decisions.rs", "apps/studio/graph.rs"])
+        );
+        let capped = search(json!({"mode":"paths","limit":1})).await?;
+        assert_eq!(capped["files"].as_array().unwrap().len(), 1);
+        assert_eq!(capped["truncated"], true);
+
+        // Limits out of range are brought into range; pathspec options are not accepted.
+        assert_eq!(Search::parse(&json!({"query":"x","limit":40}))?.limit, 40);
+        assert_eq!(Search::parse(&json!({"query":"x","limit":4000}))?.limit, 50);
+        assert_eq!(Search::parse(&json!({"query":"x","limit":0}))?.limit, 1);
+        assert_eq!(
+            Search::parse(&json!({"mode":"files","query":"x","limit":4000}))?.limit,
+            200
+        );
+        for refused in [
+            json!({"query":"x","path":":(exclude)apps"}),
+            json!({"query":"x","mode":"everything"}),
+            json!({"mode":"files"}),
+        ] {
+            assert!(Search::parse(&refused).is_err(), "{refused}");
+        }
+        Ok(())
+    }
+
+    /// Issue #5: a failing git command hid its cause because stderr went to null.
+    #[test]
+    fn failed_git_note_names_the_subcommand_and_redacts_credentials() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(128 << 8);
+        let stderr = b"fatal: unable to access 'https://x-access-token:ghs_SECRET123@example.com/o/r.git/': \
+            The requested URL returned error: 403\nAuthorization: Basic QUJDREVGRw==\n";
+        let note = failure_note(Some("fetch"), &status, stderr, Some("Bearer tok_abcdef"));
+        assert!(note.starts_with("git fetch failed"), "{note}");
+        assert!(note.contains("exit status: 128"), "{note}");
+        assert!(note.contains("returned error: 403"), "{note}");
+        for leaked in [
+            "ghs_SECRET123",
+            "x-access-token",
+            "QUJDREVGRw",
+            "tok_abcdef",
+        ] {
+            assert!(!note.contains(leaked), "{leaked} leaked: {note}");
+        }
+        let long = redact_stderr(&"e".repeat(5000), None);
+        assert!(long.len() <= MAX_STDERR_LOG + 3);
+    }
+
+    #[tokio::test]
+    async fn a_failing_git_command_still_answers_without_stderr() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let error = git(
+            directory.path(),
+            None,
+            &["rev-parse", "--verify", "nope"],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Unavailable(message)
+            if message == "Studio could not read the connected repository."));
+        Ok(())
+    }
+
+    /// Foundry, 2026-11-10: every research call fetched the repository again, and seven of
+    /// a Chief ask's 22 calls failed when a fetch did.
+    #[tokio::test]
+    async fn reads_share_one_fetch_and_survive_an_unreachable_remote() -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let fetches = AtomicUsize::new(0);
+        let fetch = |reachable: bool| {
+            let fetches = &fetches;
+            async move {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                if reachable {
+                    Ok(())
+                } else {
+                    Err(AppError::Unavailable("remote unreachable".into()))
+                }
+            }
+        };
+        let mut mirror = Mirror {
+            directory: tempfile::tempdir()?,
+            created: Instant::now(),
+            fetched: None,
+        };
+        // Nothing fetched yet: an unreachable remote is an error.
+        assert!(refresh(&mut mirror, fetch(false)).await.is_err());
+        refresh(&mut mirror, fetch(true)).await?;
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        // Calls in the same burst do not fetch again.
+        for _ in 0..5 {
+            refresh(&mut mirror, fetch(false)).await?;
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        // After the fresh window a call fetches; a failed fetch answers from the last commit.
+        let last = Instant::now() - MIRROR_FRESH;
+        mirror.fetched = Some(last);
+        refresh(&mut mirror, fetch(false)).await?;
+        assert_eq!(fetches.load(Ordering::SeqCst), 3);
+        assert_eq!(mirror.fetched, Some(last));
+        refresh(&mut mirror, fetch(true)).await?;
+        assert!(mirror.fetched.is_some_and(|at| at > last));
+        // A commit too old to stand for the branch does not answer.
+        mirror.fetched = Some(Instant::now() - MIRROR_USABLE);
+        assert!(refresh(&mut mirror, fetch(false)).await.is_err());
+
+        // One mirror serves a remote branch; another branch has its own.
+        let main = super::mirror("https://example.invalid/a.git", "main").await?;
+        let again = super::mirror("https://example.invalid/a.git", "main").await?;
+        let other = super::mirror("https://example.invalid/a.git", "next").await?;
+        assert!(Arc::ptr_eq(&main, &again) && !Arc::ptr_eq(&main, &other));
         Ok(())
     }
 }

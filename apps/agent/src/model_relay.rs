@@ -41,7 +41,10 @@ pub(crate) fn allowed_path(path: &str) -> bool {
             | "/anthropic/v1/messages"
             | "/openrouter/v1/chat/completions"
             | "/tuara/v1/chat/completions"
-    ) || path == "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+    )
 }
 
 pub(crate) fn router() -> Router {
@@ -215,8 +218,9 @@ async fn reply(
         return StatusCode::GONE;
     }
     let mut input = body.into_data_stream();
+    let started = std::time::Instant::now();
+    let mut total = 0usize;
     let transfer = async {
-        let mut total = 0usize;
         while let Some(chunk) = input.next().await {
             let chunk = chunk.map_err(std::io::Error::other)?;
             if chunk.len() > OUTPUT_LIMIT.saturating_sub(total) {
@@ -229,13 +233,22 @@ async fn reply(
         }
         Ok::<_, std::io::Error>(())
     };
-    match tokio::time::timeout(Duration::from_secs(30 * 60), transfer).await {
+    let transferred = tokio::time::timeout(Duration::from_secs(30 * 60), transfer).await;
+    match transferred {
         Ok(Ok(())) => StatusCode::NO_CONTENT,
         result => {
             let error = match result {
                 Ok(Err(error)) => error,
                 _ => std::io::Error::other("model response deadline"),
             };
+            // The model client only reads a body that broke off. This names the reason:
+            // an error reading the owner's upload is the tunnel, the others are local.
+            tracing::warn!(
+                %error,
+                bytes = total,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "relayed model response ended before it was complete"
+            );
             let _ = send.try_send(Err(error));
             StatusCode::BAD_GATEWAY
         }

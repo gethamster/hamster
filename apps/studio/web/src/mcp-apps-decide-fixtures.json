@@ -92,14 +92,14 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"invalid_input\",\"message\":\"Invalid arguments for decide_proposal: \\\"document_id\\\" is a required property; \\\"revision\\\" is a required property; \\\"operation_id\\\" is a required property\",\"recovery\":\"Correct what the message names and call again.\",\"retryable\":false,\"status\":400}}"
+        "text": "{\"error\":{\"code\":\"invalid_input\",\"message\":\"These arguments don't fit decide_proposal: \\\"document_id\\\" is a required property; \\\"revision\\\" is a required property; \\\"operation_id\\\" is a required property\",\"recovery\":\"Correct what the message names and call again.\",\"retryable\":false,\"status\":400}}"
       }
     ],
     "structuredContent": {
       "error": {
         "code": "invalid_input",
         "status": 400,
-        "message": "Invalid arguments for decide_proposal: \"document_id\" is a required property; \"revision\" is a required property; \"operation_id\" is a required property",
+        "message": "These arguments don't fit decide_proposal: \"document_id\" is a required property; \"revision\" is a required property; \"operation_id\" is a required property",
         "retryable": false,
         "recovery": "Correct what the message names and call again."
       }

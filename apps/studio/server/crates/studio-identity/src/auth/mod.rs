@@ -8,10 +8,14 @@ mod google;
 pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
+mod identity_sessions;
+mod invitation_mail;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;
-mod tenant_roles;
+pub(crate) mod tenant_roles;
+
+pub use tenant_roles::role_sync;
 
 use crate::{
     AppState,
@@ -48,8 +52,9 @@ fn hash(value: &str) -> String {
 }
 fn random() -> AppResult<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Authentication is unavailable.".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| {
+        AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+    })?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 fn cookie_name(state: &AppState, kind: &str) -> String {
@@ -207,7 +212,7 @@ pub fn router() -> Router<AppState> {
         .merge(identity_connections::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
-        .route("/auth/session", get(session))
+        .route("/auth/session", get(identity_sessions::session))
         .route("/auth/logout", post(logout))
         .route("/auth/smoke", post(smoke))
         .route("/auth/local", get(local_link::redeem))
@@ -222,8 +227,8 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
-/// The only pages a sign-in may return to on this origin, checked when the sign-in starts
-/// and again when it completes.
+/// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
+/// when it starts; completion checks the stored page with `signin::return_path` only.
 pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
     consent_return(path).or_else(|| preview_return(path))
 }
@@ -232,6 +237,8 @@ pub(crate) fn consent_return(path: &str) -> Option<&str> {
     let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
     (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
 }
+/// Marks a sign-in that asks the provider to show its account chooser. It is a page hint and grants nothing.
+const ANOTHER_ACCOUNT_HINT: &str = "another-account-hint";
 /// A thread preview's open page, `/sandbox-previews/open/<thread>/<port>`, in canonical form.
 fn preview_return(path: &str) -> Option<&str> {
     let (thread, port) = path
@@ -260,11 +267,16 @@ async fn login(
         let next = match query.next.as_deref() {
             Some(path) => Some(
                 sign_in_return(path)
-                    .ok_or_else(|| AppError::Invalid("Invalid sign-in return path.".into()))?,
+                    .ok_or_else(|| AppError::Invalid("Studio cannot return you to that page after sign-in. Start sign-in again from Studio.".into()))?,
             ),
             None => None,
         };
-        return identity::oidc_login(&state, &headers, query.request, next).await;
+        let mut response = identity::oidc_login(&state, &headers, query.request, next).await?;
+        let another = query.another_account.unwrap_or(false);
+        let value = if another { random()? } else { String::new() };
+        let age = if another { 600 } else { 0 };
+        set_cookie(&state, &mut response, ANOTHER_ACCOUNT_HINT, &value, age)?;
+        return Ok(response);
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()
@@ -350,30 +362,15 @@ async fn callback(
     headers: HeaderMap,
     Query(input): Query<Callback>,
 ) -> AppResult<Response> {
-    let dedicated = if identity::IdentityConfig::from_env()?.is_some() {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM browser_logins WHERE state_hash=$1 AND expires_at>now())",
-        )
-        .bind(hash(input.state.as_deref().unwrap_or("")))
-        .fetch_one(&state.pool)
-        .await?
-    } else {
-        false
-    };
-    if dedicated {
-        if input.error.is_some() {
-            return Err(AppError::Unauthorized);
-        }
+    if identity::IdentityConfig::from_env()?.is_some() {
         return identity::oidc_callback(
             &state,
             &headers,
-            input.code.as_deref().ok_or(AppError::Unauthorized)?,
-            input.state.as_deref().ok_or(AppError::Unauthorized)?,
+            input.code.as_deref(),
+            input.state.as_deref(),
+            input.error.as_deref(),
         )
         .await;
-    }
-    if identity::IdentityConfig::from_env()?.is_some() {
-        return Err(AppError::Unauthorized);
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()
@@ -554,7 +551,15 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
     let row=sqlx::query("SELECT u.id,u.name,u.email,s.csrf_token FROM users u JOIN browser_sessions s ON s.user_id=u.id WHERE s.id=$1 AND u.id=$2")
         .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
     let organizations = state.authz.accessible_organizations(user.user_id).await?;
-    let projects = state.authz.accessible_projects(user.user_id).await?;
+    let mut projects = state.authz.accessible_projects(user.user_id).await?;
+    if let Some(maintenance) = crate::config::feedback_maintenance_project() {
+        let id = maintenance.to_string();
+        if let Some(project) = projects.iter_mut().find(|project| {
+            project["id"].as_str() == Some(id.as_str()) && project["archived"] == false
+        }) {
+            project["maintenanceFeedback"] = json!(true);
+        }
+    }
     let manages_instance = match identity::IdentityConfig::from_env()? {
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,

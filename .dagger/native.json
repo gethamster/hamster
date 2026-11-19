@@ -11,6 +11,16 @@
         "system-setup",
         "--lib",
         "host_update"
+      ],
+      [
+        "cargo",
+        "test",
+        "--locked",
+        "--release",
+        "-p",
+        "system-setup",
+        "--lib",
+        "native_host"
       ]
     ]
   },
@@ -32,11 +42,16 @@
   "artifacts": "dist-native",
   "source_paths": [
     ".cargo",
-    ".dagger",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",
     "apps/cli",
+    "apps/studio/deploy/identity/launch-studio.py",
+    "apps/studio/server/examples/team-workspace/policy.yaml",
+    "apps/studio/server/examples/thread-minion/policy.yaml",
+    "apps/studio/server/src/system_updates/wire.rs",
     "contracts",
     "dagger.json",
     "delivery",
@@ -45,6 +60,7 @@
     "examples",
     "foundations",
     "packages/dependency-preparation",
+    "packages/github-authority",
     "packages/identity",
     "packages/system",
     "releases",

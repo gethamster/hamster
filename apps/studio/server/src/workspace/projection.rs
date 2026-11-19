@@ -236,7 +236,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     // again. The refresh above can rewrite the evidence only by moving pending inputs' sources
     // into its current ones (`prepare_inputs`), so the sources checked above still cover it.
     // It words its attention from this refreshed phase and status, once, and the detail's
-    // stage and state are that attention's.
+    // stage and state are that attention's. Activity independently reads authoritative
+    // work/environment identity and redacts it when execution sources are unreadable.
     let view = crate::team_work::ExecutionView {
         source_access,
         asked,
@@ -247,6 +248,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if let Some(project) = row.get::<Option<Uuid>, _>("project_id") {
         crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work).await;
     }
+    crate::team_work::add_spend(state, id, &mut team_work).await;
     result["stage"] = team_work["attention"]["stage"].clone();
     result["state"] = team_work["attention"]["state"].clone();
     result["knowledgeProposals"] =
@@ -593,10 +595,11 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     Ok(())
 }
 
-/// A thread message as people read it: its identity, author, text and time, with its
-/// provenance (a forward's source, destination and delivery) as fields of its own.
+/// A thread message as people read it: its identity, author, text and time, the operation ID of
+/// the command that stored it, with its provenance (a forward's source, destination and
+/// delivery) as fields of its own.
 pub(super) fn message(row: &sqlx::postgres::PgRow) -> Value {
-    let mut item = json!({"id":row.get::<Uuid,_>("id"),"authorId":row.get::<Uuid,_>("author_id"),"author":row.get::<String,_>("name"),"text":row.get::<String,_>("text"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+    let mut item = json!({"id":row.get::<Uuid,_>("id"),"authorId":row.get::<Uuid,_>("author_id"),"author":row.get::<String,_>("name"),"text":row.get::<String,_>("text"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"operationId":row.get::<String,_>("operation_id")});
     if let Some(provenance) = row.get::<Value, _>("provenance").as_object() {
         for (key, value) in provenance {
             item[key] = value.clone();

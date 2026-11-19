@@ -8,13 +8,20 @@ from pathlib import Path
 import re
 import tempfile
 import sys
+import subprocess
+import threading
 import time
 import uuid
+import urllib.request
 
 import release_fixture_kubernetes as kube
 import release_fixture_transport as transport
 
 require = transport.require
+# The broker's Pod is ready when the /readyz read starts, so its port-forward prints its
+# port within seconds; this bounds a kubectl that never does, well inside the setup deadline.
+BROKER_READYZ_SECONDS = 30
+VERTEX_MODELS = ('gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-argon')
 KNOWLEDGE = {'endpoint': 'SYSTEM_KNOWLEDGE_S3_ENDPOINT', 'bucket': 'SYSTEM_KNOWLEDGE_S3_BUCKET',
              'access_key': 'SYSTEM_KNOWLEDGE_S3_ACCESS_KEY', 'secret_key': 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY',
              'region': 'SYSTEM_KNOWLEDGE_S3_REGION'}
@@ -51,11 +58,13 @@ def validate(config, context, protected, expires):
     vertex, broker = config.get('vertex'), config.get('broker')
     require((vertex is None) == (broker is None), 'Vertex and isolated broker configuration must be supplied together')
     if vertex is not None:
-        require(isinstance(vertex, dict) and set(vertex) == {'binding', 'policy'}
+        # `hosted_coding`: the operator's off-switch for the built-in coding session (on unless false).
+        require(isinstance(vertex, dict) and {'binding', 'policy'} <= set(vertex) <= {'binding', 'policy', 'hosted_coding'}
+                and type(vertex.get('hosted_coding', False)) is bool
                 and set(vertex['binding']) == {'project_id', 'location', 'model_id', 'service_account'}, 'Invalid Vertex configuration')
         binding = vertex['binding']
         require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', binding['project_id'])
-                and binding['location'] == 'global' and binding['model_id'] == 'gemini-4-argon'
+                and binding['location'] == 'global' and binding['model_id'] in VERTEX_MODELS
                 and re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]@' + re.escape(binding['project_id']) + r'\.iam\.gserviceaccount\.com', binding['service_account']),
                 'Invalid existing Vertex identity')
         policy = vertex['policy']
@@ -63,10 +72,21 @@ def validate(config, context, protected, expires):
                   'max_output_tokens': (1, 65536), 'duration_seconds': (60, 3600)}
         aggregate = {'max_calls': (1, 10000), 'max_input_bytes': (1024, 1073741824),
                      'max_output_bytes': (1024, 268435456), 'window_seconds': (60, 3600)}
-        require(isinstance(policy, dict) and set(policy) == set(limits) | {'aggregate'}
+        require(isinstance(policy, dict) and set(limits) | {'aggregate'} <= set(policy) <= set(limits) | {'aggregate', 'coding'}
                 and isinstance(policy['aggregate'], dict) and set(policy['aggregate']) == set(aggregate), 'Invalid Vertex policy')
         for values, bounds in ((policy, limits), (policy['aggregate'], aggregate)):
             require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in bounds.items()), 'Unbounded Vertex policy')
+        # The optional built-in coding budget: every field optional, Studio's `Coding::valid` ranges.
+        if 'coding' in policy:
+            coding = policy['coding']
+            bounds = {'max_calls': (1, 1000), 'max_output_tokens': (1, 64000), 'duration_seconds': (60, 3600),
+                      'max_input_bytes': (1024, 67108864), 'max_output_bytes': (1024, 16777216)}
+            require(isinstance(coding, dict) and set(coding) <= set(bounds) | {'aggregate'}
+                    and (isinstance(coding.get('aggregate', {}), dict) and set(coding.get('aggregate', {})) <= {'max_calls'}),
+                    'Invalid Vertex coding policy')
+            for values, ranges in ((coding, bounds), (coding.get('aggregate', {}), {'max_calls': (1, 10000)})):
+                require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in ranges.items() if k in values),
+                        'Unbounded Vertex coding policy')
         require(isinstance(broker, dict) and set(broker) == {'url', 'ca_pem'}
                 and broker['url'] == 'https://model-broker.release-' + release[:12] + '-services.svc.cluster.local'
                 and isinstance(broker['ca_pem'], str) and '-----BEGIN CERTIFICATE-----' in broker['ca_pem']
@@ -74,8 +94,12 @@ def validate(config, context, protected, expires):
     require(knowledge or vertex is not None, 'Empty tenant setup configuration')
 
 
-def model_connection_id(context):
-    return str(uuid.UUID(context['identity']['operation_id'], version=4))
+def model_connection_id(tenant, organization):
+    """The platform connection id Studio derives on the organization's first model call.
+
+    Same formula as Studio's `connections::platform_connection_id`
+    (apps/studio/server/src/model_access/connections.rs); both must name the same id."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f'model-connection/google.vertex.chat/{tenant}/{uuid.UUID(organization)}'))
 
 
 def object_get(cluster, kind, name):
@@ -190,15 +214,26 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
         data = {**data, **{env: base64.b64encode(selected[key].encode()).decode() for key, env in KNOWLEDGE.items()}}
         # EnvFrom values require a rollout, without exposing their contents in the receipt.
         studio_values = {env: {'valueFrom': {'secretKeyRef': {'name': 'studio-env', 'key': env}}} for env in KNOWLEDGE.values()}
+    organization = None
     if config.get('vertex'):
+        # The broker entry names the connection Studio derives for this organization.
+        configured = data.get('STUDIO_BOOTSTRAP_ORGANIZATION_ID', '')
+        require(re.fullmatch(r'[A-Za-z0-9+/]+=*', configured), 'Tenant Studio has no configured organization')
+        organization = base64.b64decode(configured).decode()
+        require(re.fullmatch(r'[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', organization), 'Tenant Studio has no configured organization')
+        organization = str(uuid.UUID(organization))
         ca = cluster.object('configmap', 'platform-ca').get('data', {}).get('ca.crt', '')
         require(config['broker']['ca_pem'].strip() in ca, 'Tenant trust does not include the isolated broker CA')
         authority = cluster.object('secret', 'model-broker-authority')
         require(authority.get('data', {}).get('authority'), 'Tenant model broker authority is absent')
         studio_values.update({
-            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding']}, sort_keys=True)},
+            # Release-test tenants run the hosted mode: the cohort broker entry names only the
+            # derived connection, so the binding says so, as the hosted blueprint's does.
+            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding'], 'platform_connection': 'derived'}, sort_keys=True)},
             'STUDIO_VERTEX_POLICY_JSON': {'value': json.dumps(config['vertex']['policy'], sort_keys=True)},
             'STUDIO_VERTEX_TRANSPORT': {'value': 'broker'},
+            # Temporary off-switch, on unless the release configuration turns it off.
+            'STUDIO_HOSTED_CODING': {'value': '1' if config['vertex'].get('hosted_coding', True) else '0'},
             'STUDIO_VERTEX_BROKER_AUTHORITY': {'valueFrom': {'secretKeyRef': {'name': 'model-broker-authority', 'key': 'authority'}}}})
         agent = object_get(cluster, 'statefulset', 'native-agent')
         current = next(c for c in agent['spec']['template']['spec']['containers'] if c['name'] == 'native-agent')
@@ -244,7 +279,7 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     while any(pod.get('metadata', {}).get('deletionTimestamp') for pod in cluster.get('pods').get('items', [])):
         require(time.time() < deadline, 'Old tenant pods did not terminate before setup deadline')
         time.sleep(2)
-    broker_receipt = enroll_broker(context, config, cluster, directory, deadline, sre_root) if config.get('vertex') else None
+    broker_receipt = write_broker_entry(context, config, cluster, directory, deadline, sre_root, organization) if config.get('vertex') else None
     installed, _ = cluster.verify_release()
     require(original == installed, 'Tenant release changed during setup')
     return {'tenant_id': tenant, 'namespace_uid': context['identity']['installation_id'], 'release_id': context['release_id'],
@@ -254,8 +289,9 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
             'network_policies': network_policies}
 
 
-def enroll_broker(context, config, cluster, directory, deadline, sre_root):
-    """Reuse the pinned SRE materializer, then activate only this owned connection."""
+def write_broker_entry(context, config, cluster, directory, deadline, sre_root, organization):
+    """Reuse the pinned SRE materializer, then name the connection Studio derives for the
+    installation's configured organization, as a production tenant's entry does."""
     materializer = load_materializer(sre_root)
     descriptor = context.get('release_cohort')
     require(isinstance(descriptor, dict) and descriptor['release_id'] == context['release_id']
@@ -293,10 +329,11 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
     parsed = json.loads(values['config.json'])
     binding = config['vertex']['binding']
     require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
-    connection = dict(id=model_connection_id(context), revision=1, verified=True, federation=None,
-                      google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
+    # Built here, not by oss-sre's helper, so the script works with any oss-sre revision that has the materializer.
+    connection = dict(id=model_connection_id(context['identity']['tenant_id'], organization), revision=1, verified=True, federation=None,
+                      google={k: binding[k] for k in ('project_id', 'location')}, models=list(VERTEX_MODELS))
     entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
-    require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from enrolled operation')
+    require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from the connection Studio derives')
     entry['connections'] = [connection]
     values['config.json'] = json.dumps(parsed, sort_keys=True, separators=(',', ':')).encode()
     encoded = {key: base64.b64encode(value).decode() for key, value in values.items()}
@@ -319,8 +356,36 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
                 and status.get('readyReplicas') == status.get('updatedReplicas') == status.get('availableReplicas') == expected.get('replicas', 1)):
             break
         time.sleep(2)
+    # The broker binds loopback and its Service admits only tenant namespaces, so read /readyz through a port-forward.
+    forward = subprocess.Popen(cohort.prefix + ['--namespace=' + cohort.namespace, 'port-forward', '--address=127.0.0.1',
+        'deployment/cohort-model-broker', ':8080'], env=cohort.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        printed = []
+        reader = threading.Thread(target=lambda: printed.append(forward.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(BROKER_READYZ_SECONDS)
+        port = re.match(rb'Forwarding from 127\.0\.0\.1:(\d+) ', printed[0]) if printed else None
+        require(port, f'Model broker did not answer /readyz within {BROKER_READYZ_SECONDS} seconds: its port-forward did not start')
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:' + port[1].decode() + '/readyz', timeout=10) as response:
+                body = response.read(4097)
+        except urllib.request.HTTPError as error:  # an image older than this script answers 503 until a connection is enrolled
+            body = error.read(4097)
+        except OSError:
+            body = None
+    finally:
+        transport.stop(forward)
+    require(body is not None, 'Model broker did not answer /readyz')
+    try:
+        ready = json.loads(body)
+    except ValueError:
+        ready = None
+    require(isinstance(ready, dict) and 'configuration_sha256' in ready and 'tenants_skipped' in ready,
+            "Model broker image is older than this script expects: its /readyz has no configuration_sha256 or tenants_skipped")
+    require(ready.get('configuration_sha256') == digest, f"Model broker loaded configuration {ready.get('configuration_sha256')} instead of the one written ({digest})")
+    require(ready.get('tenants_skipped') == 0, f"Model broker skipped {ready.get('tenants_skipped')} tenant entries of the configuration written; their tenant_skipped lines are in the broker log")
     return dict(namespace_uid=row['uid'], deployment_uid=deployment['metadata']['uid'],
-                config_sha256=digest, connection_id=connection['id'], revision=1)
+                config_sha256=digest, organization_id=organization, connection_id=connection['id'], revision=1)
 
 
 def load_materializer(sre_root):

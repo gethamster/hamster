@@ -1,5 +1,5 @@
-// Studio's MCP Apps index: every card surface the view draws, each state it can be in, the cards' words, and a
-// flow's Gherkin. The flows are data files in src/flows. The flows and the MCP canvas read this one registry, so a
+// Studio's MCP Apps index: every card surface the view draws, each state it can be in, the cards' words, and how a
+// flow's two layers line up. The flows are data files in src/flows. The flows and the MCP canvas read this one registry, so a
 // state is data handed to the real view, never a second copy of a card. Fixture names are files in
 // src/mcp-apps/fixtures, the results the card harness (tests/chatgpt-app.browser.mjs) serves too. The house rules
 // live in src/mcp-apps/AGENTS.md.
@@ -65,7 +65,20 @@ export const SURFACES = [
       { id: "question", label: "Question", result: "capture-input-required.shaped", calls: { read: "hold" } },
       { id: "answering", label: "Answering", result: "capture-input-required.shaped", act: { click: "Keep both" }, calls: { read: "hold", update: "hold" } },
       { id: "completed", label: "Completed", result: "capture-completed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
+      { id: "nothing-proposed", label: "Nothing proposed", result: "capture-completed-nothing.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
+      { id: "failed-proposed", label: "Failed after proposing", result: "capture-failed-proposed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
+      { id: "cancelled", label: "Cancelled", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" }, cancel: true },
+    ],
+  },
+  {
+    id: "message", name: "Message", tool: "show_message",
+    states: [
+      { id: "pending", label: "Waiting for you", result: "message-pending.shaped", calls: { read: "hold" } },
+      { id: "acknowledging", label: "Acknowledging", result: "message-pending.shaped", act: { click: "Got it" }, calls: { read: "hold", update: "hold" } },
+      { id: "acknowledged", label: "Got it", result: "message-acknowledged.shaped" },
+      { id: "sent", label: "Sent by you", result: "message-sent.shaped" },
+      { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
   },
   {
@@ -114,8 +127,10 @@ export const SURFACES = [
 
 /**
  * The view a hash names, or null when the hash isn't the index's. The Flows tab is the default and shows every flow;
- * `?flow=…&step=…` steps through one (the step counted from 1; the page falls back to every flow for an id no file
- * has, and to step 1 past the last). `?view=web` and `?view=mcp` are the Components tab's two canvases.
+ * `?flow=…&step=…` steps through one, counting the places in the view's lane from 1 (the page falls back to every flow
+ * for an id no file has, and to the first place past the last), and `platform=…` shows the flows as recorded on one
+ * platform (the page falls back to our journey for an id bots.json doesn't list), with `splices=1` laying our journey
+ * over it. `?view=web` and `?view=mcp` are the Components tab's two canvases.
  */
 export function parseIndexHash(hash) {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -123,30 +138,120 @@ export function parseIndexHash(hash) {
   const params = new URLSearchParams(query);
   const named = params.get("view");
   const step = Number(params.get("step"));
-  return { tab: named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
-    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1 };
+  if (named === "tools") return { tab: "flows", sub: "web", flow: "", step: 1, platform: "", splices: false, artboard: "overview" };
+  const overview = (!named || named === "matrix") && !params.get("flow") && (!params.get("artboard") || params.get("artboard") === "overview");
+  let tab = "flows";
+  if (named === "evals") tab = "evals";
+  else if (named === "brand") tab = "brand";
+  else if (named === "web" || named === "mcp") tab = "components";
+  return { tab, sub: named === "mcp" ? "mcp" : "web",
+    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
+    splices: params.get("splices") === "1",
+    ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
+    ...(overview && params.get("overviewStep") ? { overviewStep: params.get("overviewStep") } : {}),
+    ...(overview && named === "matrix" ? { mapView: "matrix" } : {}),
+    ...(params.has("eval") ? { eval: params.get("eval") } : {}) };
 }
 
 /** The hash for a view, leaving out every default, so a shared link is as short as it can be. */
 export function indexHash(view) {
   const params = new URLSearchParams();
-  if (view.tab === "components") params.set("view", view.sub);
-  else if (view.flow) {
-    params.set("flow", view.flow);
-    if (view.step !== 1) params.set("step", String(view.step));
+  if (view.tab === "evals") {
+    params.set("view", "evals");
+    if (view.eval) params.set("eval", view.eval);
+    if (view.platform) params.set("platform", view.platform);
+  }
+  else if (view.tab === "brand") params.set("view", "brand");
+  else if (view.tab === "components") params.set("view", view.sub);
+  else {
+    if (view.flow) {
+      params.set("flow", view.flow);
+      if (view.step !== 1) params.set("step", String(view.step));
+    }
+    if (view.artboard) params.set("artboard", view.artboard);
+    if (!view.flow && (!view.artboard || view.artboard === "overview") && view.mapView === "matrix") params.set("view", "matrix");
+    if (view.sub === "web" && !view.flow && (!view.artboard || view.artboard === "overview") && view.overviewStep) {
+      params.set("overviewStep", view.overviewStep);
+    }
+    if (view.platform) params.set("platform", view.platform);
+    if (view.platform && view.splices) params.set("splices", "1");
   }
   const query = params.toString();
   return `#dev/components${query ? `?${query}` : ""}`;
 }
 
-/** The name of a flow's own scenario, the one the whole journey must make true. */
-export const DONE_SCENARIO = "Done";
+/** The key of `observed` for runs recorded in a browser or in Studio, the same whatever bot the person uses. */
+export const BROWSER = "browser";
 
-/** A flow as a Gherkin `.feature`: the Feature with its story, the flow's own scenario, then a scenario per step. Each
- * falsifier is a `# Falsifier:` comment under its scenario, as the eval contracts carry it. This is what an agent is
- * handed to make pass. */
-export function gherkin(flow) {
-  const scenario = (name, { given, when, then, falsifier }) =>
-    [`  Scenario: ${name}`, `    Given ${given}`, `    When ${when}`, `    Then ${then}`, `    # Falsifier: ${falsifier}`].join("\n");
-  return [`Feature: ${flow.title}`, `  ${flow.story}`, scenario(DONE_SCENARIO, flow.done), ...flow.steps.map(step => scenario(step.title, step))].join("\n\n") + "\n";
+/** The bots the page draws, each with a mark in `BOT_GLYPHS` (`McpAppsIndex.tsx`). */
+export const BOT_NAMES = ["Grok Bot", "Grok", "Claude", "Claude Duet", "ChatGPT"];
+
+/** Our journey's words with its bot filled in: `{bot}` is the step's cast bot, `{bot:<platform id>}` that platform's
+ * bot, and either reads as the selected platform's bot when one is selected. */
+export function fillBot(text, platforms, { cast, selected } = {}) {
+  return text.replace(/\{bot(?::([a-z-]+))?\}/g, (whole, id) => (selected ?? platforms.find(item => item.id === (id ?? cast)))?.bot ?? whole);
+}
+
+/** The platform a flow's own words name by default: its first bot step's. A browser or Studio step, the title and the
+ * story fill `{bot}` from it. */
+export function flowCast(flow) {
+  return flow.steps.find(step => step.cast)?.cast;
+}
+
+/** Whether a flow is an illustrated collaboration journey: its steps demonstrate evals and nothing was recorded. */
+export const illustrated = flow => flow.steps.some(step => step.evals?.length);
+
+/**
+ * A flow as seen in one place, in order. With no place, our journey: each of our steps. On a platform, its ground
+ * truth: each of our steps as recorded there (a bot step on that platform, a browser or Studio step in `browser`), a gap
+ * where it never was, and the platform's own steps that aren't ours where they happened. An illustrated journey is
+ * always its illustration.
+ */
+export function lane(flow, platform) {
+  if (!platform || illustrated(flow)) return flow.steps.map(step => ({ kind: "intent", step }));
+  const entries = flow.observed?.[platform] ?? [];
+  // A step that isn't ours follows the recorded step before it, or opens the journey.
+  const after = new Map();
+  let anchor = "";
+  for (const entry of entries) {
+    if (entry.step) anchor = entry.step;
+    else after.set(anchor, [...(after.get(anchor) ?? []), entry]);
+  }
+  const extra = id => (after.get(id) ?? []).map(entry => ({ kind: "observed", entry, on: platform }));
+  return [...extra(""), ...flow.steps.flatMap(step => {
+    const on = step.cast ? platform : BROWSER;
+    const entry = (flow.observed?.[on] ?? []).find(item => item.step === step.id);
+    return [entry ? { kind: "observed", entry, step, on } : { kind: "gap", step, on }, ...(step.cast ? extra(step.id) : [])];
+  })];
+}
+
+/** Where a platform's ground truth departs from our journey, as the team's decision to make: one of ours never seen
+ * there (add it or make it true), one of its own that isn't ours (remove it or adopt it), one whose run started from a
+ * state other than our Given (run it again), or one seen but not as we intend. Only a recording that says
+ * `departs: null` came out as ours; one that stopped short, or says nothing, is not taken as agreement. A browser or
+ * Studio step is the same on every platform, so it is never a splice. */
+export function splice(item) {
+  if (item.on === BROWSER || item.kind === "intent") return undefined;
+  if (item.kind === "gap") return "Expected, not observed";
+  if (!item.entry.step) return "Not in our journey";
+  if (item.entry.setup && item.entry.departs !== null) return "Not a fair run";
+  return item.entry.departs === null && !item.entry.blocked ? undefined : "Differs from ours";
+}
+
+/** A place's state on its platform: recorded as ours, recorded and differing, recorded from a starting state other than
+ * our Given (to run again), stopped short, never recorded there, or a step the platform took that isn't ours. Our
+ * journey's own places have none. */
+export function state(item) {
+  if (item.kind === "intent") return undefined;
+  if (item.kind === "gap") return "gap";
+  if (item.entry.setup && item.entry.departs !== null) return "rerun";
+  if (item.entry.blocked) return "blocked";
+  if (!item.entry.step) return "extra";
+  return item.entry.departs === null ? "ours" : "differs";
+}
+
+/** How many of our journey's bot steps a platform's recordings cover. */
+export function seen(flow, platform) {
+  const ours = flow.steps.filter(step => step.cast && !step.evals?.length);
+  return { seen: ours.filter(step => (flow.observed?.[platform] ?? []).some(entry => entry.step === step.id)).length, of: ours.length };
 }

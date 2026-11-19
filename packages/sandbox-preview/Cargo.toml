@@ -8,7 +8,9 @@ publish = false
 [workspace]
 
 [dependencies]
+platform-telemetry = { path = "../platform-telemetry" }
 system-identity = { path = "../identity" }
+system-service-lifecycle = { path = "../../apps/agent/extensions/service-lifecycle" }
 anyhow = "1"
 async-trait = "0.1"
 async-stream = "0.3"

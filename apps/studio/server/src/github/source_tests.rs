@@ -50,17 +50,7 @@ async fn only_final_merges_for_the_selected_repository_and_branch_are_observed()
         .route("/{*path}", get(reply))
         .with_state(mode.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let app = GitHubApp {
-        app_id: 1,
-        slug: "fixture".into(),
-        client_id: String::new(),
-        client_secret: String::new(),
-        private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
-        api: format!("http://{address}"),
-        web: String::new(),
-        callback: None,
-        http: reqwest::Client::new(),
-    };
+    let app = GitHubApp::fixture(&format!("http://{address}"));
     let repository = Repository {
         id: 1,
         full_name: "owner/repo".into(),

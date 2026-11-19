@@ -5,13 +5,15 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelAddAction } from './components/PanelAddAction';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
-import { SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
-import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, savePreviewLinks, type DeliveryVariableEnvironment, type PreviewLinks, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { userMessage } from "./api-errors.mjs";
+import { runAction } from './run-action';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'delivery', label: 'Delivery' }, { value: 'build', label: 'Build' },
@@ -27,6 +29,7 @@ export function ProjectVariables(props: ProjectSettingsProps) {
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [records, setRecords] = useState<ProjectVariable[] | null>(null);
   const [deliveryEnvironment, setDeliveryEnvironment] = useState<DeliveryVariableEnvironment | null>(null);
+  const [previewLinks, setPreviewLinks] = useState<PreviewLinks | null>(null);
   const [environmentName, setEnvironmentName] = useState('');
   const [form, setForm] = useState<VariableInput | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -39,16 +42,15 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setEnvironmentName(data.deliveryEnvironment.name); } })
-      .catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
+    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setPreviewLinks(data.previewLinks ?? null); setEnvironmentName(data.deliveryEnvironment.name); } })
+      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
 
-  async function act(operation: () => Promise<void>, message: string) {
+  async function act(operation: () => Promise<void>, message = '', toastId?: string) {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
-    try { await operation(); if (mounted.current) setNotice(message); }
-    catch (failure) { if (mounted.current) setError((failure as Error).message); }
+    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); } }) === 'ok' && mounted.current) setNotice(message); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {
@@ -67,6 +69,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
   }
   return <div className="grid gap-4" aria-busy={busy}>
+    {(deliveryEnvironment || previewLinks) && <SettingsSection label="Delivery" className="grid gap-3">
     {deliveryEnvironment && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(async () => {
       const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
       if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
@@ -78,11 +81,22 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
     </form>}
+    {previewLinks && <div className={`${formClass} grid gap-1`}>
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
+          onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
+        Send a preview link
+      </label>
+      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && (previewLinks.sizePage
+        ? <> Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
+        : ' Not available: this installation runs no preview service.')}</p>
+    </div>}
+    </SettingsSection>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
-    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : 'Variable saved.'); }}>
+    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>
       <Field label="Environment"><Input maxLength={128} placeholder="Project default" value={form.environment}
@@ -107,7 +121,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
           <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
-          onConfirm={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')} onCancel={() => setDeleting(null)} />}>
+          onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
   </div>;

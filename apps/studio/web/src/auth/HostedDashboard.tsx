@@ -7,6 +7,8 @@ import { PageShell } from '../components/PageShell';
 import { ListPanel } from '../components/ListPanel';
 import { ListRow } from '../components/ListRow';
 import { LoadingPulse } from '../components/LoadingPulse';
+import { userMessage } from "../api-errors.mjs";
+import { signOut } from './sign-out';
 
 type Tenant = { id: string; name: string; url: string };
 
@@ -19,12 +21,12 @@ export function HostedDashboard() {
     let current = true;
     request<{ tenants: Tenant[] }>('/auth/tenants')
       .then(result => { if (current) setTenants(result.tenants); })
-      .catch(failure => { if (current) setError(failure instanceof Error ? failure.message : 'Could not load your teams.'); })
+      .catch(failure => { if (current) setError(userMessage(failure, 'Could not load your teams. Refresh the page.')); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, []);
   return <PageShell screenKey="hosted-dashboard">
-    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().catch(failure => setError(failure instanceof Error ? failure.message : 'Could not sign out. Try again.'))}>Sign out</Button>}>
+    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void signOut(logout)}>Sign out</Button>}>
       {loading && <LoadingPulse label="Loading…" />}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && tenants.length === 0 && <p>You have not been added to a team.</p>}

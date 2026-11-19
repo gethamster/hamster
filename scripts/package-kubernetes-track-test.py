@@ -6,7 +6,9 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import io
 import struct
+import tarfile
 import tempfile
 import unittest
 
@@ -39,6 +41,12 @@ def package(root):
     binary = root / 'bin/system-agent'; binary.parent.mkdir()
     header = bytearray(64); header[:4] = b'\x7fELF'; header[4:6] = b'\x02\x01'; struct.pack_into('<H',header,18,62)
     binary.write_bytes(header)
+    sandbox = root / 'sandbox'; sandbox.mkdir()
+    with tarfile.open(sandbox / 'agent.tar.gz', 'w:gz') as bundle:
+        bundle.add(binary, 'bin/system-agent')
+    (sandbox / 'agent.json').write_text(json.dumps(dict(schemaVersion=1, contract=1, digest='d'*64,
+        archive=dict(name='agent.tar.gz', sha256=owner.digest(sandbox / 'agent.tar.gz'),
+                     bytes=(sandbox / 'agent.tar.gz').stat().st_size))))
     (root / 'bin/native_package.py').write_text('# fixture verifier entrypoint\n')
     (root / 'manifest.schema.json').write_text('{}\n')
     source_sha = owner.source_digest(sources)
@@ -47,7 +55,7 @@ def package(root):
         source=dict(gitCommit='a'*40,dirty=False,sha256=source_sha,files=sources,packagedFiles=sources),
         adamSdk=owner.sdk_identity(app),platform=dict(os='Linux',architecture='x86_64',rustTarget='x86_64-unknown-linux-gnu'),
         build=dict(profile='release',rustc='fixture',execution=dict(profile='studio',sandboxBackend='openshell',
-            modelProvider='vertex',modelId='gemini-4-argon',contextWindowTokens=32768)),
+            modelProvider='vertex',modelId='gemini-4-hydrogen',contextWindowTokens=32768)),
         artifacts=dict(binarySha256=binary_sha,compiledManifestSha256=records[0]['sha256'],
             sourceGraphSha256=graph,nativeDeploymentId=owner.deployment_identity(graph,binary_sha)),files=owner.inventory(root))
     (root / 'manifest.json').write_text(json.dumps(manifest))
@@ -199,6 +207,82 @@ class MetadataTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.generate(wrong)
         for uri in ('oci://localhost:5000/test@sha256:'+'a'*64,'oci://docker.io/a/../b@sha256:'+'a'*64):
             with self.assertRaises(ValueError): producer.image_reference(dict(uri=uri,sha256='a'*64,bytes=1))
+
+
+class FixtureRegistry:
+    """Serve the fixture images as registry objects; the agent's package is two layers."""
+    def __init__(self, docker, package_path, extra_layer=None):
+        self.objects, self.requests = {}, []
+        def tar(entries):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w:gz') as layer:
+                for name, payload in entries:
+                    info = tarfile.TarInfo(name)
+                    if payload is None:
+                        info.type = tarfile.DIRTYPE
+                        layer.addfile(info)
+                    else:
+                        info.size, info.mode = len(payload), 0o755
+                        layer.addfile(info, io.BytesIO(payload))
+            return data.getvalue()
+        files = sorted(path for path in package_path.rglob('*') if path.is_file())
+        layers = [tar([('opt/system-native/' + str(path.relative_to(package_path)), path.read_bytes()) for path in files]
+                      + [('opt/system-native/stale', b'old')]),
+                  tar([('opt/system-native/.wh.stale', b'')] + (extra_layer or []))]
+        for reference in list(docker.raw):
+            name = reference.split('/')[2].split('@')[0]
+            config = producer.encoded(dict(os='linux', architecture='amd64', config=dict(
+                Labels=docker.local[reference]['Config']['Labels'])))
+            digests = [] if name != 'agent' else layers
+            for blob in (config, *digests):
+                self.objects['sha256:' + producer.sha(blob)] = blob
+            manifest = producer.encoded(dict(schemaVersion=2, config=dict(digest='sha256:' + producer.sha(config)),
+                layers=[dict(digest='sha256:' + producer.sha(blob)) for blob in digests]))
+            self.objects['sha256:' + producer.sha(manifest)] = manifest
+            pin = docker.root['tracks']['developer-preview']['components'][name]['artifacts'][producer.TARGET]
+            for entry in docker.root['tracks'].values():
+                entry['components'][name]['artifacts'][producer.TARGET] = dict(
+                    uri='oci://docker.io/fixture/' + name + '@sha256:' + producer.sha(manifest),
+                    sha256=producer.sha(manifest), bytes=len(manifest))
+        self.root = docker.root
+
+    def open(self, request, timeout=None):
+        url = request if isinstance(request, str) else request.full_url
+        self.requests.append(url)
+        if url.startswith('https://auth.docker.io/'):
+            return io.BytesIO(b'{"token":"anonymous"}')
+        return io.BytesIO(self.objects[url.rsplit('/', 1)[1]])
+
+
+class RegistryReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(); self.addCleanup(self.temporary.cleanup)
+        self.path = Path(self.temporary.name)
+        self.manifest = package(self.path / 'agent')
+
+    def generate(self, registry):
+        with producer.RegistryImages(opener=registry, artifact_token=lambda: 'unused') as images:
+            return producer.generate(registry.root, 'developer-preview', images)
+
+    def test_reads_pinned_images_and_agent_package_without_docker(self):
+        registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent')
+        result = self.generate(registry)
+        self.assertEqual(result['components']['agent']['native_deployment_id'], self.manifest['artifacts']['nativeDeploymentId'])
+        self.assertTrue(all(url.startswith(('https://registry-1.docker.io/v2/fixture/', 'https://auth.docker.io/'))
+                            for url in registry.requests))
+
+    def test_agent_image_without_its_sandbox_bundle_is_refused(self):
+        registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent',
+                                   extra_layer=[('opt/system-native/sandbox/.wh.agent.tar.gz', b'')])
+        with self.assertRaises(ValueError):
+            self.generate(registry)
+
+    def test_tampered_registry_object_is_refused(self):
+        registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent')
+        digest = next(key for key, value in registry.objects.items() if len(value) > 1000)
+        registry.objects[digest] = registry.objects[digest] + b'x'
+        with self.assertRaisesRegex(ValueError, 'differs from its digest'):
+            self.generate(registry)
 
 
 if __name__ == '__main__': unittest.main()

@@ -56,8 +56,28 @@ pub struct Record {
     /// SHA-256 of the organization execution grant this generation booted with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_sha256: Option<String>,
+    /// SHA-256 of that grant without its application revisions and runtime URLs, and the
+    /// revision itself (`boot::Grant`). While System signs for this revision, a grant
+    /// that differs only in those keeps the generation serving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_scope_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_revision: Option<String>,
+    /// The workspace image revision this sandbox was created for (`workspace_image.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
+    /// When the owner first saw this serving workspace behind the installed
+    /// workspace image revision, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_behind_since: Option<u64>,
+    /// Digest of the delivered agent the current generation booted with; none for an
+    /// image that carries its own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_digest: Option<String>,
+    /// When the owner first saw this serving workspace on an agent that is not the
+    /// installed one, in Unix seconds (`Owner::upgrade_quiet_workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_behind_since: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// Access's start image report for a sandbox, kept until Studio accepts
@@ -113,6 +133,29 @@ pub struct Promotion {
     /// An image refresh keeps the source runtime. Older intents request Docker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<PromotionCreate>,
+}
+
+/// Original create inputs for one uncommitted physical target, without credentials.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotionCreate {
+    pub request_id: String,
+    pub target_name: String,
+    pub template: String,
+    pub authority: super::placement::Authority,
+    pub access_origin: String,
+    pub workspace: String,
+    pub policy: Vec<u8>,
+    pub providers: Vec<String>,
+    pub command: Vec<String>,
+    /// Whether this target may take another copy after an owner restart cut one
+    /// short. Set by the owner that plans the target and cleared when a copy into
+    /// it fails. A target planned by an earlier owner has no such record, kept its
+    /// image definitions outside the workspace, and is discarded as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reusable: bool,
 }
 
 pub fn workspace_key(project: &str) -> String {

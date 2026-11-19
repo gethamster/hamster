@@ -3,8 +3,9 @@ import { request } from "./api";
 import { clearOperation, durableAction, pendingOperation } from "./agent-intelligence";
 import { splitFrontmatter } from "./markdown.mjs";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import type { DocumentView } from "./knowledge-types";
+import { userMessage } from "./api-errors.mjs";
 
 type Edit = { expectedRevision: string; title: string; content: string };
 export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved: (view: DocumentView) => void) {
@@ -18,7 +19,6 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
   const alive = useRef(true);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
-  const feedback = useActionFeedback();
   const editable = view.canEdit === true;
   const locked = !editable || !!error && !!pendingOperation(identity);
   const url = `/api/v1/projects/${projectId}/knowledge/documents/${view.document.id}`;
@@ -47,9 +47,9 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
           const updated = await request<DocumentView>(url);
           if (alive.current) onSaved(updated);
           if (latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
-        } catch { if (alive.current) feedback("Changes saved, but the latest document could not be loaded. Refresh to see its activity."); }
+        } catch (failure) { if (alive.current) toast.warning("Changes saved, but the latest document could not be loaded. Refresh to see its activity.", { id: "knowledge:reload", description: userMessage(failure) }); }
       }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setVersion(value => value + 1); }
   }
   const flush = useRef(save); flush.current = save;
@@ -69,7 +69,7 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
       clearOperation(identity); clearTitle(); clearContent();
       baseline.current = { title: updated.document.title || "", content: splitFrontmatter(updated.document.content).body, revision: updated.revision };
       if (alive.current) { onSaved(updated); setError(""); }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
   return { title: editable ? title : view.document.title || "", content: editable ? content : body,
     setTitle, setContent, save, error, locked, discard };

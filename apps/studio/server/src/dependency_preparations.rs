@@ -1,6 +1,6 @@
 //! Automatically prepare project dependencies through the managed build service.
 //! Source credentials stay in Studio; only verified artifacts reach thread boot.
-use crate::managed_releases::client::Client;
+use crate::managed_releases::client::{Client, NotTaken};
 use crate::{
     AppState, agent_access,
     auth::CurrentUser,
@@ -16,9 +16,13 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::{collections::HashMap, path::Path as FilePath, time::Duration};
+use std::{path::Path as FilePath, time::Duration};
 use tokio::process::Command;
 use uuid::Uuid;
+
+mod slots;
+#[cfg(test)]
+pub(crate) mod slots_tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -447,19 +451,37 @@ async fn save(
     Ok(())
 }
 
-async fn reconcile(
-    state: &AppState,
-    project: Uuid,
-    seen: &mut HashMap<String, String>,
-) -> AppResult<()> {
+/// One pass over a project: request what its repositories need, retire what they no
+/// longer need, then read the results. A Studio that a newer one with other runtimes
+/// is replacing only reads results.
+async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) -> AppResult<()> {
     let Some(client) = client(state, project).await? else {
         return Ok(());
     };
-    let sources = crate::source::project_sources(&state.pool, project).await?;
-    let retry: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_dependency_preparations WHERE project_id=$1 AND retry_requested)").bind(project).fetch_one(&state.pool).await?;
-    if retry {
-        seen.retain(|key, _| !key.starts_with(&format!("{project}/")));
+    let configured_runtimes = runtimes()?;
+    if !slots::current(state, &configured_runtimes).await? {
+        refresh(state, project, &client).await?;
+        return Ok(());
     }
+    let archived: bool =
+        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM projects WHERE id=$1")
+            .bind(project)
+            .fetch_one(&state.pool)
+            .await?;
+    if archived {
+        // No thread starts in an archived project, so nothing reads its preparations.
+        // Another project on the same Releases scope keeps the scope's slots.
+        if !slots::shared_scope(state, &client).await? {
+            client.retire_preparations().await?;
+        }
+        passes.forget(&format!("{project}/"));
+        sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1")
+            .bind(project)
+            .execute(&state.pool)
+            .await?;
+        return Ok(());
+    }
+    let sources = crate::source::project_sources(&state.pool, project).await?;
     let old_repositories: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT repository_id FROM project_dependency_preparations WHERE project_id=$1",
     )
@@ -472,11 +494,10 @@ async fn reconcile(
             .any(|source| source.binding.repository_id == repository)
         {
             client.retire_preparation(&repository, None).await?;
-            seen.retain(|key, _| !key.starts_with(&format!("{project}/{repository}/")));
+            passes.forget(&format!("{project}/{repository}/"));
             sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2").bind(project).bind(repository).execute(&state.pool).await?;
         }
     }
-    let configured_runtimes = runtimes()?;
     let obsolete: Vec<(String,String,String,String)> = sqlx::query_as("SELECT repository_id,workspace,ecosystem,platform FROM project_dependency_preparations WHERE project_id=$1").bind(project).fetch_all(&state.pool).await?;
     for (repository, workspace, ecosystem, platform) in obsolete {
         if configured_runtimes
@@ -490,9 +511,20 @@ async fn reconcile(
             .await?;
         sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2 AND platform=$3 AND workspace=$4 AND ecosystem=$5").bind(project).bind(repository).bind(platform).bind(workspace).bind(ecosystem).execute(&state.pool).await?;
     }
+    // A retry is taken once. A flag that stayed set made every pass ask Releases to
+    // build each failed preparation again.
+    let retried: Vec<String> = sqlx::query_scalar("UPDATE project_dependency_preparations SET retry_requested=false WHERE project_id=$1 AND retry_requested RETURNING repository_id").bind(project).fetch_all(&state.pool).await?;
+    for repository in &retried {
+        passes.forget(&format!("{project}/{repository}/"));
+    }
     for source in &sources {
+        let retried = retried.contains(&source.binding.repository_id);
+        // Whether Releases was asked for anything of this repository in this pass.
+        let asked = std::sync::atomic::AtomicBool::new(false);
         let source_result: AppResult<()> = async {
-        let commit = source.tip().await?;
+        let Some(commit) = source.tip().await? else {
+            return Ok(());
+        };
         for mut runtime in configured_runtimes.clone() {
             runtime["repository_name"] = json!(
                 source
@@ -503,12 +535,16 @@ async fn reconcile(
                     .unwrap_or("repository")
             );
             let key = format!("{project}/{}/{}/{}", source.binding.repository_id, json!(source.binding), runtime);
-            if seen.get(&key) == Some(&commit) {
+            if passes.settled(&key, &commit) {
                 continue;
             }
+            // A retry whose request Releases did not take goes with the next attempt.
+            let retry = retried || passes.retry_owed(&key, &commit);
             let (discovery, tree) = discover(source, &commit, &runtime).await?;
+            asked.store(true, std::sync::atomic::Ordering::Relaxed);
             let platform = runtime["platform"].as_str().unwrap_or_default();
             let mut retained = Vec::new();
+            let mut not_taken = false;
             for selection in discovery["preparations"].as_array().into_iter().flatten() {
                 retained.push((
                     selection["workspace"].as_str().unwrap_or(".").to_owned(),
@@ -517,13 +553,16 @@ async fn reconcile(
                         .unwrap_or("unknown")
                         .to_owned(),
                 ));
-                let result: AppResult<(Value, String)> = async {
-                    let (inputs,mappings) = private_inputs(&sources,&client,selection).await?;
+                let result: Result<(Value, String), NotTaken> = async {
+                    let (inputs,mappings) = private_inputs(&sources,&client,selection).await.map_err(|error| {
+                        tracing::warn!(%project, %error, "private dependency sources of a workspace could not be read");
+                        NotTaken(None)
+                    })?;
                     let request = json!({"source":source_request(source,&client),"revision":revision(source,&client,&commit,&tree),"platform":platform,"source_inputs":inputs,"retry":retry,
                         "preparation":{"workspace":selection["workspace"],"ecosystem":selection["ecosystem"],"fingerprint":selection["fingerprint"],"base_image":runtime["base_image"],
                             "implementation_sha256":runtime["implementation"],"runtime":runtime,"selection":selection,"git_dependencies":mappings}});
                     let build = client.prepare(&request).await?;
-                    let id = build["id"].as_str().ok_or_else(|| AppError::Unavailable("Preparation returned no build identity.".into()))?.to_owned();
+                    let id = build["id"].as_str().ok_or(NotTaken(None))?.to_owned();
                     Ok((request,id))
                 }.await;
                 match result {
@@ -542,8 +581,10 @@ async fn reconcile(
                         .await?
                     }
                     Err(error) => {
-                        tracing::warn!(%project, %error, "workspace dependency preparation could not be requested");
-                        save(state,project,&source.binding.repository_id,platform,selection,&commit,&json!({}),"",&json!({"result":{"outcome":{"status":"failed","reason":"Preparation could not be requested. Check source access and builder availability, then retry."}}})).await?;
+                        tracing::warn!(%project, repository = %source.binding.repository_id, workspace = selection["workspace"].as_str().unwrap_or("."), ecosystem = selection["ecosystem"].as_str().unwrap_or("unknown"),
+                            selection_bytes = selection.to_string().len(), %error, "workspace dependency preparation could not be requested");
+                        not_taken = true;
+                        save(state,project,&source.binding.repository_id,platform,selection,&commit,&json!({}),"",&slots::unrequested(error)).await?;
                     }
                 }
             }
@@ -580,14 +621,41 @@ async fn reconcile(
                     .await?;
                 sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2 AND platform=$3 AND workspace=$4 AND ecosystem=$5").bind(project).bind(&source.binding.repository_id).bind(platform).bind(workspace).bind(ecosystem).execute(&state.pool).await?;
             }
-            seen.insert(key, commit.clone());
+            if not_taken {
+                passes.deferred(key, &commit, retry);
+            } else {
+                passes.requested(key, &commit);
+            }
         }
         Ok(())
         }.await;
         if let Err(error) = source_result {
             tracing::warn!(%project, repository = %source.binding.repository_id, %error, "repository preparation unavailable; continuing other repositories");
+            if retried && !asked.load(std::sync::atomic::Ordering::Relaxed) {
+                // Releases was asked for nothing, so the retry is still owed.
+                sqlx::query("UPDATE project_dependency_preparations SET retry_requested=true WHERE project_id=$1 AND repository_id=$2")
+                    .bind(project).bind(&source.binding.repository_id).execute(&state.pool).await?;
+            }
         }
     }
+    let upstream = refresh(state, project, &client).await?;
+    // A pass can outlast a release: only a Studio that is still the current one
+    // retires what another Studio may have requested meanwhile.
+    if !slots::current(state, &configured_runtimes).await? {
+        return Ok(());
+    }
+    // Every slot this pass could request is requested and recorded by now. What is
+    // left in Releases without a reader, or for a thread image that is gone, leaves.
+    let retired =
+        slots::retire_unwanted(state, project, &client, &configured_runtimes, &upstream).await;
+    for repository in slots::unsettled(state, project, &upstream).await? {
+        passes.forget(&format!("{project}/{repository}/"));
+    }
+    retired
+}
+
+/// Copies the state of each current preparation in Releases to Studio's record of it.
+async fn refresh(state: &AppState, project: Uuid, client: &Client) -> AppResult<Value> {
     let current = client.get("preparations").await?;
     for upstream in current.as_array().into_iter().flatten() {
         let mut record = upstream.clone();
@@ -596,7 +664,7 @@ async fn reconcile(
                 .bind(project).bind(record["build"]["id"].as_str().unwrap_or_default()).fetch_optional(&state.pool).await?.flatten();
             if let Some(tail) = cached {
                 record["logTail"] = json!(tail);
-            } else if let Ok(tail) = failure_log(&client, &record).await {
+            } else if let Ok(tail) = failure_log(client, &record).await {
                 record["logTail"] = json!(tail);
             }
         }
@@ -605,7 +673,7 @@ async fn reconcile(
                 .bind(project).bind(id).bind(&record).execute(&state.pool).await?;
         }
     }
-    Ok(())
+    Ok(current)
 }
 
 async fn failure_log(client: &Client, record: &Value) -> AppResult<String> {
@@ -651,27 +719,62 @@ async fn failure_log(client: &Client, record: &Value) -> AppResult<String> {
     Ok(text)
 }
 
+/// Reconciles one project unless another Studio is doing so. Two Studios run while a
+/// release replaces one; both asking for the same retry would each start a build, and
+/// the stored build would be whichever saved last. The one that skips looks again on
+/// its next pass.
+async fn reconcile_alone(
+    state: &AppState,
+    project: Uuid,
+    passes: &mut slots::Passes,
+) -> AppResult<()> {
+    let mut alone = state.pool.begin().await?;
+    let owner: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("studio.dependency-preparation:{project}"))
+            .fetch_one(&mut *alone)
+            .await?;
+    if !owner {
+        return Ok(());
+    }
+    let reconciled = reconcile(state, project, passes).await;
+    alone.commit().await?;
+    reconciled
+}
+
 /// Polling makes source-event loss and restarts harmless. Failed projects do not
 /// prevent independent projects from preparing their dependencies.
 pub async fn run(state: AppState) {
-    let mut seen = HashMap::new();
+    let mut passes = slots::Passes::default();
+    slots::keep_standing(state.clone()).await;
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let projects: Result<Vec<Uuid>, _> = sqlx::query_scalar("SELECT project_id FROM project_repositories UNION SELECT project_id FROM our_git_repositories WHERE selected UNION SELECT project_id FROM project_dependency_preparations")
-            .fetch_all(&state.pool).await;
-        match projects {
-            Ok(projects) => {
-                for project in projects {
-                    if let Err(error) = reconcile(&state, project, &mut seen).await {
-                        tracing::warn!(%project, %error, "dependency preparation unavailable; threads use ordinary installation");
-                    }
-                }
-            }
-            Err(error) => tracing::warn!(%error, "dependency preparation projects unavailable"),
+        if let Err(error) = pass(&state, &mut passes).await {
+            tracing::warn!(%error, "dependency preparation projects unavailable");
         }
     }
+}
+
+/// One pass over every project.
+async fn pass(state: &AppState, passes: &mut slots::Passes) -> AppResult<()> {
+    let configured_runtimes = runtimes()?;
+    passes.standing(slots::current(state, &configured_runtimes).await?);
+    // An archived project is listed only while it still has preparations to retire.
+    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT project_id FROM project_dependency_preparations UNION SELECT r.project_id FROM (SELECT project_id FROM project_repositories UNION SELECT project_id FROM our_git_repositories WHERE selected) r JOIN projects p ON p.id=r.project_id AND p.archived_at IS NULL")
+        .fetch_all(&state.pool).await?;
+    for project in projects {
+        if let Err(error) = reconcile_alone(state, project, passes).await {
+            tracing::warn!(%project, %error, "dependency preparation unavailable; threads use ordinary installation");
+        }
+    }
+    if slots::current(state, &configured_runtimes).await?
+        && let Err(error) = slots::retire_orphans(state).await
+    {
+        tracing::warn!(%error, "dependency preparation slots of projects that are gone could not be retired");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

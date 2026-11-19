@@ -1,315 +1,528 @@
-/* Studio's MCP Apps index (McpAppsIndex.tsx). Studio's tokens only. Each card is bare: the host's chrome, frame and
-   fonts are drawn by ChatGPT and Claude, not here. */
 .mcp-app-card-frame {
   display: block;
   border: 0;
   background: transparent;
+  max-width: 100%;
 }
 
-/* Flows. Every screen is drawn at its real width: a card at the host's inline 360, a chat at a 680 column, a dashboard
-   form at 440, a Studio page at a 1280 desktop. The step-through shows them at that size; the canvas shrinks them all
-   by one scale. Every grid here has one shrinkable column, so nothing wider than the window ever widens the page. */
-.mcp-index-canvas,
-.mcp-index-flow,
-.mcp-index-step,
-.mcp-index-screens,
-.mcp-index-step-text {
+.mcp-index-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: start;
-  gap: var(--space-3);
-  min-width: 0;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--brand-panel);
 }
-/* Each flow a band: a hairline above, its statement, then its lane. */
-.mcp-index-canvas {
-  justify-items: stretch;
-  gap: var(--space-10);
-  padding-bottom: var(--space-8);
-}
-.mcp-index-canvas > section {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--stroke-default);
-}
-.mcp-index-flow {
-  padding-bottom: var(--space-8);
-}
-.mcp-index-statement {
-  display: grid;
-  gap: var(--space-2);
-}
-.mcp-index-flow-heading {
+
+.journey-sidebar {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-}
-.mcp-index-flow-heading h2 {
-  margin: 0;
-  color: var(--text-primary);
-  font: var(--font-section-heading);
-}
-/* Type steps down: the page title, a flow's title, a step's title, then body. */
-.mcp-index-step h3 {
-  margin: 0;
-  font-size: var(--text-prose);
-  line-height: var(--text-prose--line-height);
-  font-weight: var(--weight-medium);
-}
-.mcp-index-done {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-}
-.mcp-index-story {
-  max-width: 48rem;
-  margin: 0;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-}
-/* A step's number sits apart from its title: small, muted, tabular. */
-.mcp-index-step-number {
-  margin-inline-end: var(--space-2);
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-regular);
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--brand-hairline);
 }
 
-/* The canvas: a lane per flow, its steps in one line at one shared scale, so a page reads wider than a card or a chat,
-   as it does in life. The lane scrolls sideways inside itself and fades at its end, so it reads as more to the right;
-   the end padding keeps the fade off the last step. The whole step opens it; what's in it takes no clicks. */
-.mcp-index-lane {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: max-content;
-  grid-template-rows: auto auto;
-  gap: var(--space-2) var(--space-8);
+.journey-sidebar-header {
+  display: flex;
+  align-items: center;
+  min-height: var(--space-16);
+  padding: var(--space-4);
+}
+
+.journey-sidebar-header h1 {
   margin: 0;
-  padding: 0 var(--space-12) var(--space-3) 0;
-  overflow-x: auto;
-  list-style: none;
-  mask-image: linear-gradient(to right, black calc(100% - var(--space-12)), transparent);
+  font-family: var(--brand-font-ui);
+  font-size: var(--brand-title);
+  line-height: 1.4;
+  font-weight: 500;
 }
-.mcp-index-lane > li {
-  position: relative;
+
+.journey-sections,
+.journey-component-sections {
   display: grid;
-  grid-row: span 2;
-  grid-template-rows: subgrid;
-  min-width: 12rem;
-}
-/* A filled surface one step up from the page, so a tile reads as an object without an outline. Each hugs its own
-   screens; a lane's tiles share a bottom edge, like objects on a shelf, with the captions on one line beneath. */
-.mcp-index-tile {
-  grid-area: 1 / 1;
-  align-self: end;
-  display: grid;
+  gap: var(--space-1);
   padding: var(--space-2);
-  background: var(--surface-selected);
-  border-radius: var(--radius-panel);
-}
-.mcp-index-lane > li:has(> .mcp-index-thumb-open:is(:hover, :focus-visible)) > .mcp-index-tile {
-  background: linear-gradient(var(--hover), var(--hover)), var(--surface-selected);
-}
-/* A page drawn in a tile keeps the page's own surface, so it doesn't melt into the tile's fill. */
-.mcp-index-tile .mcp-index-wireframe {
-  background: var(--surface-panel);
-}
-/* The arrow to the next step, in the caption row, centred in the gap on the caption's first line. */
-.mcp-index-arrow {
-  grid-area: 2 / 1;
-  justify-self: end;
-  margin-top: 1px;
-  margin-inline-end: calc(-1 * (var(--space-8) + 14px) / 2);
-  color: var(--text-muted);
-  pointer-events: none;
-}
-.mcp-index-thumb {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-6);
-  zoom: 0.5;
-}
-/* The caption sits in the lane's second row, under its tile, and wraps to the tile's width instead of widening it. */
-.mcp-index-caption {
-  grid-area: 2 / 1;
-  width: 0;
-  min-width: 100%;
-}
-.mcp-index-lane p {
-  margin: 0;
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  font-weight: var(--weight-medium);
-}
-.mcp-index-thumb-open {
-  position: absolute;
-  inset: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-panel);
-  background: none;
-  cursor: pointer;
+  border-bottom: 1px solid var(--brand-hairline);
 }
 
-/* The step-through: the flow's statement and the step arrows pinned while stepping, the arrows always in one place at
-   the bar's end; below it the step's screens at their real size, and beside them from 1280 up (below them under it)
-   the step's title and scenario. A Studio page takes the whole row, its scenario below. */
-.mcp-index-pinned {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+.journey-component-sections {
+  padding-left: var(--space-6);
+}
+
+.journey-index-search {
+  padding: var(--space-3) var(--space-2) var(--space-1);
+}
+
+.journey-sidebar-footer {
+  margin-top: auto;
+  padding: var(--space-2);
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.journey-main {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+}
+
+.journey-main:has(> .journey-canvas-workspace) {
+  overflow: hidden;
+}
+
+.journey-canvas-workspace {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-6);
-  justify-self: stretch;
-  padding: var(--space-3) 0;
-  background: var(--surface-panel);
-  border-bottom: 1px solid var(--stroke-default);
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
-.mcp-index-step {
-  justify-self: stretch;
-  gap: var(--space-6);
-  padding-top: var(--space-3);
-}
-@media (min-width: 1280px) {
-  .mcp-index-step {
-    grid-template-columns: fit-content(62%) minmax(20rem, 1fr);
-    align-items: start;
-    column-gap: var(--space-8);
-  }
-  .mcp-index-step:has(.mcp-index-web-screen) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.mcp-index-step-text {
-  justify-self: stretch;
-  justify-items: stretch;
-  gap: var(--space-4);
-}
-/* Friction is our note on the journey, not Gherkin: one line under the scenario, its label muted and inline. */
-.mcp-index-friction {
-  max-width: 48rem;
-  margin: 0;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-}
-.mcp-index-friction span {
-  color: var(--text-muted);
-  font-weight: var(--weight-medium);
-}
-.mcp-index-stepper {
+
+.journey-floating-controls {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  z-index: 2;
   display: flex;
-  flex: none;
+  align-items: center;
+  padding: var(--space-2);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--brand-panel);
+}
+
+.journey-detail-controls {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-4);
+}
+
+.journey-canvas-controls {
+  display: flex;
   align-items: center;
   gap: var(--space-1);
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  font-variant-numeric: tabular-nums;
-}
-/* A Gherkin scenario, always visible: its keywords in one muted column, the same width in every block; a Feature's
-   description sits under its title, and the falsifier is a muted `#` comment across both columns. A flow's own is
-   compact, in a filled panel. */
-.mcp-index-scenario {
-  display: grid;
-  grid-template-columns: 5rem minmax(0, 48rem);
-  gap: var(--space-2) var(--space-3);
-  align-items: baseline;
-  margin: 0;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-}
-/* The flow's own scenario stands out in a filled panel; its padding sits outside the content edge, so its labels
-   start where the title does. */
-.mcp-index-scenario[data-compact] {
-  justify-self: start;
-  gap: var(--space-1) var(--space-3);
-  margin-inline-start: calc(-1 * var(--space-4));
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-panel);
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-}
-.mcp-index-scenario dt {
-  color: var(--text-muted);
-  font-weight: var(--weight-medium);
-}
-.mcp-index-scenario dd {
-  margin: 0;
-}
-.mcp-index-scenario .mcp-index-description {
-  grid-column: 2;
-}
-.mcp-index-scenario .mcp-index-comment {
-  grid-column: 1 / -1;
-  color: var(--text-muted);
-}
-/* One frame per place the person is: their bot (chat, cards and what's missing, as one conversation), Studio, or a
-   page. A page wider than the screen scrolls inside its frame, never the page. */
-.mcp-index-surface {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-3);
-  max-width: 100%;
-  margin: 0;
-  padding: var(--space-4);
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-}
-.mcp-index-surface figcaption {
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-}
-/* A bot's frame: the bot's mark at the top left, its screens beside it. */
-.mcp-index-surface[data-mark] {
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-3);
-}
-.mcp-index-surface-body {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.mcp-index-bot-mark {
-  display: inline-flex;
-  color: var(--text-primary);
 }
 
-/* The screens, at their real widths (the card's frame sets its own). */
-.mcp-index-chat {
-  display: grid;
-  gap: var(--space-2);
-  width: 680px;
+.journey-control-divider {
+  width: 1px;
+  height: var(--space-4);
+  background: var(--brand-hairline);
+  margin-inline: var(--space-2);
 }
-/* Messages here are spaced by the chat's gap alone, so a frame ends at its last message. */
-.mcp-index-chat .chat-message {
+
+.journey-canvas-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.journey-artboard-index {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2);
+}
+
+.journey-index-empty {
+  padding: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-body);
+}
+
+.journey-artboard-index .nav-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--space-4);
+  height: auto;
+  min-height: var(--space-10);
+  align-items: flex-start;
+  padding: var(--space-2);
+  gap: var(--space-3);
+  white-space: normal;
+  text-align: left;
+}
+
+.journey-artboard-index .nav-row + .nav-row {
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.journey-index-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.journey-artboard-index .artboard-status {
+  margin-top: var(--space-1);
+}
+
+.journey-canvas-viewport {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scroll-behavior: auto;
+  background: var(--brand-shell);
+  outline-offset: -2px;
+}
+
+.journey-canvas-viewport[data-pan] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.journey-canvas-viewport[data-dragging] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.journey-canvas-viewport[data-pan] * {
+  cursor: inherit;
+}
+
+.journey-canvas-stage {
+  position: relative;
+  min-width: 100%;
+}
+
+.journey-canvas {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: top left;
+  display: grid;
+  gap: var(--journey-artboard-gap);
+  padding: var(--journey-artboard-gap);
+  width: max-content;
+  align-items: start;
+  justify-items: start;
+}
+
+.journey-artboard {
+  position: relative;
+}
+
+.journey-artboard-content {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  background: var(--brand-panel);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  padding: var(--journey-artboard-inset);
+}
+
+.journey-overall {
+  flex: 0 0 30rem;
+  width: 30rem;
+}
+
+.journey-overall h3 {
+  min-height: var(--space-12);
+  margin: 0 0 var(--space-4);
+  padding-block: var(--space-4);
+  font: 500 var(--brand-title)/1.4 var(--brand-font-ui);
+}
+
+.journey-scenario {
+  margin-top: var(--space-8);
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.journey-overall .journey-scenario {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.journey-scenario dl,
+.journey-scenario dd {
+  margin: 0;
+}
+
+.journey-scenario dl > div + div,
+.journey-scenario-note {
+  margin-top: var(--space-6);
+}
+
+.journey-scenario dt,
+.journey-scenario h5 {
+  margin: 0 0 var(--space-2);
+  color: var(--brand-muted);
+  font: 400 var(--brand-label)/var(--brand-body-leading) var(--brand-font-ui);
+}
+
+.journey-scenario .markdown-view {
+  font: 400 var(--brand-body)/var(--brand-body-leading) var(--brand-font-ui);
+}
+
+.journey-scenario .markdown-view p::first-letter {
+  text-transform: uppercase;
+}
+
+.journey-scenario .markdown-view > :last-child {
   margin-bottom: 0;
 }
-.mcp-index-chat strong {
-  font-weight: var(--weight-semibold);
+
+.mcp-index-lane .journey-scenario {
+  color: color-mix(in oklab, var(--brand-muted) 80%, var(--brand-panel));
+  transition: color var(--duration-fast) var(--ease-standard);
 }
-/* A numbered list in a reply, as the bot sends it. */
+
+.mcp-index-lane .journey-scenario:is(:hover, :focus-within) {
+  color: color-mix(in oklab, var(--brand-ink) 80%, var(--brand-muted));
+}
+
+.mcp-index-lane .journey-scenario :is(.markdown-view, dt, h5) {
+  color: inherit;
+}
+
+.journey-artboard-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.journey-artboard-heading {
+  margin: 0 0 var(--space-8);
+  max-width: 56rem;
+}
+
+.journey-artboard-heading h2 {
+  font-size: 2.25rem;
+  margin: 0;
+}
+
+.journey-artboard-heading p {
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+  color: var(--brand-muted);
+  margin: var(--space-3) 0 0;
+}
+
+.mcp-index-lane {
+  display: flex;
+  gap: var(--space-16);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  align-items: flex-start;
+}
+
+.mcp-index-lane > li {
+  width: 30rem;
+  flex: 0 0 30rem;
+}
+
+.journey-step-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  text-align: left;
+  width: 100%;
+  min-height: var(--space-12);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-4) 0;
+  background: none;
+  border: 0;
+  border-radius: var(--brand-radius);
+  color: var(--brand-ink);
+  cursor: pointer;
+  font: 500 var(--brand-title)/1.4 var(--brand-font-ui);
+}
+
+.journey-step-title > span:nth-child(2) {
+  flex: 1;
+}
+
+button.journey-step-title:hover, button.journey-step-title:focus-visible {
+  background: var(--brand-raised);
+  outline-offset: 4px;
+}
+
+.mcp-index-step-number {
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.mcp-index-origin-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--brand-muted);
+}
+
+.mcp-index-origin-mark[data-kind="live"] {
+  color: var(--brand-ink);
+}
+
+.mcp-index-origin-mark svg {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.mcp-index-screens {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  width: 30rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mcp-index-surface {
+  width: 100%;
+  margin: 0;
+  background: var(--brand-shell);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  overflow: hidden;
+}
+
+.journey-frame-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border-bottom: 1px solid var(--brand-hairline);
+  font-size: var(--brand-label);
+  font-weight: 500;
+}
+
+.journey-frame-header > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.journey-frame-person {
+  color: var(--brand-muted);
+  font-weight: 400;
+}
+
+.mcp-index-bot-mark {
+  display: inline-flex;
+  color: var(--brand-ink);
+}
+
+.mcp-index-surface-body {
+  display: grid;
+  gap: var(--journey-conversation-gap);
+  padding: var(--space-6);
+  min-width: 0;
+}
+
+.mcp-index-chat {
+  display: grid;
+  gap: var(--journey-conversation-gap);
+  min-width: 0;
+  width: 100%;
+}
+
+.mcp-index-chat .chat-message {
+  max-width: 100%;
+  margin: 0;
+  gap: 0;
+}
+
+.mcp-index-chat .chat-message-body {
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+  box-shadow: none;
+  padding: var(--journey-message-inset);
+  color: var(--brand-ink);
+}
+
+.mcp-index-chat .chat-message-outgoing {
+  max-width: 90%;
+}
+
+.mcp-index-chat .chat-message-outgoing .chat-message-body {
+  background: var(--brand-raised);
+  border-radius: var(--space-6);
+}
+
+.mcp-index-chat .chat-message-assistant .chat-message-body {
+  padding: 0;
+  background: none;
+  border-radius: 0;
+}
+
+.mcp-index-surface[data-agent="Grok Bot"] .chat-message-assistant .chat-message-body {
+  padding: var(--journey-message-inset);
+  background: var(--brand-raised);
+  border-radius: var(--space-6);
+}
+
+.mcp-index-surface[data-agent="Grok Bot"] .chat-message-outgoing .chat-message-body {
+  color: white;
+  background: var(--brand-info);
+}
+
+/* Claude Duet (claude.ai/duet): a messaging thread, the person's bubbles right in dark orange, Claude's left in grey,
+ * a short bubble each, and its one-tap reply chips in a row under the last one. */
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat {
+  gap: var(--space-2);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-outgoing {
+  justify-self: end;
+  margin-block: var(--space-3);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-outgoing .chat-message-body {
+  color: rgb(240 226 220);
+  background: rgb(92 42 26);
+  border-radius: var(--space-4);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-assistant {
+  max-width: 85%;
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-assistant .chat-message-body {
+  padding: var(--space-2) var(--space-3);
+  background: var(--brand-raised);
+  border-radius: var(--space-4);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat-options {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat-options .mcp-index-wireframe-button {
+  padding: var(--space-1) var(--space-3);
+  background: none;
+}
+
+.mcp-index-chat code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  background: var(--brand-raised);
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-1);
+}
+
+.mcp-index-chat strong {
+  font-weight: 600;
+}
+
 .mcp-index-chat-list {
   display: grid;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 0;
-  padding-left: var(--space-5);
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding-left: var(--space-6);
   list-style: decimal;
   white-space: normal;
 }
-.mcp-index-chat-list li::marker {
-  color: var(--text-muted);
+
+.mcp-index-chat-list[data-bullets] {
+  list-style: disc;
 }
-/* The host's own choice buttons under a reply, drawn as plain outlined labels, one per row. */
+
 .mcp-index-chat-options {
   display: grid;
   justify-items: start;
@@ -317,146 +530,433 @@
   margin-top: var(--space-3);
   white-space: normal;
 }
+
+.journey-frame-composer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) var(--space-4) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--space-8);
+  color: var(--brand-muted);
+  background: var(--brand-raised);
+  font-size: var(--brand-label);
+}
+
+.journey-frame-composer > span:first-of-type {
+  flex: 1;
+}
+
+.journey-send {
+  display: grid;
+  place-items: center;
+  background: var(--brand-ink);
+  color: var(--brand-shell);
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: 50%;
+}
+
 .mcp-index-web-screen {
   width: 1280px;
+  zoom: 0.335;
 }
-/* A dashboard page: the form the person looks at, with the page's padding around it. */
-.mcp-index-page {
-  padding: var(--space-8);
-}
-/* A page outside Studio, or not built: a dashboard form's width, the card's padding and block gap, in grey. */
+
 .mcp-index-wireframe {
   display: grid;
-  gap: var(--space-3);
-  width: 440px;
-  padding: var(--space-4);
-  border-radius: var(--radius-control);
-  background: var(--muted);
-  color: var(--text-muted);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
+  gap: var(--space-4);
+  padding: var(--space-4) 0;
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
 }
+
 .mcp-index-wireframe p {
   margin: 0;
 }
-.mcp-index-wireframe-heading,
-.mcp-index-wireframe-actions {
+
+.mcp-index-wireframe-heading, .mcp-index-wireframe-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-.mcp-index-wireframe-heading strong {
-  color: var(--foreground);
-  font-weight: var(--weight-medium);
+
+.mcp-index-wireframe-actions {
+  margin-top: var(--space-4);
 }
-/* A picture of a button: the page's, not ours, so a plain outline. */
+
 .mcp-index-wireframe-button {
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--text-muted);
-  border-radius: var(--radius-control);
-  color: var(--foreground);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--radius-pill);
+  font-size: var(--brand-label);
+  background: var(--brand-raised);
 }
-/* A screen that doesn't exist yet: a dashed frame the card's width, saying what must be true there. */
+
 .mcp-index-missing {
-  width: 360px;
   margin: 0;
-  padding: var(--space-4);
-  border: 1px dashed var(--text-muted);
-  border-radius: var(--radius-control);
-  color: var(--text-muted);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
+  padding: var(--space-6) 0;
+  color: var(--brand-muted);
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
 }
-/* Components: the canvases, each piece with its name. */
-.mcp-index-sections-wide {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-8);
+
+.mcp-index-flow {
+  padding: var(--space-6) var(--space-8) var(--space-12);
 }
-.mcp-index-bots {
-  max-width: 64rem;
+
+.mcp-index-pinned {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--space-6);
+  margin: var(--space-6) 0;
 }
-.mcp-index-states {
+
+.mcp-index-pinned .journey-artboard-heading {
+  margin: 0;
+}
+
+.mcp-index-stepper {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--brand-label);
+  color: var(--brand-muted);
+}
+
+.mcp-index-step {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+  padding-top: var(--space-8);
+}
+
+.mcp-index-step-text {
+  max-width: 32rem;
+  flex: 1;
+  min-width: min(100%, 20rem);
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+}
+
+.mcp-index-step-text h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+  font-size: var(--brand-title);
+  font-weight: 500;
+}
+
+/* Which layer a place is, and its splice, in words: a line of its own under the title. */
+.mcp-index-step-text h3,
+.journey-step-title {
+  flex-wrap: wrap;
+}
+
+.journey-step-layers {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-8) var(--space-6);
+  flex-basis: 100%;
+  order: 1;
+  gap: var(--space-2);
+  font-size: var(--brand-label);
 }
-/* The web pieces fill the row, as many 22rem columns as fit, so no width leaves a dead right edge. */
-.mcp-web-canvas {
+
+.mcp-index-step-text h3 > span:first-child {
+  flex: 1;
+}
+
+.mcp-index-step-text > p {
+  margin: 0 0 var(--space-6);
+}
+
+.journey-step-details {
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+}
+
+.journey-step-details summary {
+  cursor: pointer;
+}
+
+.journey-step-details dl {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
-  align-items: start;
-  gap: var(--space-8) var(--space-6);
-  padding: 0 0 var(--space-8);
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-3) var(--space-4);
+  margin-block: var(--space-4);
 }
-.mcp-web-canvas figure {
-  min-width: 0;
+
+.journey-step-details dd {
+  margin: 0;
+  color: var(--brand-ink);
 }
-/* Components: the Web and MCP pills on the same edge as the Flows and Components tabs, with no stacked margins. */
+
+.mcp-index-friction {
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+  margin-top: var(--space-6) !important;
+}
+
+.mcp-index-friction > span {
+  font-weight: 500;
+}
+
+@media (max-width: 700px) {
+  .mcp-index-flow {
+    padding-inline: var(--space-4);
+  }
+  .mcp-index-pinned {
+    flex-direction: column;
+  }
+}
+
+/* The catalogs use the same brand scale as the canvas, including live specimens. */
 .mcp-index-components {
   display: grid;
-  gap: var(--space-4);
-  min-width: 0;
+  gap: var(--space-8);
+  width: 100%;
+  max-width: 90rem;
+  margin-inline: auto;
+  padding: var(--space-6) var(--space-8) var(--space-16);
+  font-family: var(--brand-font-ui);
 }
+
 .mcp-index-components > .page-tabs {
   margin: 0;
 }
-.mcp-index-states figure,
-.mcp-web-canvas figure {
+
+.mcp-index-components .page-heading h1 {
+  font-family: var(--brand-font-ui);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+
+.mcp-web-canvas,
+.mcp-index-sections-wide {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-16);
+  min-width: 0;
+}
+
+.component-section {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-8);
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--brand-hairline);
+  min-width: 0;
+}
+
+.component-section > h2 {
   margin: 0;
+  font-family: var(--brand-font-display);
+  font-size: 1.5rem;
+  line-height: 1.2;
+  font-stretch: 80%;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
-.mcp-index-states figcaption,
-.mcp-web-canvas figcaption {
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  font-weight: var(--weight-medium);
+
+.component-grid,
+.mcp-index-states {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-12) var(--space-8);
+  min-width: 0;
 }
+
+.component-specimen {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  min-width: 0;
+}
+
+.component-specimen[data-wide] {
+  grid-column: 1 / -1;
+}
+
+.component-specimen > figcaption {
+  font-family: var(--brand-font-ui);
+  font-size: var(--brand-label);
+  line-height: 1.25;
+  font-weight: 400;
+  color: var(--brand-muted);
+}
+
+.component-stage {
+  min-width: 0;
+  padding: var(--component-inset);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  background: var(--brand-shell);
+  overflow: auto;
+}
+
+.mcp-index-states .component-stage {
+  padding: 0;
+}
+
+.component-table {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.mcp-index-bots {
+  width: 100%;
+  font-family: var(--brand-font-ui);
+  font-size: var(--brand-label);
+  line-height: 1.5;
+}
+
+.mcp-index-bots th,
+.mcp-index-bots td {
+  padding: var(--space-4);
+  vertical-align: top;
+}
+
 .mcp-web-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-}
-.mcp-web-stack {
-  display: grid;
   gap: var(--space-3);
 }
-.mcp-web-loading {
-  display: flex;
-  height: calc(2 * var(--space-12));
+
+.mcp-web-stack {
+  display: grid;
+  gap: var(--space-4);
 }
 
-/* Section labels here start on the content's edge, not a card's inset. */
-.mcp-index-sections-wide .settings-section-header {
-  padding-inline: 0;
+.mcp-web-loading {
+  display: flex;
+  min-height: var(--space-16);
 }
-/* Vocabulary: each word as the pill or buttons that say it, every group on one line in one shared column, its
-   meaning muted beside it. */
+
 .mcp-index-vocabulary {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-3) var(--space-6);
+  gap: 0;
   margin: 0;
 }
+
 .mcp-index-vocabulary > div {
-  display: contents;
+  display: grid;
+  grid-template-columns: 18rem minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--brand-hairline);
 }
+
+.mcp-index-vocabulary > div:first-child {
+  padding-top: 0;
+}
+
 .mcp-index-vocabulary dt {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
 .mcp-index-vocabulary dd {
   margin: 0;
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+  color: var(--brand-muted);
+}
+
+@media (max-width: 1100px) {
+  .component-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+  }
+}
+
+@media (max-width: 700px) {
+  .mcp-index-components {
+    padding-inline: var(--space-4);
+  }
+  .component-grid,
+  .mcp-index-states,
+  .mcp-index-vocabulary > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .component-stage {
+    padding: var(--space-4);
+  }
+}
+
+@media (max-width: 700px) {
+  .mcp-index-workspace {
+    grid-template-columns: 12rem minmax(0, 1fr);
+  }
+  .journey-floating-controls {
+    gap: var(--space-1);
+    flex-wrap: wrap;
+    max-width: calc(100% - var(--space-8));
+    border-radius: var(--brand-radius);
+  }
+}
+
+.artboard-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   color: var(--text-muted);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
+  white-space: nowrap;
+}
+
+.journey-notification {
+  margin-block: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--stroke-default, var(--border));
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  font-size: var(--text-sm);
+}
+.journey-notification header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.journey-notification p { margin-block: var(--space-2); }
+.journey-notification-route { color: var(--text-secondary); }
+.journey-notification summary { cursor: pointer; }
+.journey-notification dl { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.journey-notification dt { color: var(--text-muted); }
+.journey-notification dd { margin: 0; overflow-wrap: anywhere; }
+
+.mcp-index-screens[data-perspectives] {
+  display: grid;
+  grid-template-columns: repeat(2, 30rem);
+  align-items: start;
+  gap: var(--space-6);
+  width: max-content;
+  max-width: none;
+}
+.mcp-index-lane > li:has(.mcp-index-screens[data-perspectives]) { width: max-content; }
+.mcp-index-step .mcp-index-screens[data-perspectives] {
+  grid-template-columns: repeat(2, minmax(0, 30rem));
+  max-width: 100%;
+}
+@media (max-width: 700px) {
+  .mcp-index-step .mcp-index-screens[data-perspectives] { grid-template-columns: minmax(0, 30rem); }
+}
+
+.artboard-status[data-status="PASS"] {
+  color: var(--text-primary);
+}
+
+.artboard-status[data-status="FAIL"] {
+  color: var(--destructive);
+}
+
+h3.journey-step-title {
+  cursor: default;
 }

@@ -18,7 +18,7 @@ export function decisionDetails(value) {
 export const mayRespond=(value,userId)=>value.state==='pending' && value.canRespond && value.respondentId===userId;
 export function responseIdentity(existing,decision,createId) {
  const body=existing || {operationId:createId(),decision};
- if (!validResponseOperation(body.operationId) || !['approve','decline'].includes(body.decision)) throw Error('The saved response is invalid.');
+ if (!validResponseOperation(body.operationId) || !['approve','decline'].includes(body.decision)) throw Error('Studio can’t read the saved response.');
  return {operationId:body.operationId,decision:body.decision};
 }
 export const responseFinished = view => ['completed','declined','expired','rejected'].includes(view.state) || (['approved','admitted'].includes(view.state) && Boolean(view.receipt));

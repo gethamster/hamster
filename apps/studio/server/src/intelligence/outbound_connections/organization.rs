@@ -42,7 +42,7 @@ pub(super) async fn prepare(
     }
     if !rows.is_empty() {
         return Err(AppError::Conflict(
-            "An organization administrator must finish the original connection request.".into(),
+            "An admin of this instance must finish the original connection request.".into(),
         ));
     }
     let id = Uuid::new_v4();

@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "components": [
+    "agent",
+    "delivery-threads",
+    "model-broker",
+    "sandbox-access",
+    "sandbox-preview",
+    "studio"
+  ],
+  "interfaces": {
+    "studio-system-mcp-feedback": {
+      "summary": "Studio serves additive project feedback reads and entries through System MCP path tools.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "build-connection": {
+      "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 2},
+      "consumers": {}
+    },
+    "agent-harness": {
+      "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs. Level 3: turn.failed carries the failure envelope as data.failure (ADR 0014), and a failed model call never emits session.failed in a conversation.",
+      "provider": "agent",
+      "serves": {"min": 1, "max": 3},
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "model-broker-api": {
+      "summary": "The agent and the thread owner's model relay send provider calls to the model broker (/openai/v1/responses, /anthropic/v1/messages, /openrouter/v1/chat/completions, /tuara/v1/chat/completions, /google/v1/models).",
+      "provider": "model-broker",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "model-session-credentials": {
+      "summary": "Studio obtains a short-lived Vertex token after a credit check and sends best-effort usage to the model broker (/sessions/vertex, /sessions/usage). Enabled by the hosted tenant blueprint after provider rollout.",
+      "provider": "model-broker",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "openshell-gateway": {
+      "summary": "Sandbox access forwards admitted calls to the OpenShell gateway (gRPC openshell.v1.OpenShell). OpenShell declares what it serves in its own repository.",
+      "provider": "openshell",
+      "consumers": {
+        "sandbox-access": {"speaks": 1}
+      }
+    },
+    "sandbox-access-gateway": {
+      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and provider profile methods for Studio, sandbox lifecycle, exec, forward and config methods for the agent and the thread owner, forwards for sandbox preview.",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1},
+        "sandbox-preview": {"speaks": 1},
+        "studio": {"speaks": 1}
+      }
+    },
+    "sandbox-access-github": {
+      "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...).",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "sandbox-access-owner": {
+      "summary": "The thread owner's own routes on sandbox access (/v1/owner/..., for example the model call hold a gateway drain waits for).",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "sandbox-contract": {
+      "summary": "What a thread or workspace image offers the agent the owner delivers into it: C library, shell and tools, the sandbox user, the /usr/local layout and the launcher path. serves.max is sandboxes/environments/contract and the agent's speaks is apps/agent/sandbox/contract.",
+      "provider": "delivery-threads",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "signals-api": {
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP). Signals declares what it serves in its own repository.",
+      "provider": "signals",
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "studio-agent-api": {
+      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, broker, admission, OAuth, model authorization. L4: budget.reserve class coding, team.coding harness native, team.get answerOperation. L5: team.get previewLink. L6: model.selection reasoningEffort, maxOutputTokens. L7: guidance.put roles optional. L8: team.complete optional title, details, repositories, shown as delivered.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 8},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-git": {
+      "summary": "Our Git over HTTP under /git/. Studio serves these routes itself: it authorizes each request and forwards it to the Git service. An older edge that serves /git/ still calls /internal/git/authorize and /internal/git/receive-pack, which Studio keeps. The agent's git in a sandbox is the client.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-model-access": {
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "model-broker": {"speaks": 1}
+      }
+    },
+    "studio-model-session": {
+      "summary": "OpenShell refreshes the hosted Vertex provider through the tenant's OAuth client-credentials endpoint (/api/models/vertex-token), installed by sandbox access after provider rollout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-proxy": {
+      "summary": "Where STUDIO_PROXY_LISTEN is set, Studio runs its edge proxy (nginx) as a child: a public listener that refuses /internal and trusts X-Forwarded-For from STUDIO_PROXY_TRUSTED_PROXIES, a private TLS listener if set, sign-in routes to STUDIO_PROXY_IDENTITY_UPSTREAM, /sandbox-previews (404 until STUDIO_SANDBOX_PREVIEW_UPSTREAM) and /git/. Tenant installations set these in place of a proxy container.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-owner-api": {
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls. Level 2: resumeRequestedAt, 3: hostedCoding (desired environments); 4: hostedCoding (activation).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 4},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-preview-api": {
+      "summary": "Sandbox preview checks the member's session and conversation with Studio (/auth/session, /api/v1/conversations) and resolves a preview to its sandbox (/internal/sandbox/preview/resolve).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "sandbox-preview": {"speaks": 1}
+      }
+    },
+    "studio-sandbox-authorization": {
+      "summary": "Sandbox access and sandbox preview ask Studio whether a caller may perform a sandbox operation (POST /internal/sandbox/authorize).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "sandbox-access": {"speaks": 1},
+        "sandbox-preview": {"speaks": 1}
+      }
+    },
+    "zitadel-identity": {
+      "summary": "Studio sign-in (OIDC) and user management. Level 1 invitation exception: hosted and Standalone pins 5212a7380 and 4219ddc7e serve GET /admin/v1/email and /admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE, and POST /v2/users/{user_id}/{invite_code,invite_code/verify,email/send} (send replaces resend). Keep level 1 until the provider publishes a level for these calls on every track.",
+      "provider": "zitadel",
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    }
+  }
+}

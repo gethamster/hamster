@@ -44,14 +44,14 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
     tx.commit().await?;
     Ok(json!({"kind":"bounded_calls","budgetId":budget,
         "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
-        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(2_097_152),
+        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(permits::MAX_CALL_INPUT_BYTES),
         "maxOutputBytes":output.min(cfg.admission.policy.max_output_bytes),"maxTokens":cfg.admission.policy.max_output_tokens,
         "deadlineUnixMs":deadline.timestamp_millis()}))
 }
 
 pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> AppResult<Value> {
     if args["provider"] != PROVIDER
-        || args["modelId"] != MODEL
+        || args["modelId"] != cfg.binding.model_id
         || if cfg.brokered {
             args["hostedBroker"] != true
         } else {
@@ -66,7 +66,7 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     if cfg.brokered {
         // Preserve the selected native binding and finite policy, but let the
         // credential-owning broker claim and account for the actual wire request.
-        return permits::reserve(state, &cfg.admission, args).await;
+        return permits::reserve_vertex(state, &cfg.admission, args).await;
     }
     let permit = permits::reserve_native(state, &cfg.admission, args, deadline).await?;
     if permit["connectionId"] != policy["connectionId"]
@@ -77,9 +77,9 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     // The native sender is already authenticated. Bind its exact serialized
     // request now; neither an opaque permit nor a provider token leaves Studio.
     let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],"route":PROVIDER,
-        "model_id":MODEL,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
+        "model_id":cfg.binding.model_id,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
         "max_output_tokens":permit["outputTokens"]});
-    permits::claim(state, &cfg.admission, &claim).await?;
+    permits::claim_native(state, &cfg.admission, &claim).await?;
     Ok(
         json!({"callId":permit["callId"],"outputTokens":permit["outputTokens"],
         "outputBytes":permit["outputBytes"],"policy":policy}),
@@ -91,7 +91,7 @@ fn call_scope(row: &PgRow, cfg: &Config, args: &Value) -> AppResult<()> {
     if !row.get::<bool, _>("native_call")
         || row.get::<String, _>("tenant_id") != cfg.admission.tenant
         || row.get::<String, _>("provider") != PROVIDER
-        || row.get::<String, _>("model_id") != MODEL
+        || !supports_model(&row.get::<String, _>("model_id"))
         || row.get::<Uuid, _>("org_id") != id(scope, "organizationId")?
         || row.get::<Uuid, _>("actor_id") != id(scope, "actorId")?
         || row.get::<Uuid, _>("conversation_id") != id(scope, "conversationId")?

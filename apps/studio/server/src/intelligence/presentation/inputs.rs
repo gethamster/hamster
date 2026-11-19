@@ -136,10 +136,11 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
         let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
         if ids.contains(&delivery.as_str()) {actors.insert(actor);}
     }
-    let replies=sqlx::query("SELECT id,respondent_id FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
+    let replies=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
     for reply in replies {
-        let delivery=eve_delivery(&principal,conversation.org,conversation.id,reply.get::<Uuid,_>("respondent_id"),&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
-        if ids.contains(&delivery.as_str()) {actors.insert(reply.get::<Uuid,_>("respondent_id"));}
+        let actor=crate::intelligence::outreach::recorded_reply_actor(&mut *state.pool.acquire().await?,&reply).await?;
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
+        if ids.contains(&delivery.as_str()) {actors.insert(actor);}
     }
     for delivery in ids {
         let Some(delivery)=delivery.parse::<Uuid>().ok() else{continue};
@@ -321,7 +322,6 @@ async fn input_reason_in_connection(
     let audience: Vec<Uuid> = row.get("audience");
     if conversation.session.as_deref() != Some(row.get::<String, _>("session_id").as_str())
         || conversation.thread.unwrap_or(conversation.id) != target
-        || row.get::<i64, _>("policy_revision") != context.policy_revision
     {
         return Ok(Some("The session or authority changed."));
     }
@@ -334,6 +334,30 @@ async fn input_reason_in_connection(
         crate::intelligence::outreach::names_route(&row.get::<Value, _>("native_request"))
             && crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id"))
                 .await?;
+    // A routed teammate question survives unrelated authorization changes, such
+    // as creating another conversation. Its live route rechecks both members,
+    // connections and sources; the checks below still bind the exact question.
+    // An ordinary question or canonical token-budget response approves no artifact
+    // or grant. It may
+    // use freshly checked authority after an unrelated policy revision, while
+    // all audience/source/respondent checks below still apply. Other inputs
+    // retain their original review-authority revision requirement.
+    let captured_policy: i64 = row.get("policy_revision");
+    if !private
+        && captured_policy != context.policy_revision
+        && (captured_policy >= context.policy_revision
+            || (!current_question_review(conn, context, conversation, &row.get("native_request"))
+                .await?
+                && !super::runtime_limits::current_policy_review(
+                    conn,
+                    context,
+                    conversation,
+                    &row.get("native_request"),
+                )
+                .await?))
+    {
+        return Ok(Some("The session or authority changed."));
+    }
     for actor in audience.iter().filter(|_| !private) {
         match state
             .authz
@@ -589,9 +613,31 @@ async fn reply_in(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4 WHERE id=$1 AND reply_operation_id IS NULL").bind(row.get::<Uuid,_>("id")).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
+    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(row.get::<Uuid,_>("id")).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
+        return result;
+    }
+    // A concurrent response may have won the freeze while this caller acquired its lease.
+    // Never report a different losing answer as held or dispatch it to the runtime.
+    let committed: Option<String> =
+        sqlx::query_scalar("SELECT reply_operation_id FROM intelligence_native_inputs WHERE id=$1")
+            .bind(row.get::<Uuid, _>("id"))
+            .fetch_one(&state.pool)
+            .await?;
+    if committed.as_deref() != Some(input.operation_id.as_str()) {
+        let result = Err(AppError::Conflict(
+            "This native request already has a different reply.".into(),
+        ));
         operations::finish(
             state,
             conversation.org,
@@ -756,12 +802,21 @@ async fn dispatch_reply(
         .or(batch.asker_grant)
         .unwrap_or_else(|| state.authz.external_grant_id());
     let (responses, sent) = (batch.responses, batch.ids);
+    // Persisted question reads deliberately omit the runtime route. Resolve it only
+    // for an actual dispatch, after completed receipts have already returned.
+    let mut destination = conversation.clone();
+    if destination.minion.is_none() {
+        destination.minion = match crate::team_work::minion::route(state, conversation.id).await? {
+            Some(route) => Some(route),
+            None => crate::team_work::workspace::route(state, conversation.id).await?,
+        };
+    }
     let receipt = json_response(
         clients
             .conversation_request(
                 reqwest::Method::POST,
                 &["eve", "v1", "session", session],
-                conversation,
+                &destination,
                 execution_actor,
                 external_grant,
             )?
@@ -769,7 +824,16 @@ async fn dispatch_reply(
             .send()
             .await,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        // The asker's conversation continues: an ordinary message opens a new session seeded
+        // with the transcript. A teammate cannot send into the asker's private session, so
+        // they keep the refusal as it is.
+        AppError::AgentSessionEnded if execution_actor == context.actor_id => {
+            AppError::AnswerSessionEnded
+        }
+        error => error,
+    })?;
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the owning input session.".into(),
@@ -787,13 +851,45 @@ async fn dispatch_reply(
 
 #[path = "routed.rs"]
 mod routed;
-pub(crate) use routed::{RoutedAnswer, routed_replies, routed_requests};
+pub(crate) use routed::{
+    RoutedAnswer, routed_outcomes, routed_replies, routed_requests, stored_routed_requests,
+};
 
+/// Ordinary questions return a person's answer, not an artifact approval or grant.
+/// Recheck the owning session and current policy; the caller still checks the
+/// exact target, source versions, audience, respondent and comment permission.
+async fn current_question_review(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    request: &Value,
+) -> AppResult<bool> {
+    if request["kind"] != "question"
+        || request["action"]["kind"] != "tool-call"
+        || request["action"]["toolName"] != "ask_question"
+        || conversation.application_id != "system-agent"
+        || conversation.native_external_grant.is_some()
+        || context.external_grant_id.is_some()
+        || context.conversation_id != Some(conversation.id)
+        || context.organization_id != conversation.org
+    {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
+        .bind(conversation.id).bind(context.organization_id).bind(context.actor_id)
+        .bind(&conversation.session).bind(&conversation.application_revision)
+        .bind(context.policy_revision).fetch_one(&mut *conn).await?)
+}
+
+#[cfg(test)]
+#[path = "ended_session_answer_smoke.rs"]
+mod ended_session_answer_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
 
-/// Only the signed, freshly verified channel broker may call this. Native approvals stay in UI.
+/// Authorized channels may answer questions and exact ordinary runtime budget prompts.
+/// Product approvals retain their separate approval path.
 pub(crate) async fn channel_reply(
     state: &AppState,
     actor: Uuid,
@@ -814,7 +910,13 @@ pub(crate) async fn channel_reply(
     let readable = conversations::load(state, actor, id, "read").await?;
     capture_native_inputs(state, &context, &readable).await?;
     let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4").bind(id).bind(conversation.org).bind(&conversation.session).bind(request_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    if request["kind"] != "question" || request["action"]["toolName"] != "ask_question" {
+    let question = request["kind"] == "question" && request["action"]["toolName"] == "ask_question";
+    let budget = conversation.native_external_grant.is_none()
+        && conversation
+            .session
+            .as_deref()
+            .is_some_and(|session| super::runtime_limits::canonical(&request, session));
+    if !question && !budget {
         return Err(AppError::Forbidden);
     }
     let value = if request["options"]
@@ -841,6 +943,22 @@ pub(crate) async fn channel_reply(
 }
 
 /// The harness's unresolved input requests for a conversation, exactly as it emitted them.
+/// Read already recorded questions without routing, synchronizing or resuming the agent.
+pub(crate) async fn stored_channel_requests(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let conversation = conversations::authorized(state, actor, id, "read").await?;
+    if conversation.session.is_none() {
+        return Err(AppError::Unavailable(
+            "Recorded questions await recovery of their Discovery session.".into(),
+        ));
+    }
+    Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
+        .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
 pub(crate) async fn channel_requests(
     state: &AppState,
     actor: Uuid,

@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """Build, verify and launch System's credential-free native release package."""
+import signal
+import sys
+
+# A launch records a stop request (SIGTERM) from here on, before the other imports:
+# see StopRequest. Only the interpreter's own start is earlier, and a request that
+# arrives then is still lost.
+_EARLY_STOP = []
+if __name__ == "__main__" and sys.argv[1:2] == ["launch"]:
+    signal.signal(signal.SIGTERM, lambda _number, _frame: _EARLY_STOP.append(True))
+
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -11,18 +23,19 @@ import shutil
 import stat
 import struct
 import subprocess
-import sys
 import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
-SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor")
+VERTEX_MODELS = ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
+SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor", "sandbox")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
+SEAL_SUFFIX = ".seal"
 
 
 def require(condition, message):
@@ -30,13 +43,90 @@ def require(condition, message):
         raise ValueError(message)
 
 
+_DIGESTS = {}
+
+
 def digest(path):
+    """SHA-256 of a regular file. One process hashes a file once: verification reads
+    the executable and each packaged file several times, and on a small instance the
+    repeats were most of a 40 second start. A changed file (size, modification time
+    or inode) is read again."""
     require(path.is_file() and not path.is_symlink(), "Expected a regular package file")
-    with path.open("rb") as stream:
-        hasher = hashlib.sha256()
-        for chunk in iter(lambda: stream.read(65536), b""):
-            hasher.update(chunk)
-        return hasher.hexdigest()
+    status = path.stat()
+    key = (str(path), status.st_ino, status.st_size, status.st_mtime_ns)
+    if key not in _DIGESTS:
+        with path.open("rb") as stream:
+            hasher = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                hasher.update(chunk)
+        _DIGESTS[key] = hasher.hexdigest()
+    return _DIGESTS[key]
+
+
+def unwritable(status):
+    """A file or directory this process can never have changed: root owns it, this
+    process is not root, and neither its group nor others may write it."""
+    return status.st_uid == 0 and os.geteuid() != 0 and not status.st_mode & 0o022
+
+
+def read_only(path):
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+
+
+def adopt_seal(root, mounted_read_only=True):
+    """Takes the hashes of a sealed package from its manifest instead of reading it again.
+
+    An image build seals the package it installs: it writes the SHA-256 of
+    `manifest.json` to `<package>.seal` beside the package directory. The launcher
+    accepts the seal when it names this manifest, root owns the seal, the package
+    directory, the manifest and every listed file and directory, no group or other
+    user may write them, the launcher is not root, and the package is on a file
+    system mounted read-only (a container with a read-only root). The agent then
+    cannot have changed the package, and the image is pulled by its digest, so the
+    launcher does not read the files again. Reading the 150 MB took most of the start
+    on an instance with a tenth of a CPU, while the service was away.
+
+    This does not find a file that root or a damaged disk changed after the build;
+    the full read did. Every other check runs unchanged, files the manifest does not
+    list are still read and refused, and the private application snapshot in the
+    state directory is always read. A package with no seal, with a seal for another
+    manifest, on a writable file system, or with any part this process could have
+    written is read in full, as before. `mounted_read_only=False` is for the image
+    build, which checks its own seal before the image is ever mounted read-only.
+    """
+    try:
+        seal = root.with_name(root.name + SEAL_SUFFIX)
+        manifest = root / "manifest.json"
+        for path in (seal, manifest):
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode) or not unwritable(status):
+                return False
+        if seal.lstat().st_size > 128 or not unwritable(root.lstat()):
+            return False
+        if mounted_read_only and not read_only(root):
+            return False
+        if seal.read_text().strip() != digest(manifest):
+            return False
+        files = read_json(manifest)["files"]
+        require(isinstance(files, dict) and 1 <= len(files) <= 4096, "Invalid package inventory")
+        require("manifest.json" not in files, "A manifest cannot list itself")
+        trusted = {}
+        directories = set()
+        for name, sha in files.items():
+            require(isinstance(sha, str) and HASH.fullmatch(sha), "Invalid package hash")
+            path = safe_path(root, name)
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode) or not unwritable(status):
+                return False
+            directories.update(parent for parent in path.parents if root in parent.parents)
+            trusted[(str(path), status.st_ino, status.st_size, status.st_mtime_ns)] = sha
+        if not all(unwritable(directory.lstat()) for directory in directories):
+            return False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+    for key, sha in trusted.items():
+        _DIGESTS.setdefault(key, sha)
+    return True
 
 
 def json_object(pairs):
@@ -85,6 +175,7 @@ def source_files(root, generated=False):
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
+                        or (name == "sandbox" and (path.suffix in (".sh", ".js") or path.name == "contract"))
                         or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
@@ -105,24 +196,70 @@ def source_digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
-def stage_source(root, destination, files):
-    destination.mkdir(parents=True, exist_ok=False)
+def sync_file(source, target, expected=None):
+    """Write target only when its bytes differ.
+
+    Cargo decides freshness from mtimes, so an unchanged file must keep its old
+    one. A changed file is replaced, never edited, because a previous package
+    left it read-only."""
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    elif target.is_symlink():
+        target.unlink()
+    if target.is_file() and digest(target) == (expected or digest(source)):
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pending = target.with_name("." + target.name + ".staging")
+    shutil.copyfile(source, pending)
+    os.replace(pending, target)
+
+
+def prune(destination, keep):
+    """Remove files the current inventory no longer names, then emptied directories."""
+    for path in sorted(destination.rglob("*"), reverse=True):
+        if path.is_symlink() or path.is_file():
+            if not keep(path.relative_to(destination).as_posix()):
+                path.unlink()
+        elif path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def stage_source(root, destination, files, reuse=False):
+    """Copy the authored inventory into destination.
+
+    With reuse, destination may hold an earlier stage: unchanged files keep their
+    mtimes, so Cargo does not recompile crates whose sources did not change.
+    Every file the inventory does not name is removed, including extension
+    manifests a build script generated; the script regenerates missing ones."""
+    destination.mkdir(parents=True, exist_ok=reuse)
+    if reuse:
+        prune(destination, lambda name: name in files)
     for name, expected in files.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         source = identity_source(root) / name[len(IDENTITY_PREFIX):] if name.startswith(IDENTITY_PREFIX) else root / name
-        shutil.copyfile(source, target)
+        if reuse:
+            sync_file(source, target, expected)
+        else:
+            shutil.copyfile(source, target)
         require(digest(target) == expected, "Authored source changed during staging")
 
 
-def stage_build_dependencies(app):
+def stage_build_dependencies(app, reuse=False):
     identity = identity_source(app)
     if identity:
         # Preserve the checked-in Cargo paths during compilation. The same
         # sources remain inside app/shared for packaged identity verification.
         destination = app.parent.parent / "packages/identity"
-        require(not destination.exists(), "Shared build dependency destination already exists")
-        shutil.copytree(identity, destination)
+        if not reuse:
+            require(not destination.exists(), "Shared build dependency destination already exists")
+            shutil.copytree(identity, destination)
+            return
+        wanted = {path.relative_to(identity).as_posix() for path in identity.rglob("*") if path.is_file()}
+        destination.mkdir(parents=True, exist_ok=True)
+        prune(destination, lambda name: name in wanted)
+        for name in sorted(wanted):
+            sync_file(identity / name, destination / name)
 
 
 def valid_model_id(value, provider="openai"):
@@ -148,7 +285,7 @@ def valid_execution(execution):
             or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
         return False
     return execution["modelProvider"] != "vertex" or (
-        execution["modelId"] == "gemini-4-argon" and (
+        execution["modelId"] in VERTEX_MODELS and (
             (execution.get("sandboxBackend") == "openshell" and execution["profile"] == "studio")
             or (execution.get("sandboxBackend") == "process" and execution["profile"] == "local")))
 
@@ -245,10 +382,88 @@ def binary_platform(path):
     raise ValueError("Only native Linux ELF and macOS Mach-O packages are supported")
 
 
+def stage_sandbox(stage, app, env, args):
+    """The sandbox agent the lifecycle owner delivers (sandbox_bundle.py), from this build.
+
+    Compiles the in-sandbox definitions with the sandbox's own execution profile in the
+    staged source (the binary links that exact root) and moves them out before the host
+    definitions compile there. With `--verdict`, the bundle also carries that verified
+    oss-verdict executable, which must be for this package's platform."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import sandbox_bundle
+    local = dict(env, SYSTEM_AGENT_PROFILE="local", SYSTEM_AGENT_SANDBOX_BACKEND="process")
+    binary = stage / "bin/system-agent"
+    verdict = pathlib.Path(args.verdict).resolve() if args.verdict else None
+    if verdict is not None:
+        require((verdict / "oss-verdict").is_file()
+                and binary_platform(verdict / "oss-verdict") == binary_platform(binary),
+                "oss-verdict executable is not for this package's platform")
+    with tempfile.TemporaryDirectory(prefix="system-sandbox-") as temporary:
+        compiled = pathlib.Path(temporary)
+        run([str(binary), "adam-compile", str(app / "delivery")], cwd=app,
+            env=dict(local, SYSTEM_AGENT_ROLE="delivery"), stdout=subprocess.DEVNULL)
+        shutil.move(app / "delivery/.adam", compiled / "delivery")
+        run([str(binary), "adam-compile", str(app)], cwd=app, env=local, stdout=subprocess.DEVNULL)
+        shutil.move(app / ".adam", compiled / "discovery")
+        sandbox_bundle.build(binary, app, compiled / "delivery", compiled / "discovery",
+                             args.model_provider, args.model_id, stage / "sandbox", verdict)
+
+
+def verify_sandbox(root, manifest, executable=True):
+    """A Linux package carries the sandbox agent built from its own executable.
+
+    `executable` unpacks the archive to compare the executable inside it. A launch
+    skips that: packaging and `verify` already proved it, the archive's own hash is
+    in the manifest and was just checked, and unpacking a 100 MB executable took 17
+    seconds of each start at a small instance's CPU limit and held it all in memory."""
+    names = {name for name in manifest["files"] if name.startswith("sandbox/")}
+    if not names:
+        require(manifest["platform"]["os"] != "Linux", "Linux package is missing its sandbox agent")
+        return
+    require(names == {"sandbox/agent.tar.gz", "sandbox/agent.json"}, "Unrecognized sandbox agent payload")
+    record = read_json(root / "sandbox/agent.json")
+    require(set(record) == {"schemaVersion", "contract", "digest", "archive"} and record["schemaVersion"] == 1
+            and isinstance(record["contract"], int) and HASH.fullmatch(record["digest"])
+            and record["archive"] == {"name": "agent.tar.gz", "sha256": manifest["files"]["sandbox/agent.tar.gz"],
+                                      "bytes": (root / "sandbox/agent.tar.gz").stat().st_size},
+            "Sandbox agent record disagrees with its archive")
+    if not executable:
+        return
+    with tarfile.open(root / "sandbox/agent.tar.gz", "r:gz") as archive:
+        member = archive.getmember("bin/system-agent")
+        require(member.isfile(), "Sandbox agent executable is missing")
+        delivered = hashlib.sha256()
+        with archive.extractfile(member) as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                delivered.update(chunk)
+    require(delivered.hexdigest() == manifest["artifacts"]["binarySha256"],
+            "Sandbox agent is not this package's executable")
+
+
+@contextlib.contextmanager
+def stage_root(directory):
+    """A fresh temporary stage, or a persistent one held under an exclusive lock.
+
+    A persistent stage keeps a stable path and unchanged mtimes, so Cargo reuses
+    every crate whose sources did not change. Use one directory per execution
+    configuration and per Cargo target directory: the binary records this path."""
+    if directory is None:
+        with tempfile.TemporaryDirectory(prefix="system-native-package-") as temporary:
+            yield pathlib.Path(temporary).resolve()
+        return
+    root = pathlib.Path(directory).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "stage.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield root
+
+
 def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
                             "contextWindowTokens": args.context_window}), "Invalid packaged model execution identity")
+    require(not args.verdict or platform.system() == "Linux",
+            "Only a Linux package delivers a sandbox agent, so only it takes --verdict")
     root = pathlib.Path(__file__).resolve().parent.parent
     files = source_files(root)
     source_hash = source_digest(files)
@@ -268,13 +483,30 @@ def build(args):
     out = pathlib.Path(args.output).resolve()
     require(not out.is_relative_to(root / ".adam"), "Output must not be runtime state")
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="system-native-package-") as temporary:
+    with stage_root(args.stage_dir) as temporary:
         # Cargo canonicalizes CARGO_MANIFEST_DIR. Adam's filesystem-backed
         # bindings must name that same root (macOS /var aliases /private/var).
-        stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
+        stage = temporary / f"system-agent-{version}-{rust_target}"
         app = stage / "app"
-        stage_source(root, app, files)
-        stage_build_dependencies(app)
+        reuse = args.stage_dir is not None
+        if reuse:
+            # One stage tree per target directory: Cargo keys path crates by their path
+            # relative to the workspace, so stages of two versions would share fingerprints
+            # and a revert could reuse objects built from the other stage. A new version
+            # starts from a fresh copy whose mtimes postdate every target entry.
+            for other in temporary.iterdir():
+                if other.name.startswith("system-agent-") and other != stage and other.is_dir() and not other.is_symlink():
+                    shutil.rmtree(other)
+            # Only the authored app tree is reused; every package output is rebuilt.
+            for name in (stage / "app/.adam", stage / "app/delivery/.adam", stage / "bin", stage / "sandbox"):
+                if name.exists():
+                    shutil.rmtree(name)
+            for name in (stage / "manifest.json", stage / "manifest.schema.json"):
+                name.unlink(missing_ok=True)
+            if stage.exists():
+                prune(stage, lambda name: name.startswith("app/"))
+        stage_source(root, app, files, reuse=reuse)
+        stage_build_dependencies(app, reuse=reuse)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
         binaries = ["--bin", APPLICATION]
@@ -292,6 +524,8 @@ def build(args):
                     "AX actor binary platform disagrees")
             shutil.copyfile(actor, stage / "bin/system-ax-sandbox")
             (stage / "bin/system-ax-sandbox").chmod(0o555)
+        if platform.system() == "Linux":
+            stage_sandbox(stage, app, env, args)
         run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
             env=env, stdout=subprocess.DEVNULL)
         metadata = compiler_identity(app)
@@ -345,7 +579,7 @@ def build(args):
                           "nativeDeploymentId": manifest["artifacts"]["nativeDeploymentId"]}))
 
 
-def verify(root, expected_manifest=None):
+def verify(root, expected_manifest=None, sandbox_executable=True):
     require(root.is_dir() and not root.is_symlink(), "Package root must be a directory")
     if expected_manifest:
         require(HASH.fullmatch(expected_manifest) and digest(root / "manifest.json") == expected_manifest,
@@ -375,7 +609,8 @@ def verify(root, expected_manifest=None):
     require(inventory(root) == manifest["files"], "Package contains missing or unlisted files")
     app = root / "app"
     sources = manifest["source"]
-    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json"}
+    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json",
+               "sandbox/agent.tar.gz", "sandbox/agent.json"}
     if execution.get("sandboxBackend") == "ax":
         allowed.add("bin/system-ax-sandbox")
     allowed.update("app/" + name for name in sources["packagedFiles"])
@@ -385,6 +620,7 @@ def verify(root, expected_manifest=None):
         require(pathlib.PurePosixPath(name).name not in (".env", "auth.json", "oauth.secret")
                 and not name.endswith((".db", ".sqlite", ".sqlite3", ".env")),
                 "Private runtime material cannot enter a package")
+    verify_sandbox(root, manifest, sandbox_executable)
     require(source_digest(sources["files"]) == sources["sha256"], "Authored source identity disagrees")
     require(source_files(app, generated=True) == sources["packagedFiles"], "Packaged authored snapshot disagrees")
     require(all(sources["packagedFiles"].get(name) == sha for name, sha in sources["files"].items()),
@@ -479,9 +715,34 @@ def validate_owner_routes(manifest, env):
             "Owning application revision disagrees with package")
 
 
+class StopRequest:
+    """A stop request (SIGTERM) that arrives while the launcher works.
+
+    The launcher is the first process of its container, and Linux gives that process
+    no default action for SIGTERM: without a handler the request is lost and the
+    platform waits its whole stop timeout before it kills the container. The launcher
+    records the request and exits at the next step boundary, never inside the
+    installation of the application snapshot, which must not be left half written.
+    """
+
+    def __init__(self):
+        self.requested = bool(_EARLY_STOP)
+        signal.signal(signal.SIGTERM, self._record)
+
+    def _record(self, _number, _frame):
+        self.requested = True
+
+    def exit_if_requested(self):
+        if self.requested:
+            sys.exit(128 + signal.SIGTERM)
+
+
 def launch(args):
+    stop = StopRequest()
     root = pathlib.Path(args.package).absolute()
-    manifest = verify(root, args.manifest_sha256)
+    adopt_seal(root)
+    manifest = verify(root, args.manifest_sha256, sandbox_executable=False)
+    stop.exit_if_requested()
     require(manifest["platform"]["os"] == platform.system()
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
@@ -490,7 +751,10 @@ def launch(args):
             "Selected native deployment identity disagrees with package")
     execution = manifest["build"]["execution"]
     for key, value in execution_environment(execution).items():
-        require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
+        # The package selects the startup model, including after a model upgrade.
+        # An installation's previous model must not prevent that package launching.
+        if key != "SYSTEM_AGENT_MODEL_ID":
+            require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
         env[key] = value
     if "sandboxBackend" in execution:
         backend = execution["sandboxBackend"]
@@ -502,6 +766,7 @@ def launch(args):
     state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
     validate_private_path(state, root)
     app = runtime_snapshot(root, state, manifest)
+    stop.exit_if_requested()
     for key, value in {"ADAM_FROZEN_ARTIFACTS": "1", "ADAM_APP_ROOT": str(app)}.items():
         require(key not in env or env[key] == value, "Frozen runtime configuration disagrees: " + key)
         env[key] = value
@@ -513,6 +778,7 @@ def launch(args):
     tail = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
     require(not any(arg in ("--app-root", "--cwd", "--dev", "--development") or arg.startswith(("--app-root=", "--cwd=")) for arg in tail),
             "Launcher owns frozen application root and production deployment identity")
+    stop.exit_if_requested()
     exec_native(root, app, tail, env)
 
 
@@ -529,8 +795,11 @@ def main():
     package = commands.add_parser("build")
     package.add_argument("--output", default="target/packages")
     package.add_argument("--target-dir")
+    package.add_argument("--stage-dir", help="persistent stage, one per execution configuration and target directory")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
+    package.add_argument("--verdict", help="a verified oss-verdict build output (oss-verdict and LICENSE) "
+                                           "to deliver in the sandbox agent; Linux packages only")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("studio", "local"), default="studio")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "openrouter", "tuara", "vertex"), default="chatgpt")
@@ -545,7 +814,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": "gemini-4-argon"}.get(args.model_provider, "gpt-6.1-sol")
+            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": VERTEX_MODELS[0]}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)

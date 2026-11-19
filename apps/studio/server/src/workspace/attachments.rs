@@ -250,8 +250,11 @@ pub(crate) fn check_ids(ids: &[Uuid]) -> AppResult<()> {
 pub(crate) fn payload_ids(payload: &Value) -> AppResult<Vec<Uuid>> {
     let ids = match payload.get("attachmentIds") {
         None => vec![],
-        Some(value) => serde_json::from_value::<Vec<Uuid>>(value.clone())
-            .map_err(|_| AppError::Invalid("Invalid attachments.".into()))?,
+        Some(value) => serde_json::from_value::<Vec<Uuid>>(value.clone()).map_err(|_| {
+            AppError::Invalid(
+                "Some attachments cannot be sent. Remove them and attach the files again.".into(),
+            )
+        })?,
     };
     check_ids(&ids)?;
     Ok(ids)

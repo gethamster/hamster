@@ -1,11 +1,12 @@
 import { NetworkError } from "./api-errors.mjs";
+import type { MessageAttachment } from "./components/MessageAttachments";
 export { isTransientError } from "./api-errors.mjs";
 export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string; canManageOrganization: boolean }[];
-  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; archived?: boolean }[];
+  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; canManageAccess?: boolean; archived?: boolean; maintenanceFeedback?: boolean }[];
   canManageInstance: boolean;
 };
 export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
@@ -13,12 +14,26 @@ let session: Session | null = null;
 export function setApiSession(value: Session | null) { session = value; }
 export function apiSession() { return session; }
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) { super(message); }
+  /** `stored`: a thread message command failed after the message was stored in the thread. */
+  constructor(message: string, public status: number, public code?: string, public stored = false) { super(message); }
 }
 /** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words. */
 async function studioFetch(path: string, options: RequestInit) {
   try { return await fetch(path, options); }
   catch (cause) { throw cause instanceof TypeError ? new NetworkError({ cause }) : cause; }
+}
+async function responseError(response: Response): Promise<ApiError> {
+  const error = await response.json().catch(() => ({}));
+  if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
+  // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
+  const fallback = response.status === 502 || response.status === 504
+    ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
+    : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
+    : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
+    : response.status === 403 ? 'You don’t have access to this. Ask an admin of this instance for access.'
+    : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
+    : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
+  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
@@ -26,17 +41,7 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
   if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (options.method && options.method !== 'GET') headers.set('X-Studio-CSRF', session?.csrfToken || '');
   const response = await studioFetch(path, { ...options, headers, credentials: 'same-origin' });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-    // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
-    const fallback = response.status === 502 || response.status === 504
-      ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
-      : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again shortly.'
-      : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Try again.`
-      : `Request failed (${response.status})`;
-    throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
-  }
+  if (!response.ok) throw await responseError(response);
   if (response.status === 204) return undefined as T;
   return response.json();
 }
@@ -46,12 +51,11 @@ export function post<T = any>(path: string, body: unknown) {
 }
 /** A file is uploaded to its thread, or on the new-thread page to the organization. */
 export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
-export type UploadedAttachment = { id: string; name: string; mediaType: string; size: number };
 /** Sends the file's bytes as the body. */
-export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<UploadedAttachment> {
+export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<MessageAttachment> {
   const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });
   try {
-    return await request<UploadedAttachment>(`/api/v1/attachments?${query}`, {
+    return await request<MessageAttachment>(`/api/v1/attachments?${query}`, {
       method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' },
     });
   } catch (error) {
@@ -84,9 +88,10 @@ export type UndeliveredMessage = { operationId: string; expectedVersion: number 
 export function resendCommand(id: string, message: UndeliveredMessage) {
   return post(`/api/v1/threads/${encodeURIComponent(id)}/commands`, message);
 }
-export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
+export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal, onContact?: () => void) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
-  if (!response.ok) throw new ApiError(`Agent stream unavailable (${response.status})`, response.status);
+  if (!response.ok) throw await responseError(response);
+  onContact?.();
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();
@@ -94,6 +99,7 @@ export async function consumeNdjson(path: string, onEvent: (event: any) => void,
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (value?.byteLength) onContact?.();
       pending += decoder.decode(value, { stream: !done });
       const lines = pending.split('\n'); pending = lines.pop() || '';
       for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));

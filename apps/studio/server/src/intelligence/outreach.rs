@@ -12,12 +12,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
+#[cfg(test)]
+mod ended_session_smoke;
 mod mcp;
 #[cfg(test)]
 mod mcp_smoke;
 mod reply;
 mod routes;
 pub use mcp::asker as private_asker;
+pub(crate) use reply::recorded_reply_actor;
 pub use reply::resume_identity_in_tx;
 pub use routes::{
     RoutedRespondent, attach_input_in_tx, names_private_route, names_route, private_asker_grant,
@@ -42,6 +45,49 @@ fn route_id(request: &Value) -> AppResult<Option<Uuid>> {
         .transpose()
 }
 const PRODUCER: &str = "studio:teammate-outreach";
+
+/// Explain a saved question's current route to its asker without claiming delivery or an answer.
+pub(crate) async fn question_delivery(
+    state: &AppState,
+    actor: Uuid,
+    conversation: Uuid,
+    requests: &mut [Value],
+) -> AppResult<()> {
+    let mut conn = state.pool.acquire().await?;
+    for request in requests {
+        let Some(id) = route_id(request)? else {
+            continue;
+        };
+        let Some(route) = mcp::load(&mut conn, id).await? else {
+            continue;
+        };
+        if route.context.actor_id != actor || route.conversation_id != conversation {
+            return Err(AppError::Forbidden);
+        }
+        let available = if !mcp::connected(&mut conn, &route).await? {
+            false
+        } else {
+            match mcp::authorized(state, &mut conn, id, &route).await {
+                Ok(()) => true,
+                Err(AppError::Forbidden | AppError::NotFound) => false,
+                Err(error) => return Err(error),
+            }
+        };
+        let configured = available && mcp::notified(&mut conn, &route).await?;
+        let guidance = if !available {
+            "The question is saved, but its teammate route is no longer available. Ask the teammate directly or restore their project access and client connection before arranging outreach again. This does not confirm that the teammate saw or answered it."
+        } else if !configured {
+            "The question is saved and available in the teammate's client, but no matching notification subscription will alert them. Ask them to check their questions in their client, or contact them directly. This does not confirm that the teammate saw or answered it."
+        } else {
+            "The question is saved and a matching notification subscription is configured. This does not confirm callback delivery, that the teammate saw it, or an answer."
+        };
+        request["outreach"] = json!({
+            "routeId":id,"respondentId":route.respondent_id,
+            "routeAvailable":available,"notificationConfigured":configured,"guidance":guidance,
+        });
+    }
+    Ok(())
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

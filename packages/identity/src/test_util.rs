@@ -16,6 +16,16 @@ impl Drop for IdentityFixture {
 }
 impl IdentityFixture {
     pub async fn start() -> Self {
+        Self::serve(None).await
+    }
+
+    /// An issuer whose every token request gets a new token that lives `seconds`, for
+    /// tests of what a caller does when its token is about to expire.
+    pub async fn start_with_lifetime(seconds: u64) -> Self {
+        Self::serve(Some(seconds)).await
+    }
+
+    async fn serve(lifetime: Option<u64>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let public = URL_SAFE_NO_PAD.encode(pair.public_key_raw());
@@ -28,7 +38,13 @@ impl IdentityFixture {
             .as_secs();
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
         header.kid = Some("fixture".into());
-        let token = jsonwebtoken::encode(&header,&json!({"iss":issuer,"sub":"test-agent","aud":"test","iat":now,"exp":now+300,"jti":"fixture"}),&key).unwrap();
+        let mint = {
+            let issuer = issuer.clone();
+            move |issued_at: u64, lifetime: u64, id: String| {
+                jsonwebtoken::encode(&header,&json!({"iss":issuer,"sub":"test-agent","aud":"test","iat":issued_at,"exp":issued_at+lifetime,"jti":id}),&key).unwrap()
+            }
+        };
+        let token = mint(now, lifetime.unwrap_or(300), "fixture".into());
         let metadata = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token"),"introspection_endpoint":format!("{issuer}/introspect")});
         let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"fixture","x":public}]});
         let endpoint_token = token.clone();
@@ -50,7 +66,19 @@ impl IdentityFixture {
             .route(
                 "/token",
                 axum::routing::post(move || {
-                    let token = endpoint_token.clone();
+                    let token = match lifetime {
+                        Some(lifetime) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap();
+                            mint(
+                                now.as_secs(),
+                                lifetime,
+                                format!("fixture-{}", now.as_nanos()),
+                            )
+                        }
+                        None => endpoint_token.clone(),
+                    };
                     async move { axum::Json(json!({"access_token":token,"token_type":"Bearer"})) }
                 }),
             );

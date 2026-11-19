@@ -10,6 +10,8 @@ import { DetailRow } from './components/DetailRow';
 import { DividedList } from './components/DividedList';
 import { EmptyList } from './components/EmptyList';
 import { LoadingPulse } from './components/LoadingPulse';
+import { userMessage } from "./api-errors.mjs";
+import { runAction } from './run-action';
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -27,24 +29,21 @@ export function EmailConfirmations() {
     setEmails([]); setLoading(true); setError(''); setBusy(null);
     request<{ emails: Email[] }>('/api/v1/email-confirmations', { signal: abort.signal })
       .then(result => { if (current === generation.current) setEmails(result.emails); })
-      .catch(cause => { if (!abort.signal.aborted && current === generation.current) setError((cause as Error).message); })
+      .catch(cause => { if (!abort.signal.aborted && current === generation.current) setError(userMessage(cause)); })
       .finally(() => { if (current === generation.current) setLoading(false); });
     return () => { ++generation.current; abort.abort(); };
   }, [session.user.id, refresh]);
   async function respond(email: Email, decision: 'confirm' | 'decline') {
     if (busy) return;
     const current = generation.current;
-    setBusy({ id: email.id, decision }); setError('');
+    setBusy({ id: email.id, decision });
     try {
-      await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
-      if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
-    } catch (cause) { if (current === generation.current) setError((cause as Error).message); }
-    finally { if (current === generation.current) setBusy(null); }
+      if (await runAction(() => post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision }), { toastId: `email-confirmations:${decision}` }) === 'ok' && current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
+    } finally { if (current === generation.current) setBusy(null); }
   }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">
     <PanelContentHeader title="Email requests" actions={<><Button variant="outline" disabled={!!busy || loading} onClick={() => setRefresh(value => value + 1)}>Refresh</Button><Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button></>} />
     <p>Email text is sent to your agent only after you confirm it here.</p>
-    {error && emails.length > 0 && <p role="alert">{error} <Button variant="outline" disabled={!!busy} onClick={() => setRefresh(value => value + 1)}>Refresh</Button></p>}
     {/* A failed load shows its error in place of the empty state, never both. */}
     {loading ? <LoadingPulse label="Loading email requests…" /> : !emails.length ? error ? <EmptyList role="alert" message={error} action={{ label: 'Refresh', disabled: !!busy, onClick: () => setRefresh(value => value + 1) }} /> : <EmptyList message="No email requests need confirmation." /> : <DividedList aria-label="Email requests">
       {emails.map(email => <DetailRow key={email.id} icon={<Mail size={18} />} title={email.subject || 'No subject'} meta={`From ${email.sender} · ${email.targetTitle}`} actions={<div className="flex gap-2">

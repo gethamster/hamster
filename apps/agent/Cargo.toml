@@ -12,6 +12,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 system-identity = { path = "../../packages/identity" }
 libc = "0.2"
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["trace"] }
 bytes = "1"
 hmac = "0.12"
 prost = "0.14"
@@ -22,13 +24,14 @@ system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
-adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
-adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
-adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
-adam = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9", default-features = false, features = ["channel-mcp"] }
-adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
-adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
-adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
+system-service-lifecycle = { path = "extensions/service-lifecycle" }
+adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff", default-features = false, features = ["channel-mcp"] }
+adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 anyhow = "1"
 futures = "0.3"
 jsonwebtoken = "9"
@@ -53,13 +56,14 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 tower = { version = "0.5", features = ["util"] }
 # The minion ingress keeps harness OAuth vaults on the host (ADR 0008).
-adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
+adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "88701b31a6ca2dc7a8078cbf2b3558d459552ab9" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 
 [dev-dependencies]
 system-identity = { path = "../../packages/identity", features = ["test-util"] }
@@ -69,6 +73,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 wiremock = "0.6"
 axum = "0.8"
 tempfile = "3"
+regex = "1"
 
 [profile.dev]
 debug = 0

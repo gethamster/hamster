@@ -136,6 +136,12 @@ impl Call {
 
 #[tokio::test]
 async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
+    for change_endpoint in [false, true] {
+        our_git_profile_refresh(change_endpoint).await;
+    }
+}
+
+async fn our_git_profile_refresh(change_endpoint: bool) {
     let identity = system_identity::test_util::IdentityFixture::start().await;
     let id = "0123456789abcdef0123456789abcdef";
     let public = [(
@@ -154,7 +160,24 @@ async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
     ];
     for (runtime, scope, value) in runtimes {
         let mut previous = resolve(scope).profile;
-        previous["credentials"][0]["envVars"] = json!([OUR_GIT_TOKEN_KEY]);
+        if change_endpoint {
+            let old_public = [(
+                "remote".into(),
+                "https://old-git.example.test/team/app.git".into(),
+            )]
+            .into();
+            previous = system_provider_library::resolve_for_scope(
+                "our-git",
+                "token",
+                id,
+                &old_public,
+                scope,
+            )
+            .unwrap()
+            .profile;
+        } else {
+            previous["credentials"][0]["envVars"] = json!([OUR_GIT_TOKEN_KEY]);
+        }
         previous["resourceVersion"] = json!("1");
         fixtures
             .profiles
@@ -320,6 +343,20 @@ async fn dual_fixed_profile_saves_retry_after_a_partial_save_without_reading_pro
             gateways.providers[&("standard".to_owned(), provider.to_owned())],
             (profile.to_owned(), SHARED.to_owned())
         );
+        let writes = |runtime| {
+            gateways
+                .calls
+                .iter()
+                .filter(|(target, _, name)| target == runtime && name == provider)
+                .map(|(_, method, _)| method.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(writes("docker"), ["UpdateProvider", "UpdateProvider"]);
+        let mut expected = vec!["UpdateProvider", "CreateProvider", "UpdateProvider"];
+        if profile == "github-user" {
+            expected.push("UpdateProvider");
+        }
+        assert_eq!(writes("standard"), expected);
     }
     assert_eq!(gateways.providers.len(), saves.len() * 2);
     let profile_reads: Vec<_> = gateways

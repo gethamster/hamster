@@ -25,7 +25,6 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
                     "invalid telemetry origin"
                 );
                 let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")
-                    .or_else(|| std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE"))
                     .ok_or_else(|| anyhow::anyhow!("inference telemetry credential is missing"))?;
                 let file = std::fs::OpenOptions::new()
                     .read(true)
@@ -69,6 +68,10 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
 
 pub(crate) struct Observation {
     callback: Option<crate::client::StudioClient>,
+    trace_id: String,
+    span_id: String,
+    first_byte: Option<Duration>,
+    ended: bool,
     started: Instant,
     timestamp: u128,
     attributes: Vec<Value>,
@@ -95,9 +98,18 @@ impl Observation {
                 attributes.push(string(key, value));
             }
         }
+        if let Ok(role) = std::env::var("SYSTEM_AGENT_ROLE")
+            && matches!(role.as_str(), "discovery" | "delivery")
+        {
+            attributes.push(string("agent.role", &role));
+        }
         Self {
+            trace_id: uuid::Uuid::new_v4().simple().to_string(),
+            span_id: uuid::Uuid::new_v4().simple().to_string()[..16].to_owned(),
+            first_byte: None,
+            ended: false,
             callback: crate::minion::active()
-                .then(|| crate::budgets::scope().ok().map(|(client, _)| client))
+                .then(super::callback::client)
                 .flatten(),
             started: Instant::now(),
             timestamp: SystemTime::now()
@@ -112,6 +124,27 @@ impl Observation {
             outcome: "failed",
             poll_started: None,
             upstream_started: None,
+        }
+    }
+    pub(crate) fn current(provider: &str, model: &str) -> Self {
+        let scope = crate::budgets::scope()
+            .map(|(client, _)| client.broker_scope())
+            .unwrap_or_else(|_| json!({}));
+        Self::new(provider, model, &scope)
+    }
+    pub(crate) fn traceparent(&self) -> String {
+        format!("00-{}-{}-01", self.trace_id, self.span_id)
+    }
+    pub(crate) fn usage(&mut self, usage: &adam::model::ModelUsage) {
+        for (key, value) in [
+            ("gen_ai.usage.input_tokens", usage.input_tokens),
+            ("gen_ai.usage.cache_read_tokens", usage.cache_read_tokens),
+            ("gen_ai.usage.cache_write_tokens", usage.cache_write_tokens),
+            ("gen_ai.usage.output_tokens", usage.output_tokens),
+            ("gen_ai.usage.reasoning_tokens", usage.reasoning_tokens),
+        ] {
+            self.attributes
+                .push(json!({"key":key,"value":{"intValue":value.to_string()}}));
         }
     }
     pub(crate) fn admitted(&mut self, call_id: &str) {
@@ -141,6 +174,8 @@ impl Observation {
     }
     pub(crate) fn received(&mut self, content: bool) {
         let now = Instant::now();
+        self.first_byte
+            .get_or_insert_with(|| self.started.elapsed());
         if let Some(start) = self.poll_started.take() {
             self.max_gap = self.max_gap.max(now.duration_since(start));
         }
@@ -160,13 +195,33 @@ impl Observation {
             |(mut stream, mut observation)| async move {
                 observation.polling();
                 let part = stream.next().await;
-                observation.received(matches!(&part, Some(Ok(adam::model::ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty()));
+                if part.is_some() {
+                    observation.received(matches!(&part, Some(Ok(adam::model::ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty()));
+                }
+                observation.ended |= matches!(
+                    &part,
+                    Some(Err(_)) | Some(Ok(adam::model::ModelStreamPart::Finish { .. }))
+                );
                 match &part {
-                    Some(Err(_)) => observation.outcome("failed"),
-                    Some(Ok(adam::model::ModelStreamPart::Finish { .. })) => {
-                        observation.outcome("completed")
+                    Some(Err(adam::model::ModelError::Aborted)) => observation.outcome("cancelled"),
+                    Some(Err(_)) | Some(Ok(adam::model::ModelStreamPart::Error { .. })) => {
+                        observation.outcome("failed")
                     }
-                    None if observation.outcome != "completed" => observation.outcome("incomplete"),
+                    Some(Ok(adam::model::ModelStreamPart::Finish {
+                        finish_reason,
+                        usage,
+                        ..
+                    })) => {
+                        observation.usage(usage);
+                        observation.outcome(
+                            if *finish_reason == adam::model::FinishReason::Error {
+                                "failed"
+                            } else {
+                                "completed"
+                            },
+                        );
+                    }
+                    None if !observation.ended => observation.outcome("incomplete"),
                     _ => {}
                 }
                 part.map(|part| (part, (stream, observation)))
@@ -189,8 +244,11 @@ impl Observation {
             },
             self.first_content.unwrap_or_else(|| self.started.elapsed()),
         ));
-        let trace = uuid::Uuid::new_v4().simple().to_string();
-        let span = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(elapsed) = self.first_byte {
+            attributes.push(milliseconds("inference.first_byte_ms", elapsed));
+        }
+        let trace = &self.trace_id;
+        let span = &self.span_id;
         json!({"resourceSpans":[{"resource":{"attributes":[string("service.name", "system-agent")]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[{"name":"gen_ai.client.inference","traceId":trace,"spanId":&span[..16],"kind":3,"startTimeUnixNano":self.timestamp.to_string(),"endTimeUnixNano":(self.timestamp+self.started.elapsed().as_nanos()).to_string(),"attributes":attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}]}]}]})
     }
 }

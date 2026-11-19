@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
@@ -70,8 +71,9 @@ impl InvocationKey {
                     .map(|requests| requests.keys().collect())
                     .unwrap_or_default();
                 ids.sort();
-                digest(&json!(ids))
+                digest(&json!({"pending":ids,"answered":status["answeredRequests"]}))
             }
+            "answered" => digest(&status["answeredRequests"]),
             "completed" => digest(&status["result"]),
             "failed" => digest(&status["error"]),
             _ => String::new(),
@@ -94,6 +96,7 @@ impl InvocationKey {
             return Vec::new();
         }
         match now.status.as_str() {
+            "answered" => vec!["answered"],
             "completed" => vec!["completed"],
             "input_required" => vec!["input_required"],
             "failed" => vec!["failed"],
@@ -109,7 +112,8 @@ impl InvocationKey {
 
 /// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
 /// Studio's own recovery advice is prose for a tool caller, so it stays in the read: a failed
-/// ask's `error` keeps its `reason` code and the payload names the call as `askAgainWith`.
+/// ask's `error` keeps its `reason` code and the payload names the call: `continueWith` when
+/// Chief had worked on the ask, `askAgainWith` when it had not.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -155,6 +159,17 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
             truncate_field(request, "prompt");
         }
     }
+    if let Some(outcomes) = object
+        .get_mut("answeredRequests")
+        .and_then(Value::as_array_mut)
+    {
+        for outcome in outcomes {
+            truncate_field(outcome, "prompt");
+            if let Some(answer) = outcome.get_mut("answer") {
+                truncate_field(answer, "text");
+            }
+        }
+    }
     let carried: Vec<&str> = DISCOVERY_UNTRUSTED
         .into_iter()
         .filter(|field| object.contains_key(*field) && !(*field == "error" && studio_error))
@@ -171,27 +186,108 @@ pub struct ThreadKey {
     pub state: String,
     /// Questions waiting for an answer, by ID.
     pub questions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_questions: Vec<String>,
     pub results: usize,
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
-    /// Where the thread's change stands once it is in review: an Our Git submission pending,
-    /// approved, merged or held, or a pull request merged (one already open was never
-    /// submitted here; a pull request is only ever pending, draft, closed or merged).
-    /// Empty before that, and for a live branch no one submitted.
+    /// Where the thread's change stands: an Our Git submission pending, approved, merged or
+    /// held, or a pull request merged (one already open was never submitted here; a pull
+    /// request is only ever pending, draft, closed or merged). A live branch no one submitted
+    /// is `available` when it can be submitted and `conflict` when it conflicts with its base.
+    /// Empty before that, and while a live branch waits to be brought up to date.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// The same for each change of a thread whose changes span several repositories, by change
+    /// ID. Only changes that stand somewhere an event names; empty for a thread of one change,
+    /// whose `source` says it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, String>,
+    /// Stopped work whose status reads as its merged change (`activity.reason` is `merged`,
+    /// `team_work::attention`): a merge ended it, or Studio recorded its change's merge after
+    /// a member stopped it. Once set, the thread has said merged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_ended: bool,
+}
+
+/// Where one change stands, as `ThreadKey::source` says it.
+fn source_of(change: &Value) -> String {
+    let id = change["id"].as_str().unwrap_or_default();
+    match change["state"].as_str() {
+        Some(state @ ("pending" | "approved" | "merged" | "held"))
+            if id.starts_with("submission:") =>
+        {
+            state.to_owned()
+        }
+        Some("merged") if id.starts_with("github:") => "merged".to_owned(),
+        Some("available") if id.starts_with("thread:") => "available".to_owned(),
+        Some("held") if id.starts_with("thread:") && change["heldReason"] == "conflict" => {
+            "conflict".to_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The event a change's `source` moving to it makes: submitted, approved, merged or held.
+fn source_event(source: &str) -> Option<&'static str> {
+    match source {
+        "pending" => Some("submitted"),
+        "approved" => Some("approved"),
+        "merged" => Some("merged"),
+        "held" | "conflict" => Some("held"),
+        _ => None,
+    }
+}
+
+/// The changes of a thread that spans several repositories, each with its own events.
+fn spanning_changes(status: &Value) -> &[Value] {
+    match status["sourceChanges"].as_array() {
+        Some(changes) if changes.len() > 1 => changes,
+        _ => &[],
+    }
 }
 
 impl ThreadKey {
+    /// Include answers committed since this subscription's last sweep even if it
+    /// never observed the question pending (for example, a client joined later).
+    pub fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<&'static str> {
+        let mut changes = Self::changes(previous, now);
+        if !changes.contains(&"answered")
+            && answered_questions(status).any(|q| {
+                let Some(id) = q["id"].as_str() else {
+                    return false;
+                };
+                !previous.is_some_and(|p| p.answered_questions.iter().any(|a| a == id))
+                    && q["answeredAt"]
+                        .as_str()
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .is_some_and(|at| at >= since)
+            })
+        {
+            changes.push("answered");
+        }
+        changes
+    }
+
     pub fn of(status: &Value) -> Self {
         let mut questions: Vec<String> = open_questions(status)
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
             .collect();
         questions.sort();
+        let mut answered_questions: Vec<String> = answered_questions(status)
+            .filter_map(|q| q["id"].as_str().map(str::to_owned))
+            .collect();
+        answered_questions.sort();
         Self {
             state: status["state"].as_str().unwrap_or("queued").to_owned(),
             questions,
+            answered_questions,
             results: status["results"].as_array().map_or(0, Vec::len),
             progress: match status["progress"].as_str() {
                 Some(text) if !text.is_empty() && status["state"] == "running" => {
@@ -199,19 +295,16 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
-            source: {
-                let change = &status["sourceChange"];
-                let id = change["id"].as_str().unwrap_or_default();
-                match change["state"].as_str() {
-                    Some(state @ ("pending" | "approved" | "merged" | "held"))
-                        if id.starts_with("submission:") =>
-                    {
-                        state.to_owned()
-                    }
-                    Some("merged") if id.starts_with("github:") => "merged".to_owned(),
-                    _ => String::new(),
-                }
-            },
+            source: source_of(&status["sourceChange"]),
+            sources: spanning_changes(status)
+                .iter()
+                .filter_map(|change| {
+                    let source = source_of(change);
+                    source_event(&source)?;
+                    Some((change["id"].as_str()?.to_owned(), source))
+                })
+                .collect(),
+            merge_ended: status["state"] == "stopped" && status["activity"]["reason"] == "merged",
         }
     }
 
@@ -220,14 +313,29 @@ impl ThreadKey {
         let queued = Self {
             state: "queued".into(),
             questions: Vec::new(),
+            answered_questions: Vec::new(),
             results: 0,
             progress: String::new(),
             source: String::new(),
+            sources: BTreeMap::new(),
+            merge_ended: false,
         };
         let before = previous.unwrap_or(&queued);
+        // A merge the thread has not said yet: neither its stopped work nor its change said it.
+        let merge_news = now.merge_ended
+            && !before.merge_ended
+            && before.source != "merged"
+            && !(!before.sources.is_empty() && before.sources.values().all(|s| s == "merged"));
         let mut out = Vec::new();
         if now.questions.iter().any(|q| !before.questions.contains(q)) {
             out.push("question");
+        }
+        if now
+            .answered_questions
+            .iter()
+            .any(|q| before.questions.contains(q))
+        {
+            out.push("answered");
         }
         if now.state != before.state {
             match now.state.as_str() {
@@ -236,24 +344,74 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                // No member's stop: the merge says so below.
+                "stopped" if merge_news => {}
                 "stopped" => out.push("stopped"),
                 _ => {}
             }
         }
         if now.source != before.source {
             match now.source.as_str() {
-                "pending" => out.push("submitted"),
-                "approved" => out.push("approved"),
-                "merged" => out.push("merged"),
-                "held" => out.push("held"),
-                _ => {}
+                // With the thread's own state event, that event says the change is ready.
+                "available" if now.state == before.state => out.push("available"),
+                // The work's end already said merged, before its change could be read.
+                "merged" if before.merge_ended => {}
+                source => out.extend(source_event(source)),
             }
         }
-        if out.is_empty() && !now.progress.is_empty() && now.progress != before.progress {
+        // The change's own event says merged; when none does this time (its change unread),
+        // the thread does.
+        let change_says_it = (now.source == "merged" && before.source != "merged")
+            || now
+                .sources
+                .iter()
+                .any(|(id, source)| source == "merged" && before.sources.get(id) != Some(source));
+        if merge_news && !change_says_it {
+            out.push("merged");
+        }
+        if out.is_empty()
+            && now.sources == before.sources
+            && !now.progress.is_empty()
+            && now.progress != before.progress
+        {
             out.push("progress");
         }
         out
     }
+}
+
+impl ThreadKey {
+    /// The change events of a thread that spans several repositories: one per change that
+    /// moved, with that change's ID. A change read as merged after the thread said merged
+    /// (`merge_ended`) is no news.
+    pub fn moved_changes(previous: Option<&Self>, now: &Self) -> Vec<(&'static str, String)> {
+        let said_merged = previous.is_some_and(|p| p.merge_ended);
+        now.sources
+            .iter()
+            .filter(|(id, source)| previous.and_then(|p| p.sources.get(*id)) != Some(*source))
+            .filter(|(_, source)| !(said_merged && *source == "merged"))
+            .filter_map(|(id, source)| Some((source_event(source)?, id.clone())))
+            .collect()
+    }
+}
+
+/// Whether the thread's live branch is held with no conflict known: Studio has yet to bring
+/// it up to date, so where its change stands is not settled.
+pub fn change_unsettled(status: &Value) -> bool {
+    let change = &status["sourceChange"];
+    change["state"] == "held"
+        && change["heldReason"] != "conflict"
+        && change["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("thread:"))
+}
+
+fn answered_questions(status: &Value) -> impl Iterator<Item = &Value> {
+    status["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|q| !q["answer"].is_null())
 }
 
 fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
@@ -261,7 +419,9 @@ fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|q| q["answer"].is_null())
+        .filter(|q| {
+            q["answer"].is_null() && q["state"] != "withdrawn" && status["state"] != "stopped"
+        })
 }
 
 /// The `thread.updated` payload: the change and the parts of `read threads/<threadId>` a client
@@ -271,6 +431,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     let questions: Vec<Value> = open_questions(status)
         .map(|q| {
             let mut question = json!({"id": q["id"], "question": q["question"], "respondentId": q["respondentId"]});
+            if let Some(wait) = q.get("waitForAnswer") {
+                question["waitForAnswer"] = wait.clone();
+            }
             truncate_field(&mut question, "question");
             question
         })
@@ -338,6 +501,30 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .filter(|field| data.get(field).is_some())
         .collect();
     data["untrusted"] = json!(carried);
+    if change == "answered" {
+        data["answeredQuestions"] = answered_questions(status)
+            .map(|q| {
+                let mut answer = json!({});
+                for key in [
+                    "id",
+                    "question",
+                    "respondentId",
+                    "answer",
+                    "answeredBy",
+                    "answeredAt",
+                    "waitForAnswer",
+                ] {
+                    if let Some(value) = q.get(key) {
+                        answer[key] = value.clone();
+                    }
+                }
+                truncate_field(&mut answer, "question");
+                truncate_field(&mut answer, "answer");
+                answer
+            })
+            .collect();
+        push_untrusted(&mut data, "answeredQuestions");
+    }
     // Identity, state, size and links stay facts. The title is the change's own words, so a
     // change that has one is named in `untrusted`. The branch is not needed to decide.
     let change = &status["sourceChange"];
@@ -359,11 +546,23 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
+        for key in ["canReview", "heldReason", "baseBranch"] {
+            if !change[key].is_null() {
+                carried_change[key] = change[key].clone();
+            }
+        }
+        if !spanning_changes(status).is_empty() && change["repository"].is_string() {
+            carried_change["repository"] = change["repository"].clone();
+        }
         let titled = carried_change["title"].is_string();
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");
         }
+    }
+    // The change exists but could not be read this time: the notice says so, not nothing.
+    if status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        data[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
     }
     if cut {
         data["progressTruncated"] = json!(true);
@@ -373,6 +572,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
 
 /// The standing of a document the member can no longer read, or that no longer exists.
 pub const GONE: &str = "gone";
+
+/// Set on a status the sweep reads in a covered project other than the home project: the
+/// project's ID, for [`DecisionKey::project`]. Never part of a payload.
+pub const OBSERVED_PROJECT: &str = "observedProject";
 
 /// A knowledge document as `read knowledge/<documentId>` reports it to one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +588,13 @@ pub struct DecisionKey {
     /// asked to decide it by this flag alone.
     #[serde(default)]
     pub proposer: bool,
+    /// Explicitly awaited by name; receives outcomes without gaining approval rights.
+    #[serde(default)]
+    pub awaited: bool,
+    /// The covered project the document is observed in, when it is not the connection's home
+    /// project. A subscription's recorded documents are compared one project at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<uuid::Uuid>,
 }
 
 impl DecisionKey {
@@ -398,6 +608,10 @@ impl DecisionKey {
                 .to_owned(),
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
+            awaited: status["awaited"] == true,
+            project: status[OBSERVED_PROJECT]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok()),
         }
     }
 
@@ -407,7 +621,7 @@ impl DecisionKey {
 
     /// Waiting for this member's decision, or proposed by them: either way they hear how it ends.
     pub(super) fn involved(&self) -> bool {
-        self.standing == "proposed" && (self.decider || self.proposer)
+        self.standing == "proposed" && (self.decider || self.proposer || self.awaited)
     }
 
     /// `requested` when a proposal starts waiting for a member who may decide it; then, for
@@ -443,7 +657,9 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     if standing == GONE {
         return data;
     }
+    data["revision"] = status["revision"].clone();
     data["canDecide"] = json!(DecisionKey::of(status).waiting());
+    data["awaited"] = json!(status["awaited"] == true);
     let mut untrusted = Vec::new();
     if document["title"].is_string() {
         data["title"] = document["title"].clone();
@@ -457,7 +673,7 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     }
     // What the person is asked to decide, so the alert stands on its own: the proposal's
     // rationale, or the start of its text.
-    if standing == "proposed"
+    if matches!(standing, "proposed" | "accepted" | "historical")
         && let Some(excerpt) = excerpt(document)
     {
         data["excerpt"] = json!(excerpt);
@@ -468,6 +684,14 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
         && let Some(receipt) = status["receipts"].as_array().and_then(|r| r.first())
     {
         data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
+        data["receipt"] = json!({"id":receipt["id"],"action":receipt["action"],"reviewedRevision":receipt["reviewedRevision"],"revision":receipt["revision"]});
+        data["reason"] = Value::Null;
+        let mut choice = document.clone();
+        choice["rationale"] = Value::Null;
+        if let Some(text) = excerpt(&choice) {
+            data["choice"] = json!(text);
+            untrusted.push("choice");
+        }
         untrusted.push("decidedBy");
         if let Some(reason) = receipt["rationale"]
             .as_str()
@@ -545,6 +769,27 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     }
 }
 
+/// Optional decision-card reference for a compatible client; text remains the default.
+pub fn with_card(event: &str, data: &mut Value) {
+    if event == super::DECISION_REQUESTED
+        && matches!(
+            data["standing"].as_str(),
+            Some("proposed" | "accepted" | "historical" | "reference")
+        )
+    {
+        let mut arguments = json!({"document_id": data["documentId"]});
+        // A card call acts in the home project unless it names another.
+        if data["project"]["home"] == false {
+            arguments["project"] = data["project"]["slug"].clone();
+        }
+        data["mcpApp"] = json!({"tool": "show_decision", "arguments": arguments});
+    }
+    if event == super::MESSAGE_UPDATED && data["change"] == "received" {
+        data["mcpApp"] =
+            json!({"tool":"show_message","arguments":{"message_id":data["messageId"]}});
+    }
+}
+
 /// Ends the message with the place to open the rest. A change uses its own Studio link;
 /// anything else uses the payload's. The link is Studio's, so it does not make `summary`
 /// untrusted on its own.
@@ -552,7 +797,10 @@ pub fn finish_summary(data: &mut Value) {
     let change = data["change"]
         .as_str()
         .or_else(|| data["sourceChange"]["state"].as_str());
-    let linked = if matches!(change, Some("submitted" | "approved" | "merged" | "held")) {
+    let linked = if matches!(
+        change,
+        Some("available" | "submitted" | "approved" | "merged" | "held")
+    ) {
         data["sourceChange"]["studioUrl"]
             .as_str()
             .filter(|url| !url.is_empty())
@@ -569,12 +817,15 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} Open in Studio: {url}"));
+    data["summary"] = json!(format!("{summary} Open in Supabuild: {url}"));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
 
 fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
+    if event == super::MESSAGE_UPDATED {
+        return super::message::facts(change, data);
+    }
     let (summary, written) = spoken(event, change, data, actor);
     let (read, act) = calls(event, change, data, actor);
     (summary, written, read, act)
@@ -594,13 +845,17 @@ fn calls(
     if event == super::DECISION_REQUESTED {
         let document = data["documentId"].as_str().unwrap_or_default();
         let read = format!("knowledge/{document}");
+        let revision = data["revision"].as_str().unwrap_or_default();
         return match change {
             "requested" => (
                 read,
                 (data["canDecide"] == true).then(|| {
                     (
                         "decideWith",
-                        call("update", format!("knowledge/{document}/decision?key=<key>")),
+                        call(
+                            "update",
+                            format!("knowledge/{document}/decision?key=<key>&revision={revision}"),
+                        ),
                     )
                 }),
             ),
@@ -620,6 +875,26 @@ fn calls(
                         call("update", format!("discovery/{ask}/requests/{request}")),
                     )
                 }),
+            ),
+            "answered" => (
+                data["answeredRequests"]
+                    .as_array()
+                    .and_then(|items| items.last())
+                    .and_then(|item| item["requestId"].as_str())
+                    .map_or_else(
+                        || "discovery/requests".into(),
+                        |request| format!("discovery/{ask}/requests/{request}"),
+                    ),
+                None,
+            ),
+            // Chief worked on the ask or saved a document before it failed: the next call
+            // continues that conversation. A new ask would start the work a second time.
+            "failed" if worked(data) => (
+                read,
+                Some((
+                    "continueWith",
+                    call("message", format!("discovery/{ask}?key=<key>")),
+                )),
             ),
             "failed" => (
                 read,
@@ -673,6 +948,14 @@ fn calls(
                     )
                 }),
         ),
+        // Open work can be asked to merge its base and resolve the conflict.
+        "held" if conflicted(data) && !finished(data) => (
+            read,
+            Some((
+                "messageWith",
+                call("message", format!("threads/{thread}?key=<key>")),
+            )),
+        ),
         // Approval is the person's own, on the card or in Studio: no call acts on a change.
         _ => (read, None),
     }
@@ -688,6 +971,19 @@ fn spoken(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String
         return discovery_notice(change, data);
     }
     thread_notice(change, data, actor)
+}
+
+/// Whether a failed ask's turn did work that must not be repeated: it completed a step, started
+/// a delivery thread or saved a document (`published`). The one predicate for the ask's own
+/// recovery (`chief.rs`) and for this event's wording and next call.
+pub(crate) fn worked(data: &Value) -> bool {
+    data["progress"]["stepsCompleted"].as_u64().unwrap_or(0) > 0
+        || data["startedThreads"]
+            .as_array()
+            .is_some_and(|threads| !threads.is_empty())
+        || data["published"]
+            .as_array()
+            .is_some_and(|documents| !documents.is_empty())
 }
 
 fn decision_notice(change: &str, data: &Value) -> (String, bool) {
@@ -777,6 +1073,27 @@ fn proposal_outcome(past: &str, fallback: &str, data: &Value) -> (String, bool) 
 
 fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
     match change {
+        "answered" => {
+            let lines: Vec<String> = data["answeredRequests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|question| {
+                    let prompt = words(&question["prompt"])?;
+                    let answer = words(&question["answer"]["text"])
+                        .or_else(|| words(&question["answer"]["optionId"]))?;
+                    Some(format!("{}: {}", quoted(&prompt), quoted(&answer)))
+                })
+                .collect();
+            if lines.is_empty() {
+                ("Your shared question has been answered.".into(), false)
+            } else {
+                (
+                    punctuate(format!("Shared question answered: {}", lines.join("; "))),
+                    true,
+                )
+            }
+        }
         "input_required" => {
             let lines = ask_lines(data);
             if lines.is_empty() {
@@ -808,12 +1125,41 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             let written = data["untrusted"]
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("error")));
+            // "Failed" alone reads as "never ran". Say what Chief saved, or that it ran and how far.
+            let saved = data["published"].as_array().map_or(0, Vec::len);
+            let lead = if saved > 0 {
+                let documents = match saved {
+                    1 => "1 document".to_owned(),
+                    count => format!("{count} documents"),
+                };
+                format!("Chief saved {documents} for your Discovery ask, then the ask stopped")
+            } else if worked(data) {
+                let steps = data["progress"]["stepsCompleted"].as_u64().unwrap_or(0);
+                let threads = match data["startedThreads"].as_array().map_or(0, Vec::len) {
+                    0 => String::new(),
+                    1 => " and had started 1 delivery thread".to_owned(),
+                    count => format!(" and had started {count} delivery threads"),
+                };
+                format!(
+                    "Chief stopped partway through your Discovery ask after {steps} step(s){threads}"
+                )
+            } else {
+                "Your Discovery ask failed".to_owned()
+            };
+            let check = match saved {
+                0 => "",
+                1 => " Ask where it stands before asking again.",
+                _ => " Ask where they stand before asking again.",
+            };
             match words(&data["error"]["message"]).filter(|_| written) {
                 Some(message) => (
-                    punctuate(format!("Your Discovery ask failed: {}", quoted(&message))),
+                    format!(
+                        "{}{check}",
+                        punctuate(format!("{lead}: {}", quoted(&message)))
+                    ),
                     true,
                 ),
-                None => ("Your Discovery ask failed.".into(), false),
+                None => (format!("{lead}.{check}"), false),
             }
         }
         _ => match words(&data["progress"]["summary"]) {
@@ -837,6 +1183,10 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
     let progress = words(&data["progress"]);
     match change {
         "question" => question_notice(data, actor, title.as_deref()),
+        "answered" => (
+            "A delivery question was answered. This records judgment; it does not mean implementation changed.".into(),
+            false,
+        ),
         "started" => named(
             title.as_deref(),
             "started work",
@@ -852,10 +1202,10 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
         "completed" => completed_notice(title.as_deref(), data),
         "stopped" => named(
             title.as_deref(),
-            "was stopped. Its sandbox is deleted, and it takes no more messages",
-            "A member stopped a delivery thread. Its sandbox is deleted, and it takes no more messages.",
+            "was stopped and takes no more messages",
+            "A member stopped a delivery thread. It takes no more messages.",
         ),
-        "submitted" | "approved" | "merged" | "held" => {
+        "available" | "submitted" | "approved" | "merged" | "held" => {
             change_notice(change, data, title.as_deref())
         }
         _ => named(title.as_deref(), "failed", "A delivery thread failed."),
@@ -952,8 +1302,27 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
     }
 }
 
+/// Whether the thread's live change conflicts with its base branch.
+fn conflicted(data: &Value) -> bool {
+    data["sourceChange"]["heldReason"] == "conflict"
+}
+
+/// Whether the thread's work has finished or was stopped: it takes no more messages.
+fn finished(data: &Value) -> bool {
+    matches!(data["state"].as_str(), Some("completed" | "stopped"))
+}
+
+/// The base branch by name, or as "its base branch" when the payload does not name it.
+fn base_branch(data: &Value) -> String {
+    words(&data["sourceChange"]["baseBranch"]).unwrap_or_else(|| "its base branch".into())
+}
+
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
-    let rest = "readWith returns its pull request and, when it took one, its walkthrough images.";
+    let mut rest = delivered_change(data);
+    // A thread can hold screenshots with or without a pull request; this event never carries them.
+    if !data["pullRequest"].is_string() {
+        rest.push_str(" readWith returns its screenshots, when it has any.");
+    }
     let titles = result_titles(data);
     let published = if titles.is_empty() {
         String::new()
@@ -962,14 +1331,52 @@ fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
     };
     match title {
         Some(title) => (
-            format!("{} finished{published}. {rest}", quoted(title)),
+            format!("{} finished{published}.{rest}", quoted(title)),
             true,
         ),
         None if !published.is_empty() => (
-            format!("A delivery thread completed{published}. {rest}"),
+            format!("A delivery thread completed{published}.{rest}"),
             true,
         ),
-        None => (format!("A delivery thread completed. {rest}"), false),
+        None => (format!("A delivery thread completed.{rest}"), false),
+    }
+}
+
+/// What a completed thread left to review, as a sentence after the notice: its pull request,
+/// or its Our Git change while no one has submitted it. A submitted change has its own event.
+fn delivered_change(data: &Value) -> String {
+    if data["pullRequest"].is_string() {
+        return " readWith returns its pull request and, when it has any, its screenshots.".into();
+    }
+    if data[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        return " Studio could not read its change just now. readWith returns it.".into();
+    }
+    let change = &data["sourceChange"];
+    let live = change["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("thread:"));
+    match change["state"].as_str() {
+        Some("available") if live => {
+            let size = change_size(change);
+            let size = if size.is_empty() {
+                size
+            } else {
+                format!(": {size}")
+            };
+            if change["canReview"] == true {
+                format!(" Its change is ready to submit for review{size}.")
+            } else {
+                format!(
+                    " Its change waits for someone with write access to Git to submit it{size}."
+                )
+            }
+        }
+        // The held event that follows says what to do about the conflict.
+        Some("held") if live && conflicted(data) => {
+            " Its change conflicts with its base branch.".into()
+        }
+        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands.".into(),
+        _ => String::new(),
     }
 }
 
@@ -977,7 +1384,33 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     let change_title = words(&data["sourceChange"]["title"]);
     let size = change_size(&data["sourceChange"]);
     let yours = data["sourceChange"]["canApprove"] == true;
+    let conflict = conflicted(data);
+    let base = base_branch(data);
+    // Stopped work never starts again. Completed work does, once someone submits its change.
+    let resolve = if data["state"] == "stopped" {
+        format!(
+            "conflicts with {base}, and its thread was stopped and takes no more messages. Reject the change and start the work again in a new thread"
+        )
+    } else if finished(data) {
+        format!(
+            "conflicts with {base}. Submit it for review, and Studio starts its thread again to merge {base} and resolve the conflicts"
+        )
+    } else {
+        format!("conflicts with {base}. Ask the thread to merge {base} and resolve the conflicts")
+    };
+    let asked = data["sourceChange"]["heldReason"] == "resolving";
+    let resolving = format!(
+        "conflicts with {base}. Studio asked its thread to merge {base} and resolve the conflicts"
+    );
     let (fallback, body) = match change {
+        "available" if data["sourceChange"]["canReview"] == true => (
+            "A delivery thread's change is ready to submit for review.",
+            "is ready to submit for review",
+        ),
+        "available" => (
+            "A delivery thread's change waits for someone with write access to Git to submit it.",
+            "waits for someone with write access to Git to submit it",
+        ),
         "submitted" if yours => (
             "A delivery thread's change is awaiting your approval.",
             "is awaiting your approval",
@@ -991,13 +1424,33 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             "was approved and is merging",
         ),
         "merged" => ("A delivery thread's change was merged.", "was merged"),
+        "held" if conflict && data["state"] == "stopped" => (
+            "A delivery thread's change conflicts with its base branch, and the thread was stopped. Reject the change and start the work again in a new thread.",
+            resolve.as_str(),
+        ),
+        "held" if conflict && finished(data) => (
+            "A delivery thread's change conflicts with its base branch. Submit it for review, and Studio starts its thread again to resolve the conflicts.",
+            resolve.as_str(),
+        ),
+        "held" if conflict => (
+            "A delivery thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
+            resolve.as_str(),
+        ),
+        "held" if asked => (
+            "A delivery thread's change conflicts with its base branch. Studio asked the thread to resolve the conflicts.",
+            resolving.as_str(),
+        ),
         "held" => (
             "A delivery thread's change needs attention before it can merge.",
             "needs attention before it can merge",
         ),
         _ => return ("A delivery thread failed.".into(), false),
     };
-    let size = if matches!(change, "submitted" | "held") && !size.is_empty() {
+    let size = if matches!(change, "available" | "submitted" | "held")
+        && !conflict
+        && !asked
+        && !size.is_empty()
+    {
         format!(": {size}")
     } else {
         String::new()
@@ -1158,6 +1611,90 @@ fn punctuate(line: String) -> String {
 mod tests {
     use super::*;
 
+    /// Grok Run, 14 November 2026: a merge ends the work of a thread that still runs its
+    /// checks (`team_work::end_merged_in_tx`). The person hears that the change merged, not
+    /// that a member stopped the thread; a member's stop is still a stop. The status's own
+    /// reason decides, so a change that couldn't be read, or a thread of several changes,
+    /// says merged too, once.
+    #[test]
+    fn a_merge_that_ends_running_work_is_one_merged_event() {
+        let key = |state: &str, change: &str, reason: &str| {
+            ThreadKey::of(
+                &json!({"state":state,"activity":{"reason":reason},"sourceChange":{"id":"github:9:7","state":change}}),
+            )
+        };
+        let working = key("running", "open", "running");
+        let ended = key("stopped", "merged", "merged");
+        assert_eq!(ThreadKey::changes(Some(&working), &ended), vec!["merged"]);
+        assert_eq!(
+            ThreadKey::changes(Some(&working), &key("stopped", "open", "stopped")),
+            vec!["stopped"]
+        );
+        // A pull request merged on GitHub itself is no merge Studio recorded: a member's
+        // stop after it is a stop.
+        let merged = key("running", "merged", "running");
+        assert_eq!(
+            ThreadKey::changes(Some(&merged), &key("stopped", "merged", "stopped")),
+            vec!["stopped"]
+        );
+        // The change couldn't be read, so the sweep kept the one it last recorded.
+        let unread = key("stopped", "open", "merged");
+        assert_eq!(ThreadKey::changes(Some(&working), &unread), vec!["merged"]);
+        assert!(ThreadKey::changes(Some(&unread), &ended).is_empty());
+        // Several changes: the one that moved says merged, and the thread says no more.
+        let spanning = |state: &str, other: &str, reason: &str| {
+            ThreadKey::of(
+                &json!({"state":state,"activity":{"reason":reason},"sourceChanges":[
+                {"id":"submission:one","state":"merged"},{"id":"submission:two","state":other}]}),
+            )
+        };
+        let (working, ended) = (
+            spanning("running", "approved", "running"),
+            spanning("stopped", "merged", "merged"),
+        );
+        assert!(ThreadKey::changes(Some(&working), &ended).is_empty());
+        assert_eq!(
+            ThreadKey::moved_changes(Some(&working), &ended),
+            vec![("merged", "submission:two".to_owned())]
+        );
+        let unread = spanning("stopped", "approved", "merged");
+        assert_eq!(ThreadKey::changes(Some(&working), &unread), vec!["merged"]);
+        assert!(ThreadKey::changes(Some(&unread), &ended).is_empty());
+        assert!(ThreadKey::moved_changes(Some(&unread), &ended).is_empty());
+    }
+
+    /// A member stops the thread, and Studio records its change's merge later: the status
+    /// then reads as the merge, and the thread says merged once, whether or not the sweep
+    /// that first sees it can read the change. A member's stop of a thread whose change
+    /// already said merged is a stop. Keys stored before `merge_ended` existed send nothing
+    /// new for a merge already said.
+    #[test]
+    fn a_member_stop_then_a_merge_says_merged_once() {
+        let key = |state: &str, change: &str, reason: &str| {
+            ThreadKey::of(
+                &json!({"state":state,"activity":{"reason":reason},"sourceChange":{"id":"submission:s","state":change}}),
+            )
+        };
+        let stopped = key("stopped", "approved", "stopped");
+        let unread = key("stopped", "approved", "merged");
+        let read = key("stopped", "merged", "merged");
+        assert_eq!(ThreadKey::changes(Some(&stopped), &unread), vec!["merged"]);
+        assert!(ThreadKey::changes(Some(&unread), &read).is_empty());
+        assert_eq!(ThreadKey::changes(Some(&stopped), &read), vec!["merged"]);
+        let follow_up = key("running", "merged", "running");
+        assert_eq!(ThreadKey::changes(Some(&follow_up), &read), vec!["stopped"]);
+        // A key stored before the field existed keeps its shape and sends no second merged.
+        let legacy: ThreadKey = serde_json::from_value(
+            json!({"state":"stopped","questions":[],"results":0,"source":"merged"}),
+        )
+        .unwrap();
+        assert!(ThreadKey::changes(Some(&legacy), &read).is_empty());
+        assert_eq!(
+            serde_json::to_value(&stopped).unwrap(),
+            json!({"state":"stopped","questions":[],"results":0,"source":"approved"})
+        );
+    }
+
     #[test]
     fn progress_is_a_change_only_while_working() {
         let running = |text: &str| {
@@ -1249,6 +1786,99 @@ mod tests {
     }
 
     /// Studio's recovery prose stays in the read; the payload carries the code and the call.
+    /// Foundry, 11 November 2026: a failed ask that had already started a delivery thread
+    /// named the call that starts a new ask, and the client asked again.
+    #[test]
+    fn a_failed_ask_that_did_work_is_continued_not_asked_again() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let status = json!({
+            "invocationId": ask,
+            "status": "failed",
+            "error": {"code": -32000, "message": "A model call was interrupted.", "recovery": "Chief received this ask and worked on it, so do not ask again."},
+            "progress": {"summary": "Chief stopped after 29 step(s), most recently create_thread. It had started 1 delivery thread.", "stepsCompleted": 29, "recentTools": ["create_thread"]},
+            "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "state": "queued"}],
+        });
+        let mut worked = invocation_payload("failed", &status);
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut worked, me);
+        assert_eq!(
+            worked["continueWith"],
+            json!({"tool":"message","arguments":{"path":format!("discovery/{ask}?key=<key>")}})
+        );
+        assert!(worked.get("askAgainWith").is_none(), "{worked}");
+        assert_eq!(
+            worked["startedThreads"][0]["threadId"],
+            "13bd2396-7067-497c-9191-b55055d70eae"
+        );
+        assert!(worked["error"].get("recovery").is_none(), "{worked}");
+        let summary = worked["summary"].as_str().unwrap();
+        assert!(
+            summary.starts_with("Chief stopped partway through your Discovery ask after 29 step(s) and had started 1 delivery thread"),
+            "{summary}"
+        );
+        // An ask whose turn failed before any step still names the call that asks again.
+        let mut idle = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}, "progress": {"summary": "Chief stopped before it completed a step.", "stepsCompleted": 0, "recentTools": []}}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut idle, me);
+        assert_eq!(
+            idle["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert!(idle.get("continueWith").is_none(), "{idle}");
+        assert!(
+            idle["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("Your Discovery ask failed")
+        );
+    }
+
+    #[test]
+    fn a_failed_ask_that_saved_a_document_says_so_and_is_not_asked_again() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let document =
+            json!({"documentId": "a", "revision": "r1", "studioUrl": "https://s/#knowledge&doc=a"});
+        // The session ended after the publication (a liveness failure: no progress; Studio wrote
+        // the error), and a turn that published and then failed before any step completed (the
+        // turn's own error, quoted as agent text).
+        let ended = json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "Chief's session ended (gone) before it answered.", "recovery": "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why)."}, "published": [document.clone()]});
+        let early = json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}, "progress": {"summary": "Chief stopped before it completed a step.", "stepsCompleted": 0, "recentTools": []}, "published": [document.clone()]});
+        for (status, summary) in [
+            (
+                ended,
+                "Chief saved 1 document for your Discovery ask, then the ask stopped. Ask where it stands before asking again.",
+            ),
+            (
+                early,
+                "Chief saved 1 document for your Discovery ask, then the ask stopped: “boom.” Ask where it stands before asking again.",
+            ),
+        ] {
+            let mut saved = invocation_payload("failed", &status);
+            describe(super::super::DISCOVERY_UPDATED, "failed", &mut saved, me);
+            assert_eq!(
+                saved["continueWith"],
+                json!({"tool":"message","arguments":{"path":format!("discovery/{ask}?key=<key>")}})
+            );
+            assert!(saved.get("askAgainWith").is_none(), "{saved}");
+            assert_eq!(saved["published"], json!([document]));
+            assert_eq!(saved["summary"], summary);
+        }
+        // The same session failure without a publication still names the call that asks again.
+        let mut nothing = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "Chief's session ended (gone) before it answered."}, "published": []}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut nothing, me);
+        assert_eq!(
+            nothing["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert_eq!(nothing["summary"], "Your Discovery ask failed.");
+    }
+
     #[test]
     fn discovery_payloads_carry_no_instructions() {
         let me = uuid::Uuid::new_v4();
@@ -1266,7 +1896,7 @@ mod tests {
         );
         assert!(
             failed.get("untrusted").is_none(),
-            "Studio wrote this error: {failed}"
+            "Supabuild wrote this error: {failed}"
         );
         let mut stalled = invocation_payload(
             "progress",
@@ -1408,8 +2038,160 @@ mod tests {
         status
     }
 
+    /// A thread whose changes span two repositories has no `sourceChange`; each change in
+    /// `sourceChanges` still sends its own event, naming its repository and change.
+    #[test]
+    fn every_change_of_a_multi_repository_thread_sends_its_events() {
+        use crate::system_mcp::events::sweep::Observed;
+        let spanning = |one: &str, other: &str| {
+            let mut status = delivered(None);
+            let change = |id: &str, repository: &str, state: &str| json!({"id": id, "repository": repository, "state": state, "headSha": "a"});
+            status["sourceChanges"] = json!([
+                change("submission:one", "acme/one", one),
+                change("submission:two", "acme/two", other),
+            ]);
+            status
+        };
+        let since = chrono::Utc::now();
+        let events = |before: Option<&Value>, now: &Value| {
+            let before = before.map(ThreadKey::of);
+            ThreadKey::events(before.as_ref(), &ThreadKey::of(now), now, since)
+                .into_iter()
+                .map(|(kind, id, data)| {
+                    let change = &data["sourceChange"];
+                    (kind, id, change["repository"].clone(), change["id"].clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let both = |state: &str| spanning(state, state);
+        let pending = both("pending");
+        let sent =
+            |kind, id: &str, repository: &str| (kind, id.to_owned(), json!(repository), json!(id));
+        assert_eq!(
+            events(None, &pending),
+            vec![
+                ("completed", String::new(), Value::Null, Value::Null),
+                sent("submitted", "submission:one", "acme/one"),
+                sent("submitted", "submission:two", "acme/two")
+            ]
+        );
+        // Only the change that moved sends an event.
+        assert_eq!(
+            events(Some(&pending), &spanning("approved", "pending")),
+            vec![sent("approved", "submission:one", "acme/one")]
+        );
+        assert_eq!(
+            events(
+                Some(&spanning("approved", "pending")),
+                &spanning("approved", "merged")
+            ),
+            vec![sent("merged", "submission:two", "acme/two")]
+        );
+        assert_eq!(
+            events(Some(&pending), &spanning("pending", "held")),
+            vec![sent("held", "submission:two", "acme/two")]
+        );
+        assert!(events(Some(&pending), &pending).is_empty());
+        // One change of one repository sends what it did: once, without a repository.
+        let mut single = delivered(Some(("merged", true)));
+        single["sourceChanges"] = json!([single["sourceChange"].clone()]);
+        let mut named = single.clone();
+        named["sourceChange"]["repository"] = json!("acme/one");
+        assert_eq!(
+            events(None, &named),
+            vec![
+                (
+                    "completed",
+                    String::new(),
+                    Value::Null,
+                    json!("submission:s")
+                ),
+                ("merged", String::new(), Value::Null, json!("submission:s"))
+            ]
+        );
+    }
+
+    #[test]
+    fn late_answers_notify_without_claiming_a_new_delivery() {
+        let pending = thread(
+            "completed",
+            json!([{"id":"q","question":"Which?","answer":null,"waitForAnswer":false}]),
+            1,
+        );
+        let answered = thread(
+            "completed",
+            json!([{"id":"q","question":"Which?","answer":"Keep merge","answeredBy":"member","answeredAt":"now","respondentId":"member","waitForAnswer":false}]),
+            1,
+        );
+        let before = ThreadKey::of(&pending);
+        let after = ThreadKey::of(&answered);
+        assert_eq!(ThreadKey::changes(Some(&before), &after), vec!["answered"]);
+        assert!(ThreadKey::changes(Some(&after), &after).is_empty());
+        assert_eq!(ThreadKey::changes(None, &after), vec!["completed"]);
+        let mut withdrawn = pending.clone();
+        withdrawn["state"] = json!("stopped");
+        assert_eq!(
+            ThreadKey::changes(Some(&before), &ThreadKey::of(&withdrawn)),
+            vec!["stopped"]
+        );
+        let mut payload = thread_payload("answered", &answered);
+        describe(
+            super::super::THREAD_UPDATED,
+            "answered",
+            &mut payload,
+            uuid::Uuid::nil(),
+        );
+        assert_eq!(payload["state"], "completed");
+        assert_eq!(payload["answeredQuestions"][0]["answer"], "Keep merge");
+        assert_eq!(payload["answeredQuestions"][0]["answeredBy"], "member");
+        assert_eq!(payload["answeredQuestions"][0]["waitForAnswer"], false);
+        assert!(
+            payload["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("answeredQuestions"))
+        );
+        assert!(
+            payload["summary"]
+                .as_str()
+                .unwrap()
+                .contains("does not mean implementation changed")
+        );
+        assert!(payload.get("answerWith").is_none());
+        assert!(payload.get("readWith").is_some());
+    }
+
+    #[test]
+    fn a_new_subscriber_hears_recent_answers_without_replaying_history() {
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-10T01:00:00Z")
+            .unwrap()
+            .to_utc();
+        let status = thread(
+            "completed",
+            json!([{"id":"q","answer":"Keep merge","answeredAt":"2026-11-10T01:00:01Z"}]),
+            1,
+        );
+        let key = ThreadKey::of(&status);
+        assert_eq!(
+            ThreadKey::recent_changes(None, &key, &status, since),
+            vec!["completed", "answered"]
+        );
+        assert!(ThreadKey::recent_changes(Some(&key), &key, &status, since).is_empty());
+        let old = since + chrono::Duration::minutes(1);
+        assert_eq!(
+            ThreadKey::recent_changes(None, &key, &status, old),
+            vec!["completed"]
+        );
+        let before_question = ThreadKey::of(&thread("completed", json!([]), 1));
+        assert_eq!(
+            ThreadKey::recent_changes(Some(&before_question), &key, &status, since),
+            vec!["answered"]
+        );
+    }
+
     /// A delivered thread's change is news each time it moves once submitted: submitted,
-    /// approved, merged or held. A live change no one submitted is not.
+    /// approved, merged or held. A live change no one submitted is news when it becomes
+    /// available after the thread settled, and when it conflicts with its base.
     #[test]
     fn a_thread_change_is_news_once_submitted() {
         let done = ThreadKey::of(&delivered(None));
@@ -1454,12 +2236,35 @@ mod tests {
             ThreadKey::changes(Some(&pull("pending")), &pull("merged")),
             vec!["merged"]
         );
-        // A live branch no one submitted is never news, merged or held by its own Git history.
-        for state in ["available", "merged", "held"] {
+        // A live branch no one submitted is no news while it is merged, or held until Studio
+        // brings it up to date.
+        let live = |state: &str, reason: Option<&str>| {
             let mut status = delivered(Some((state, false)));
             status["sourceChange"]["id"] = json!("thread:t");
-            assert_eq!(ThreadKey::of(&status), done, "{state}");
+            status["sourceChange"]["heldReason"] = json!(reason);
+            ThreadKey::of(&status)
+        };
+        for (state, reason) in [("merged", None), ("held", None), ("held", Some("working"))] {
+            assert_eq!(live(state, reason), done, "{state} {reason:?}");
         }
+        // The thread's own event carries a change that is ready with it; one that becomes
+        // ready later is its own news, and so is a conflict with the base.
+        let available = live("available", None);
+        assert_eq!(ThreadKey::changes(None, &available), vec!["completed"]);
+        assert_eq!(
+            ThreadKey::changes(Some(&done), &available),
+            vec!["available"]
+        );
+        assert!(ThreadKey::changes(Some(&available), &available).is_empty());
+        let conflict = live("held", Some("conflict"));
+        assert_eq!(
+            ThreadKey::changes(Some(&available), &conflict),
+            vec!["held"]
+        );
+        assert_eq!(
+            ThreadKey::changes(Some(&conflict), &available),
+            vec!["available"]
+        );
         assert!(
             !serde_json::to_string(&ThreadKey::of(&delivered(None)))
                 .unwrap()
@@ -1564,6 +2369,97 @@ mod tests {
         );
     }
 
+    /// A completed thread's notice names what it left to review: the pull request, or the
+    /// Our Git change no one has submitted yet. It promises no pull request the thread lacks.
+    #[test]
+    fn notices_name_the_change_a_thread_has() {
+        let me = uuid::Uuid::new_v4();
+        let live = |state: &str, can_review: bool, reason: Option<&str>| {
+            let mut status = delivered(Some((state, false)));
+            status["title"] = json!("Saved carts");
+            status["sourceChange"]["id"] = json!("thread:t");
+            status["sourceChange"]["canReview"] = json!(can_review);
+            status["sourceChange"]["heldReason"] = json!(reason);
+            status["sourceChange"]["fileCount"] = json!(3);
+            status["sourceChange"]["additions"] = json!(30);
+            status["sourceChange"]["deletions"] = json!(1);
+            status
+        };
+        let said = |change: &str, status: &Value| {
+            let mut data = thread_payload(change, status);
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            data["summary"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            said("completed", &live("available", true, None)),
+            "“Saved carts” finished, including “Delivery result”. Its change is ready to submit for review: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+        );
+        assert_eq!(
+            said("completed", &live("available", false, None)),
+            "“Saved carts” finished, including “Delivery result”. Its change waits for someone with write access to Git to submit it: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+        );
+        let mut plain = delivered(None);
+        plain["title"] = json!("Saved carts");
+        assert_eq!(
+            said("completed", &plain),
+            "“Saved carts” finished, including “Delivery result”. readWith returns its screenshots, when it has any."
+        );
+        plain["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
+        assert_eq!(
+            said("completed", &plain),
+            "“Saved carts” finished, including “Delivery result”. readWith returns its pull request and, when it has any, its screenshots."
+        );
+        assert_eq!(
+            said("available", &live("available", true, None)),
+            "On “Saved carts”, “Fix login” is ready to submit for review: 3 files, +30 -1."
+        );
+        // Completed work starts again once its change is submitted; stopped work never does,
+        // so a conflict there is rejected and redone. Open work is asked to resolve it, with
+        // the call that sends the message.
+        let mut conflict = live("held", false, Some("conflict"));
+        conflict["sourceChange"]["baseBranch"] = json!("main");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main. Submit it for review, and Studio starts its thread again to merge main and resolve the conflicts."
+        );
+        conflict["state"] = json!("stopped");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main, and its thread was stopped and takes no more messages. Reject the change and start the work again in a new thread."
+        );
+        conflict["state"] = json!("completed");
+        let mut resolving = conflict.clone();
+        resolving["sourceChange"]["heldReason"] = json!("resolving");
+        assert_eq!(
+            said("held", &resolving),
+            "On “Saved carts”, “Fix login” conflicts with main. Studio asked its thread to merge main and resolve the conflicts."
+        );
+        assert_eq!(
+            said("completed", &conflict),
+            "“Saved carts” finished, including “Delivery result”. Its change conflicts with its base branch. readWith returns its screenshots, when it has any."
+        );
+        conflict["state"] = json!("ready");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main. Ask the thread to merge main and resolve the conflicts."
+        );
+        let mut data = thread_payload("held", &conflict);
+        describe(super::super::THREAD_UPDATED, "held", &mut data, me);
+        assert_eq!(data["messageWith"]["tool"], "message", "{data}");
+        // A change Studio has yet to bring up to date, or could not read, is said so.
+        assert_eq!(
+            said("completed", &live("held", false, Some("unavailable"))),
+            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands. readWith returns its screenshots, when it has any."
+        );
+        let mut unread = delivered(None);
+        unread["title"] = json!("Saved carts");
+        unread[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
+        assert_eq!(
+            said("completed", &unread),
+            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now. readWith returns it. readWith returns its screenshots, when it has any."
+        );
+    }
+
     #[test]
     fn thread_payloads_carry_what_a_client_acts_on() {
         let long = "q".repeat(TEXT_LIMIT + 1);
@@ -1593,12 +2489,16 @@ mod tests {
     #[test]
     fn an_outcome_names_who_decided_and_why() {
         let status = json!({"document":{"id":"d","standing":"historical","title":"T"},"receipts":[
-            {"action":"reject","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now"},
+            {"id":"receipt-1","action":"reject","actorId":"member-1","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now","reviewedRevision":"reviewed","revision":"settled"},
             {"action":"accept","actor":"Earlier","at":"2026-11-01T00:00:00Z","rationale":"old"}]});
         let data = decision_payload("rejected", &status);
         assert_eq!(
             data["decidedBy"],
             json!({"actor":"Founder","at":"2026-11-06T05:37:00Z"})
+        );
+        assert_eq!(
+            data["receipt"],
+            json!({"id":"receipt-1","action":"reject","reviewedRevision":"reviewed","revision":"settled"})
         );
         assert_eq!(data["reason"], "not now");
         assert_eq!(data["untrusted"], json!(["title", "decidedBy", "reason"]));
@@ -1713,6 +2613,18 @@ mod tests {
             let now = decision(standing, false);
             assert!(DecisionKey::changes(Some(&theirs), &now).is_empty());
         }
+        // A named participant without approval is not asked to approve, but hears the outcome.
+        let awaited = DecisionKey::of(&json!({"document":{"standing":"proposed"},"awaited":true}));
+        assert!(!awaited.waiting());
+        assert!(DecisionKey::changes(None, &awaited).is_empty());
+        assert_eq!(
+            DecisionKey::changes(Some(&awaited), &decision("accepted", false)),
+            vec!["accepted"]
+        );
+        assert_eq!(
+            DecisionKey::changes(Some(&awaited), &decision(GONE, false)),
+            vec!["withdrawn"]
+        );
         // Gaining approve on a waiting proposal asks them; losing it stays quiet.
         let granted = decision("proposed", true);
         assert_eq!(
@@ -1836,7 +2748,7 @@ mod tests {
         finish_summary(&mut proposal);
         assert_eq!(
             proposal["summary"],
-            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Studio: https://studio.example/doc"
+            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Supabuild: https://studio.example/doc"
         );
         assert!(
             proposal["untrusted"]
@@ -1855,7 +2767,7 @@ mod tests {
         finish_summary(&mut asked);
         assert_eq!(
             asked["summary"],
-            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
         );
         assert!(asked.get("answerWith").is_some());
 
@@ -1869,7 +2781,7 @@ mod tests {
         finish_summary(&mut teammate);
         assert_eq!(
             teammate["summary"],
-            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
         );
         assert!(teammate.get("answerWith").is_none());
 
@@ -1890,7 +2802,7 @@ mod tests {
         finish_summary(&mut approval);
         assert_eq!(
             approval["summary"],
-            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Studio: https://studio.example/change"
+            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Supabuild: https://studio.example/change"
         );
 
         let mut ask = json!({
@@ -1941,7 +2853,7 @@ mod tests {
     }
 
     /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
-    /// `web/src/flows/3-ship.json` stays a missing screen.
+    /// `web/src/flows/6-ship.json` stays a missing screen.
     #[test]
     fn no_event_announces_a_release() {
         let names = super::super::OFFERS.map(|offer| offer.name);
@@ -1951,6 +2863,7 @@ mod tests {
                 super::super::DISCOVERY_UPDATED,
                 super::super::THREAD_UPDATED,
                 super::super::DECISION_REQUESTED,
+                super::super::MESSAGE_UPDATED,
                 super::super::SETUP_UPDATED
             ]
         );

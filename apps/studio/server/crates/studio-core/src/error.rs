@@ -7,6 +7,39 @@ use serde_json::json;
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// What a person reads for an invitation link whose code no longer works.
+const INVITATION_LINK_DEAD: &str = "This invitation link no longer works. Sign in if you \
+    already joined, or ask an administrator for a new invitation.";
+
+/// Why a GitHub repository waits for its binder, the member who chose it.
+/// Callers that skip a waiting repository match this, never its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinderWait {
+    /// The binder has no GitHub account linked where the App's key is held.
+    MustLink,
+    /// The binder is no longer in Studio.
+    Gone,
+}
+
+impl std::fmt::Display for BinderWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MustLink => {
+                "The member who added this repository is not authorized with GitHub where the App's key is held."
+            }
+            Self::Gone => {
+                "The member who added this repository is no longer in Studio; an admin of this instance who can push to it can name the selected repository again to bind it."
+            }
+        })
+    }
+}
+
+impl From<BinderWait> for AppError {
+    fn from(wait: BinderWait) -> Self {
+        Self::BinderWaiting(wait)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("Sign in to continue.")]
@@ -17,19 +50,82 @@ pub enum AppError {
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
+    /// A thread message permission refusal, for card recovery text.
+    /// Its transport status and message remain the same as `Forbidden`.
+    #[error("You do not have access to this action.")]
+    ThreadMessagePermission {
+        /// `None` when a post-commit refusal does not identify the missing permission.
+        permission: Option<&'static str>,
+        /// Only the command owner sets this after committing the thread message.
+        message_committed: bool,
+    },
     #[error("The requested item was not found.")]
     NotFound,
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
+    PasswordPolicy(String),
+    #[error("The sign-in credentials or authenticator code are incorrect.")]
+    AuthenticatorCode,
+    /// Source cannot select a repository until the member refreshes GitHub reach.
+    #[error("{0}")]
+    SourceGitHubReach(String),
+    #[error("{0}")]
     Conflict(String),
+    /// A conflict whose body also names the call that resolves it (`recovery`).
+    #[error("{message}")]
+    ConflictWithRecovery { message: String, recovery: String },
+    /// A new identity was asked for an address that already has an account. The sentence
+    /// is the sign-in page's own (`Login.tsx`), so a form can place it on its email field.
+    #[error("An account with this email already exists.")]
+    ExistingAccount,
+    /// A reset link's code the identity service will not take: wrong, expired or spent.
+    /// The account site's sentence for the same refusal.
+    #[error("The verification code is invalid or expired. Request a new code.")]
+    ResetCodeDead,
+    /// An invitation link whose code the identity service will not take: wrong, used or
+    /// expired, which it does not tell apart.
+    #[error("{}", INVITATION_LINK_DEAD)]
+    InvitationLinkDead,
+    /// A mailed join link opened by a sign-in as an account other than the invited one.
+    #[error(
+        "This invitation is for another account. Sign in with the account that uses the invited email address."
+    )]
+    InvitationOtherAccount,
+    /// A model refusal a person can act on: HTTP 409 with its code and sentence.
+    #[error("{0}")]
+    ModelRefusal(ModelRefusal),
+    /// A GitHub repository waits for its binder: work that can skip it does.
+    #[error("{0}")]
+    BinderWaiting(BinderWait),
+    /// The member has no GitHub reach recorded where the App's key is held, so
+    /// nothing is listed for them until they connect GitHub or reconnect it once.
+    // It shares `BinderWait::MustLink`'s words, which clients already show.
+    #[error("{}", BinderWait::MustLink)]
+    MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
+    /// A person's answer to a question whose agent session ended: it was not sent, and an
+    /// ordinary message continues the conversation in a new session. The same status and code
+    /// as [`AppError::AgentSessionEnded`].
+    #[error("The session that asked this question ended. Send your answer as a message.")]
+    AnswerSessionEnded,
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
+    /// No connection to the agent was made, or the relay in front of it had no agent to
+    /// give the message to (a restart or a release); the message was not delivered.
+    #[error("The agent did not receive the message. Retry with the same operation ID.")]
+    AgentUnreachable,
+    /// The identity service gave no answer about the caller, so no handler ran. The
+    /// answer carries the code of a call that was not received, and a service caller
+    /// sends the same call again.
+    #[error("The identity service did not answer. Try again.")]
+    IdentityUnanswered,
     #[error("{0}")]
     Unavailable(String),
+    #[error("{0}")]
+    WorkspaceStartFailed(String),
     /// Something only an operator can install or configure is missing; retrying won't help.
     #[error("{0}")]
     NotConfigured(String),
@@ -42,19 +138,182 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let (status, message) = match &self {
+impl From<ModelRefusal> for AppError {
+    fn from(refusal: ModelRefusal) -> Self {
+        Self::ModelRefusal(refusal)
+    }
+}
+
+/// Declares the model refusals from one table, so a refusal cannot have a code and be
+/// missing from the list: each row is the variant, its code, whether the same call can
+/// succeed later without anyone changing anything (`retryable`), and its sentence.
+macro_rules! model_refusals {
+    ($($(#[doc = $doc:literal])* $variant:ident: $code:literal, $retryable:literal, $sentence:literal;)+) => {
+        /// A model refusal a person can act on. The agent passes exactly these codes on as a
+        /// failed turn's `personFacingReason`, and the web app shows each one's sentence
+        /// (`apps/studio/web/src/model-refusals.json`, checked against this table).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ModelRefusal {
+            $($(#[doc = $doc])* $variant,)+
+        }
+        impl ModelRefusal {
+            /// Every model refusal, in this table's order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+            pub fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code,)+ }
+            }
+            /// The body's `retryable`. Nothing retries on it automatically: the agent's
+            /// typed refusal is never retried within the call (`budgets::admission_refusal`).
+            pub fn retryable(self) -> bool {
+                match self { $(Self::$variant => $retryable,)+ }
+            }
+            pub fn sentence(self) -> &'static str {
+                match self { $(Self::$variant => $sentence,)+ }
+            }
+        }
+    };
+}
+
+// Who can act is the operator, "the people who run this … installation" as
+// `system_mcp/ontology.md` names them, with the product by the name the web app shows.
+// An organization administrator is not named: no screen lets them act on these.
+model_refusals! {
+    HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
+        "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";
+    ProviderNotSupportedOnHostedTransport: "provider_not_supported_on_hosted_transport", false,
+        "This installation's hosted model transport does not support the selected provider yet.";
+    HostedProviderTransportNotConfigured: "hosted_provider_transport_not_configured", false,
+        "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.";
+    HostedModelNotTurnedOn: "hosted_model_not_turned_on", false,
+        "This organization has no AI model selected. Ask the people who run this Studio installation.";
+    /// Also answers a derived connection that is active beside another selected Vertex
+    /// connection: Studio serves only the derived one, and only the operator's replacement
+    /// procedure changes which connections exist.
+    PlatformConnectionNotAdded: "platform_connection_not_added", false,
+        "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.";
+    /// The conversation's own window. It ends `duration_seconds` after its first call, and
+    /// the next call opens a new one for the same conversation, so a later try works.
+    ConversationModelBudgetUsed: "conversation_model_budget_used", true,
+        "This conversation has used its model allowance for now. Try again later.";
+    /// The instance's aggregate window, shared by every conversation. Its length is
+    /// configurable, so the sentence names none; the operator sets its size.
+    InstanceModelBudgetUsed: "instance_model_budget_used", true,
+        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.";
+    /// A request no call, window or policy can admit. Its input holds the conversation's
+    /// history, the tool results of the turn and any files sent with the message. No step
+    /// helps on every surface (only a message to Chief inside a thread carries files), so
+    /// none is named.
+    ModelRequestTooLarge: "model_request_too_large", false,
+        "This message and the conversation before it are too large for one model call.";
+}
+
+impl std::fmt::Display for ModelRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.sentence())
+    }
+}
+
+impl ModelRefusal {
+    /// Sentences an earlier Studio answered admission refusals with, without a code. An agent
+    /// from before `agent-harness` level 2 passes Studio's sentence on as a failed turn's
+    /// `message` instead of a code, so a failed turn whose `message` is exactly one of these,
+    /// or exactly one of today's sentences, is read as that sentence; any other `message` is
+    /// never shown. The first two are the release at `31e9ab7af`'s; the rest are main's
+    /// before this table. Kept until every agent speaks level 2 (`contracts/interfaces.json`).
+    pub const EARLIER_SENTENCES: &'static [&'static str] = &[
+        "The hosted model budget is exhausted.",
+        "The model call or byte budget is exhausted.",
+        "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+        "This installation used its model budget. Ask an administrator to raise the budget.",
+        "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+    ];
+
+    /// A model call refused inside the agent's environment because the model credential it
+    /// holds expired or could not be resolved. The environment's network supervisor answers
+    /// such a call with a 500 whose body's `error` is this code (OpenShell's
+    /// `reject_credential_resolution`), and the agent's model client passes that `error` on as
+    /// the failed turn's `message`, with no `personFacingReason`. Only the code is matched; the
+    /// person reads Studio's sentence, which names the reason only: the next step is the failed
+    /// thread's retry line, as for every other reason.
+    pub const MODEL_ACCESS_UNAVAILABLE: (&'static str, &'static str) = (
+        "credential_unavailable",
+        "This installation’s model access was unavailable, so the work stopped.",
+    );
+
+    /// The refusal Studio answers with `code`.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|refusal| refusal.code() == code)
+    }
+
+    /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
+    /// call whose `details.personFacingReason` is one of these codes, whose `message` is exactly
+    /// [`Self::MODEL_ACCESS_UNAVAILABLE`]'s code, or (from an earlier agent) whose `message` is
+    /// exactly one of Studio's own sentences. Any other text the agent wrote, a provider's
+    /// upstream message included, is never returned.
+    pub fn failed_turn_sentence(data: &serde_json::Value) -> Option<&'static str> {
+        if !matches!(
+            data["code"].as_str(),
+            Some("MODEL_CALL_FAILED" | "MODEL_SELECTION_FAILED")
+        ) {
+            return None;
+        }
+        if let Some(refusal) = data["details"]["personFacingReason"]
+            .as_str()
+            .and_then(Self::from_code)
+        {
+            return Some(refusal.sentence());
+        }
+        let message = data["message"].as_str()?;
+        let (code, sentence) = Self::MODEL_ACCESS_UNAVAILABLE;
+        if message == code {
+            return Some(sentence);
+        }
+        Self::ALL
+            .iter()
+            .map(|refusal| refusal.sentence())
+            .chain(Self::EARLIER_SENTENCES.iter().copied())
+            .find(|sentence| *sentence == message)
+    }
+}
+
+impl AppError {
+    /// The status and JSON body this error answers with.
+    pub fn answer(&self) -> (StatusCode, serde_json::Value) {
+        let (status, message) = match self {
             Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
-            Self::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
+            Self::Forbidden | Self::ThreadMessagePermission { .. } => {
+                (StatusCode::FORBIDDEN, self.to_string())
+            }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
-            Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
-            Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
-            Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
-            Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
+            Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
+            Self::Invalid(message)
+            | Self::PasswordPolicy(message)
+            | Self::SourceGitHubReach(message) => (StatusCode::BAD_REQUEST, message.clone()),
+            Self::ResetCodeDead | Self::InvitationLinkDead => {
+                (StatusCode::BAD_REQUEST, self.to_string())
+            }
+            Self::ExistingAccount => (StatusCode::CONFLICT, self.to_string()),
+            Self::InvitationOtherAccount => (StatusCode::FORBIDDEN, self.to_string()),
+            Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
+                (StatusCode::CONFLICT, message.clone())
+            }
+            Self::ModelRefusal(_) => (StatusCode::CONFLICT, self.to_string()),
+            Self::BinderWaiting(_) | Self::MustLinkGitHub => {
+                (StatusCode::CONFLICT, self.to_string())
+            }
+            Self::AgentSessionEnded | Self::AnswerSessionEnded => {
+                (StatusCode::GONE, self.to_string())
+            }
+            Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
+                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
+            }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
@@ -66,15 +325,61 @@ impl IntoResponse for AppError {
             }
         };
         let mut body = json!({"error":message});
+        if let Self::ModelRefusal(refusal) = self {
+            body["code"] = json!(refusal.code());
+            body["retryable"] = json!(refusal.retryable());
+        }
+        if let Self::ConflictWithRecovery { recovery, .. } = self {
+            body["recovery"] = json!(recovery);
+        }
+        if matches!(self, Self::PasswordPolicy(_)) {
+            body["code"] = json!("password_policy");
+        }
+        if matches!(self, Self::AuthenticatorCode) {
+            body["code"] = json!("authenticator_code");
+        }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");
         }
         if matches!(self, Self::LoginExpired) {
             body["code"] = json!("login_expired");
         }
-        if matches!(self, Self::AgentSessionEnded) {
+        if matches!(self, Self::AgentSessionStarting) {
+            body["code"] = json!("agent_session_starting");
+            body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::AgentUnreachable) {
+            body["code"] = json!("agent_unreachable");
+            body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::IdentityUnanswered) {
+            body["code"] = json!(system_service_lifecycle::wait::UNREACHED_CODE);
+        }
+        if matches!(self, Self::AgentSessionEnded | Self::AnswerSessionEnded) {
             body["code"] = json!("agent_session_ended");
         }
+        if matches!(self, Self::WorkspaceStartFailed(_)) {
+            body["code"] = json!("workspace_start_failed");
+        }
+        if matches!(self, Self::ExistingAccount) {
+            body["code"] = json!("existingAccount");
+        }
+        if matches!(self, Self::ResetCodeDead) {
+            body["code"] = json!("code_invalid_or_expired");
+        }
+        if matches!(self, Self::InvitationLinkDead) {
+            body["code"] = json!("invitation_link_dead");
+        }
+        if matches!(self, Self::InvitationOtherAccount) {
+            body["code"] = json!("invitation_other_account");
+        }
+        (status, body)
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, body) = self.answer();
         (status, Json(body)).into_response()
     }
 }

@@ -14,34 +14,33 @@ use axum::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-/// Broker uses immutable operator enrollment and Studio's durable single-use admission.
+/// Broker uses operator enrollment from its configuration file (see `reload.rs`) and
+/// Studio's durable single-use admission.
 #[derive(Clone)]
 pub struct Broker {
-    pub(crate) tenants: Arc<Vec<Arc<Tenant>>>,
+    /// The loaded table and the last file refused as a whole, set together by the
+    /// watcher. A request reads the table once, at admission.
+    pub(crate) state: Arc<RwLock<Arc<crate::reload::State>>>,
+    /// What the broker keeps for its whole life: limits by tenant id, outboxes by directory.
+    pub(crate) runtime: Arc<crate::reload::Runtime>,
     pub(crate) client: reqwest::Client,
     pub(crate) telemetry: crate::telemetry::Telemetry,
 }
 impl Broker {
-    /// Build only after configuration and all enrolled identities have been validated.
-    pub fn new(config: crate::Config) -> anyhow::Result<Self> {
-        Ok(Self {
-            tenants: Arc::new(config.build()?),
-            client: config::client()?,
-            telemetry: crate::telemetry::Telemetry::from_env(),
-        })
-    }
     /// Fixed inference routes; unsupported provider capabilities have no handler.
     pub fn router(self) -> Router {
         Router::new()
             .route("/healthz", get(|| async { StatusCode::OK }))
             .route("/readyz", get(ready))
+            .route("/sessions/vertex", post(crate::sessions::issue))
+            .route("/sessions/usage", post(crate::sessions::usage))
             .route("/openai/v1/responses", post(openai))
             .route("/openrouter/v1/chat/completions", post(openrouter))
             .route("/tuara/v1/chat/completions", post(tuara))
@@ -51,12 +50,11 @@ impl Broker {
             .with_state(self)
     }
 }
-async fn ready(State(broker): State<Broker>) -> StatusCode {
-    if broker.tenants.iter().any(|t| !t.connections.is_empty()) {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    }
+/// A broker that answers has loaded a configuration, with zero tenants too, so it is
+/// ready. The body comes from one state: the loaded file, its skipped entries and the
+/// last refused file.
+async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
+    axum::Json(broker.state().readiness())
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
@@ -150,19 +148,21 @@ async fn admit(
     }
     let hash = hex::encode(Sha256::digest(service.as_bytes()));
     let tenant = broker
+        .table()
         .tenants
         .iter()
-        .find(|t| bool::from(t.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
+        .find(|t| bool::from(t.binding.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let capacity = tenant
+        .limits
         .capacity
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     {
         let now = tokio::time::Instant::now();
-        let mut rate = tenant.rate.lock().await;
+        let mut rate = tenant.limits.rate.lock().await;
         let recent: Vec<_> = rate
             .iter()
             .copied()
@@ -180,7 +180,7 @@ async fn admit(
     }
     .map_err(|_| StatusCode::BAD_REQUEST)?;
     let claim = ClaimRequest {
-        tenant_id: &tenant.id,
+        tenant_id: &tenant.binding.id,
         permit,
         route,
         model_id: &request.model,
@@ -195,33 +195,61 @@ async fn admit(
         .authority
         .post("/internal/models/claim", &claim)
         .await
-        .map_err(|error| {
-            if error.is::<crate::authority::Unavailable>() {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::FORBIDDEN
-            }
-        })?;
+        .map_err(
+            |error| match error.downcast_ref::<crate::authority::Unavailable>() {
+                // The person sees only a 503, so this line says which server and why.
+                Some(unavailable) => {
+                    tracing::warn!(
+                        tenant = %crate::config::label(&tenant.binding.id),
+                        server = %crate::config::label(&tenant.authority.base),
+                        failure = unavailable.0,
+                        "studio_unreachable"
+                    );
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                // Studio's request log is silent for a refusal, and the caller sees only
+                // this broker's 403, so this line is the one record of why.
+                None => {
+                    tracing::warn!(
+                        tenant = %crate::config::label(&tenant.binding.id),
+                        server = %crate::config::label(&tenant.authority.base),
+                        reason = %crate::authority::claim_failure(&error),
+                        "claim_refused"
+                    );
+                    StatusCode::FORBIDDEN
+                }
+            },
+        )?;
     lease.selected_provider = lease.provider_credential.is_some();
-    timing.bind(&lease);
+    timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
         let connection = if let Some(credential) = &lease.provider_credential {
-            selected_connection(&lease, route, credential)?
+            selected_connection(route, credential)?
         } else {
             tenant
-                .connections
-                .iter()
-                .find(|c| {
-                    c.id == lease.connection_id
-                        && c.revision == lease.connection_revision
-                        && c.route == route
-                        && c.models.contains(&lease.model_id)
-                })
-                .ok_or(StatusCode::FORBIDDEN)?
-                .clone()
+                .connection(
+                    lease.connection_id,
+                    lease.connection_revision,
+                    route,
+                    &lease.model_id,
+                )
+                .ok_or_else(|| {
+                    // Studio and the entry name the connection independently; the person
+                    // sees only a 403, so this line says the two disagree.
+                    let listed = &tenant.binding.connections;
+                    if !listed.iter().any(|c| c.id == lease.connection_id) {
+                        tracing::warn!(
+                            tenant = %crate::config::label(&tenant.binding.id),
+                            connection_id = %crate::config::label(&lease.connection_id.to_string()),
+                            connections_listed = listed.len(),
+                            "lease_connection_not_listed"
+                        );
+                    }
+                    StatusCode::FORBIDDEN
+                })?
         };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
@@ -244,7 +272,21 @@ async fn admit(
     let connection = match admitted {
         Ok(connection) => connection,
         Err(status) => {
-            stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+            let (outcome, code) = match status {
+                StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
+                StatusCode::PAYMENT_REQUIRED => ("rejected", "billing_rejected"),
+                _ => ("rejected", "authorization"),
+            };
+            timing.failure(outcome, code);
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Failed,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(status.into());
         }
     };
@@ -320,10 +362,28 @@ async fn admit(
         // with no refreshed credential) failed, so it settles as failed and needs no
         // reconciliation.
         if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
-            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            timing.failure("unknown", "upstream_outcome_unknown");
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Unknown,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(Denied::OutcomeUnknown);
         }
-        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        timing.failure("failed", "upstream_unavailable");
+        stream::complete(
+            &tenant,
+            &lease,
+            Outcome::Failed,
+            0,
+            None,
+            timing.error_code(),
+        )
+        .await;
         return Err(StatusCode::BAD_GATEWAY.into());
     };
     let event_stream = response
@@ -340,10 +400,28 @@ async fn admit(
         let answered_success = response.status().is_success();
         drop(response);
         if answered_success {
-            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            timing.failure("unknown", "invalid_stream");
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Unknown,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(Denied::OutcomeUnknown);
         }
-        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        timing.failure("failed", "provider_error");
+        stream::complete(
+            &tenant,
+            &lease,
+            Outcome::Failed,
+            0,
+            None,
+            timing.error_code(),
+        )
+        .await;
         return Err(StatusCode::BAD_GATEWAY.into());
     }
     cancel_guard.disarm();
@@ -365,7 +443,7 @@ fn validate_lease(
     bytes: usize,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        lease.tenant_id == tenant.id
+        lease.tenant_id == tenant.binding.id
             && !lease.call_id.is_nil()
             && !lease.lease_id.is_nil()
             && !lease.organization_id.is_nil()
@@ -411,7 +489,6 @@ pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
 }
 
 pub(crate) fn selected_connection(
-    lease: &Lease,
     route: &'static str,
     credential: &crate::contract::ProviderCredential,
 ) -> Result<config::Connection, StatusCode> {
@@ -427,10 +504,6 @@ pub(crate) fn selected_connection(
     }
     Ok(config::Connection {
         platform_funded: false,
-        id: lease.connection_id,
-        revision: lease.connection_revision,
-        route,
-        models: vec![lease.model_id.clone()],
         source: Arc::new(config::CredentialSource::Selected(credential.clone())),
         endpoint: endpoint.into(),
     })

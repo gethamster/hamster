@@ -89,15 +89,20 @@ fn challenge_points_clients_at_the_origin_metadata() {
 #[tokio::test]
 async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let app = app().await?;
-    let missing = app.clone().oneshot(post(INITIALIZE, &[])).await?;
-    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
-    // A malformed token is refused before any lookup.
-    let invalid = app
-        .oneshot(post(INITIALIZE, &[("authorization", "Bearer not-a-token")]))
-        .await?;
-    assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(www_authenticate(&invalid), challenge(ORIGIN, true));
+    let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
+    let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
+    for body in [INITIALIZE, root, subscription] {
+        let missing = app.clone().oneshot(post(body, &[])).await?;
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
+        // A malformed token is refused before any lookup, including read /.
+        let invalid = app
+            .clone()
+            .oneshot(post(body, &[("authorization", "Bearer not-a-token")]))
+            .await?;
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(www_authenticate(&invalid), challenge(ORIGIN, true));
+    }
     Ok(())
 }
 
@@ -161,6 +166,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
     assert!(result["capabilities"]["tools"].is_object());
     assert!(result["capabilities"]["resources"].is_object());
+    assert!(result["capabilities"]["prompts"].is_object());
 
     let headers = [("mcp-protocol-version", "2025-06-18")];
     let (status, _) = exchange(
@@ -176,22 +182,11 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     .await?;
     let listed = list["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
+    assert_eq!(names, ["create", "read", "update", "search", "message"]);
     assert_eq!(
-        names,
-        [
-            "create",
-            "read",
-            "update",
-            "delete",
-            "search",
-            "message",
-            "submit_feedback"
-        ]
-    );
-    assert_eq!(
-        listed[6],
-        serde_json::to_value(feedback::definition())?,
-        "every field of submit_feedback passes through"
+        listed.len(),
+        5,
+        "submit_feedback is create feedback/tools now, unlisted"
     );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
@@ -266,7 +261,7 @@ async fn the_ontology_is_a_resource() -> anyhow::Result<()> {
     )
     .await?;
     let contents = &read["result"]["contents"][0];
-    assert_eq!(contents["text"], tools::ONTOLOGY, "{read}");
+    assert_eq!(contents["text"], tools::whole(false), "{read}");
     assert_eq!(contents["mimeType"], "text/markdown");
     let (_, missing) = exchange(
         r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"system://threads"}}"#,
@@ -299,6 +294,57 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
         "{body}"
     );
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
+    Ok(())
+}
+
+/// Only an installation the account site manages has an organization that owns its instances
+/// and billing, so only it reads the two sentences that tell that organization from this
+/// instance: in the handshake, discovery, the root and the whole ontology. Elsewhere neither
+/// is served, and the instructions start with `read "/"`.
+#[tokio::test]
+async fn organization_sentences_need_a_managed_installation() -> anyhow::Result<()> {
+    const OWNER: &str = "owns your instances and billing";
+    let discover = json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":
+        serde_json::from_str::<Value>(&format!("{{{MODERN_META}}}"))?});
+    let modern = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "server/discover"),
+    ];
+    let ontology = json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+        "params":{"uri":"system://ontology"}});
+    let era = [("mcp-protocol-version", "2025-06-18")];
+    for managed in [false, true] {
+        let mut state = state().await?;
+        if managed {
+            Arc::make_mut(&mut state.config).federation.mode =
+                crate::auth::federation::config::Mode::Tenant;
+        }
+        let grant = grant_for("claude-code");
+        let handshake = serde_json::from_str::<Value>(INITIALIZE)?;
+        let served = [
+            request_as(state.clone(), grant.clone(), None, handshake, &[]).await?["result"]
+                ["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, discover.clone(), &modern).await?
+                ["result"]["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, ontology.clone(), &era).await?
+                ["result"]["contents"][0]["text"]
+                .clone(),
+            call_as(state.clone(), grant, None, "read", json!({"path":"ontology"})).await?
+                ["result"]["structuredContent"]["ontology"]
+                .clone(),
+            tools::ontology(None, managed)["content"][0]["text"].clone(),
+        ];
+        let instructions = served[0].as_str().unwrap_or_default();
+        let first = r#"At the start of each new conversation, first call read with path "/""#;
+        assert_eq!(instructions.starts_with(first), !managed, "{instructions}");
+        for text in served {
+            let text = text.as_str().unwrap_or_default();
+            assert!(!text.is_empty(), "managed {managed}");
+            assert_eq!(text.contains(OWNER), managed, "managed {managed}: {text}");
+        }
+    }
     Ok(())
 }
 
@@ -343,6 +389,150 @@ pub(in crate::system_mcp) async fn call_as(
     .await
 }
 
+/// Keep the setup eval's root result on the production SDK path, including protocol errors.
+pub(in crate::system_mcp) async fn root_for_eval(
+    state: &AppState,
+    grant: &Grant,
+) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let response = call_as(
+        state.clone(),
+        grant.clone(),
+        Some(guard),
+        "read",
+        json!({"path": "/"}),
+    )
+    .await?;
+    if let Some(error) = response.get("error") {
+        return Ok(tools::result(json!({"error": error}), true));
+    }
+    let mut result = response
+        .get("result")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("System MCP root response has neither result nor error"))?;
+    if result.get("isError").is_none() {
+        result["isError"] = json!(false);
+    }
+    Ok(result)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_root_fails_closed_when_delivery_help_or_pending_messages_fail()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_root_delivery_failure", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let grant = member(&state, "Root failure").await?;
+        let read = || async {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            call_as(
+                state.clone(),
+                grant.clone(),
+                Some(guard),
+                "read",
+                json!({"path": "/"}),
+            )
+            .await
+        };
+        let healthy = read().await?;
+        assert_eq!(healthy["result"]["isError"], false, "{healthy}");
+        assert!(healthy.get("error").is_none(), "{healthy}");
+
+        for table in ["mcp_event_subscriptions", "team_message_recipients"] {
+            sqlx::query(&format!(
+                "ALTER TABLE {table} RENAME TO root_failure_hidden"
+            ))
+            .execute(&pool)
+            .await?;
+            let failed = read().await;
+            let mirrored = root_for_eval(&state, &grant).await;
+            sqlx::query(&format!(
+                "ALTER TABLE root_failure_hidden RENAME TO {table}"
+            ))
+            .execute(&pool)
+            .await?;
+
+            let failed = failed?;
+            assert_eq!(failed["error"]["code"], -32603, "{table}: {failed}");
+            assert_eq!(
+                failed["error"]["message"], "Verified agent grant unavailable",
+                "{table}: {failed}",
+            );
+            assert!(failed.get("result").is_none(), "{table}: {failed}");
+            let mirrored = mirrored?;
+            assert_eq!(mirrored["isError"], true, "{table}: {mirrored}");
+            assert_eq!(
+                mirrored["structuredContent"],
+                json!({"error": failed["error"]}),
+                "{table}: {mirrored}",
+            );
+            let restored = read().await?;
+            assert_eq!(restored["result"]["isError"], false, "{table}: {restored}");
+            assert!(restored.get("error").is_none(), "{table}: {restored}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The live runs ended setup on `read source` ("Setup is finished … ask what to build") and
+/// never offered updates; the offer came only on `read /`, before setup. When setup is
+/// finished and nothing delivers teammates' messages, `read source` carries the offer for
+/// what the client is: ChatGPT's watch, Grok's automation, and for Codex not ChatGPT's watch.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_setup_finished_offer", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        for (name, letter, redirect, client, asked) in [
+            ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Do you want Supabuild updates?"),
+            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Do you want Supabuild updates in this chat?"),
+        ] {
+            let mut grant = member(&state, name).await?;
+            grant.client_id = format!("dcr_{}", letter.repeat(43));
+            sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,$2,$3,now()+interval '1 day')")
+                .bind(&grant.client_id).bind(name).bind(vec![redirect]).execute(&pool).await?;
+            // Setup is finished: the project's Our Git repository and the member's coding
+            // subscription.
+            let connection = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$2,'organization',$3,$2,$2,$2,'active')")
+                .bind(connection).bind(format!("our-git-{letter}")).bind(grant.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
+                .bind(connection).bind(grant.project_id).execute(&pool).await?;
+            sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+                .bind(grant.actor_id).execute(&pool).await?;
+
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let read = call_as(state.clone(), grant.clone(), Some(guard), "read", json!({"path": "source"})).await?;
+            let result = &read["result"];
+            assert_eq!(result["isError"], false, "{name}: {read}");
+            let structured = &result["structuredContent"];
+            assert!(
+                structured.to_string().contains("Setup is finished."),
+                "{name}: setup is not finished: {read}"
+            );
+            let offer = &structured["suggestion"];
+            let ask = offer["ask"].as_str().unwrap_or_else(|| panic!("{name}: no offer: {read}"));
+            assert!(ask.contains(asked), "{name}: {ask}");
+            assert!(
+                result["content"][0]["text"].as_str().unwrap_or_default().contains(ask),
+                "{name}: {read}"
+            );
+            let help = events::settings::help(&state, &grant).await?;
+            assert_eq!(help["client"], client, "{name}");
+            assert_eq!(offer, &help["suggestion"], "{name}");
+            if client != "openai" {
+                assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 pub(in crate::system_mcp) fn grant_for(client_id: &str) -> Grant {
     Grant {
         id: uuid::Uuid::new_v4(),
@@ -365,6 +555,2649 @@ async fn call_tool(name: &str, arguments: Value) -> anyhow::Result<Value> {
 }
 
 #[tokio::test]
+async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -> anyhow::Result<()>
+{
+    let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let account_origin = format!("http://{}", identity.local_addr()?);
+    for tenant in [false, true] {
+        let mut state = state().await?;
+        let config = Arc::make_mut(&mut state.config);
+        config.public_origin = format!("{ORIGIN}/");
+        config.federation.mode = if tenant {
+            crate::auth::federation::config::Mode::Tenant
+        } else {
+            crate::auth::federation::config::Mode::Off
+        };
+        config.federation.dashboard_origin = Some(account_origin.clone());
+        config.federation.allow_loopback = true;
+        config.federation.dashboard_api_origin = Some("http://private-api.invalid".into());
+        let grant = grant_for("claude-code");
+        let read = call_as(
+            state.clone(),
+            grant.clone(),
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        let handoff = &read["result"]["structuredContent"];
+        assert_eq!(read["result"]["isError"], false, "{read}");
+        assert!(handoff.get("create").is_none(), "{read}");
+        assert_eq!(handoff["steps"], json!([]), "{read}");
+        assert_eq!(
+            handoff["message"],
+            "This connection cannot create an identity account or send an email. No invitation was sent."
+        );
+        let text = handoff.to_string();
+        assert!(!text.contains(ORIGIN), "{read}");
+        assert!(text.contains("Do not ask for a password"), "{read}");
+        assert!(!text.contains("private-api.invalid"), "{read}");
+        assert!(!text.contains("invite_teammate"), "{read}");
+        assert!(!text.contains("Settings > Team > Invite"), "{read}");
+        assert!(!text.contains(&account_origin), "{read}");
+        for verb in ["create", "update", "search", "message"] {
+            let refused = call_as(
+                state.clone(),
+                grant.clone(),
+                None,
+                verb,
+                json!({"path":"/invitations/","body":"teammate@example.com"}),
+            )
+            .await?;
+            let error = &refused["result"]["structuredContent"]["error"];
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            if verb == "create" {
+                assert_eq!(error["code"], "forbidden", "{refused}");
+                assert_eq!(error["message"], handoff["message"], "{refused}");
+            } else {
+                assert_eq!(error["code"], "method_not_allowed", "{refused}");
+                assert_eq!(error["allow"], json!(["create", "read"]));
+                assert!(
+                    error["recovery"]
+                        .as_str()
+                        .unwrap()
+                        .contains(handoff["message"].as_str().unwrap()),
+                    "{refused}"
+                );
+            }
+            assert_eq!(error["retryable"], false);
+            assert_eq!(error["handoff"], *handoff);
+            let recovery = error["recovery"].as_str().unwrap();
+            for step in handoff["steps"].as_array().unwrap() {
+                assert!(recovery.contains(step.as_str().unwrap()), "{refused}");
+            }
+            assert!(
+                recovery.contains(handoff["agentInstruction"].as_str().unwrap()),
+                "{refused}"
+            );
+        }
+    }
+    // The lazy database and missing operation guard cannot perform writes. No identity
+    // or account-site request is made either, even for create with a key and body.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), identity.accept())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+/// Every local step a mailing installation's handoff returns is one of the ontology's.
+#[tokio::test]
+async fn ontology_mailed_steps() -> anyhow::Result<()> {
+    let state = state().await?;
+    let ontology = include_str!("ontology.md");
+    let mailed = server::invitation_handoff(&state.config, &server::InvitationOffer::Email, true);
+    for step in mailed["steps"].as_array().unwrap() {
+        let step = step.as_str().unwrap().replace(ORIGIN, "{studioOrigin}");
+        let numbered = ontology.lines().any(|line| {
+            let text = line.split_once(". ").map(|(_, text)| text);
+            text == Some(step.as_str())
+        });
+        assert!(numbered, "the ontology lacks the mailed step: {step}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ontology_invites_stay_on_the_instance() {
+    let ontology = include_str!("ontology.md");
+    let invitations = ontology.split_once("## invitations\n").unwrap().1;
+    let invitations = invitations.split_once("\n## ").unwrap().0;
+    for account_handoff in [
+        "invite_teammate",
+        "{accountOrigin}",
+        "Settings > Team > Invite",
+    ] {
+        assert!(!invitations.contains(account_handoff), "{account_handoff}");
+    }
+    assert!(invitations.contains("invitations[?email=<address>]"));
+}
+
+#[tokio::test]
+#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
+-> anyhow::Result<()> {
+    const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        for case in [
+            "commissioned",
+            "commissioned_disabled",
+            "local",
+            "local_disabled",
+            "bootstrap",
+            "upstream",
+            "account",
+            "account_env",
+            "tenant",
+            "no_setup",
+        ] {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let queries = Arc::new(AtomicUsize::new(0));
+            let policy_queries = queries.clone();
+            let enabled = !case.ends_with("_disabled");
+            let app = axum::Router::new().route(
+                "/v2/settings/login",
+                axum::routing::get(move |headers: axum::http::HeaderMap| {
+                    let queries = policy_queries.clone();
+                    async move {
+                        assert_eq!(
+                            headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok()),
+                            Some("Bearer invitation-policy-fixture-token"),
+                        );
+                        queries.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({"settings":{"allowLocalAuthentication":enabled}}))
+                    }
+                }),
+            );
+            // No mail provider is active, as the identity service answers it: the mail read is
+            // an answer, not a failure.
+            let no_provider = || async { mail_provider_answer(&json!("none")) };
+            let app = app.route("/admin/v1/email", axum::routing::get(no_provider));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let api_url = format!("http://{}", listener.local_addr()?);
+            let provider = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut token = tempfile::NamedTempFile::new()?;
+            std::io::Write::write_all(&mut token, b"invitation-policy-fixture-token")?;
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .args([
+                    "system_mcp::tests::commissioned_hosted_invitations_use_private_links_without_bot_credentials",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CASE, case)
+                .env("STUDIO_OIDC_ISSUER", "https://identity.example.com")
+                .env("STUDIO_ZITADEL_API_URL", api_url)
+                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path())
+                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
+                .env("STUDIO_OIDC_CLIENT_ID", "invitation-test")
+                .env("STUDIO_ZITADEL_ORG_ID", "invitation-test")
+                .env("STUDIO_IDENTITY_MODE", if case.starts_with("local") { "local" } else { "hosted" })
+                .env_remove("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+                .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN")
+                .env_remove("STUDIO_IDENTITY_SETUP_TOKEN_FILE");
+            if case != "no_setup" {
+                child.env(
+                    "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+                    "/nonexistent/setup-token",
+                );
+            }
+            match case {
+                "bootstrap" => {
+                    child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "provisioned-owner");
+                }
+                "upstream" => {
+                    child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-idp");
+                }
+                "account_env" => {
+                    child.env(
+                        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+                        "https://accounts.example.com",
+                    );
+                }
+                _ => {}
+            }
+            let output = tokio::task::spawn_blocking(move || child.output()).await??;
+            provider.abort();
+            assert!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            // Every case asks the identity service's sign-in policy, as People does.
+            assert!(queries.load(Ordering::SeqCst) > 0, "{case}");
+        }
+        return Ok(());
+    };
+    let mut state = state().await?;
+    let config = Arc::make_mut(&mut state.config);
+    if case == "tenant" {
+        config.federation.mode = crate::auth::federation::config::Mode::Tenant;
+    }
+    if case == "account" {
+        config.federation.dashboard_origin = Some("https://accounts.example.com".into());
+    }
+    // A private link depends on local passwords, not federation or deployment mode.
+    let grant = grant_for("claude-code");
+    if case.ends_with("_disabled") {
+        let refused = call_as(
+            state,
+            grant,
+            None,
+            "create",
+            json!({"path":"invitations","body":"Teammate"}),
+        )
+        .await?;
+        let error = &refused["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"],
+            crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+            "{refused}"
+        );
+        // An existing account is still invited by email.
+        let handoff = &error["handoff"];
+        assert_eq!(
+            handoff["create"], "invitations?email=<address>",
+            "{refused}"
+        );
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("already has an account"), "{refused}");
+        assert!(steps.contains("joinUrl"), "{refused}");
+        assert!(!handoff.to_string().contains("account site"), "{refused}");
+        return Ok(());
+    }
+    let read = call_as(
+        state.clone(),
+        grant.clone(),
+        None,
+        "read",
+        json!({"path":"invitations"}),
+    )
+    .await?;
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    let handoff = &read["result"]["structuredContent"];
+    let text = handoff.to_string();
+    assert!(!text.contains("account site"), "{read}");
+    // An existing account is invited by email; a new one needs the person's private link.
+    assert_eq!(handoff["create"], "invitations?email=<address>", "{read}");
+    let steps = handoff["steps"].to_string();
+    assert!(
+        steps.contains(&format!("{ORIGIN}/#settings/people")),
+        "{read}"
+    );
+    assert!(steps.contains("Invitations > Invite a member"), "{read}");
+    assert!(steps.contains("joinUrl"), "{read}");
+    assert!(steps.contains("private invitation link"), "{read}");
+    assert!(!steps.contains("account site"), "{read}");
+    assert!(!steps.contains("separate workspace"), "{read}");
+    let refused = call_as(
+        state.clone(),
+        grant.clone(),
+        None,
+        "create",
+        json!({"path":"invitations","body":"teammate@example.com"}),
+    )
+    .await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(error["code"], "forbidden", "{refused}");
+    assert_eq!(error["retryable"], false, "{refused}");
+    assert_eq!(error["handoff"], *handoff, "{refused}");
+    assert!(
+        error["message"].as_str().unwrap().contains("five minutes"),
+        "{refused}"
+    );
+    for (verb, arguments) in [
+        ("read", json!({"path":"members"})),
+        (
+            "update",
+            json!({"path":"grants/33333333-3333-4333-8333-333333333333/removal"}),
+        ),
+    ] {
+        let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+    }
+    // Invitations by Account ID ended: the route names the query it takes.
+    let by_id = json!({"path":"invitations?subject=existing-account","body":"Teammate"});
+    let refused = call_as(state.clone(), grant.clone(), None, "create", by_id).await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{refused}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("takes only email"),
+        "{refused}"
+    );
+    let unsupported = call_as(
+        state,
+        grant,
+        None,
+        "update",
+        json!({"path":"invitations","body":"teammate@example.com"}),
+    )
+    .await?;
+    let error = &unsupported["result"]["structuredContent"]["error"];
+    assert_eq!(unsupported["result"]["isError"], true, "{unsupported}");
+    assert_eq!(error["code"], "method_not_allowed", "{unsupported}");
+    assert_eq!(error["retryable"], false, "{unsupported}");
+    assert_eq!(error["handoff"], *handoff, "{unsupported}");
+    assert_eq!(error["message"], handoff["message"], "{unsupported}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_invitations", |pool| async move {
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        let member = member(&state, "Member").await?;
+        let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let account_origin = format!("http://{}", identity.local_addr()?);
+        let before: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM identity_invitations), (SELECT count(*) FROM federation_invitations), (SELECT count(*) FROM browser_invitations)",
+        ).fetch_one(&pool).await?;
+        for hosted in [false, true] {
+            let config = Arc::make_mut(&mut state.config);
+            config.federation.mode = if hosted {
+                crate::auth::federation::config::Mode::Tenant
+            } else {
+                crate::auth::federation::config::Mode::Off
+            };
+            config.federation.dashboard_origin = Some(account_origin.clone());
+            config.federation.allow_loopback = true;
+            for (verb, arguments) in [
+                ("read", json!({"path":"invitations"})),
+                ("create", json!({"path":"invitations","body":"teammate@example.com"})),
+                ("create", json!({"path":"invitations?subject=existing-account","body":"Teammate"})),
+            ] {
+                let guard = agent_access::operation_guard(&state, member.id).await?;
+                let reply = call_as(state.clone(), member.clone(), Some(guard), verb, arguments.clone()).await?;
+                assert_eq!(reply["result"]["isError"], verb == "create", "{reply}");
+                if verb == "create" {
+                    // Without an identity service an admin's invitation has nowhere to go, in
+                    // tenant mode too: only what the installation can do decides ownership.
+                    let new_identity = arguments["path"] == "invitations";
+                    let code = if new_identity { "forbidden" } else { "invalid_input" };
+                    assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code, "{reply}");
+                }
+            }
+        }
+        let after: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM identity_invitations), (SELECT count(*) FROM federation_invitations), (SELECT count(*) FROM browser_invitations)",
+        ).fetch_one(&pool).await?;
+        assert_eq!(after, before, "read and refused create leave all invitation rows unchanged");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), identity.accept())
+                .await
+                .is_err(),
+            "handoff does not call the account or identity service"
+        );
+        Ok(())
+    }).await
+}
+
+/// The identity service's answers on a provisioned tenant that mails invitations: the
+/// sign-in policy, the mail provider, user search and creation. Every other call answers
+/// `{}`; all are logged, and `/fixture/calls` returns the log. `POST /fixture/settings` with
+/// `mail` (`active`, `none` for the service's "no active provider" answer, or `fail` for a
+/// 503) and `local` (whether local passwords are allowed) changes what it answers.
+fn mailing_identity_fixture() -> Router {
+    use axum::response::IntoResponse;
+    let log = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let settings = Arc::new(tokio::sync::Mutex::new(
+        json!({"mail":"active","local":true}),
+    ));
+    Router::new().fallback(move |request: Request| {
+        let (log, users, settings) = (log.clone(), users.clone(), settings.clone());
+        async move {
+            let path = request.uri().path().to_owned();
+            let method = request.method().as_str().to_owned();
+            let bytes = axum::body::to_bytes(request.into_body(), 16384)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let mut log = log.lock().await;
+            if path == "/fixture/calls" {
+                return axum::Json(json!({"calls": *log})).into_response();
+            }
+            let mut settings = settings.lock().await;
+            if path == "/fixture/settings" {
+                *settings = body;
+                return axum::Json(json!({})).into_response();
+            }
+            log.push(json!({"method": method, "path": path, "body": body}));
+            if (method.as_str(), path.as_str()) == ("GET", "/admin/v1/email") {
+                return mail_provider_answer(&settings["mail"]);
+            }
+            if (method.as_str(), path.as_str()) == ("GET", "/v2/users/unknown-account") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let local = settings["local"].clone();
+            let users = &mut *users.lock().await;
+            axum::Json(mailing_identity_answer(&method, &path, &body, users, local)).into_response()
+        }
+    })
+}
+
+/// `/admin/v1/email` as the identity service answers it: the active provider, its "no active
+/// provider" refusal (404 with `QUERY-fwofw`, as `SMTPConfigActive` returns), or an outage.
+fn mail_provider_answer(mail: &Value) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let (status, body) = match mail.as_str() {
+        Some("active") => (
+            StatusCode::OK,
+            json!({"config":{"state":"EMAIL_PROVIDER_ACTIVE","smtp":{}}}),
+        ),
+        Some("none") => (
+            StatusCode::NOT_FOUND,
+            json!({"code":5,"message":"Errors.SMTPConfig.NotFound (QUERY-fwofw)",
+                "details":[{"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":"QUERY-fwofw"}]}),
+        ),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+    };
+    (status, axum::Json(body)).into_response()
+}
+
+fn mailing_identity_answer(
+    method: &str,
+    path: &str,
+    body: &Value,
+    users: &mut Vec<Value>,
+    local: Value,
+) -> Value {
+    match (method, path) {
+        ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":local}}),
+        ("GET", "/admin/v1/languages") => json!({"languages":["en"]}),
+        ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
+            json!({"secretGenerator":{"expiry":"259200s"}})
+        }
+        // A user created with a password can sign in on its own.
+        ("GET", _) if path.ends_with("/authentication_methods") => {
+            let id = path
+                .trim_start_matches("/v2/users/")
+                .trim_end_matches("/authentication_methods");
+            let ready = users
+                .iter()
+                .any(|user| user["userId"] == id && user["password"] == true);
+            let methods: &[&str] = if ready {
+                &["AUTHENTICATION_METHOD_TYPE_PASSWORD"]
+            } else {
+                &[]
+            };
+            json!({"authMethodTypes": methods})
+        }
+        ("GET", "/v2/users/existing-account") => {
+            json!({"user":{"details":{"resourceOwner":"fixture-org"}}})
+        }
+        ("GET", "/v2/users/foreign-account") => {
+            json!({"user":{"details":{"resourceOwner":"foreign-org"}}})
+        }
+        // A search by address, or by user IDs as a list of profiles asks.
+        ("POST", "/v2/users") => {
+            let query = &body["queries"][0];
+            let wanted = &query["emailQuery"]["emailAddress"];
+            let ids = query["inUserIdsQuery"]["userIds"].as_array();
+            let holds = |user: &&Value| match ids {
+                Some(ids) => ids.contains(&user["userId"]),
+                None => user["human"]["email"]["email"] == *wanted,
+            };
+            json!({"result": users.iter().filter(holds).cloned().collect::<Vec<_>>()})
+        }
+        ("POST", "/v2/users/human") => {
+            let id = uuid::Uuid::new_v4().to_string();
+            let password = body.get("password").is_some();
+            let human = json!({"email": body["email"], "profile": body["profile"]});
+            users.push(json!({"userId": id, "human": human, "password": password}));
+            json!({"userId": id})
+        }
+        _ => json!({}),
+    }
+}
+
+const MAILING_IDENTITY_CHILD: &str = "SYSTEM_MCP_MAILED_INVITATIONS";
+
+/// Runs `test` again in a child process configured as a provisioned tenant whose identity
+/// service is `mailing_identity_fixture`, and returns true here in the parent once it passed.
+/// In the child it returns false and the test runs.
+async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
+    if std::env::var(MAILING_IDENTITY_CHILD).is_ok() {
+        return Ok(false);
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let fixture = mailing_identity_fixture();
+    let provider = tokio::spawn(async move { axum::serve(listener, fixture).await });
+    let mut token = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
+    let mut child = tokio::process::Command::new(std::env::current_exe()?);
+    child.args([test, "--exact", "--ignored", "--nocapture"]);
+    let path = token.path().to_string_lossy().into_owned();
+    for (name, value) in [
+        (MAILING_IDENTITY_CHILD, "mailed"),
+        ("STUDIO_OIDC_ISSUER", origin.as_str()),
+        ("STUDIO_ZITADEL_API_URL", origin.as_str()),
+        ("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", path.as_str()),
+        ("STUDIO_OIDC_CLIENT_ID", "fixture-client"),
+        ("STUDIO_ZITADEL_ORG_ID", "fixture-org"),
+        ("STUDIO_IDENTITY_MODE", "hosted"),
+    ] {
+        child.env(name, value);
+    }
+    for name in [
+        "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+        "STUDIO_IDENTITY_BOOTSTRAP_SUBJECT",
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+        "STUDIO_ZITADEL_UPSTREAM_IDP_ID",
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+    ] {
+        child.env_remove(name);
+    }
+    let output = child.output().await?;
+    provider.abort();
+    let (stdout, stderr) = (&output.stdout, &output.stderr);
+    let shown = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    );
+    anyhow::ensure!(output.status.success(), "{shown}");
+    Ok(true)
+}
+
+/// Where the installation's identity service mails invitations, an installation
+/// administrator's agent invites a new person by email through People's own function: one
+/// invite-code send, one stored invitation, an audited operation, and no code or link in the
+/// result. An organization admin who is not the installation administrator is refused before
+/// any identity call. The pending invitation is listed and revoked as on People.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
+    if mailing_identity_child("system_mcp::tests::postgres_agent_invites_by_email").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_mailed_invitations", |pool| async move {
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        // A provisioned tenant: Tenant mode, and an identity service that mails.
+        Arc::make_mut(&mut state.config).federation.mode =
+            crate::auth::federation::config::Mode::Tenant;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let identity_calls = || async {
+            let log: Value = reqwest::get(format!("{api}/fixture/calls"))
+                .await?
+                .json()
+                .await?;
+            anyhow::Ok(log["calls"].as_array().cloned().unwrap_or_default())
+        };
+        let owner = member(&state, "Owner").await?;
+        installation_administrator(&pool, &owner, &api).await?;
+        let admin = viewer(&state, &owner, "Organization admin").await?;
+        organization_administrator(&pool, &admin).await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                anyhow::Ok(response["result"].clone())
+            }
+        };
+        let invite = json!({"path":"invitations?email=new@example.test","body":"New teammate"});
+
+        let handoff = call(&owner, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
+        assert_eq!(
+            handoff["structuredContent"]["sendsEmail"], true,
+            "{handoff}"
+        );
+        assert_eq!(
+            handoff["structuredContent"]["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
+
+        // A workspace admin who is not the installation administrator reads the same
+        // guidance: they can invite by email.
+        let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
+        let guidance = &handoff["structuredContent"];
+        assert_eq!(
+            guidance["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
+        assert_eq!(guidance["sendsEmail"], true, "{handoff}");
+        assert!(
+            guidance["steps"]
+                .to_string()
+                .contains("An admin of this instance opens"),
+            "{handoff}"
+        );
+        let guidance = guidance.to_string();
+        for pointer in [
+            "account site",
+            "invite_teammate",
+            "invite_organization_member",
+            "tryhamster.dev",
+        ] {
+            assert!(!guidance.contains(pointer), "{handoff}");
+        }
+
+        // An address, and no Account ID.
+        for path in [
+            "invitations?email=new@example.test&subject=existing-account",
+            "invitations",
+        ] {
+            let wrong = call(
+                &owner,
+                "create",
+                json!({"path": path, "body": "New teammate"}),
+            )
+            .await?;
+            assert_eq!(
+                wrong["structuredContent"]["error"]["code"], "invalid_input",
+                "{wrong}"
+            );
+        }
+
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        assert_eq!(
+            listed["structuredContent"]["invitations"],
+            json!([]),
+            "{listed}"
+        );
+
+        // The installation administrator's agent invites by email.
+        let before = identity_calls().await?.len();
+        let invited = call(&owner, "create", invite).await?;
+        let result = &invited["structuredContent"];
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(result["sent"], true, "{invited}");
+        assert_eq!(result["email"], "new@example.test", "{invited}");
+        let invitation = result["invitationId"].as_str().unwrap().to_owned();
+        let text = invited.to_string();
+        for secret in ["#invite=", "signInUrl", "verificationCode", "inviteCode"] {
+            assert!(
+                !text.contains(secret),
+                "no code or link in the result: {invited}"
+            );
+        }
+        let calls = identity_calls().await?;
+        let sends = |call: &&Value| {
+            call["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("/invite_code"))
+        };
+        assert_eq!(calls[before..].iter().filter(sends).count(), 1, "{calls:?}");
+        let stored: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM identity_invitations WHERE org_id=$1")
+                .bind(owner.org_id)
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(stored, vec![invitation.parse::<uuid::Uuid>()?]);
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE action='agent.operation' \
+             AND data->>'grantId'=$1 AND data->>'operation'='invitations.create'",
+        )
+        .bind(owner.id.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 1);
+
+        // Listed pending, then revoked as on People.
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"];
+        assert_eq!(pending.as_array().map(Vec::len), Some(1), "{listed}");
+        assert_eq!(pending[0]["invitationId"], invitation, "{listed}");
+        // The invite code's lifetime (72 hours here), not a fixed seven days.
+        let expires: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(pending[0]["expiresAt"].clone())?;
+        let hours = (expires - chrono::Utc::now()).num_minutes() as f64 / 60.0;
+        assert!((71.9..=72.0).contains(&hours), "{hours} hours: {listed}");
+        let revoke = json!({"path": format!("invitations/{invitation}/revocation")});
+        let revoked = call(&owner, "update", revoke).await?;
+        assert_eq!(revoked["structuredContent"]["revoked"], true, "{revoked}");
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        assert_eq!(
+            listed["structuredContent"]["invitations"],
+            json!([]),
+            "{listed}"
+        );
+
+        // A workspace admin who is not the installation administrator invites by email too;
+        // a member without administration is refused.
+        let by_admin = call(
+            &admin,
+            "create",
+            json!({"path":"invitations?email=admin-sent@example.test","body":"Sent by admin"}),
+        )
+        .await?;
+        assert_eq!(by_admin["isError"], false, "{by_admin}");
+        assert_eq!(by_admin["structuredContent"]["sent"], true, "{by_admin}");
+        let member = viewer(&state, &owner, "Viewer").await?;
+        let attempt =
+            json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
+        let refused = call(&member, "create", attempt).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "forbidden",
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A provisioned tenant (Tenant mode) whose owner is the installation administrator, with a
+/// call helper for the owner's agent and the fixture's settings switch.
+struct MailingTenant {
+    state: AppState,
+    owner: Grant,
+    api: String,
+}
+
+impl MailingTenant {
+    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let mut state = events::tests::state_for(pool.clone()).await?;
+        Arc::make_mut(&mut state.config).federation.mode =
+            crate::auth::federation::config::Mode::Tenant;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let owner = events::tests::member(&state, "Owner").await?;
+        installation_administrator(&pool, &owner, &api).await?;
+        Ok(Self { state, owner, api })
+    }
+
+    async fn call(&self, name: &'static str, arguments: Value) -> anyhow::Result<Value> {
+        let (state, grant) = (self.state.clone(), self.owner.clone());
+        let guard = agent_access::operation_guard(&state, grant.id).await?;
+        let response = call_as(state, grant, Some(guard), name, arguments).await?;
+        Ok(response["result"].clone())
+    }
+
+    async fn identity(&self, mail: &str, local: bool) -> anyhow::Result<()> {
+        let settings = json!({"mail": mail, "local": local});
+        let url = format!("{}/fixture/settings", self.api);
+        reqwest::Client::new()
+            .post(url)
+            .json(&settings)
+            .send()
+            .await?;
+        Ok(())
+    }
+}
+
+/// An address whose account can already sign in is invited by email too: the identity
+/// service mails a join link to the address, the result says `sent` and `existingAccount`
+/// and carries no code or link, and no invite code or new identity is made.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_agent_invites_an_existing_account_by_email";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_existing_account_invitation", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let http = reqwest::Client::new();
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let created: Value = http
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let subject = created["userId"].as_str().unwrap().to_owned();
+        let calls = || async {
+            let log: Value = reqwest::get(format!("{api}/fixture/calls"))
+                .await?
+                .json()
+                .await?;
+            anyhow::Ok(log["calls"].as_array().cloned().unwrap_or_default())
+        };
+        let before = calls().await?.len();
+
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let invited = tenant.call("create", invite).await?;
+        let result = &invited["structuredContent"];
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(result["sent"], true, "{invited}");
+        assert_eq!(result["existingAccount"], true, "{invited}");
+        assert_eq!(result["email"], "ready@example.test", "{invited}");
+        let text = invited.to_string();
+        for secret in ["#join=", "#invite=", "signInUrl", "verificationCode"] {
+            assert!(!text.contains(secret), "no code or link: {invited}");
+        }
+        let logged = calls().await?;
+        let after = &logged[before..];
+        let sent: Vec<&Value> = after
+            .iter()
+            .filter(|call| {
+                call["path"] == format!("/v2/users/{subject}/passkeys/registration_link")
+            })
+            .collect();
+        assert_eq!(sent.len(), 1, "{after:?}");
+        let template = sent[0]["body"]["sendLink"]["urlTemplate"].as_str().unwrap();
+        let token = template
+            .rsplit_once("/#join={{.UserID}}:")
+            .map(|(_, token)| token)
+            .unwrap_or_default();
+        assert_eq!(
+            token.len(),
+            43,
+            "a Studio join token, not the code: {template}"
+        );
+        assert!(
+            !text.contains(token),
+            "the token only goes to the mailbox: {invited}"
+        );
+        assert!(sent[0]["body"].get("returnCode").is_none(), "{after:?}");
+        for made in ["/invite_code", "/v2/users/human"] {
+            let found = after
+                .iter()
+                .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with(made)));
+            assert!(!found, "{made}: {after:?}");
+        }
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"];
+        assert_eq!(pending[0]["subject"], subject, "{listed}");
+        assert_eq!(pending[0]["existingAccount"], true, "{listed}");
+
+        // Without mail, the result carries the join link once, for the person to share, and
+        // the identity service is asked to mail nothing. The invitation is renewed.
+        tenant.identity("none", true).await?;
+        let before = calls().await?.len();
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let linked = tenant.call("create", invite).await?;
+        let result = &linked["structuredContent"];
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(result["sent"], false, "{linked}");
+        assert_eq!(result["existingAccount"], true, "{linked}");
+        assert_eq!(result["invitationId"], invited["structuredContent"]["invitationId"]);
+        let prefix = format!("{}/#join={subject}:", tenant.state.config.public_origin);
+        let link_token = result["joinUrl"]
+            .as_str()
+            .and_then(|url| url.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("a join link for the account: {linked}"));
+        assert_eq!(link_token.len(), 43, "{linked}");
+        assert_ne!(link_token, token, "a new link");
+        let guidance = result["guidance"].as_str().unwrap_or_default();
+        assert!(guidance.starts_with("Supabuild sent no email."), "{linked}");
+        assert!(guidance.contains("Give the person joinUrl."), "{linked}");
+        let logged = calls().await?;
+        let mailed = logged[before..]
+            .iter()
+            .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with("/registration_link")));
+        assert!(!mailed, "{logged:?}");
+        let audited: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM audit_events WHERE action IN ('agent.operation','identity.invitation.create')",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(!audited.is_empty());
+        assert!(
+            !Value::Array(audited).to_string().contains(link_token),
+            "the link is never recorded"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Studio's own stored invitations never depend on the mail check: with the mail-provider
+/// read failing, or answering that no provider is active, `read members` still lists the
+/// pending invitation and revocation still works. A failed read is the identity request's
+/// failure where mail matters (a new invitation by email, the guidance), never another
+/// installation's refusal or steps.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_invitations_outlive_mail";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_stored_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let mut pending = Vec::new();
+        for address in ["first@example.test", "second@example.test"] {
+            let path = format!("invitations?email={address}");
+            let invited = tenant
+                .call("create", json!({"path": path, "body": "Teammate"}))
+                .await?;
+            assert_eq!(invited["structuredContent"]["sent"], true, "{invited}");
+            pending.push(invited["structuredContent"]["invitationId"].clone());
+        }
+
+        for (mail, revoked) in [("fail", &pending[0]), ("none", &pending[1])] {
+            tenant.identity(mail, true).await?;
+            let listed = tenant.call("read", json!({"path":"members"})).await?;
+            let invitations = &listed["structuredContent"]["invitations"];
+            let listed_ids: Vec<&Value> = invitations
+                .as_array()
+                .map(|rows| rows.iter().map(|row| &row["invitationId"]).collect())
+                .unwrap_or_default();
+            assert!(listed_ids.contains(&revoked), "{mail}: {listed}");
+            let path = format!("invitations/{}/revocation", revoked.as_str().unwrap());
+            let done = tenant.call("update", json!({"path": path})).await?;
+            assert_eq!(done["structuredContent"]["revoked"], true, "{mail}: {done}");
+        }
+
+        // Mail failures only affect operations that need mail, not revocation.
+        tenant.identity("fail", true).await?;
+        let unknown = "invitations/33333333-3333-4333-8333-333333333333/revocation";
+        let invite = json!({"path":"invitations?email=third@example.test","body":"Teammate"});
+        let read = json!({"path":"invitations"});
+        for (verb, arguments) in [("create", invite), ("read", read)] {
+            let failed = tenant.call(verb, arguments).await?;
+            let error = &failed["structuredContent"]["error"];
+            assert_eq!(failed["isError"], true, "{verb}: {failed}");
+            assert_eq!(error["code"], "unavailable", "{verb}: {failed}");
+            assert!(error.get("handoff").is_none(), "{verb}: {failed}");
+        }
+        let wrong = tenant.call("update", json!({"path":"invitations"})).await?;
+        let refusal = &wrong["structuredContent"]["error"];
+        assert_eq!(refusal["code"], "method_not_allowed", "{wrong}");
+        assert_eq!(refusal["allow"], json!(["create", "read"]), "{wrong}");
+        for (mail, local) in [("fail", true), ("none", false)] {
+            tenant.identity(mail, local).await?;
+            let refused = tenant.call("update", json!({"path": unknown})).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "not_found", "{refused}");
+            assert!(error.get("handoff").is_none(), "{refused}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `read members` lists the instance's pending invitations independently of mail or policy,
+/// each with the person's name and email as People shows them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
+    if mailing_identity_child("system_mcp::tests::postgres_instance_invitation_list").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_members_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let invite = json!({"path":"invitations?email=noted@example.test","body":"Teammate"});
+        let invited = tenant.call("create", invite).await?;
+        let id = invited["structuredContent"]["invitationId"].clone();
+        for (mail, local) in [
+            ("active", true),
+            ("none", true),
+            ("none", false),
+            ("fail", true),
+        ] {
+            tenant.identity(mail, local).await?;
+            let listed = tenant.call("read", json!({"path":"members"})).await?;
+            let members = &listed["structuredContent"];
+            assert_eq!(listed["isError"], false, "{mail}: {listed}");
+            assert_eq!(
+                members["invitations"][0]["invitationId"], id,
+                "{mail}: {listed}"
+            );
+            let invitation = &members["invitations"][0];
+            assert_eq!(
+                invitation["email"], "noted@example.test",
+                "{mail}: {listed}"
+            );
+            assert_eq!(invitation["name"], "Teammate", "{mail}: {listed}");
+            assert!(members.get("invitationsNote").is_none(), "{mail}: {listed}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `create invitations` needs only the address: with no name, an empty one or only spaces,
+/// the pending list names the teammate by the part of the address before the `@`. A given
+/// name over 200 characters is still refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_without_a_name() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_instance_invitation_without_a_name";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_unnamed_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let path = |local: &str| format!("invitations?email={local}@example.test");
+
+        for (local, body) in [
+            ("absent", None),
+            ("empty", Some("")),
+            ("spaces", Some("   ")),
+        ] {
+            let mut invite = json!({"path": path(local)});
+            if let Some(body) = body {
+                invite["body"] = json!(body);
+            }
+            let invited = tenant.call("create", invite).await?;
+            assert_eq!(invited["isError"], false, "{local}: {invited}");
+        }
+        let long = json!({"path": path("long"), "body": "n".repeat(201)});
+        let refused = tenant.call("create", long).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
+            "{refused}"
+        );
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = listed["structuredContent"]["invitations"]
+            .as_array()
+            .unwrap();
+        let mut named: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|row| {
+                let email = row["email"].as_str().unwrap();
+                (email, row["name"].as_str().unwrap())
+            })
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("absent@example.test", "absent"),
+                ("empty@example.test", "empty"),
+                ("spaces@example.test", "spaces"),
+            ],
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A given name is limited to 200 characters, as People's field and the identity service
+/// count them: 150 two-byte letters are accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_instance_invitation_name_limit_counts_characters";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_invitation_name_limit", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let accented = "é".repeat(150);
+        let fits = json!({"path":"invitations?email=fits@example.test","body":accented});
+        let invited = tenant.call("create", fits).await?;
+        assert_eq!(invited["isError"], false, "{invited}");
+
+        let long = "é".repeat(201);
+        let over = json!({"path":"invitations?email=over@example.test","body":long});
+        let refused = tenant.call("create", over).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The mail path needs local passwords; disabling them still allows an existing identity.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_emailed_guidance() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_emailed_guidance";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_emailed_guidance", |pool| async move {
+        let mut tenant = MailingTenant::new(pool).await?;
+        let account_origin = "https://accounts.example.com";
+        Arc::make_mut(&mut tenant.state.config)
+            .federation
+            .dashboard_origin = Some(account_origin.into());
+        let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        let read = json!({"path":"invitations"});
+
+        let guidance = tenant.call("read", read.clone()).await?;
+        let handoff = &guidance["structuredContent"];
+        assert_eq!(handoff["sendsEmail"], true, "{guidance}");
+        assert!(handoff.get("message").is_none(), "{guidance}");
+        assert!(!guidance.to_string().contains(disabled), "{guidance}");
+        // A mailed invitation lasts as long as its code; `expiresAt` says when.
+        let seven_days = "The invitation expires after seven days.";
+        assert!(!guidance.to_string().contains(seven_days), "{guidance}");
+        let people_url = format!("{}/#settings/people", tenant.state.config.origin());
+        assert!(handoff["steps"].to_string().contains(&people_url), "{guidance}");
+        let create_path = handoff["create"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("no advertised create path: {guidance}"))?;
+        assert!(create_path.contains("<address>"), "{guidance}");
+
+        let invite = |address| {
+            json!({"path": create_path.replace("<address>", address), "body": "Teammate"})
+        };
+
+        let invited = tenant.call("create", invite("on@example.test")).await?;
+        assert_eq!(invited["structuredContent"]["sent"], true, "{invited}");
+
+        let pending = "SELECT to_jsonb(i) FROM identity_invitations i WHERE org_id=$1 \
+            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY id";
+        let pending_before: Vec<Value> = sqlx::query_scalar(pending)
+            .bind(tenant.owner.org_id)
+            .fetch_all(&tenant.state.pool)
+            .await?;
+        assert_eq!(pending_before.len(), 1, "{pending_before:?}");
+        assert_eq!(
+            pending_before[0]["id"], invited["structuredContent"]["invitationId"],
+            "{invited}"
+        );
+
+        tenant.identity("active", false).await?;
+        let guidance = tenant.call("read", read).await?;
+        let handoff = &guidance["structuredContent"];
+        assert_eq!(guidance["isError"], false, "{guidance}");
+        assert_eq!(handoff["message"], disabled, "{guidance}");
+        assert_eq!(handoff["create"], "invitations?email=<address>", "{guidance}");
+        assert!(handoff.get("sendsEmail").is_none(), "{guidance}");
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("already has an account"), "{guidance}");
+        assert!(steps.contains("joinUrl"), "{guidance}");
+        assert!(!steps.contains("Account ID"), "{guidance}");
+        assert!(!steps.contains("private invitation link"), "{guidance}");
+
+        let admin = viewer(&tenant.state, &tenant.owner, "Organization admin").await?;
+        organization_administrator(&tenant.state.pool, &admin).await?;
+        let allowed = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        // A workspace admin who is not the installation administrator reads the same guidance.
+        let asked = &allowed["result"]["structuredContent"];
+        assert!(asked.get("create").is_some(), "{allowed}");
+        let refused = tenant.call("create", invite("off@example.test")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(error["message"], disabled, "{refused}");
+        assert!(error["recovery"].as_str().unwrap().contains("Read invitations."));
+        for response in [&guidance, &refused] {
+            let text = response.to_string();
+            assert!(!text.contains("account site"), "{response}");
+            assert!(!text.contains(account_origin), "{response}");
+            assert!(!text.contains("invite_teammate"), "{response}");
+        }
+
+        let viewer = viewer(&tenant.state, &tenant.owner, "Viewer").await?;
+        let denied = call_as(
+            tenant.state.clone(),
+            viewer,
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        assert_eq!(denied["result"]["isError"], false, "{denied}");
+        let denied = &denied["result"]["structuredContent"];
+        assert!(denied.get("create").is_none(), "{denied}");
+        assert_eq!(
+            denied["message"],
+            "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+            "{denied}"
+        );
+        assert!(
+            denied["steps"].to_string().contains("An admin of this instance opens"),
+            "{denied}"
+        );
+        assert!(!denied.to_string().contains(account_origin), "{denied}");
+        let pending_after: Vec<Value> = sqlx::query_scalar(pending)
+            .bind(tenant.owner.org_id)
+            .fetch_all(&tenant.state.pool)
+            .await?;
+        assert_eq!(pending_after, pending_before);
+
+        // An existing account is still invited by email: mailed where mail is active, else
+        // with a one-time link in the result. An organization admin is refused first.
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        reqwest::Client::new()
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?;
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let by_admin = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            invite("ready@example.test"),
+        )
+        .await?;
+        // An organization admin who is not the installation administrator invites it too.
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert_eq!(by_admin["sent"], true, "{by_admin}");
+        assert_eq!(by_admin["existingAccount"], true, "{by_admin}");
+        let mailed = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(mailed["structuredContent"]["sent"], true, "{mailed}");
+        assert_eq!(mailed["structuredContent"]["existingAccount"], true, "{mailed}");
+        assert!(!mailed.to_string().contains("#join="), "{mailed}");
+        tenant.identity("none", false).await?;
+        let linked = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(linked["structuredContent"]["sent"], false, "{linked}");
+        assert!(
+            linked["structuredContent"]["joinUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains("/#join=")),
+            "{linked}"
+        );
+        // With no mail, the admin who is not the installation administrator gets the join link.
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let by_admin = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            invite("ready@example.test"),
+        )
+        .await?;
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert!(by_admin["joinUrl"].is_string(), "{by_admin}");
+        Ok(())
+    })
+    .await
+}
+
+/// With no active mail provider, the private link stays with the person.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_assistant_follows_the_page";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_follows_page", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        let private_link = "Supabuild returns a private invitation link.";
+        let read = json!({"path":"invitations"});
+
+        tenant.identity("none", true).await?;
+        let guidance = tenant.call("read", read.clone()).await?;
+        assert_eq!(
+            guidance["structuredContent"]["create"], "invitations?email=<address>",
+            "{guidance}"
+        );
+        assert!(guidance.to_string().contains(private_link), "{guidance}");
+        assert!(!guidance.to_string().contains(disabled), "{guidance}");
+        assert!(!guidance.to_string().contains("account site"), "{guidance}");
+        let refused = tenant
+            .call(
+                "create",
+                json!({"path":"invitations?email=private@example.test","body":"Teammate"}),
+            )
+            .await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(error["handoff"], guidance["structuredContent"], "{refused}");
+        assert!(
+            error["message"].as_str().unwrap().contains("five minutes"),
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The invitation guide offers `create invitations?email=` only to a caller the write accepts:
+/// an admin of this instance, on every installation. A Read only member and a role with Manage
+/// access but not Manage organization get the steps an admin of this instance takes on this
+/// installation instead, and their write is refused: a teammate who sets a password where mail
+/// is sent, an installation administrator for a new account where none is, and only an
+/// existing account where local passwords are off.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_guide_offers_only_invitations_the_caller_can_send";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_guide_offers", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let (state, owner) = (&tenant.state, &tenant.owner);
+        let admin = viewer(state, owner, "Admin").await?;
+        organization_administrator(&pool, &admin).await?;
+        let reader = viewer(state, owner, "Reader").await?;
+        hold_only(&pool, &reader, "Read only").await?;
+        let access_manager = viewer(state, owner, "Access manager").await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['manage_access'])")
+            .bind(uuid::Uuid::new_v4())
+            .bind(owner.org_id)
+            .execute(&pool)
+            .await?;
+        hold_only(&pool, &access_manager, "Access manager").await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                anyhow::Ok(response["result"].clone())
+            }
+        };
+        let read = json!({"path":"invitations"});
+        let invite = json!({"path":"invitations?email=new@example.test","body":"Teammate"});
+        let sets_password = "The teammate opens the link and sets a password.";
+        let new_account = crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN;
+        let no_passwords = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        for (mail, local, says, never) in [
+            ("active", true, sets_password, new_account),
+            ("none", true, new_account, sets_password),
+            ("none", false, no_passwords, sets_password),
+        ] {
+            tenant.identity(mail, local).await?;
+            let mail = format!("mail {mail}, local passwords {local}");
+            let offered = call(&admin, "read", read.clone()).await?;
+            let offered = &offered["structuredContent"];
+            assert_eq!(offered["create"], "invitations?email=<address>", "{mail}: {offered}");
+            for grant in [&reader, &access_manager] {
+                let guide = call(grant, "read", read.clone()).await?;
+                assert_eq!(guide["isError"], false, "{mail}: {guide}");
+                let guide = &guide["structuredContent"];
+                assert!(guide.get("create").is_none(), "{mail}: {guide}");
+                assert!(guide.get("sendsEmail").is_none(), "{mail}: {guide}");
+                assert_eq!(
+                    guide["message"],
+                    "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+                    "{mail}: {guide}"
+                );
+                let steps = guide["steps"].to_string();
+                assert!(steps.contains("An admin of this instance opens"), "{mail}: {guide}");
+                assert!(!steps.contains("Call create"), "{mail}: {guide}");
+                assert!(steps.contains(says), "{mail}: {guide}");
+                assert!(!steps.contains(never), "{mail}: {guide}");
+                assert!(!guide.to_string().contains("send an email"), "{mail}: {guide}");
+
+                let refused = call(grant, "create", invite.clone()).await?;
+                let error = &refused["structuredContent"]["error"];
+                assert_eq!(error["code"], "forbidden", "{mail}: {refused}");
+                assert_eq!(
+                    error["recovery"],
+                    "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.",
+                    "{mail}: {refused}"
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Makes `member` the installation's identity administrator under `issuer`.
+async fn installation_administrator(
+    pool: &sqlx::PgPool,
+    member: &Grant,
+    issuer: &str,
+) -> anyhow::Result<()> {
+    let identity = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,'owner')",
+    )
+    .bind(identity)
+    .bind(member.actor_id)
+    .bind(issuer)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(identity)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Replaces `member`'s organization roles with Admin.
+async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<()> {
+    hold_only(pool, member, "Admin").await
+}
+
+/// Replaces `member`'s organization roles with the role named `role`.
+async fn hold_only(pool: &sqlx::PgPool, member: &Grant, role: &str) -> anyhow::Result<()> {
+    let (org, user) = (member.org_id, member.actor_id);
+    sqlx::query(
+        "DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2",
+    )
+    .bind(org)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+         SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+         WHERE org_id=$2 AND name=$4",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(org)
+    .bind(user)
+    .bind(role)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// One `update` call through `grant`'s agent connection.
+async fn update_as(state: &AppState, grant: &Grant, path: String) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let arguments = json!({"path": path});
+    let response = call_as(
+        state.clone(),
+        grant.clone(),
+        Some(guard),
+        "update",
+        arguments,
+    )
+    .await?;
+    Ok(response["result"].clone())
+}
+
+/// Whether `member`'s membership row in their organization is active.
+async fn membership_active(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<bool> {
+    let sql = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    let row: bool = sqlx::query_scalar(sql)
+        .bind(member.org_id)
+        .bind(member.actor_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row)
+}
+
+/// An organization admin's agent suspends and restores a member through People's own
+/// function. A suspended member's own connection stops at its next call and works again
+/// once restored. Suspending one's own membership, or someone who is not a member, is
+/// refused and changes nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_member_suspension() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_member_suspension", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let member_id = teammate.actor_id;
+
+        let suspended =
+            update_as(&state, &owner, format!("members/{member_id}/suspension")).await?;
+        assert_eq!(
+            suspended["structuredContent"]["active"], false,
+            "{suspended}"
+        );
+        assert!(!membership_active(&pool, &teammate).await?);
+        // Every agent request re-reads the connection's grant (`authenticate_token`).
+        let refused = agent_access::home_grant(&state, teammate.id).await;
+        assert!(
+            refused.is_err(),
+            "a suspended member's connection still works"
+        );
+
+        let own = owner.actor_id;
+        let refused = update_as(&state, &owner, format!("members/{own}/suspension")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        let sentence = "Use another administrator to suspend your membership in this instance.";
+        assert_eq!(error["message"], sentence, "{refused}");
+        assert!(membership_active(&pool, &owner).await?);
+
+        let stranger = uuid::Uuid::new_v4();
+        let refused = update_as(&state, &owner, format!("members/{stranger}/suspension")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "not_found", "{refused}");
+
+        let restored =
+            update_as(&state, &owner, format!("members/{member_id}/restoration")).await?;
+        assert_eq!(restored["structuredContent"]["active"], true, "{restored}");
+        assert!(membership_active(&pool, &teammate).await?);
+        agent_access::home_grant(&state, teammate.id).await?;
+
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE action='agent.operation' \
+             AND data->>'operation' IN ('members.suspend','members.restore')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 4, "every call, refused or not, is audited");
+        Ok(())
+    })
+    .await
+}
+
+/// A member without organization administration is refused, and a later administrator, who
+/// may not hand out organization administration, is refused restoring another one, as on
+/// People.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_suspension_rules() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_suspension_rules", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let reader = viewer(&state, &owner, "Reader").await?;
+        let target = teammate.actor_id;
+        let path = format!("members/{target}/suspension");
+
+        let refused = update_as(&state, &reader, path.clone()).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"], "You do not have access to this action.",
+            "{refused}"
+        );
+        assert!(membership_active(&pool, &teammate).await?);
+
+        // A later administrator holds manage_org without delegating it, as the Access page
+        // grants it; restoring another administrator would hand it back.
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+                          (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+                          WHERE org_id=$2 AND name='Organization manager'";
+        for admin in [manager.actor_id, target] {
+            sqlx::query(make_admin)
+                .bind(uuid::Uuid::new_v4())
+                .bind(owner.org_id)
+                .bind(admin)
+                .execute(&pool)
+                .await?;
+        }
+
+        let suspended = update_as(&state, &manager, path).await?;
+        assert_eq!(
+            suspended["structuredContent"]["active"], false,
+            "{suspended}"
+        );
+        let refused = update_as(&state, &manager, format!("members/{target}/restoration")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"], "You do not have access to this action.",
+            "{refused}"
+        );
+        assert!(!membership_active(&pool, &teammate).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// The organization's authorization revision and its invalidation rows.
+async fn invalidations(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64)> {
+    let revision = "SELECT auth_revision FROM organizations WHERE id=$1";
+    let revision: i64 = sqlx::query_scalar(revision)
+        .bind(org)
+        .fetch_one(pool)
+        .await?;
+    let rows = "SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1";
+    let rows: i64 = sqlx::query_scalar(rows).bind(org).fetch_one(pool).await?;
+    Ok((revision, rows))
+}
+
+/// A suspension or restoration repeated changes nothing: the first call bumps the
+/// organization's authorization once, the same call again returns the same result and
+/// bumps nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_repeated_membership_change() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_repeated_suspension", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let target = teammate.actor_id;
+        for (change, active) in [("suspension", false), ("restoration", true)] {
+            let path = format!("members/{target}/{change}");
+            let (revision, rows) = invalidations(&pool, owner.org_id).await?;
+            let first = update_as(&state, &owner, path.clone()).await?;
+            let after_first = invalidations(&pool, owner.org_id).await?;
+            assert_eq!(after_first, (revision + 1, rows + 1), "{change}: {first}");
+
+            let again = update_as(&state, &owner, path).await?;
+            assert_eq!(again["structuredContent"], first["structuredContent"]);
+            assert_eq!(again["structuredContent"]["active"], active, "{again}");
+            let after_again = invalidations(&pool, owner.org_id).await?;
+            assert_eq!(after_again, after_first, "{change} again: {again}");
+            assert_eq!(membership_active(&pool, &teammate).await?, active);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A suspension or restoration answers `active` as `read members` reports it: a restored
+/// member whose account is inactive is still inactive there, and an ordinary one is active.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_restoration_state() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_restoration_state", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let inactive = viewer(&state, &owner, "Inactive account").await?;
+        let ordinary = viewer(&state, &owner, "Ordinary").await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(inactive.actor_id)
+            .execute(&pool)
+            .await?;
+        for (teammate, listed) in [(&inactive, false), (&ordinary, true)] {
+            let id = teammate.actor_id;
+            update_as(&state, &owner, format!("members/{id}/suspension")).await?;
+            let path = format!("members/{id}/restoration");
+            let restored = update_as(&state, &owner, path).await?;
+            assert!(membership_active(&pool, teammate).await?, "{restored}");
+            let answered = &restored["structuredContent"]["active"];
+            assert_eq!(*answered, listed, "{restored}");
+
+            let read = json!({"path": "members"});
+            let guard = agent_access::operation_guard(&state, owner.id).await?;
+            let (state, owner) = (state.clone(), owner.clone());
+            let response = call_as(state, owner, Some(guard), "read", read).await?;
+            let members = &response["result"]["structuredContent"]["members"];
+            let row = members
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["memberId"] == json!(id));
+            assert_eq!(row.unwrap()["active"], *answered, "{response}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// One call of `verb` on `path` through `grant`'s agent connection.
+async fn path_call(
+    state: &AppState,
+    grant: &Grant,
+    verb: &str,
+    path: String,
+) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let arguments = json!({"path": path});
+    let (state, grant) = (state.clone(), grant.clone());
+    let response = call_as(state, grant, Some(guard), verb, arguments).await?;
+    Ok(response["result"].clone())
+}
+
+/// Add an `Organization manager` role holding only `manage_org`, as the earlier administrator
+/// role did. The Admin tier also delegates, so tests of an administrator who may not hand
+/// `manage_org` on need this role; a custom role made through Studio cannot hold it.
+async fn seed_org_manager(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Organization manager',ARRAY['manage_org']) ON CONFLICT(org_id,name) DO NOTHING")
+        .bind(uuid::Uuid::new_v4())
+        .bind(org)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// A group of `org` holding `role` on the organization with `effect`, expired when `expired`.
+async fn group_with(
+    pool: &sqlx::PgPool,
+    org: uuid::Uuid,
+    role: &str,
+    effect: &str,
+    expired: bool,
+) -> anyhow::Result<uuid::Uuid> {
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, org).await?;
+    seed_org_manager(pool, org).await?;
+    let group = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,$3)")
+        .bind(group)
+        .bind(org)
+        .bind(format!("{role} {group}"))
+        .execute(pool)
+        .await?;
+
+    let grant = "INSERT INTO authz_grants\
+        (id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at) \
+        SELECT $1,$2,$2,'group',$3,id,$5,CASE WHEN $6 THEN now()-interval '1 day' END \
+        FROM authz_roles WHERE org_id=$2 AND name=$4";
+    let granted = sqlx::query(grant)
+        .bind(uuid::Uuid::new_v4())
+        .bind(org)
+        .bind(group)
+        .bind(role)
+        .bind(effect)
+        .bind(expired)
+        .execute(pool)
+        .await?;
+    assert_eq!(granted.rows_affected(), 1, "{role} exists");
+    Ok(group)
+}
+
+/// Whether `user` is in `group` of `org`.
+async fn in_group(
+    pool: &sqlx::PgPool,
+    org: uuid::Uuid,
+    group: uuid::Uuid,
+    user: uuid::Uuid,
+) -> anyhow::Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM authz_group_members \
+        WHERE org_id=$1 AND group_id=$2 AND user_id=$3)";
+    let found: bool = sqlx::query_scalar(sql)
+        .bind(org)
+        .bind(group)
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    Ok(found)
+}
+
+/// The organization's revision and invalidation rows, and its `group.membership` audit events.
+async fn group_effects(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64, i64)> {
+    let (revision, rows) = invalidations(pool, org).await?;
+    let audit = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'";
+    let audited: i64 = sqlx::query_scalar(audit).bind(org).fetch_one(pool).await?;
+    Ok((revision, rows, audited))
+}
+
+/// An organization admin's agent adds a member to a group and removes them, as Settings >
+/// Groups does: `read members` lists the group and the member holds its access only while in it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_membership() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_membership", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let (org, user) = (owner.org_id, teammate.actor_id);
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let edits = || state.authz.check(user, org, owner.project_id, "edit");
+        assert!(
+            edits().await.is_err(),
+            "a Viewer cannot edit before the group"
+        );
+
+        let added = path_call(
+            &state,
+            &owner,
+            "create",
+            format!("members/{user}/groups?group={group}"),
+        )
+        .await?;
+        let expected = json!({"memberId": user, "groupId": group, "inGroup": true});
+        assert_eq!(added["structuredContent"], expected, "{added}");
+        edits().await?;
+        let listed = path_call(&state, &owner, "read", "members".into()).await?;
+        let members = listed["structuredContent"]["members"].as_array().unwrap();
+        let row = members
+            .iter()
+            .find(|m| m["memberId"] == json!(user))
+            .unwrap();
+        assert_eq!(row["groups"][0]["groupId"], json!(group), "{listed}");
+
+        let removal = format!("members/{user}/groups/{group}/removal");
+        let removed = path_call(&state, &owner, "update", removal).await?;
+        let expected = json!({"memberId": user, "groupId": group, "inGroup": false});
+        assert_eq!(removed["structuredContent"], expected, "{removed}");
+        assert!(edits().await.is_err(), "the group's access goes with it");
+        Ok(())
+    })
+    .await
+}
+
+/// The same add or removal again changes nothing: no revision, invalidation or audit event.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_repeated_group_change() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_repeated_group_change", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let (org, user) = (owner.org_id, teammate.actor_id);
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let add = ("create", format!("members/{user}/groups?group={group}"));
+        let removal = ("update", format!("members/{user}/groups/{group}/removal"));
+        for (verb, path) in [add, removal] {
+            let (revision, rows, audited) = group_effects(&pool, org).await?;
+            let first = path_call(&state, &owner, verb, path.clone()).await?;
+            let after_first = group_effects(&pool, org).await?;
+            assert_eq!(
+                after_first,
+                (revision + 1, rows + 1, audited + 1),
+                "{first}"
+            );
+
+            let again = path_call(&state, &owner, verb, path.clone()).await?;
+            assert_eq!(again["structuredContent"], first["structuredContent"]);
+            assert_eq!(
+                group_effects(&pool, org).await?,
+                after_first,
+                "{path} again"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Changing a group's members needs delegation of every role stored on the group, in both
+/// directions, including a denied or expired one the member list leaves out.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_delegation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_delegation", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let user = teammate.actor_id;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let admin_role = "INSERT INTO authz_grants\
+                          (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+                          WHERE org_id=$2 AND name='Organization manager'";
+        sqlx::query(admin_role)
+            .bind(uuid::Uuid::new_v4())
+            .bind(org)
+            .bind(manager.actor_id)
+            .execute(&pool)
+            .await?;
+
+        let role = "Organization manager";
+        let admins = group_with(&pool, org, role, "allow", false).await?;
+        let denied = group_with(&pool, org, role, "deny", false).await?;
+        let expired = group_with(&pool, org, role, "allow", true).await?;
+        for group in [admins, denied, expired] {
+            let add = format!("members/{user}/groups?group={group}");
+            let refused = path_call(&state, &manager, "create", add.clone()).await?;
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"], "forbidden",
+                "{refused}"
+            );
+            assert!(!in_group(&pool, org, group, user).await?);
+
+            path_call(&state, &owner, "create", add).await?;
+            let removal = format!("members/{user}/groups/{group}/removal");
+            let refused = path_call(&state, &manager, "update", removal).await?;
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"], "forbidden",
+                "{refused}"
+            );
+            assert!(in_group(&pool, org, group, user).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A guest or an inactive member is refused on add; a suspended member's entry can be
+/// removed; a caller without organization administration is refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_refusals() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_refusals", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let guest = viewer(&state, &owner, "Guest").await?;
+        let inactive = viewer(&state, &owner, "Inactive").await?;
+        let suspended = viewer(&state, &owner, "Suspended").await?;
+        let change = "UPDATE memberships SET kind=$3, active=$4 WHERE org_id=$1 AND user_id=$2";
+        for (person, kind, active) in [(&guest, "guest", true), (&inactive, "member", false)] {
+            sqlx::query(change)
+                .bind(org)
+                .bind(person.actor_id)
+                .bind(kind)
+                .bind(active)
+                .execute(&pool)
+                .await?;
+        }
+        let add = |user: uuid::Uuid| format!("members/{user}/groups?group={group}");
+
+        let refused = path_call(&state, &owner, "create", add(guest.actor_id)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        assert_eq!(
+            error["message"], "Share artifacts with guests directly.",
+            "{refused}"
+        );
+        let refused = path_call(&state, &owner, "create", add(inactive.actor_id)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+
+        let user = suspended.actor_id;
+        path_call(&state, &owner, "create", add(user)).await?;
+        path_call(
+            &state,
+            &owner,
+            "update",
+            format!("members/{user}/suspension"),
+        )
+        .await?;
+        let removal = format!("members/{user}/groups/{group}/removal");
+        let removed = path_call(&state, &owner, "update", removal).await?;
+        assert_eq!(removed["structuredContent"]["inGroup"], false, "{removed}");
+
+        let reader = viewer(&state, &owner, "Reader").await?;
+        let refused = path_call(&state, &reader, "create", add(user)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        for person in [&guest, &inactive, &suspended] {
+            assert!(!in_group(&pool, org, group, person.actor_id).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A group that is not this organization's, from another organization or made up, is not
+/// found in both directions; on add, so is a person who is not a member here. Nothing changes
+/// in either organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_other_org() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_other_org", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let other = member(&state, "Other owner").await?;
+        let outsider = viewer(&state, &other, "Outsider").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let theirs = group_with(&pool, other.org_id, "Editor", "allow", false).await?;
+        let ours = group_with(&pool, owner.org_id, "Editor", "allow", false).await?;
+        path_call(
+            &state,
+            &other,
+            "create",
+            format!("members/{}/groups?group={theirs}", outsider.actor_id),
+        )
+        .await?;
+        let before = (
+            group_effects(&pool, owner.org_id).await?,
+            group_effects(&pool, other.org_id).await?,
+        );
+
+        let (stranger, mine) = (outsider.actor_id, teammate.actor_id);
+        let (unknown, nobody) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for (verb, path) in [
+            ("create", format!("members/{mine}/groups?group={unknown}")),
+            ("create", format!("members/{stranger}/groups?group={ours}")),
+            ("create", format!("members/{nobody}/groups?group={ours}")),
+            ("create", format!("members/{mine}/groups?group={theirs}")),
+            (
+                "update",
+                format!("members/{stranger}/groups/{theirs}/removal"),
+            ),
+            ("update", format!("members/{mine}/groups/{unknown}/removal")),
+        ] {
+            let result = path_call(&state, &owner, verb, path.clone()).await?;
+            let error = &result["structuredContent"]["error"];
+            assert_eq!(error["code"], "not_found", "{path}: {result}");
+            let after = (
+                group_effects(&pool, owner.org_id).await?,
+                group_effects(&pool, other.org_id).await?,
+            );
+            assert_eq!(after, before, "{path}: {result}");
+            assert!(in_group(&pool, other.org_id, theirs, stranger).await?);
+            assert!(!in_group(&pool, other.org_id, theirs, mine).await?);
+        }
+        assert!(!in_group(&pool, owner.org_id, ours, stranger).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// Restoration and group changes refuse an organization admin who cannot delegate a role
+/// they would hand out, so their refusal names no admin-only next step; suspension refuses
+/// only non-admins, and keeps its.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_refusal_recovery() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_refusal_recovery", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+            WHERE org_id=$2 AND name='Organization manager'";
+        for admin in [manager.actor_id, teammate.actor_id] {
+            sqlx::query(make_admin)
+                .bind(uuid::Uuid::new_v4())
+                .bind(org)
+                .bind(admin)
+                .execute(&pool)
+                .await?;
+        }
+        let admins = group_with(&pool, org, "Organization manager", "allow", false).await?;
+        let user = teammate.actor_id;
+        path_call(
+            &state,
+            &owner,
+            "update",
+            format!("members/{user}/suspension"),
+        )
+        .await?;
+
+        for (verb, path) in [
+            ("update", format!("members/{user}/restoration")),
+            ("create", format!("members/{user}/groups?group={admins}")),
+            ("update", format!("members/{user}/groups/{admins}/removal")),
+        ] {
+            let refused = path_call(&state, &manager, verb, path.clone()).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden", "{path}: {refused}");
+            assert_eq!(error["recovery"], "", "{path}: {refused}");
+        }
+
+        let reader = viewer(&state, &owner, "Reader").await?;
+        for (verb, path) in [
+            ("update", format!("members/{}/suspension", manager.actor_id)),
+            ("update", format!("members/{user}/restoration")),
+            ("create", format!("members/{user}/groups?group={admins}")),
+        ] {
+            let refused = path_call(&state, &reader, verb, path.clone()).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden", "{path}: {refused}");
+            assert_ne!(error["recovery"], "", "{path}: {refused}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The item of `list` whose `key` is `id`, or null.
+fn with_id(list: &Value, key: &str, id: uuid::Uuid) -> Value {
+    let items = list.as_array().cloned().unwrap_or_default();
+    let found = items.into_iter().find(|item| item[key] == json!(id));
+    found.unwrap_or(Value::Null)
+}
+
+/// `read members` lists what each group grants, before anyone is in it, under the same
+/// filter as the grants it lists on a member.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_grants() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_grants", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let group = group_with(&pool, org, "Viewer", "allow", false).await?;
+        let on = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$3,'group',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5";
+        let grant_on = |resource: uuid::Uuid, role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let query = sqlx::query(on).bind(uuid::Uuid::new_v4()).bind(org);
+                query
+                    .bind(resource)
+                    .bind(group)
+                    .bind(role)
+                    .execute(&pool)
+                    .await?;
+                anyhow::Ok(())
+            }
+        };
+        grant_on(owner.project_id, "Editor").await?;
+
+        let listed = path_call(&state, &owner, "read", "members".into()).await?;
+        let entry = with_id(&listed["structuredContent"]["groups"], "groupId", group);
+        let grants = entry["grants"].as_array().cloned().unwrap_or_default();
+        let mut held: Vec<String> = grants
+            .iter()
+            .map(|g| format!("{} on {}", g["role"], g["resource"]["kind"]))
+            .collect();
+        held.sort();
+        let expected = [r#""Editor" on "project""#, r#""Viewer" on "organization""#];
+        assert_eq!(held, expected, "{listed}");
+
+        // A private thread blocks an administrator's access authority over it.
+        let private = uuid::Uuid::new_v4();
+        let thread = "INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) \
+            VALUES($1,$2,$2,'thread',true,$3)";
+        sqlx::query(thread)
+            .bind(private)
+            .bind(org)
+            .bind(owner.actor_id)
+            .execute(&pool)
+            .await?;
+        grant_on(private, "Editor").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+            WHERE org_id=$2 AND name='Admin'";
+        sqlx::query(make_admin)
+            .bind(uuid::Uuid::new_v4())
+            .bind(org)
+            .bind(manager.actor_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(org)
+            .bind(group)
+            .bind(teammate.actor_id)
+            .execute(&pool)
+            .await?;
+
+        let listed = path_call(&state, &manager, "read", "members".into()).await?;
+        let read = &listed["structuredContent"];
+        let group_grants = with_id(&read["groups"], "groupId", group)["grants"].clone();
+        let row = with_id(&read["members"], "memberId", teammate.actor_id);
+        let rows = row["grants"].as_array().cloned().unwrap_or_default();
+        let through_group: Vec<Value> = rows.into_iter().filter(|g| !g["via"].is_null()).collect();
+        assert_eq!(group_grants, json!(through_group), "{listed}");
+        assert!(
+            !listed.to_string().contains(&private.to_string()),
+            "{listed}"
+        );
+        assert_eq!(group_grants.as_array().map(Vec::len), Some(2), "{listed}");
+        Ok(())
+    })
+    .await
+}
+
+/// A member of `admin`'s organization who may only read it, with an agent connection to the
+/// admin's project.
+async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {
+    let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, admin.org_id).await?;
+    seed_org_manager(pool, admin.org_id).await?;
+    let actor = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(actor)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(admin.org_id)
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(uuid::Uuid::new_v4()).bind(admin.org_id).bind(actor).execute(pool).await?;
+    let grant = Grant {
+        id: uuid::Uuid::new_v4(),
+        actor_id: actor,
+        ..admin.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Viewer',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id).bind(uuid::Uuid::new_v4().to_string()).execute(pool).await?;
+    Ok(grant)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_knowledge_roles", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        for (label, roles, allowed, can_decide) in [
+            ("Editor", &["Editor"][..], true, false),
+            ("Contributor", &["Contributor"][..], true, true),
+            ("Reviewer", &["Reviewer"][..], false, true),
+            ("Viewer", &["Viewer"][..], false, false),
+            ("Read only", &["Read only"][..], false, false),
+            ("Admin", &["Admin"][..], true, true),
+        ] {
+            let actor = viewer(&state, &owner, label).await?;
+            sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+                .bind(actor.org_id).bind(actor.actor_id).execute(&pool).await?;
+            for role in roles {
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$4")
+                    .bind(uuid::Uuid::new_v4()).bind(actor.org_id).bind(actor.actor_id).bind(role)
+                    .execute(&pool).await?;
+            }
+            let call = |grant: &Grant, name: &'static str, arguments: Value| {
+                let (state, grant) = (state.clone(), grant.clone());
+                async move {
+                    let guard = agent_access::operation_guard(&state, grant.id).await?;
+                    let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                    anyhow::Ok(response["result"].clone())
+                }
+            };
+            let root = call(&actor, "read", json!({"path":"/"})).await?;
+            assert_eq!(root["isError"], false, "{label}: {root}");
+            assert!(root["structuredContent"]["knowledgeTypes"]["types"].is_array(), "{label}: {root}");
+            let snapshot = || async {
+                sqlx::query_scalar::<_, Value>(
+                    "SELECT jsonb_build_object(
+                        'head', (SELECT to_jsonb(h) FROM knowledge_file_heads h WHERE project_id=$1),
+                        'publications', (SELECT jsonb_agg(to_jsonb(p) ORDER BY revision) FROM knowledge_file_publications p WHERE project_id=$1),
+                        'resources', (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r WHERE project_id=$1)
+                    )",
+                ).bind(owner.project_id).fetch_one(&pool).await
+            };
+            let before = snapshot().await?;
+            let document = uuid::Uuid::new_v4();
+            let path = format!("scope/{document}.md");
+            let content = format!("---\nid: {document}\ntype: scope\ntitle: Permission proposal\nstatus: proposed\n---\n# Permission proposal\n\nA valid proposed scope.\n");
+            let arguments = json!({
+                "path":format!("knowledge/{path}?key=create-{document}"),
+                "body":content
+            });
+            let created = call(&actor, "create", arguments.clone()).await?;
+            if allowed {
+                assert_eq!(created["isError"], false, "{label}: {created}");
+                assert_eq!(created["structuredContent"]["documentId"], json!(document), "{label}: {created}");
+                let revision: uuid::Uuid = serde_json::from_value(created["structuredContent"]["revision"].clone())?;
+                let stored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_file_publications p JOIN knowledge_file_heads h ON h.project_id=p.project_id AND h.revision=p.revision WHERE p.project_id=$1 AND p.revision=$2 AND p.actor_id=$3)")
+                    .bind(owner.project_id).bind(revision).bind(actor.actor_id).fetch_one(&pool).await?;
+                assert!(stored, "{label} publishes the actual project head");
+                let read = call(&actor, "read", json!({"path":format!("knowledge/{document}")})).await?;
+                assert_eq!(read["isError"], false, "{label}: {read}");
+                assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{label}: {read}");
+                assert_eq!(read["structuredContent"]["revision"], json!(revision), "{label}: {read}");
+            } else {
+                assert_eq!(created["isError"], true, "{label}: {created}");
+                assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{label}: {created}");
+                assert_eq!(snapshot().await?, before, "{label} leaves persisted knowledge unchanged");
+            }
+            let proposed = if allowed {
+                created
+            } else {
+                let seeded = call(&owner, "create", arguments).await?;
+                assert_eq!(seeded["isError"], false, "{label}: {seeded}");
+                seeded
+            };
+            let revision = proposed["structuredContent"]["revision"].as_str().unwrap();
+            let before_decision = snapshot().await?;
+            let decided = call(&actor, "update", json!({
+                "path":format!("knowledge/{document}/decision?key=accept-{document}&revision={revision}"),
+                "body":"accept"
+            })).await?;
+            if can_decide {
+                assert_eq!(decided["isError"], false, "{label}: {decided}");
+                assert_eq!(decided["structuredContent"]["action"], "accept", "{label}: {decided}");
+                assert_ne!(snapshot().await?, before_decision, "{label} persists acceptance");
+            } else {
+                assert_eq!(decided["isError"], true, "{label}: {decided}");
+                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{label}: {decided}");
+                assert_eq!(snapshot().await?, before_decision, "{label} cannot change the exact proposed revision");
+            }
+            let read = call(&owner, "read", json!({"path":format!("knowledge/{document}")})).await?;
+            assert_eq!(read["isError"], false, "{label}: {read}");
+            assert_eq!(read["structuredContent"]["document"]["standing"],
+                if can_decide { "accepted" } else { "proposed" }, "{label}: {read}");
+            if !can_decide {
+                assert_eq!(read["structuredContent"]["revision"], revision, "{label}: {read}");
+            }
+        }
+        Ok(())
+    }).await
+}
+
+/// An invited member set to Read only on one project cannot write there through the System
+/// MCP: the project tier masks the Contributor tier the invitation gave at the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_project_read_only_masks_an_invited_member_in_mcp_writes() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_read_only", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let invited = viewer(&state, &owner, "Invited").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(invited.org_id).bind(invited.actor_id).execute(&pool).await?;
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, invited.org_id, invited.actor_id).await?;
+        tx.commit().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND tier=1")
+            .bind(uuid::Uuid::new_v4()).bind(invited.org_id).bind(invited.project_id).bind(invited.actor_id)
+            .execute(&pool).await?;
+        let guard = agent_access::operation_guard(&state, invited.id).await?;
+        let document = uuid::Uuid::new_v4();
+        let created = call_as(state, invited, Some(guard), "create", json!({
+            "path":format!("knowledge/scope/{document}.md?key=create-{document}"),
+            "body":format!("---\nid: {document}\ntype: scope\ntitle: Read only\nstatus: proposed\n---\n# Read only\n\nA proposed scope.\n")
+        })).await?["result"].clone();
+        assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{created}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_thread_question_and_delivery_paths_require_thread_read() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_thread_read_roles", |pool| async move {
+        use events::tests::{member, state_for, work};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let reader = viewer(&state, &owner, "Viewer").await?;
+        let blocked = viewer(&state, &owner, "Blocked viewer").await?;
+        let (thread, _) = work(&pool, &owner).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(thread).bind(blocked.actor_id)
+            .execute(&pool).await?;
+        let question = uuid::Uuid::new_v4();
+        let delivery = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-read-permission','Which region?',$3)")
+            .bind(question).bind(thread).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Read-only delivery')")
+            .bind(delivery).bind(thread).execute(&pool).await?;
+        let snapshot = || async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object(
+                    'work', (SELECT to_jsonb(w) FROM team_work w WHERE thread_id=$1),
+                    'questions', (SELECT jsonb_agg(to_jsonb(q) ORDER BY id) FROM team_questions q WHERE thread_id=$1),
+                    'deliveries', (SELECT jsonb_agg(to_jsonb(d) ORDER BY sequence) FROM team_deliveries d WHERE thread_id=$1)
+                )",
+            ).bind(thread).fetch_one(&pool).await
+        };
+        let before = snapshot().await?;
+        for (collection, expected) in [("questions", question), ("deliveries", delivery)] {
+            for (grant, allowed) in [(&reader, true), (&blocked, false)] {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(
+                    state.clone(), grant.clone(), Some(guard), "read",
+                    json!({"path":format!("threads/{thread}/{collection}")}),
+                ).await?;
+                let result = &response["result"];
+                if allowed {
+                    assert_eq!(result["isError"], false, "{collection}: {result}");
+                    let content = &result["structuredContent"];
+                    let rows = content.as_array().or_else(|| content["result"].as_array())
+                        .expect("projected thread collection");
+                    assert_eq!(rows.len(), 1, "{collection}: {result}");
+                    assert_eq!(rows[0]["id"], json!(expected), "{collection}: {result}");
+                    if collection == "questions" {
+                        assert_eq!(rows[0]["question"], "Which region?", "{result}");
+                    } else {
+                        assert_eq!(rows[0]["state"], "queued", "{result}");
+                    }
+                } else {
+                    assert_eq!(result["isError"], true, "{collection}: {result}");
+                    assert_eq!(result["structuredContent"]["error"]["code"], "forbidden", "{collection}: {result}");
+                }
+                assert_eq!(snapshot().await?, before, "{collection} read leaves work unchanged");
+            }
+        }
+        Ok(())
+    }).await
+}
+
+/// Test Instance 2, 14 November 2026: a delivery stopped because its environment's model
+/// credential expired, and the person's bot read the thread and said Studio gave no reason.
+/// The bot's `read threads/<id>` carries the reason Studio stores for that failed turn, in its
+/// progress, its attention and the text a host reads, to everyone who may read the thread.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_thread_model_access", |pool| async move {
+        use events::tests::{member, state_for, work};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let reader = viewer(&state, &owner, "Viewer").await?;
+        let (thread, _) = work(&pool, &owner).await?;
+        // The starter's coding subscription is connected, so the attention is the failure's.
+        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+            .bind(owner.actor_id).execute(&pool).await?;
+        // What the reconcile pass stores from the failed turn the harness wrote.
+        let progress = crate::team_work::observed_failure(&json!({"events":[
+            {"type":"turn.started"},
+            {"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"credential_unavailable",
+                "details":{"name":"AI_APICallError","statusCode":500,
+                    "responseBodySnippet":r#"{"error":"credential_unavailable","message":"Credential placeholder could not be resolved"}"#}}},
+            {"type":"session.waiting"}
+        ]}))
+        .expect("a failed turn has a failure line");
+        let sentence = "This installation’s model access was unavailable, so the work stopped.";
+        assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
+        sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
+            .bind(thread).bind(&progress).execute(&pool).await?;
+        for grant in [&owner, &reader] {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(
+                state.clone(), grant.clone(), Some(guard), "read",
+                json!({"path":format!("threads/{thread}")}),
+            ).await?;
+            let result = &response["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            let status = &result["structuredContent"];
+            assert_eq!(status["state"], "failed", "{result}");
+            assert_eq!(status["progress"], json!(progress), "{result}");
+            assert_eq!(
+                status["attention"]["waitingFor"]["message"],
+                json!(format!("{progress} An authorized teammate can retry it.")),
+                "{result}"
+            );
+            assert!(result["content"][0]["text"].as_str().is_some_and(|text| text.contains(sentence)), "{result}");
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_admin_manages_projects_and_people_through_their_agent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_people", projects_and_people).await
+}
+
+/// An organization admin's agent covers the project it creates, reads the members and grants
+/// and removes a role, as Studio's settings do. A member who only reads the organization is
+/// refused each of these, and nothing changes for them.
+async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let admin = member(&state, "Admin").await?;
+    let reader = viewer(&state, &admin, "Reader").await?;
+    let call = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let refused = |result: &Value| result["structuredContent"]["error"]["code"].clone();
+
+    // The admin's new project is covered at once and reachable by its prefix.
+    let created = call(
+        &admin,
+        "create",
+        json!({"path":"source/project","body":"Payments"}),
+    )
+    .await?;
+    let project = &created["structuredContent"];
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(project["created"], true);
+    assert_eq!(project["covered"], true);
+    let prefix = project["path"].as_str().unwrap().to_owned();
+    assert!(prefix.starts_with("projects/payments"), "{created}");
+    let listed = call(&admin, "read", json!({"path":"projects"})).await?;
+    assert!(listed.to_string().contains(&prefix), "{listed}");
+    let threads = call(&admin, "read", json!({"path": format!("{prefix}threads")})).await?;
+    assert_eq!(threads["isError"], false, "{threads}");
+    // A project that already exists is never added by the agent: the person adds it.
+    let other = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Billing','billing')")
+        .bind(other)
+        .bind(admin.org_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other).bind(admin.org_id).bind(admin.actor_id).execute(&pool).await?;
+    let existing = call(
+        &admin,
+        "create",
+        json!({"path":"source/project","body":"Billing"}),
+    )
+    .await?;
+    let existing = &existing["structuredContent"];
+    assert_eq!(existing["created"], false, "{existing}");
+    assert_eq!(existing["covered"], false, "{existing}");
+    let settings = format!("{}/#settings/agents", state.config.origin());
+    assert_eq!(existing["addProjectUrl"], settings);
+    assert!(!agent_access::covers(&pool, admin.id, other).await?);
+    let uncovered = call(&admin, "read", json!({"path":"projects/billing/threads"})).await?;
+    assert!(
+        uncovered["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains(&settings),
+        "{uncovered}"
+    );
+    let by_reader = call(
+        &reader,
+        "create",
+        json!({"path":"source/project","body":"Billing"}),
+    )
+    .await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    assert!(
+        !by_reader.to_string().contains(&other.to_string()),
+        "{by_reader}"
+    );
+
+    // Members, with their grants, roles and groups.
+    let members = call(&admin, "read", json!({"path":"members"})).await?;
+    let read = &members["structuredContent"];
+    assert_eq!(members["isError"], false, "{members}");
+    let reader_row = read["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["memberId"] == json!(reader.actor_id))
+        .unwrap()
+        .clone();
+    assert_eq!(reader_row["grants"][0]["role"], "Viewer", "{members}");
+    assert_eq!(read["invitations"], json!([]), "{members}");
+    assert!(
+        read["untrusted"].to_string().contains("members"),
+        "{members}"
+    );
+    let editor = read["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "Editor")
+        .unwrap()["roleId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        refused(&call(&reader, "read", json!({"path":"members"})).await?),
+        "forbidden"
+    );
+
+    // A role on this project for the reader, once; then removed.
+    let path = format!("grants?role={editor}&member={}", reader.actor_id);
+    let granted = call(&admin, "create", json!({"path": path})).await?;
+    assert_eq!(granted["structuredContent"]["created"], true, "{granted}");
+    assert_eq!(
+        granted["structuredContent"]["resourceId"],
+        json!(admin.project_id)
+    );
+    let again = call(&admin, "create", json!({"path": path})).await?;
+    assert_eq!(again["structuredContent"]["created"], false, "{again}");
+    let grant_id = granted["structuredContent"]["grantId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(again["structuredContent"]["grantId"], grant_id);
+    state
+        .authz
+        .check(reader.actor_id, admin.org_id, admin.project_id, "edit")
+        .await?;
+    let self_grant = call(&reader, "create", json!({"path": format!("grants?role={editor}&member={}&resource={}", reader.actor_id, admin.org_id)})).await?;
+    assert_eq!(refused(&self_grant), "forbidden", "{self_grant}");
+    let by_reader = call(
+        &reader,
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
+    )
+    .await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    let removed = call(
+        &admin,
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
+    )
+    .await?;
+    assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
+    assert!(
+        state
+            .authz
+            .check(reader.actor_id, admin.org_id, admin.project_id, "edit")
+            .await
+            .is_err()
+    );
+    let gone = call(
+        &admin,
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
+    )
+    .await?;
+    assert_eq!(refused(&gone), "not_found", "{gone}");
+    // A project Admin tier asked for again is the one that exists: the check on it does not
+    // ask for manage_org, which exists only at the organization.
+    let admin_tier: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND tier=3")
+            .bind(admin.org_id)
+            .fetch_one(&pool)
+            .await?;
+    let tiered = viewer(&state, &admin, "Tiered").await?;
+    let tier_path = format!("grants?role={admin_tier}&member={}", tiered.actor_id);
+    let tier = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(tier["structuredContent"]["created"], true, "{tier}");
+    let tier_again = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(
+        tier_again["structuredContent"]["created"], false,
+        "{tier_again}"
+    );
+
+    // Invitations need an organization admin before anything else.
+    let invitation = uuid::Uuid::new_v4();
+    for (verb, arguments) in [
+        (
+            "create",
+            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
+        ),
+        (
+            "update",
+            json!({"path": format!("invitations/{invitation}/revocation")}),
+        ),
+    ] {
+        let by_reader = call(&reader, verb, arguments.clone()).await?;
+        assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+        let by_admin = call(&admin, verb, arguments).await?;
+        assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
+    }
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation' IN ('members.list','grants.create','grants.remove','invitations.create','invitations.revoke')")
+        .fetch_one(&pool).await?;
+    assert!(audited >= 10, "each people call is audited: {audited}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> {
     // A tools call always carries the grant's guard; without one, read / is an internal error.
     let root = call_tool("read", json!({"path":"/"})).await?;
@@ -379,13 +3212,30 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
     )
     .await?;
     let error = &cancel["result"]["structuredContent"]["error"];
-    assert_eq!(error["allow"], json!(["delete"]), "{cancel}");
+    assert_eq!(error["allow"], json!(["update"]), "{cancel}");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("discovery/<invocationId>/cancellation"),
+        "{cancel}"
+    );
+
+    let deleted = call_tool(
+        "delete",
+        json!({"path":"discovery/11111111-1111-4111-8111-111111111111"}),
+    )
+    .await?;
+    assert!(
+        deleted["error"].is_object() || deleted["result"]["isError"] == true,
+        "{deleted}"
+    );
 
     let update = call_tool("update", json!({"path":"threads/x","body":"stop"})).await?;
     assert_eq!(update["result"]["isError"], true, "{update}");
     let error = &update["result"]["structuredContent"]["error"];
     assert_eq!(error["code"], "method_not_allowed");
-    assert_eq!(error["allow"], json!(["read", "delete", "message"]));
+    assert_eq!(error["allow"], json!(["read", "message"]));
     assert!(
         error["ontology"]
             .as_str()
@@ -502,7 +3352,7 @@ async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
 
-    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Studio could not complete this request."});
+    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Supabuild could not complete this request."});
     let first = send(text.clone()).await?;
     assert_eq!(first["isError"], false, "{first}");
     let id: uuid::Uuid = serde_json::from_value(first["structuredContent"]["feedbackId"].clone())?;
@@ -655,6 +3505,29 @@ async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()>
 
         let other = send("Checkout lost the cart.", unrelated.clone()).await?;
         assert_ne!(other["feedbackId"], first["feedbackId"]);
+        let call = |verb: &'static str, path: String, grant: agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let reply = call_as(state, grant, Some(guard), verb, json!({"path":path})).await?;
+                anyhow::Ok(reply["result"]["structuredContent"].clone())
+            }
+        };
+        let id = first["feedbackId"].as_str().unwrap();
+        let list = call("read", "feedback".into(), reporter.clone()).await?;
+        assert_eq!(list["items"][0]["feedbackId"], id);
+        assert_eq!(list["groups"]["unclassified"]["normal"][0], id);
+        let entry = format!("feedback/{id}/entries?key=regroup&type=regroup&category=docs&priority=high");
+        call("create", entry.clone(), reporter.clone()).await?;
+        call("create", entry, reporter.clone()).await?;
+        let report = call("read", format!("feedback/{id}"), reporter.clone()).await?;
+        assert_eq!(report["body"], "Checkout lost the cart.");
+        assert_eq!(report["category"], "docs");
+        assert_eq!(report["priority"], "high");
+        assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+        assert!(report["studioUrl"].is_string());
+        let hidden = call("read", format!("feedback/{id}"), unrelated.clone()).await?;
+        assert_eq!(hidden["error"]["code"], "not_found");
         let rows: Vec<(uuid::Uuid, Value)> = sqlx::query_as(
             "SELECT resource_id, payload->'evidence' FROM intelligence_events
              WHERE producer='studio:signals.feedback' ORDER BY cursor",
@@ -671,6 +3544,277 @@ async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()>
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_connection_acts_in_each_project_it_covers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_projects", covered_projects).await
+}
+
+/// One connection, three projects of its organization: its home project, one it covers and
+/// one it does not. A path acts in the project it names, and only in a covered one.
+async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for, work};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let (api, web) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for (project, name, slug) in [(api, "API", "api"), (web, "Web", "web")] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+            .bind(project)
+            .bind(owner.org_id)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+    }
+    let in_api = Grant {
+        project_id: api,
+        ..owner.clone()
+    };
+    let (home_thread, _) = work(&pool, &owner).await?;
+    // `work` makes one ask per member, so the second project's thread is built here.
+    let (api_thread, conversation) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(api_thread).bind(in_api.org_id).bind(api).bind(in_api.actor_id).bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','API work','Contract')")
+        .bind(api_thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(in_api.org_id).bind(api_thread).bind(api).bind(in_api.actor_id).bind(api_thread.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(api_thread).bind(in_api.org_id).bind(api).bind(conversation).bind(in_api.actor_id).bind(in_api.id).execute(&pool).await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let threads = |result: &Value| -> Vec<Value> {
+        let listed = &result["structuredContent"];
+        listed["result"]
+            .as_array()
+            .or(listed["threads"].as_array())
+            .or(listed.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let has = |result: &Value, thread: uuid::Uuid| result.to_string().contains(&thread.to_string());
+
+    // Before the member adds it, the connection covers its home project only.
+    let listed = call("read", json!({"path":"projects"})).await?;
+    let projects = listed["structuredContent"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{listed}");
+    assert_eq!(projects[0]["home"], true);
+    assert_eq!(projects[0]["path"], "projects/events/");
+    let uncovered = call("read", json!({"path":"projects/api/threads"})).await?;
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
+    assert_eq!(uncovered["structuredContent"]["error"]["code"], "not_found");
+    assert!(
+        agent_access::active_grant(&state, owner.id, api)
+            .await
+            .is_err()
+    );
+
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(api)
+    .execute(&pool)
+    .await?;
+    let listed = call("read", json!({"path":"projects"})).await?;
+    let projects = listed["structuredContent"]["projects"].as_array().unwrap();
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| (project["slug"].as_str().unwrap(), project["home"] == true))
+            .collect::<Vec<_>>(),
+        vec![("events", true), ("api", false)],
+        "{listed}"
+    );
+
+    // A prefixed path acts in that project and says so; an unprefixed one stays home.
+    for path in [
+        "projects/api/threads".to_owned(),
+        format!("projects/{api}/threads"),
+    ] {
+        let scoped = call("read", json!({"path": path})).await?;
+        assert_eq!(scoped["isError"], false, "{scoped}");
+        assert!(
+            has(&scoped, api_thread) && !has(&scoped, home_thread),
+            "{scoped}"
+        );
+        assert!(!threads(&scoped).is_empty() || scoped["structuredContent"].is_object());
+    }
+    let home = call("read", json!({"path":"threads"})).await?;
+    assert!(has(&home, home_thread) && !has(&home, api_thread), "{home}");
+    let read = call(
+        "read",
+        json!({"path":format!("projects/api/threads/{api_thread}")}),
+    )
+    .await?;
+    assert_eq!(
+        read["structuredContent"]["threadId"],
+        json!(api_thread),
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["project"]["slug"], "api",
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["project"]["path"],
+        "projects/api/"
+    );
+    // Each thread exists only under its own project.
+    for path in [
+        format!("threads/{api_thread}"),
+        format!("projects/api/threads/{home_thread}"),
+    ] {
+        let elsewhere = call("read", json!({"path": path})).await?;
+        assert_eq!(
+            elsewhere["structuredContent"]["error"]["code"], "not_found",
+            "{elsewhere}"
+        );
+    }
+
+    // A change in the covered project runs under the thread's own project and is audited there.
+    let steer = json!({"path":format!("projects/api/threads/{api_thread}?key=steer-api"),"body":"Reuse the retry helper."});
+    let sent = call("message", steer).await?;
+    assert_eq!(sent["isError"], false, "{sent}");
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id='steer-api'",
+    )
+    .bind(api_thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued, 1);
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND resource_id=$1 AND data->>'grantId'=$2")
+        .bind(api).bind(owner.id.to_string()).fetch_one(&pool).await?;
+    assert!(
+        audited >= 3,
+        "calls in a project are audited on it: {audited}"
+    );
+
+    // A project of the same organization the connection does not cover names nothing, though
+    // its member can read it; nor does a project that does not exist.
+    for path in ["projects/web/threads", "projects/nowhere/threads"] {
+        let refused = call("read", json!({"path": path})).await?;
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "not_found",
+            "{refused}"
+        );
+    }
+    // Coverage removed, the next call is refused.
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await?;
+    let removed = call("read", json!({"path":"projects/api/threads"})).await?;
+    assert_eq!(
+        removed["structuredContent"]["error"]["code"], "not_found",
+        "{removed}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_message_prefix", message_prefix).await
+}
+
+/// A message's `sentIn.path` reads grantors in the message's project, through the MCP route,
+/// from a connection that covers that project; from one that does not, it is refused.
+async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{grantor_actor, member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let api = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'API','api')")
+        .bind(api)
+        .bind(owner.org_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(api).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+    let in_api = Grant {
+        project_id: api,
+        ..owner.clone()
+    };
+    let sender = grantor_actor(&state, &in_api, "Sam", &[("Editor", false, api)]).await?;
+    let message: uuid::Uuid = sqlx::query_scalar("INSERT INTO team_messages(org_id,project_id,sender_id,body,operation_id,digest) VALUES($1,$2,$3,'I need approve in API.','ask',$4) RETURNING id")
+        .bind(owner.org_id).bind(api).bind(sender.actor_id).bind("0".repeat(64)).fetch_one(&pool).await?;
+    sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) VALUES($1,$2)")
+        .bind(message)
+        .bind(owner.actor_id)
+        .execute(&pool)
+        .await?;
+    let call = |arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), "read", arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+
+    let read = call(json!({"path":format!("messages/{message}")})).await?;
+    let prefix = read["structuredContent"]["sentIn"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(prefix, "projects/api/", "{read}");
+    let grantors = json!({"path":format!("{prefix}teammates?grantors=approve")});
+
+    // The receiver's connection covers only its home project: the prefix is refused, with the
+    // person's next step.
+    let uncovered = call(grantors.clone()).await?;
+    let error = &uncovered["structuredContent"]["error"];
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
+    assert_eq!(error["code"], "not_found", "{uncovered}");
+    assert_eq!(error["message"], "This connection covers no project api.");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .ends_with("/#settings/agents."),
+        "{uncovered}"
+    );
+
+    // Covered, the same prefix answers for the sender's project, not the home one.
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(api)
+    .execute(&pool)
+    .await?;
+    let covered = call(grantors).await?;
+    assert_eq!(covered["isError"], false, "{covered}");
+    assert_eq!(
+        covered["structuredContent"]["project"]["path"], "projects/api/",
+        "{covered}"
+    );
+    assert_eq!(
+        covered["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(api),
+        "{covered}"
+    );
+    let home = call(json!({"path":"teammates?grantors=approve"})).await?;
+    assert_eq!(
+        home["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(owner.project_id),
+        "{home}"
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -844,17 +3988,17 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         structured(&context)["applicableDecisions"].is_array(),
         "{context}"
     );
-    // Cancelling an ask is a delete; it runs chief.cancel under the grant.
+    // Cancelling an ask is an update to its cancellation; it runs chief.cancel under the grant.
     let cancel = call(
         &owner,
-        "delete",
-        json!({"path":format!("discovery/{invocation}")}),
+        "update",
+        json!({"path":format!("discovery/{invocation}/cancellation")}),
     )
     .await?;
     let code = cancel["structuredContent"]["error"]["code"].as_str();
     assert!(
         !matches!(code, Some("invalid_input" | "method_not_allowed")),
-        "routed to Studio: {cancel}"
+        "routed to Supabuild: {cancel}"
     );
     let cancels: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.cancel' AND data->>'grantId'=$1",
@@ -903,7 +4047,8 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a top-level status still lands as proposed: {read}"
     );
 
-    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1"),"body":"Accept\n\nAgreed in chat."});
+    let revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1&revision={revision}"),"body":"Accept\n\nAgreed in chat."});
     let decided = call("update", decide.clone()).await?;
     assert_eq!(decided["isError"], false, "{decided}");
     assert_eq!(
@@ -913,27 +4058,65 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(decided["structuredContent"]["studioUrl"].is_string());
     let replay = call("update", decide).await?;
     assert_eq!(replay["structuredContent"]["replayed"], true, "{replay}");
+    for field in ["fileId", "action", "reviewedRevision", "revision"] {
+        assert_eq!(
+            replay["structuredContent"][field], decided["structuredContent"][field],
+            "retry must preserve the original {field} even though acceptance moved the head"
+        );
+    }
     let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
     assert_eq!(
         read["structuredContent"]["document"]["standing"], "accepted",
         "{read}"
     );
 
+    let current_revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let stale = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=stale-1&revision={revision}"),"body":"reject"}),
+    ).await?;
+    assert_eq!(stale["isError"], true, "{stale}");
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"], "conflict",
+        "{stale}"
+    );
+
+    assert_eq!(stale["structuredContent"]["error"]["documentId"], document);
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["revision"],
+        current_revision
+    );
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["document"]["standing"],
+        "accepted"
+    );
+
     // Asking again changes nothing, and rejecting accepted guidance retires it.
     let again = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=accept-2"),"body":"accept"}),
+        json!({"path":format!("knowledge/{document}/decision?key=accept-2&revision={current_revision}"),"body":"accept"}),
     )
     .await?;
     assert_eq!(again["structuredContent"]["unchanged"], true, "{again}");
     let rejected = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=reject-1"),"body":"reject"}),
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
     )
     .await?;
     assert_eq!(
         rejected["structuredContent"]["action"], "retire",
         "{rejected}"
+    );
+    let retire_replay = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(retire_replay["structuredContent"]["replayed"], true);
+    assert_eq!(retire_replay["structuredContent"]["action"], "retire");
+    assert_eq!(
+        retire_replay["structuredContent"]["reviewedRevision"],
+        rejected["structuredContent"]["reviewedRevision"]
     );
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='mcp.decide'",
@@ -941,6 +4124,540 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .bind(owner.id.to_string())
     .fetch_one(&pool)
     .await?;
-    assert_eq!(audited, 4, "each decision call is audited");
+    assert_eq!(audited, 6, "each decision call is audited");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_dictated_rule_is_accepted_without_chief() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_dictated_rule", dictated_rule_is_accepted).await
+}
+
+/// "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+/// The bot publishes the rule itself and records her decision: no Chief turn, one document.
+async fn dictated_rule_is_accepted(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let lena = member(&state, "Lena").await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), lena.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let path = "decision/cutover-rollback.md";
+    let content = "---\ntype: decision\ntitle: Every cutover step names its rollback\nsupabuild:\n  status: proposed\n---\n# Every cutover step names its rollback\n\nEvery cutover step names its rollback before it runs.\n";
+    // The whole request, as a connected bot makes it: publish, read, accept.
+    let request = |turn: &'static str| {
+        let call = &call;
+        async move {
+            let created = call(
+                "create",
+                json!({"path":format!("knowledge/{path}?key=rule-{turn}"),"body":content}),
+            )
+            .await?;
+            if created["isError"] == true {
+                return anyhow::Ok((created, Value::Null));
+            }
+            let document = created["structuredContent"]["documentId"].as_str().unwrap();
+            let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+            let revision = read["structuredContent"]["revision"].as_str().unwrap();
+            let decided = call(
+                "update",
+                json!({"path":format!("knowledge/{document}/decision?key=accept-{turn}&revision={revision}"),"body":"accept"}),
+            )
+            .await?;
+            anyhow::Ok((created, decided))
+        }
+    };
+
+    let (created, decided) = request("1").await?;
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(decided["isError"], false, "{decided}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    let read = &read["structuredContent"];
+    assert_eq!(read["document"]["standing"], "accepted", "{read}");
+    let receipt = &read["receipts"][0];
+    assert_eq!(receipt["action"], "accept", "{read}");
+    assert_eq!(receipt["actor"], "Lena", "{read}");
+    assert_eq!(receipt["channel"], "mcp-app", "{read}");
+
+    // Asked again in a new turn: the published path is refused, so no second document.
+    let (again, _) = request("2").await?;
+    assert_eq!(again["isError"], true, "{again}");
+    assert_eq!(
+        again["structuredContent"]["error"]["code"], "conflict",
+        "{again}"
+    );
+    let listed = call("read", json!({"path":"knowledge"})).await?;
+    let documents = listed["structuredContent"]["documents"].as_array().unwrap();
+    assert_eq!(
+        documents.iter().filter(|d| d["path"] == path).count(),
+        1,
+        "{listed}"
+    );
+
+    let chief: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation' LIKE 'chief.%'",
+    )
+    .bind(lena.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(chief, 0, "no Chief turn or capture started");
+    Ok(())
+}
+
+// Keep the provider in the parent; each admission case owns its process configuration.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; isolated schemas and identity provider"]
+async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Result<()> {
+    const CASE: &str = "STUDIO_TEST_DAY_ONE_ADMISSION";
+    const TEST: &str = "system_mcp::tests::postgres_admitted_teammates_use_real_day_one_handlers";
+    let Ok(case) = std::env::var(CASE) else {
+        let users = Arc::new(tokio::sync::Mutex::new(vec![
+            json!({"id":"member","email":"member@example.test","name":"Member"}),
+            json!({"id":"admin","email":"admin@example.test","name":"Admin"}),
+        ]));
+        let provider = Router::new().fallback(move |request: Request| {
+            let users = users.clone();
+            async move {
+                let path = request.uri().path().to_owned();
+                let method = request.method().clone();
+                let bytes = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let mut users = users.lock().await;
+                let value = match (method.as_str(), path.as_str()) {
+                    ("POST", "/v2/users/human") => {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"]}));
+                        json!({"userId":id,"emailCode":"fixture-email-code"})
+                    }
+                    ("POST", "/v2/users") => json!({"result":*users}),
+                    ("POST", "/v2/sessions") => {
+                        let checks = &body["checks"];
+                        let user = users.iter().find(|user| user["id"] == checks["user"]["userId"]
+                            || user["email"] == checks["user"]["loginName"]).expect("known fixture person");
+                        assert_eq!(checks["password"]["password"], "fixture-current-password");
+                        json!({"sessionId":user["id"],"sessionToken":"fixture-session-proof"})
+                    }
+                    ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":true}}),
+                    // The identity service's own answer when it has no mail: a private link.
+                    ("GET", "/admin/v1/email") => return (StatusCode::NOT_FOUND, axum::Json(json!({
+                        "code":5,"message":"SMTP configuration not found (QUERY-fwofw)",
+                        "details":[{"id":"QUERY-fwofw","message":"SMTP configuration not found"}],
+                    }))),
+                    ("POST", "/management/v1/users/grants/_search") => {
+                        let subject = &body["queries"][0]["userIdQuery"]["userId"];
+                        let role = if subject == "admin" { "tenant_admin" } else { "tenant_member" };
+                        json!({"result":[{"userId":subject,"projectId":"fixture-project",
+                            "state":"USER_GRANT_STATE_ACTIVE","roleKeys":[role]}]})
+                    }
+                    _ if path.starts_with("/v2/sessions/") => {
+                        let id = path.trim_start_matches("/v2/sessions/");
+                        json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),
+                            "factors":{"user":{"id":id},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}})
+                    }
+                    _ if path.ends_with("/authentication_methods") => json!({"authMethodTypes":["AUTHENTICATION_METHOD_TYPE_PASSWORD"]}),
+                    _ if path.ends_with("/password_reset") => json!({"verificationCode":"fixture-reset-code"}),
+                    _ if path.ends_with("/email/verify") || path.ends_with("/password") => json!({}),
+                    _ if path.starts_with("/v2/users/") => {
+                        let id = path.trim_start_matches("/v2/users/");
+                        let user = users.iter().find(|user| user["id"] == id).expect("known fixture subject");
+                        json!({"user":{"state":"USER_STATE_ACTIVE","details":{"resourceOwner":"fixture-org"},
+                            "human":{"profile":{"displayName":user["name"]},"email":{"email":user["email"]}}}})
+                    }
+                    _ => return (StatusCode::NOT_FOUND, axum::Json(json!({"path":path}))),
+                };
+                (StatusCode::OK, axum::Json(value))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let provider = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let mut token = tempfile::NamedTempFile::new()?;
+        std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
+        let mut setup = tempfile::NamedTempFile::new()?;
+        std::io::Write::write_all(&mut setup, b"disposable-first-owner-setup-token")?;
+        for case in ["self-host", "member", "admin"] {
+            let mut child = tokio::process::Command::new(std::env::current_exe()?);
+            child
+                .args([
+                    TEST,
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--skip",
+                    "eval",
+                ])
+                .env(CASE, case)
+                .env("STUDIO_OIDC_ISSUER", &origin)
+                .env("STUDIO_ZITADEL_API_URL", &origin)
+                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path())
+                .env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", setup.path())
+                .env("STUDIO_OIDC_CLIENT_ID", "fixture-client")
+                .env("STUDIO_ZITADEL_ORG_ID", "fixture-org")
+                .env("STUDIO_ZITADEL_PROJECT_ID", "fixture-project")
+                .env("STUDIO_IDENTITY_MODE", "hosted")
+                .env_remove("STUDIO_IDENTITY_ROLE_SYNC")
+                .env_remove("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT")
+                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
+                .env_remove("STUDIO_OIDC_CLIENT_SECRET_FILE")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+                .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN");
+            let output = child.output().await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        provider.abort();
+        return Ok(());
+    };
+    studio_db::test_util::isolated("admitted_day_one", |pool| async move {
+        use base64::Engine;
+        use events::tests::state_for;
+        let state = state_for(pool.clone()).await?;
+        let owner = admission_http(&state, "POST", "/auth/signup", None, json!({
+            "email":"owner@example.test","password":"fixture-current-password",
+            "loginToken":ADMISSION_BINDING,"setupToken":"disposable-first-owner-setup-token",
+        })).await?;
+        let (owner, owner_cookie) = admission_session(owner).await?;
+        let org: uuid::Uuid = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1")
+            .bind(owner).fetch_one(&pool).await?;
+        let (actor, cookie) = if case == "self-host" {
+            let invitation = admission_http(&state, "POST",
+                &format!("/api/v1/identity/{org}/invitations"), Some(&owner_cookie),
+                json!({"name":"Teammate","email":"teammate@example.test"})).await?;
+            assert_eq!(invitation.status(), StatusCode::OK);
+            let invitation = admission_json(invitation).await?;
+            let encoded = invitation["signInUrl"].as_str().unwrap().split_once("#invite=").unwrap().1;
+            let payload: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
+            let accepted = admission_http(&state, "POST", "/auth/recovery/finish", None, json!({
+                "subject":payload["subject"],"code":payload["code"],"emailCode":payload["emailCode"],
+                "password":"fixture-current-password","loginToken":ADMISSION_BINDING,
+            })).await?;
+            admission_session(accepted).await?
+        } else {
+            // SAFETY: this exact test case runs alone in its child process.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", org.to_string());
+                std::env::set_var("STUDIO_IDENTITY_ROLE_SYNC", "true");
+            }
+            let signed_in = admission_http(&state, "POST", "/auth/password", None, json!({
+                "loginName":format!("{case}@example.test"),"password":"fixture-current-password",
+                "loginToken":ADMISSION_BINDING,
+            })).await?;
+            admission_session(signed_in).await?
+        };
+        let administrator = case == "admin";
+        let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name")
+            .bind(org).bind(actor).fetch_all(&pool).await?;
+        assert_eq!(roles, if administrator { vec!["Admin"] }
+            else { vec!["Contributor"] }, "{case}: roles must come from admission");
+        let project = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Day one','day-one')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        let grant = Grant { id: uuid::Uuid::new_v4(), actor_id: actor, org_id: org, project_id: project, client_id: "other".into() };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Day one',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(actor).bind(org).bind(project).bind(uuid::Uuid::new_v4().to_string()).execute(&pool).await?;
+        let call = |name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                anyhow::Ok(call_as(state, grant, Some(guard), name, arguments).await?["result"].clone())
+            }
+        };
+        let projects = call("read", json!({"path":"projects"})).await?;
+        assert_eq!(projects["isError"], false, "{case}: {projects}");
+        assert!(projects.to_string().contains("day-one"), "{projects}");
+        // workspace/mod.rs:238 checks create on this project, not on the future thread.
+        let thread = crate::workspace::create_thread_as(&state, actor, crate::workspace::CreateThread {
+            org_id: org, project_id: Some(project), idea: "Day-one contribution".into(),
+            thread_kind: "work".into(), parent_thread_ids: vec![], operation_id: "day-one-thread".into(),
+            attachment_ids: vec![],
+        }).await?;
+        let thread: uuid::Uuid = serde_json::from_value(thread["id"].clone())?;
+        for (kind, slug) in [("decision", "day-one-decision"), ("scope", "day-one-scope")] {
+            // knowledge_files/create.rs:42-59 checks edit and publishes the actual proposed file.
+            let content = format!("---\ntype: {kind}\ntitle: Day one\nstatus: proposed\n---\n# Day one\n\nA teammate's proposal.\n");
+            let saved = call("create", json!({"path":format!("knowledge/{kind}/{slug}.md?key={slug}"),"body":content})).await?;
+            assert_eq!(saved["isError"], false, "{case}: {saved}");
+            let document = saved["structuredContent"]["documentId"].as_str().unwrap();
+            let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+            assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{read}");
+            let revision = read["structuredContent"]["revision"].as_str().unwrap();
+            // acceptance.rs:165-176: contributor cannot approve even its own published proposal.
+            let decided = call("update", json!({"path":format!("knowledge/{document}/decision?key=accept-{slug}&revision={revision}"),"body":"accept"})).await?;
+            if administrator {
+                assert_eq!(decided["isError"], false, "{case}: {decided}");
+                assert_eq!(decided["structuredContent"]["action"], "accept");
+            } else {
+                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{case}: {decided}");
+                let unchanged = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+                assert_eq!(unchanged["structuredContent"]["document"]["standing"], "proposed");
+            }
+        }
+        let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: authz/admin_overview.rs:20 gates People, Groups and Roles");
+        let access = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}/resources/{project}/access"), Some(&cookie), Value::Null).await?;
+        assert_eq!(access.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: Access settings on this project");
+        // Reuse source/permissions_tests.rs:52-57,148-155's recorded repository fixture.
+        // No forge runtime is needed to approve a persisted exact-head submission.
+        let repository = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+            .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+            .bind(json!({"remote":"https://forge.example/fixture/permissions.git"})).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/permissions','main',true)")
+            .bind(repository).bind(project).execute(&pool).await?;
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
+            .bind(thread).bind(project)
+            .bind(json!([{"provider":"our_git","repositoryId":repository,"fullName":"fixture/permissions","defaultBranch":"main","remote":"https://forge.example/fixture/permissions.git"}]))
+            .execute(&pool).await?;
+        let submission = uuid::Uuid::new_v4();
+        let head = "c".repeat(40);
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(submission).bind(project).bind(thread).bind(repository)
+            .bind("a".repeat(40)).bind(&head).bind("b".repeat(40)).bind(owner).execute(&pool).await?;
+        let source = admission_http(&state, "POST",
+            &format!("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{submission}/approve"),
+            Some(&cookie), json!({"headSha":head})).await?;
+        assert_eq!(source.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: source/submissions.rs:248,264 requires project and repository git_merge");
+        let persisted: (String, Option<uuid::Uuid>) = sqlx::query_as(
+            "SELECT state,approved_by FROM source_submissions WHERE id=$1",
+        ).bind(submission).fetch_one(&pool).await?;
+        assert_eq!(persisted, if administrator { ("approved".into(), Some(actor)) }
+            else { ("pending".into(), None) }, "{case}: only Admin may approve the merge");
+        // Runtime-dependent work is checked at the exact handler resource/action, with no
+        // model or sandbox harness: commands.rs:270-281 maps build/stop/retry to execute.
+        state.authz.check(actor, org, thread, "execute").await?;
+        // Private Chief's runtime needs installation execution. Reproduce only its ownership
+        // setup (conversations.rs:498-503), then exercise its persisted comment authorization.
+        let chief = uuid::Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        state.authz.grant_owner_in_tx(&mut tx, org, chief, actor).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id,runtime_url,execution_tenant,execution_project) VALUES($1,$2,$3,$4,'day-one-chief','system-agent','http://127.0.0.1:9','fixture-tenant','fixture-project')")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        tx.commit().await?;
+        crate::integrations::conversations::authorized(&state, actor, chief, "comment").await?;
+        Ok(())
+    }).await
+}
+
+const ADMISSION_BINDING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn admission_json(response: Response) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20).await?,
+    )?)
+}
+
+async fn admission_session(response: Response) -> anyhow::Result<(uuid::Uuid, String)> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .find(|value| value.starts_with("studio-session-"))
+        .expect("admitted browser session")
+        .to_owned();
+    let body = admission_json(response).await?;
+    Ok((serde_json::from_value(body["userId"].clone())?, cookie))
+}
+
+async fn admission_http(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Value,
+) -> anyhow::Result<Response> {
+    use sha2::{Digest, Sha256};
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::ORIGIN, state.config.origin())
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = cookie {
+        let token = cookie.split_once('=').unwrap().1;
+        let csrf: String =
+            sqlx::query_scalar("SELECT csrf_token FROM browser_sessions WHERE session_hash=$1")
+                .bind(hex::encode(Sha256::digest(token)))
+                .fetch_one(&state.pool)
+                .await?;
+        request = request
+            .header(header::COOKIE, cookie)
+            .header("x-studio-csrf", csrf);
+    } else {
+        let origin_hash = hex::encode(Sha256::digest(state.config.origin()));
+        request = request.header(
+            header::COOKIE,
+            format!("studio-login-{}={ADMISSION_BINDING}", &origin_hash[..12]),
+        );
+    }
+    let router = crate::auth::identity::router()
+        .merge(crate::auth::identity_admin::router())
+        .merge(crate::authz::router())
+        .merge(crate::source::router())
+        .with_state(state.clone());
+    Ok(router
+        .oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?)
+        .await?)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_chooses_each_jobs_model_through_their_agent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_models", models_per_job).await
+}
+
+/// A member's agent reads Settings > Models, sets and clears their own Delivery model, and is
+/// refused the instance's defaults without the installation administrator role, a model the
+/// provider does not take, and another member's provider.
+async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    // Each database case runs in its own process.
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "mcp-models-test") };
+    let state = state_for(pool.clone()).await?;
+    let mine = member(&state, "Ada").await?;
+    let other = viewer(&state, &mine, "Grace").await?;
+    let connect = |owner: uuid::Uuid| {
+        let pool = pool.clone();
+        async move {
+            let id = uuid::Uuid::new_v4();
+            let name = id.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'mcp-models-test','openrouter','oauth','openrouter','personal',$2,$2,'Mine',$3,$4,'active',true)")
+                .bind(id).bind(owner).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+            anyhow::Ok(id)
+        }
+    };
+    let (connection, theirs) = (
+        connect(mine.actor_id).await?,
+        connect(other.actor_id).await?,
+    );
+    let call = |name: &'static str, path: String, body: Option<&str>| {
+        let (state, grant) = (state.clone(), mine.clone());
+        let mut arguments = json!({"path": path});
+        if let Some(body) = body {
+            arguments["body"] = json!(body);
+        }
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"]["structuredContent"].clone())
+        }
+    };
+    let set = |scope: &str, id: uuid::Uuid| {
+        format!("models/defaults/delivery?scope={scope}&connection={id}")
+    };
+
+    let saved = call(
+        "update",
+        set("personal", connection),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(saved["saved"], true, "{saved}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["canManageInstance"], false, "{read}");
+    assert_eq!(
+        read["defaults"],
+        json!([{"role":"delivery","scope":"personal","connectionId":connection,"modelId":"openai/test-model:free"}]),
+        "{read}"
+    );
+
+    let instance = call(
+        "update",
+        set("instance", connection),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(instance["error"]["code"], "forbidden", "{instance}");
+    let bad = call("update", set("personal", connection), Some("not a model")).await?;
+    assert_eq!(bad["error"]["code"], "invalid_input", "{bad}");
+    let foreign = call(
+        "update",
+        set("personal", theirs),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(foreign["error"]["code"], "not_found", "{foreign}");
+
+    let chief = call(
+        "update",
+        "models/defaults/chief/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert!(
+        chief["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("system, discovery or delivery"),
+        "{chief}"
+    );
+
+    // An installation administrator changes the instance's defaults, with an instance provider.
+    unsafe {
+        std::env::set_var("STUDIO_OIDC_ISSUER", "https://identity.example.test");
+        std::env::set_var("STUDIO_ZITADEL_API_URL", "https://identity.example.test");
+        std::env::set_var("STUDIO_OIDC_CLIENT_ID", "studio");
+        std::env::set_var("STUDIO_ZITADEL_ORG_ID", "installation");
+    }
+    let identity = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,'https://identity.example.test','ada')")
+        .bind(identity).bind(mine.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(identity)
+        .execute(&pool)
+        .await?;
+    let shared = uuid::Uuid::new_v4();
+    let name = shared.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'mcp-models-test','openrouter','oauth','openrouter','instance',NULL,$2,'Team',$3,$4,'active',true)")
+        .bind(shared).bind(mine.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["canManageInstance"], true, "{read}");
+    let instance = call(
+        "update",
+        set("instance", shared),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(instance["saved"], true, "{instance}");
+    let cleared = call(
+        "update",
+        "models/defaults/delivery/removal?scope=instance".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+
+    let cleared = call(
+        "update",
+        "models/defaults/delivery/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["defaults"], json!([]), "{read}");
     Ok(())
 }

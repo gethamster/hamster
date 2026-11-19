@@ -216,50 +216,6 @@ pub async fn checkpoint_in_transaction(
     serde_json::from_value(data["revision"].clone()).map_err(|e| anyhow::Error::from(e).into())
 }
 
-/// Published revisions at which this file's content changed, newest first.
-pub async fn list_revisions(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let (org, data, _) = reference(state, id).await?;
-    state.authz.check(actor, org, id, "read").await?;
-    let project: Uuid =
-        serde_json::from_value(data["projectId"].clone()).map_err(anyhow::Error::from)?;
-    let storage = Storage::configured()?;
-    let rows = sqlx::query("SELECT revision,actor_id,created_at,manifest_ref FROM knowledge_file_publications WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
-    let mut history: Vec<Value> = Vec::new();
-    for row in rows {
-        let reference: ObjectRef =
-            serde_json::from_value(row.get("manifest_ref")).map_err(anyhow::Error::from)?;
-        let manifest: Manifest = serde_json::from_slice(&storage.read(&reference).await?)
-            .map_err(anyhow::Error::from)?;
-        let Some(file) = manifest.files.iter().find(|f| f.id == id) else {
-            continue;
-        };
-        let entry = json!({"id":row.get::<Uuid,_>("revision"),"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"createdAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
-        // Older publications carrying identical bytes collapse into the earliest one.
-        match history.last_mut() {
-            Some(last) if last["contentSha256"] == entry["contentSha256"] => *last = entry,
-            _ => history.push(entry),
-        }
-    }
-    Ok(json!(history))
-}
-
-pub async fn get_revision(
-    state: &AppState,
-    actor: Uuid,
-    id: Uuid,
-    revision: Uuid,
-) -> AppResult<Value> {
-    let (org, _, _) = reference(state, id).await?;
-    state.authz.check(actor, org, id, "read").await?;
-    let content = content_at(state, id, revision).await?;
-    Ok(
-        json!({"id":revision,"revision":revision,"documentId":id,"body":body_of(&content),"content":content}),
-    )
-}
-
 /// Test fixture: publish one OKF file into the thread's project and link it.
 #[cfg(test)]
 pub async fn fixture(

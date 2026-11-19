@@ -61,9 +61,9 @@ impl StudioAccess {
             } else {
                 let path = std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
                     .ok_or_else(|| anyhow::anyhow!("SYSTEM_SERVICE_IDENTITY_FILE is required"))?;
-                Credential::Service(system_identity::ServiceClient::load(std::path::Path::new(
-                    &path,
-                ))?)
+                Credential::Service(crate::integration_config::load_service_identity(
+                    std::path::Path::new(&path),
+                )?)
             },
             std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
         )

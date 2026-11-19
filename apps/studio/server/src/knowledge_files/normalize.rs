@@ -79,7 +79,13 @@ fn repair_meta(path: &str, meta: Mapping) -> (Mapping, bool) {
         .chain(okf::is_term(&kind).then_some("term"))
         .filter(|key| meta.contains_key(*key) && owned_shape(key, &meta[*key]))
         .collect();
-    if !missing_type && misplaced.is_empty() {
+    let reference = meta
+        .get(EXTENSION)
+        .and_then(Yaml::as_mapping)
+        .and_then(|extension| extension.get("status"))
+        .and_then(Yaml::as_str)
+        == Some("reference");
+    if !missing_type && misplaced.is_empty() && !reference {
         return (meta, false);
     }
     let extension_key = Yaml::String(EXTENSION.into());
@@ -88,6 +94,11 @@ fn repair_meta(path: &str, meta: Mapping) -> (Mapping, bool) {
         .and_then(Yaml::as_mapping)
         .cloned()
         .unwrap_or_default();
+    // Reference is a standing, represented by the absence of lifecycle status.
+    // Keep the rest of the concept readable when a client writes that standing.
+    if reference {
+        extension.remove("status");
+    }
     let mut repaired = Mapping::new();
     for (key, value) in meta {
         let name = key.as_str().unwrap_or_default().to_owned();
@@ -176,6 +187,18 @@ mod tests {
         let content = "---\ntype: decision\nstatus: accepted\n---\nx\n";
         let concept = okf::parse(&repair("d.md", content).unwrap()).unwrap();
         assert_eq!(concept.status, Some(okf::Status::Proposed));
+    }
+
+    #[test]
+    fn reference_standing_preserves_the_concepts_metadata_and_links() {
+        let content = "---\ntype: note\ntitle: Concern\nsupabuild:\n  status: reference\n  applies_to: [cart]\n  links:\n  - rel: references\n    target: decision.md\n---\nUnverified report.\n";
+        let repaired = repair("notes/concern.md", content).unwrap();
+        let concept = okf::parse(&repaired).unwrap();
+        assert_eq!(concept.status, None);
+        assert_eq!(concept.title, "Concern");
+        assert_eq!(concept.applies_to, ["cart"]);
+        assert_eq!(concept.links[0].target, "decision.md");
+        assert_eq!(repair("notes/concern.md", &repaired), None);
     }
 
     #[test]

@@ -1,5 +1,24 @@
 # Managed recipes
 
+Recipes with `source_paths` fingerprint their own configuration and the shared
+Dagger source. Include documentation in those paths when a build consumes it.
+Other documentation changes reuse the existing component builds.
+
+## Studio build inputs
+
+`tenant-service-studio.json` fingerprints the files consumed by Studio's image.
+Keep its `source_paths` aligned with `apps/studio/Dockerfile` and the Dagger
+module whenever build inputs change.
+
+Studio uses `system-sandbox-access` as a test dependency. Its manifest, library
+target, and build-script metadata support Cargo's dependency resolution.
+`system-provider-library` also compiles its protocol definitions. The access
+service's implementation and documentation publish through its own recipe.
+
+The five `*-eval-contracts.md` files copied by the Dockerfile are frontend
+inputs. Add newly imported contract files to the fingerprint alongside the
+existing contracts.
+
 `assembly.json` uses the controller's frozen `artifact_inputs` to prepare native
 payloads for System assembly. It invokes `scripts/managed-assembly.py`; no Rust,
 Go, or application toolchain is installed by this recipe. The native macOS worker
@@ -155,20 +174,91 @@ cohort service verification compares the observed tenant API image, its own
 Studio broker and secret, and Studio's runtime pins before recording readiness.
 Cache-reuse smoke evidence remains a separate required acceptance step.
 
+## Component inputs
+
+`environments.json`, `model-broker.json` and the three per-component
+tenant-service recipes declare
+`source_paths`, like the Studio and Agent recipes: Releases queues a build only
+when one of those files or trees, the recipe, or the project's configuration or
+inputs changes, and otherwise reuses the build it already holds for that exact
+content. Each list is every file its build reads, so add a path in the same
+change that makes the build read it; an omitted path ships a stale artifact.
+
+Releases reuses a build only while it is the project's newest non-failed
+build. Reverting a listed input therefore queues a new build of the restored
+content instead of reusing the earlier one.
+
+- `environments.json`: the environment Dockerfile, contract and launcher
+  (`sandboxes/environments`) and the dependency restore the images carry.
+- `agent.json`: `apps/agent`, `packages/identity`, `scripts/managed-agent.py`
+  and the root `Cargo.toml`, whose workspace `exclude` keeps `apps/agent` out of
+  the root workspace when `cargo fetch` runs at the checkout root. The root
+  `Cargo.lock` and `.cargo` are not inputs: the package compiles in a staged copy
+  of `apps/agent` with its own lock, outside the root configuration.
+  It also declares `artifact_inputs_argument`. An `oss-verdict` artifact input is
+  an ordinary successful Releases application build of oss-verdict, with its
+  `release.json`, `required_checks: ["test"]` and the Agent project's platform,
+  selecting the `oss-verdict` executable and `LICENSE`. `managed-agent.py` checks
+  the receipt, the required checks, the bytes and the executable's architecture,
+  and the sandbox agent then delivers `bin/oss-verdict` with its license. The
+  input is part of the retained build's identity. An Agent project configured
+  without it builds exactly as before, with no `oss-verdict` in the sandbox.
+- `model-broker.json`: the broker, its `model-federation` path dependency and
+  the root `.cargo` configuration Cargo reads from the mounted source.
+- `tenant-service-studio.json`, `tenant-service-sandbox-access.json` and
+  `tenant-service-sandbox-preview.json`: identical to `tenant-service.json`
+  (`build-tenant-service`, `test-tenant-service`, `publish-tenant-service`)
+  plus the inputs of one `COMPONENT`, so each builds exactly what the shared
+  recipe builds for it. Each list is the `COPY` lines of that component's
+  Dockerfile (`apps/studio/Dockerfile`, `packages/sandbox-access/Dockerfile`,
+  `packages/sandbox-preview/Dockerfile`) and what `services.py` reads from the
+  source directly; for Studio that is all of `apps/studio`, which holds its
+  Dockerfile, provider-client pins and migrations. Keep the recipe's `COMPONENT`
+  variable matching its file name.
+
+`tenant-service.json` declares none and rebuilds on every revision. The
+`oss-system-studio-linux-amd64`, `oss-system-sandbox-access-linux-amd64` and
+`oss-system-sandbox-preview-linux-amd64` projects build through it until they
+are re-enrolled to their per-component recipe with the same variables; remove it
+once no project uses it. Re-enrolling changes the recipe, so each project builds
+once more.
+
+All also name `.dagger`, `dagger.json` and `LICENSE`; those that build a
+Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
+its context. `agent.json` and `environments.json` name their recipe JSON,
+`.dagger/pyproject.toml` and the whole `.dagger/src/system_build` package
+(`main.py` imports every module in it) instead of all of `.dagger`, so edits to
+other recipes' JSON no longer rebuild them.
+
 ## Delivery thread environment images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
-`sandboxes/environments/Dockerfile` with the verified `source` and `sdk` bundles.
+`sandboxes/environments/Dockerfile` with the verified `source` bundle. The images
+carry no agent: the lifecycle owner delivers the installed release's agent at
+sandbox start, so the `images` check proves each image's declared sandbox contract
+and runs a stand-in delivered agent through its launcher.
 Its `kata` source input is oss-openshell-kata: the build also retains that
 revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
 the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
 (`kata-layer-<n>.file`, from the layer's `helper` and `compose` stages or its
-source). The `images` check applies the layer to both images. Publication
-pushes the two retained images and their Kata guests (`thread-minion-kata`,
-`team-workspace-kata`) under `REGISTRY_BASE`, tagged
-`<commit>-amd64-<build id>`, and returns each digest-pinned reference. Four image
-archives would exceed the 2 GiB managed transfer allowance, so the guests are
-layered at publication from the retained images. A layer instruction the plan
-does not recognize fails the build instead of being skipped. SRE resolves the
-four references by tag and pins them into Standalone releases and hosted Access
-through the release track.
+source). Each image is retained as two archives: `<image>-base.oci.tar`, the
+Dockerfile's `<image>-base` stage built from the Dockerfile alone (no source, no
+bundle, no commit; `WORKSPACE_HELPER=external`, so the Dockerfile's own
+`kata-workspace` compile is skipped), and `<image>-system.oci.tar`, its
+`<image>-system` stage: the launcher, the contract and, for `thread-minion`, the
+dependency restore. The image is the base plus that revision's `kata-workspace`
+helper, the System files and the revision label; its Kata guest is the base plus
+the Kata layer, the System files and the revision label. The `images` check and
+publication build both the same way, so the layer's package installation runs on
+a base that a System commit does not change, and the engine can reuse it from its cache. The check
+runs the helper's protocol and the launcher on each image and builds each guest,
+which runs the layer's own smoke steps. The build measures the retained archives
+against the 2 GiB managed transfer allowance as it exports them, so an oversized
+image fails the build and the check exports no archive. Publication pushes the two
+images and their Kata guests (`thread-minion-kata`, `team-workspace-kata`) under
+`REGISTRY_BASE`, tagged `<commit>-amd64-<build id>`, and returns each
+digest-pinned reference. Four image archives would exceed the 2 GiB managed
+transfer allowance, so the guests are built at publication from the retained
+bases. A layer instruction the plan does not recognize fails the build instead of
+being skipped. SRE resolves the four references by tag and pins them into
+Standalone releases and hosted Access through the release track.

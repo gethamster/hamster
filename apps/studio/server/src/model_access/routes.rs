@@ -57,9 +57,11 @@ pub(super) fn router_with_configs(
             post(change),
         )
         .route("/internal/agent/model/authorize", post(authorize_sandbox))
+        .route("/api/models/vertex-token", post(super::sessions::issue))
         .route("/internal/models/claim", post(claim))
         .route("/internal/models/authorize", post(authorize))
         .route("/internal/models/complete", post(complete))
+        .route("/internal/models/telemetry", post(telemetry))
         .route("/internal/models/connections/enroll", post(enroll))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(Extension(config))
@@ -109,6 +111,13 @@ async fn create(
         return Err(AppError::Forbidden);
     }
     route(provider)?;
+    // A client names a new connection with a random (version 4) UUID. Studio derives the
+    // platform connection's id as a version 5 UUID, so a client can never take it.
+    if id(&args, "operationId")?.get_version_num() != 4 {
+        return Err(AppError::Invalid(
+            "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again.".into(),
+        ));
+    }
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
         return Err(AppError::Forbidden);
     }
@@ -138,7 +147,7 @@ async fn create(
         || row.get::<String, _>("ownership") != "customer"
     {
         return Err(AppError::Conflict(
-            "Connection operation identity was reused.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     tx.commit().await?;
@@ -157,6 +166,7 @@ fn available_providers(hosted: bool, native: bool, _direct: bool) -> Vec<&'stati
 }
 async fn change(
     State(state): State<AppState>,
+    Extension(native): Extension<Option<vertex::Config>>,
     user: CurrentUser,
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(args): Json<Value>,
@@ -185,6 +195,25 @@ async fn change(
             sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2,updated_at=now() WHERE id=$1").bind(id).bind(user.user_id).execute(&mut *tx).await?;
         }
         "revoke" => {
+            // With `platform_connection: "derived"` the platform provides this connection,
+            // and an administrator can neither create nor enroll another, so revoking it
+            // would leave the organization with no hosted model until the operator repairs it.
+            if row.get::<String, _>("state") != "revoked"
+                && native.as_ref().is_some_and(|cfg| {
+                    cfg.derived_connection_only
+                        && id
+                            == connections::platform_connection_id(
+                                &cfg.admission.tenant,
+                                org,
+                                vertex::PROVIDER,
+                            )
+                })
+            {
+                return Err(AppError::Conflict(
+                    "This AI model connection belongs to the platform, so an administrator can’t revoke it."
+                        .into(),
+                ));
+            }
             sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+1,updated_at=now() WHERE id=$1 AND state<>'revoked'").bind(id).execute(&mut *tx).await?;
         }
         _ => return Err(AppError::Forbidden),
@@ -278,11 +307,39 @@ async fn complete(
             "output_tokens",
         ],
     )?;
-    Ok(private(permits::complete(&state, &cfg, &args).await?))
+    let error_code = headers
+        .get("x-hamster-model-error-code")
+        .and_then(|value| value.to_str().ok());
+    Ok(private(
+        permits::complete_with_error(&state, &cfg, &args, error_code).await?,
+    ))
+}
+
+async fn telemetry(
+    State(state): State<AppState>,
+    Extension(config): Extension<Option<config::Config>>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> AppResult<Response> {
+    let cfg = cfg(&config)?;
+    cfg.authenticate(&headers)?;
+    fields(
+        &args,
+        &[
+            "tenant_id",
+            "call_id",
+            "lease_id",
+            "connection_id",
+            "connection_revision",
+            "spans",
+        ],
+    )?;
+    Ok(private(permits::telemetry(&state, &cfg, &args).await?))
 }
 async fn enroll(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,
+    Extension(native): Extension<Option<vertex::Config>>,
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
@@ -303,5 +360,12 @@ async fn enroll(
             "inference_verified_at",
         ],
     )?;
+    // In the brokered Vertex mode this route answers with the Vertex broker authority. Where
+    // the broker lists only the derived connection, an enrolled Vertex row is never served.
+    if native.is_some_and(|native| native.derived_connection_only)
+        && text(&args, "provider", 128)? == vertex::PROVIDER
+    {
+        return Err(vertex::platform_provided("enrolled"));
+    }
     Ok(private(connections::enroll(&state, &cfg, &args).await?))
 }

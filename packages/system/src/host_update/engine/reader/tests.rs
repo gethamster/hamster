@@ -32,8 +32,13 @@ fn reader_upgrade_preserves_installed_catalog_pins_and_pause_settings() -> Resul
     let engine = f.engine();
     let before = fs::read(engine.state.path("selection.json")?)?;
     let settings = fs::read(engine.state.path("settings.json")?)?;
+    let cache = engine.state.path("cache")?;
+    fs::create_dir_all(&cache)?;
+    let obsolete = cache.join("f".repeat(64));
+    fs::write(&obsolete, b"reader does not own collection")?;
     let report = engine.install_reader("next", Some(&"a".repeat(40)))?;
     assert_eq!(report["reader_version"], "0.1.6");
+    assert_eq!(fs::read(&obsolete)?, b"reader does not own collection");
     assert_eq!(fs::read(engine.state.path("selection.json")?)?, before);
     assert_eq!(fs::read(engine.state.path("settings.json")?)?, settings);
     assert_eq!(
@@ -52,6 +57,11 @@ fn reader_upgrade_preserves_installed_catalog_pins_and_pause_settings() -> Resul
         "only the reader archive is prepared"
     );
     assert!(!engine.reader_may_change_to(f.old.artifacts.get("system-helper"))?);
+    let references = engine.reader_references()?;
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].1, f.next.artifacts["system-helper"]);
+    engine.status()?;
+    assert_eq!(fs::read(&obsolete)?, b"reader does not own collection");
     assert!(
         plan::build(
             &f.next,
@@ -81,6 +91,22 @@ fn interrupted_reader_activation_resumes_and_stays_new_after_restart() -> Result
     assert!(!restarted.state.path(JOURNAL)?.exists());
     assert_eq!(fs::read(restarted.state.path("selection.json")?)?, before);
     assert_eq!(f.host.calls.borrow().len(), 2);
+    let roots = [
+        restarted.state.path(RECORD)?,
+        restarted.state.path("release-next.json")?,
+        restarted.state.path("cache")?.join(&f.next.catalog.sha256),
+        restarted
+            .state
+            .path("cache")?
+            .join(&f.next.artifacts["system-helper"].sha256),
+    ]
+    .into_iter()
+    .map(|path| {
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|error| panic!("required reader root {}: {error}", path.display()));
+        (path, bytes)
+    })
+    .collect::<Vec<_>>();
     restarted.cleanup()?;
     assert!(restarted.state.path(RECORD)?.is_file());
     assert!(
@@ -90,6 +116,9 @@ fn interrupted_reader_activation_resumes_and_stays_new_after_restart() -> Result
             .join(&f.next.artifacts["system-helper"].sha256)
             .is_dir()
     );
+    for (path, bytes) in &roots {
+        assert_eq!(&fs::read(path)?, bytes, "{}", path.display());
+    }
     assert_eq!(f.engine().controller_catalog()?, f.next_catalog);
     Ok(())
 }

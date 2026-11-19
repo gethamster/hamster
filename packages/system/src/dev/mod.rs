@@ -30,7 +30,10 @@ set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
 SUPABUILD_DEV_SLOT=N (1-9) runs another stack beside the default one (slot 0):
 its ports are shifted by N*1000 and its names end in -N.
-  cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
+  cargo dev [up] [--no-open] [--no-sandboxes]
+                               Build and run everything; Ctrl-C stops it. --no-sandboxes skips
+                               sandbox images, the OpenShell gateway and sandbox placement:
+                               Studio, sign-in, Postgres, RustFS and the System MCP only
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
   cargo dev status             Show ports and sandboxes
   cargo dev github-app [--org ORG] [--origin URL]... [--local] [--public] [--name NAME]
@@ -43,9 +46,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let teammate = args.contains(&"--teammate");
     match args.first().copied() {
-        None | Some("up") | Some("--no-open") => {
-            stack::up(&layout::Layout::discover()?, !args.contains(&"--no-open"))
-        }
+        None | Some("up") | Some("--no-open") | Some("--no-sandboxes") => stack::up(
+            &layout::Layout::discover()?,
+            !args.contains(&"--no-open"),
+            !args.contains(&"--no-sandboxes"),
+        ),
         Some("login") => {
             let layout = layout::Layout::discover()?;
             stack::fixture(&layout)?;

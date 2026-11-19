@@ -58,7 +58,7 @@ pub(crate) fn admitted(name: &str, capabilities: &[String]) -> bool {
     })
 }
 
-/// Resolver callbacks lack a trusted parent. Grant-bound specialists retain their
+/// Resolver callbacks lack a trusted parent. A grant-bound session keeps its
 /// existing generic commands; these new execution shims require ordinary human discovery.
 pub(crate) fn catalog_admitted(
     name: &str,

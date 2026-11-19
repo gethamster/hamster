@@ -1,4 +1,10 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
+import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
+import { canStop, messagesReachChief } from "./work-summary-text.mjs";
+import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import { FailedTurn } from "./components/FailedTurn";
+import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
@@ -8,7 +14,11 @@ import { walkthroughs } from "./walkthrough-line.mjs";
 import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { pendingBubbles, reservationName } from "./message-outbox.mjs";
+import { threadMessages } from "./thread-message-send";
+import { runAction } from "./run-action";
+import { useMountEffect } from "./hooks/useMountEffect";
+import { UncertainLines, useThreadAction } from "./thread-action";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
@@ -39,6 +49,8 @@ import { MessageAttachments, type MessageAttachment } from "./components/Message
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { sameMessageAuthor } from "./message-author.mjs";
+import { timestampBefore } from "./chat-timestamp.mjs";
+import { ChatTimestamp } from "./components/ChatTimestamp";
 import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
@@ -54,10 +66,12 @@ import {
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
-import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { threadChangeLinks } from "./work-summary-text.mjs";
+import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
-import type { ThreadDetail } from "./thread-shapes";
+import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
@@ -66,6 +80,7 @@ import {
   insertMention,
   mentionSegments,
 } from "./mentions.mjs";
+import { userMessage } from "./api-errors.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -79,6 +94,7 @@ type View =
 
 export function Detail({
   thread,
+  activity,
   command,
   currentUserId,
   projects,
@@ -92,6 +108,7 @@ export function Detail({
   onCreateChild,
   onSend,
   onMessage,
+  onResend,
   onRetryMessage,
   onOpenRecord,
   navigationNodes,
@@ -109,30 +126,22 @@ export function Detail({
     title: string;
     parentId: string | null;
     object: { kind: string; recordId: string } | null;
-    messages: {
-      id?: string;
-      authorId?: string;
-      author: string;
-      text: string;
-      at?: string;
-      sourceId?: string;
-      destinationId?: string;
-      deliveryId?: string;
-      attachments?: MessageAttachment[];
-      /** Stored in the thread, but Chief did not receive it: the command to resend. */
-      undelivered?: UndeliveredMessage;
-    }[];
+    messages: ConversationMessage[];
     handoff: string;
   };
   conversations: { id: string; title: string; parentId: string | null }[];
   onOpenThread: (id: string) => void;
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
-  onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
+  /** Sends a message optimistically; null, sending nothing, while the conversation has one reserved. */
+  onMessage: (text: string, files: MessageAttachment[]) => Promise<ThreadDetail> | null;
+  /** Resends the conversation's unconfirmed message with its reserved operation. */
+  onResend: () => Promise<ThreadDetail> | null;
   /** Resends a stored message that Chief did not receive, with its original operation. */
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string) => void;
   thread: ThreadDetail;
+  activity: ThreadActivityStatus;
   command: ThreadCommand;
   currentUserId: string;
   projects: Session["projects"];
@@ -140,7 +149,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,error:agentError}=useAgentConversation(agentId ?? undefined);
+  const {messages:agentMessages,failedTurn,refusal:agentRefusal}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -193,6 +202,39 @@ export function Detail({
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
+  // The conversation's reserved message and its accepted messages show until the read holds their copy.
+  const outboxScope = reservationName(thread.id, conversation.id);
+  const outbox = useSyncExternalStore(
+    useCallback((listener: () => void) => threadMessages.subscribe(outboxScope, listener), [outboxScope]),
+    () => threadMessages.snapshot(outboxScope),
+  );
+  const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  // A refused message's text and files go back to the field, also when it was refused while
+  // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
+  useMountEffect(() => {
+    const restore = () => {
+      const returned = threadMessages.takeReturned(outboxScope);
+      if (!returned) return;
+      setDraft(current => joinDrafts(returned.text, current));
+      files.restore(returned.attachments);
+      setComposerError(null);
+    };
+    restore();
+    return threadMessages.subscribe(outboxScope, restore);
+  });
+  // Stopping needs `execute` (as accepting a preview needs `approve`); without it, Send stays Send.
+  // Moving work with an empty draft turns Send into Stop only in the thread's own conversation,
+  // where typed text steers the delivery agent; discussions and documents send to Chief and keep
+  // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
+  const stoppable = thread.permissions?.execute === true && canStop(thread.teamWork);
+  const ownConversation = conversation.id === thread.id;
+  const offeredStop: StopSurface | null = !stoppable ? null
+    : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
+    : "header";
+  const workActions = useTeamWorkActions(command, offeredStop, stoppable);
+  // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
+  const stopSurface = workActions.stopSurface;
+  const toChief = messagesReachChief(thread.teamWork);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -208,9 +250,12 @@ export function Detail({
   }, [navigationKey]);
   const actor = currentUserId;
   const [pending,setPending] = useState(false);
-  const [sessionExpired,setSessionExpired] = useState(false);
+  // The composer's own error: an expired session, or a mention that does not fit. The composer
+  // shows it, else the last refusal's reason (`outbox.refusal`); both last until the next Send,
+  // and the mention error also ends at the next edit, since the input it rejected was the choice,
+  // not the text.
+  const [composerError,setComposerError] = useState<{ message: string; untilEdit?: boolean } | null>(null);
   useEffect(() => {
-    setSessionExpired(false);
     const kept = takeExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id);
     if (kept) setDraft(kept);
   }, [conversation.id]);
@@ -240,7 +285,7 @@ export function Detail({
     if (!query) return;
     const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
-      setError("The message is too long to add this mention.");
+      setComposerError({ message: "The message is too long to add this mention. Shorten the message.", untilEdit: true });
       return;
     }
     setDraft(next.text);
@@ -251,12 +296,13 @@ export function Detail({
       composer.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const setError = useActionFeedback();
-  const [copied, setCopied] = useState("");
+  const runThreadAction = useThreadAction();
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
+  // Stacked panes show one at a time: the work page then covers the chat, its header included.
+  const pageCoversChat = stacked && view !== "conversation";
   usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
@@ -266,7 +312,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else (stacked && view !== "conversation" ? closePage : heading).current?.focus({ preventScroll: true });
+    } else (pageCoversChat ? closePage : heading).current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {
@@ -276,7 +322,6 @@ export function Detail({
         setMentionDismissed(false);
       }
     }
-    setError("");
     if (
       next === "prototype" &&
       currentPrototype &&
@@ -295,33 +340,61 @@ export function Detail({
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
   }
+  /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
+   * which the next good Retry dismisses; an uncertain one says so at its Retry row (`retryUncertain`,
+   * keyed by its operation) until the next Retry or delivery removes the row; an expired session
+   * says so in the composer. */
+  const [retryUncertain, setRetryUncertain] = useState<{ operationId: string; message: string } | null>(null);
   async function retry(message: UndeliveredMessage) {
     if(pending)return;
     setPending(true);
-    try { await onRetryMessage(message); setError(""); }
-    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError((error as Error).message); }
-    finally{ setPending(false); }
+    setRetryUncertain(null);
+    await runAction(() => onRetryMessage(message), {
+      toastId: "thread:retry-delivery",
+      onUncertain: sentence => setRetryUncertain({ operationId: message.operationId, message: sentence }),
+      describe: failure => {
+        if (isSessionExpired(failure)) setComposerError({ message: SESSION_EXPIRED_MESSAGE });
+        return isSessionExpired(failure) ? null : userMessage(failure);
+      },
+    });
+    setPending(false);
   }
-  async function act(action: string, next?: View) {
-    if(pending)return;
-    setPending(true);setSessionExpired(false);
-    try {
-      if(action === "message") await onMessage(draft, files.ids);
-      else {
-        const commit = currentPrototype?.commit;
-        if(action === "revise" && !commit)throw new Error("This preview is unavailable for revision.");
-        await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit} : {text:draft});
-      }
-      if(action === "message"){setDraft("");files.clear();}
-      setError("");if(next)setView(next);
-    } catch(error){
-      if(isSessionExpired(error)){
-        // The sign-in screen replaces this page; keep the message so it is restored after sign-in.
-        if(action==="message")keepExpiredDraft(sessionStorage,apiSession()?.user.id,conversation.id,draft);
-        setSessionExpired(true);setError("");
-      }else setError((error as Error).message);
-    }finally{setPending(false);}
+  // The field as typed now, for a failure that arrives after the person typed again.
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  /** A failed send or resend: an expired session keeps the message for after sign-in and says so
+   * in the composer. A refusal comes back to the field through the outbox with its reason, a
+   * stored message shows its notice under its bubble, and an unconfirmed one its Retry row. */
+  function failed(error: unknown, sentText: string) {
+    if (!isSessionExpired(error)) return;
+    // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
+    keepDraftForSignIn(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
+    setComposerError({ message: SESSION_EXPIRED_MESSAGE });
   }
+  // The message joins the list and the field empties in the same commit; the server answers later.
+  function send() {
+    const text = draft;
+    const sent = onMessage(text, files.uploaded);
+    if (!sent) return;
+    flushSync(() => {
+      setDraft("");
+      files.clear();
+      setComposerError(null);
+    });
+    const scroller = scrollRef.current;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    sent.catch(error => failed(error, text.trim()));
+  }
+  function resend() {
+    const sentText = outbox.reserved?.value.payload.text ?? "";
+    onResend()?.catch(error => failed(error, sentText));
+  }
+  // A pending message reads as its stored copy will: the author's name, mentions marked.
+  const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
+  const mentionText = (text: string) => mentionSegments(text, thread.members).map(
+    (part: { text: string; mention: boolean }, partIndex: number) =>
+      part.mention ? <span className="member-mention" key={partIndex}>{part.text}</span> : part.text,
+  );
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -339,23 +412,22 @@ export function Detail({
   ]
     .filter(Boolean)
     .join("\n\n");
+  /** Copies the thread for an assistant; a refused clipboard says so and shows the text to select. */
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(context);
-      setCopied("Prompt copied.");
-    } catch {
-      setCopied("Clipboard unavailable. Select and copy the context below.");
-      navigate("handoff");
-    }
+    const outcome = await runAction(() => navigator.clipboard.writeText(context), {
+      toastId: "assistant:copy",
+      describe: () => "Clipboard unavailable. Select and copy the context below.",
+      success: { id: "assistant:copied", message: () => "Prompt copied." },
+    });
+    if (outcome !== "ok") navigate("handoff");
   }
   async function invite(userId: string) {
-    try {
-      const updated = await command("add_participant", {userId,role:"member"});
-      const added = updated.members.find((member:{id:string})=>member.id===userId);
-      const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
-      if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
-      setError("");return true;
-    }catch(error){setError((error as Error).message);return false;}
+    let updated: ThreadDetail | undefined;
+    if (await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, { toastId: "thread:add-participant" }) !== "ok") return false;
+    const added = updated!.members.find((member:{id:string})=>member.id===userId);
+    const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
+    if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
+    return true;
   }
   const pageTitle =
     view === "prototype"
@@ -377,7 +449,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={stacked && view !== "conversation"}>
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={pageCoversChat}>
           <PageContent width="conversation" className="conversation-header">
           <PageHeader
             title={conversation.title}
@@ -398,6 +470,11 @@ export function Detail({
                     Open incident
                   </Button>
                 )}
+                {threadChangeLinks(thread.projectId, thread.teamWork).map((link: { id: string; label: string; href: string }) => (
+                  <Button key={link.id} variant="outline" size="sm" nativeButton={false} render={<a href={link.href} />}>
+                    {link.label}
+                  </Button>
+                ))}
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -410,9 +487,11 @@ export function Detail({
                     <PanelRightOpen size={17} />
                   </Button>
                 )}
+                {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           />
+          {!pageCoversChat && <UncertainLines className="thread-uncertain" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
@@ -422,14 +501,19 @@ export function Detail({
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
               {displayedConversation.messages.map(
-                (m, index) => (
+                (m, index) => {
+                  const previous = displayedConversation.messages[index - 1];
+                  // Untimed timelines are unsorted, so they get no separators.
+                  const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
+                  return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {startImagesAt(index)}
                   {previewsAt(index)}
                   {screenshotsAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
+                  {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
-                    showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
+                    showAuthor={!!timestamp || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
@@ -481,19 +565,7 @@ export function Detail({
                     {m.assistant ? (
                       <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
-                      mentionSegments(m.text, thread.members).map(
-                        (
-                          part: { text: string; mention: boolean },
-                          partIndex: number,
-                        ) =>
-                          part.mention ? (
-                            <span className="member-mention" key={partIndex}>
-                              {part.text}
-                            </span>
-                          ) : (
-                            part.text
-                          ),
-                      )
+                      mentionText(m.text)
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}
@@ -502,28 +574,55 @@ export function Detail({
                     </> : undefined}
                   </MessageBubble>
                   {m.undelivered && (
-                    <p className="message-undelivered" role="status">
-                      Chief has not received this message.
-                      <Button variant="outline" size="sm" disabled={pending} onClick={() => void retry(m.undelivered!)}>Retry</Button>
-                    </p>
+                    <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </Fragment>
-                ),
+                  );
+                },
               )}
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
+              {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}
+              {bubbles.map((message, index) => (
+                <Fragment key={`pending:${message.operationId}`}>
+                  <MessageBubble
+                    showAuthor={!sameMessageAuthor(index ? { author: ownName } : displayedConversation.messages.at(-1), { author: ownName })}
+                    author={ownName}
+                    outgoing
+                    attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
+                  >
+                    {message.text ? mentionText(message.text) : undefined}
+                  </MessageBubble>
+                  {message.state === "unconfirmed" && (
+                    <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
+                  )}
+                  {/* Stored but not delivered: the answer's sentence until the read's own Retry row takes over. */}
+                  {message.notice && <p className="message-undelivered" role="status">{message.notice}</p>}
+                </Fragment>
+              ))}
+              <FailedTurn message={failedTurn} />
+              {agentRefusal && <p role="alert">{agentRefusal}</p>}
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
-            {agentError && <p role="alert">{agentError}</p>}
+            <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />
             <ChatComposer
+              liftToasts
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
-              submitDisabled={files.busy}
+              submitDisabled={files.busy || !!outbox.reserved}
+              submitLabel={outbox.sending ? "Sending…" : undefined}
+              stopAction={stopSurface === "composer" ? {
+                disabled: workActions.stopping,
+                confirming: workActions.confirmingStop,
+                onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),
+                confirmation: <WorkStopConfirmation actions={workActions} />,
+              } : undefined}
               actions={[
                 {
                   label: "Add people",
@@ -537,10 +636,11 @@ export function Detail({
                 },
               ]}
               value={draft}
-              error={sessionExpired ? SESSION_EXPIRED_MESSAGE : undefined}
+              error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
+              hint={toChief ? THREAD_WORDS.askHelp : undefined}
               textareaRef={composer}
-              onSubmit={() => void act("message")}
+              onSubmit={send}
               disabled={pending}
               textareaProps={{
                 role: "combobox",
@@ -550,8 +650,9 @@ export function Detail({
                 "aria-activedescendant": mentionOpen
                   ? `mention-option-${activeMention}`
                   : undefined,
-                placeholder:
-                  thread.phase === "discovery"
+                placeholder: toChief
+                  ? "Message Chief…"
+                  : thread.phase === "discovery"
                     ? "What should we build?"
                     : ["building", "released"].includes(thread.phase)
                       ? "Message the thread…"
@@ -559,6 +660,7 @@ export function Detail({
                 maxLength: 4000,
                 onChange: (event) => {
                   setDraft(event.target.value);
+                  if (composerError?.untilEdit) setComposerError(null);
                   setCursor(event.target.selectionStart);
                   setMentionIndex(0);
                   const nextQuery = mentionQuery(
@@ -685,6 +787,7 @@ export function Detail({
               </Button>
             </div>
           </div>
+          {pageCoversChat && <UncertainLines className="thread-uncertain" />}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
@@ -706,15 +809,19 @@ export function Detail({
               }
               onOpenRecord={(id) => {
                 setArtifactBrowsing(false);
+                setRecordId(id);
                 onOpenRecord("artifact", id);
               }}
+              onOpenGuidance={(id) => {
+                setArtifactBrowsing(false);
+                setRecordId(id);
+              }}
               command={command} currentUserId={currentUserId}
-              onError={setError}
             />
           )}
           {view === "context" && (
             <PageContent spacing="responsive">
-            <ContextPanel thread={thread} command={command} currentUserId={currentUserId} onError={setError} />
+            <ContextPanel thread={thread} command={command} currentUserId={currentUserId} />
             </PageContent>
           )}
           {thread.revision > 0 && (
@@ -739,7 +846,6 @@ export function Detail({
               }
               thread={thread}
               command={command} currentUserId={currentUserId}
-              onError={setError}
             />
             </PageContent>
           )}
@@ -770,10 +876,7 @@ export function Detail({
                   label: name,
                 }))}
                 value={destination}
-                onChange={(name) => {
-                  setDestination(name);
-                  setCopied("");
-                }}
+                onChange={setDestination}
               />
               <textarea
                 aria-label="Assistant handoff context"
@@ -781,12 +884,25 @@ export function Detail({
                 value={context}
               />
               <Button onClick={copy}>Copy for {destination}</Button>
-              <p role="status">{copied}</p>
             </section>
             </PageContent>
           )}
         </Panel>
       </ReorderablePanels>
     </article>
+  );
+}
+
+/** A sent message with what the person typed since, as one draft. */
+const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
+
+/** Under a message whose delivery is not settled: why, what the last Retry may have done, and Retry. */
+function RetryRow({ sentence, uncertain, disabled, onRetry }: { sentence: string; uncertain?: string; disabled: boolean; onRetry: () => void }) {
+  return (
+    <p className="message-undelivered" role="status">
+      {sentence}
+      {uncertain && ` ${uncertain}`}
+      <Button variant="outline" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>
+    </p>
   );
 }

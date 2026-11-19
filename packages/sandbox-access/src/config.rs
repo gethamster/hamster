@@ -36,6 +36,16 @@ pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
+/// The reason a tenant owner policy is refused when it does not parse or
+/// validate, so its caller can tell it from a record of the wrong shape.
+#[derive(Debug)]
+pub struct UnreadableOwnerPolicy;
+impl std::fmt::Display for UnreadableOwnerPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tenant owner policy does not parse or validate")
+    }
+}
+
 /// One operator-pinned workload template (image and resources) and the exact
 /// native policy the lifecycle owner must place it with.
 #[derive(Clone, Debug, Deserialize)]
@@ -127,14 +137,18 @@ pub struct Config {
     /// Hosted operator ceiling for tenant owner images: a registry repository
     /// (`host/project/repository`). With it, the provisioner may give an enrolled
     /// tenant its own digest-pinned owner images from that repository (its release
-    /// track's delivery thread images); templates, sizes and policies stay the
-    /// operator's. Absent, every tenant uses the configured owner images.
+    /// track's delivery thread images); templates and sizes stay the operator's,
+    /// and a tenant's release may add its standard policies
+    /// ([`Config::with_owner_policies`]). Absent, every tenant uses the configured
+    /// owner images.
     #[serde(default)]
     pub owner_image_repository: Option<String>,
     /// Authentication for read-only export of the pinned thread image.
     #[serde(default)]
     pub image_read: Option<crate::image_registry::ReadAuth>,
-    /// Canonical policy bytes per template name, loaded once at startup.
+    /// Canonical policy bytes per template name: the operator's, loaded at startup,
+    /// and in a tenant's view its accepted policies beside them
+    /// ([`Config::with_owner_policies`]).
     #[serde(skip)]
     pub owner_policies: Vec<(String, Vec<u8>)>,
     /// Installation providers the owner may attach to any placement (e.g. Vertex);
@@ -142,6 +156,20 @@ pub struct Config {
     #[serde(default)]
     pub owner_installation_providers: BTreeSet<String>,
     pub studio_endpoint_template: String,
+    /// Where this service reaches a tenant's identity service instead of the tenant's
+    /// public issuer address: an HTTPS origin with one `{team_namespace}`, such as
+    /// `https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
+    /// the tenant's enrolled Studio CA, as the Studio authorization call does; requests
+    /// still name the public issuer host, and tokens are verified against the public
+    /// issuer. A tenant without an enrolled Studio CA, or whose in-cluster route fails,
+    /// uses the public address. Absent, the public address is used.
+    #[serde(default)]
+    pub tenant_issuer_transport_origin_template: Option<String>,
+    /// When set, only these team namespaces use
+    /// `tenant_issuer_transport_origin_template`; the rest keep the public address.
+    /// Absent, every tenant uses it.
+    #[serde(default)]
+    pub tenant_issuer_transport_namespaces: Option<BTreeSet<String>>,
     /// Expected audience of the provisioner's Google ID token. May be empty when
     /// `local_provisioner_token_file` is set, which replaces the Google path.
     #[serde(default)]
@@ -164,9 +192,90 @@ pub struct Config {
     pub admin_client_key_file: PathBuf,
     #[serde(default = "default_recheck")]
     pub authorization_recheck_seconds: u64,
+    /// The platform GitHub App this service alone holds the key of, for every
+    /// tenant's Studio. Absent, the GitHub routes answer `github_not_configured`.
+    #[serde(default)]
+    pub github_app: Option<GitHubAppConfig>,
+    /// The App loaded from `github_app` at startup.
+    #[serde(skip)]
+    pub github: Option<std::sync::Arc<system_github_authority::App>>,
 }
 fn default_recheck() -> u64 {
     30
+}
+
+/// Who GitHub sees calling for every App this service holds.
+pub(crate) const GITHUB_USER_AGENT: &str = "hamster-system-sandbox-access";
+
+/// The App's public identity and its privately mounted secrets.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubAppConfig {
+    pub app_id: u64,
+    pub client_id: String,
+    /// The App's URL name, which Studios link to for installing it.
+    pub slug: String,
+    /// The one `https://<host>/api/v1/github/callback` every Studio's GitHub
+    /// authorization returns through. Absent, each Studio uses its own.
+    #[serde(default)]
+    pub callback_url: Option<String>,
+    /// Absolute path of an owner-only file holding the App's RSA private key PEM.
+    pub private_key_file: PathBuf,
+    /// Absolute path of an owner-only file holding the App's OAuth client secret.
+    pub client_secret_file: PathBuf,
+    #[serde(default = "default_github_api")]
+    pub api_url: String,
+    #[serde(default = "default_github_web")]
+    pub web_url: String,
+}
+fn default_github_api() -> String {
+    system_github_authority::DEFAULT_API.into()
+}
+fn default_github_web() -> String {
+    system_github_authority::DEFAULT_WEB.into()
+}
+impl GitHubAppConfig {
+    pub fn load(&self) -> anyhow::Result<system_github_authority::App> {
+        ensure!(
+            system_github_authority::valid_slug(&self.slug),
+            "GitHub App slug must be the App's URL name"
+        );
+        if let Some(callback) = &self.callback_url {
+            system_github_authority::check_shared_callback(callback)
+                .map_err(|why| anyhow::anyhow!("GitHub App callback URL {why}"))?;
+        }
+        let private = |path: &std::path::Path, name: &str| -> anyhow::Result<String> {
+            ensure!(
+                path.is_absolute(),
+                "GitHub App {name} path must be absolute"
+            );
+            let metadata =
+                std::fs::metadata(path).with_context(|| format!("read GitHub App {name}"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+                    "GitHub App {name} must be an owner-only file"
+                );
+            }
+            Ok(std::fs::read_to_string(path)
+                .with_context(|| format!("read GitHub App {name}"))?
+                .trim()
+                .to_owned())
+        };
+        system_github_authority::App::new(system_github_authority::Config {
+            app_id: self.app_id,
+            client_id: self.client_id.clone(),
+            slug: self.slug.clone(),
+            callback_url: self.callback_url.clone(),
+            client_secret: private(&self.client_secret_file, "client secret")?,
+            private_key_pem: private(&self.private_key_file, "private key")?,
+            api: self.api_url.clone(),
+            web: self.web_url.clone(),
+            user_agent: GITHUB_USER_AGENT.into(),
+        })
+        .map_err(|error| anyhow::anyhow!("invalid GitHub App: {error}"))
+    }
 }
 impl Config {
     /// Resolve a complete operator profile without accepting per-request overrides.
@@ -253,9 +362,15 @@ impl Config {
                     .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
+        let github = config
+            .github_app
+            .as_ref()
+            .map(|app| app.load().map(std::sync::Arc::new))
+            .transpose()?;
         let loaded = Self {
             network_profile,
             owner_policies,
+            github,
             ..config
         };
         let config = loaded;
@@ -306,6 +421,46 @@ impl Config {
                 }
             }
             _ => anyhow::bail!("tenant owner images must match the configured runtimes"),
+        }
+        Ok(config)
+    }
+    /// This configuration with one tenant's own standard owner policies accepted
+    /// beside the operator's, never in their place. Refused unless the normal
+    /// runtime is configured and the policies name exactly the owner templates,
+    /// one or two each; a policy that does not parse or validate is refused as
+    /// [`UnreadableOwnerPolicy`].
+    pub fn with_owner_policies(
+        &self,
+        policies: &crate::store::OwnerPolicies,
+    ) -> anyhow::Result<Self> {
+        let mut config = self.clone();
+        let runtime = config
+            .standard_runtime
+            .as_mut()
+            .context("tenant owner policies need the normal runtime")?;
+        let mut required = OWNER_TEMPLATES.map(str::to_owned).to_vec();
+        required.sort_unstable();
+        ensure!(
+            policies.standard.keys().cloned().collect::<Vec<_>>() == required,
+            "tenant owner policies must name exactly the owner templates"
+        );
+        for (template, texts) in &policies.standard {
+            ensure!(
+                (1..=2).contains(&texts.len()),
+                "tenant owner policies hold one or two policies per template"
+            );
+            for text in texts {
+                let bytes = system_sandbox_placement_policy::SandboxPolicy::parse(text)
+                    .context(UnreadableOwnerPolicy)?
+                    .canonical();
+                crate::policy::validate_owner_policy(
+                    &bytes,
+                    system_provider_library::ExecutionScope::Process,
+                    None,
+                )
+                .context(UnreadableOwnerPolicy)?;
+                runtime.owner_policies.push((template.clone(), bytes));
+            }
         }
         Ok(config)
     }
@@ -424,6 +579,10 @@ impl Config {
             profile.canonical()?;
         }
         ensure!(
+            self.github_app.is_some() == self.github.is_some(),
+            "the GitHub App must be loaded before startup"
+        );
+        ensure!(
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
         );
@@ -510,6 +669,20 @@ impl Config {
                     "fixed standalone authorization endpoint required"
                 );
             }
+        }
+        if let Some(template) = &self.tenant_issuer_transport_origin_template {
+            ensure!(
+                template.matches("{team_namespace}").count() == 1 && !template.contains("{tenant}"),
+                "the tenant issuer transport origin needs one {{team_namespace}} placeholder"
+            );
+            system_identity::Authority::new("https://identity.example", None)?
+                .with_transport_origin(
+                    &tenant_issuer_transport_origin(template, "team-example"),
+                    None,
+                )
+                .context(
+                    "the tenant issuer transport origin must be an HTTPS .svc.cluster.local origin",
+                )?;
         }
         ensure!(
             !self.audience.is_empty() && self.audience.len() <= 256,
@@ -637,6 +810,12 @@ fn loopback_url(value: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// The origin of one tenant's identity service under `template`
+/// ([`Config::tenant_issuer_transport_origin_template`]).
+pub(crate) fn tenant_issuer_transport_origin(template: &str, team_namespace: &str) -> String {
+    template.replace("{team_namespace}", team_namespace)
+}
+
 fn secure_url(value: &str) -> anyhow::Result<()> {
     let url = Url::parse(value)?;
     ensure!(
@@ -767,6 +946,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tenant_issuer_transport_is_an_in_cluster_https_origin_per_team_namespace() {
+        let fixture = crate::test_fixture::fixture().await;
+        let with = |template: &str| super::Config {
+            tenant_issuer_transport_origin_template: Some(template.into()),
+            ..fixture.app.config.as_ref().clone()
+        };
+        let template = "https://studio-internal.{team_namespace}.svc.cluster.local";
+        with(template).validate().expect("in-cluster tenant origin");
+        assert_eq!(
+            super::tenant_issuer_transport_origin(template, "team-a"),
+            "https://studio-internal.team-a.svc.cluster.local"
+        );
+        for template in [
+            "https://studio-internal.team-a.svc.cluster.local",
+            "https://studio-internal.{tenant}.svc.cluster.local",
+            "https://{team_namespace}.{team_namespace}.svc.cluster.local",
+            "http://studio-internal.{team_namespace}.svc.cluster.local",
+            "https://studio-internal.{team_namespace}.svc.cluster.local/path",
+            "https://studio-internal.{team_namespace}.example",
+        ] {
+            assert!(with(template).validate().is_err(), "{template}");
+        }
+    }
+
+    #[tokio::test]
     async fn hosted_docker_owners_may_use_the_existing_two_cpu_vm_profile() {
         let fixture = crate::test_fixture::fixture().await;
         let mut config = fixture.app.config.as_ref().clone();
@@ -839,6 +1043,65 @@ mod tests {
             serde_json::from_value::<super::Config>(value).is_err(),
             "the loaded capability cannot be supplied as raw request/config data"
         );
+    }
+}
+
+#[cfg(test)]
+mod github_app_tests {
+    use super::GitHubAppConfig;
+
+    fn config(slug: &str, callback_url: Option<&str>) -> GitHubAppConfig {
+        serde_json::from_value(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "slug": slug,
+            "callback_url": callback_url,
+            "private_key_file": "/nonexistent/github/private-key",
+            "client_secret_file": "/nonexistent/github/client-secret",
+        }))
+        .expect("github_app")
+    }
+
+    fn refusal(config: &GitHubAppConfig) -> String {
+        match config.load() {
+            Ok(_) => panic!("loaded an App from missing files"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_slug_is_required_and_must_be_a_url_name() {
+        let missing = serde_json::from_value::<GitHubAppConfig>(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "private_key_file": "/k",
+            "client_secret_file": "/s",
+        }));
+        assert!(missing.is_err());
+        for slug in ["", "hamster app", "hamster/app", "hamster?"] {
+            assert!(refusal(&config(slug, None)).contains("slug"), "{slug:?}");
+        }
+        // A valid slug and no callback pass on to the App's private files.
+        assert!(refusal(&config("hamster-system-dev", None)).starts_with("read GitHub App"));
+    }
+
+    #[test]
+    fn the_callback_is_an_exact_https_github_callback() {
+        let shared = "https://tryhamster.dev/api/v1/github/callback";
+        assert!(refusal(&config("hamster", Some(shared))).starts_with("read GitHub App"));
+        for callback in [
+            "tryhamster.dev/api/v1/github/callback",
+            "http://tryhamster.dev/api/v1/github/callback",
+            "https://tryhamster.dev/api/v1/github/other",
+            "https://tryhamster.dev/api/v1/github/callback?next=x",
+            "https://tryhamster.dev/api/v1/github/callback#x",
+            "https://user@tryhamster.dev/api/v1/github/callback",
+        ] {
+            assert!(
+                refusal(&config("hamster", Some(callback))).contains("callback URL"),
+                "{callback}"
+            );
+        }
     }
 }
 
@@ -934,6 +1197,89 @@ mod standalone_tests {
             .is_err()
         );
         assert!(serde_json::from_str::<DeploymentProfile>("\"caller-selected\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::store::OwnerPolicies;
+
+    const RELEASE: &str = "version: 1\nnetwork_policies:\n  npm_registry:\n    name: npm_registry\n    binaries:\n      - path: /usr/local/bin/node\n    endpoints:\n      - host: registry.npmjs.org\n        port: 443\n        protocol: rest\n        access: read-only\n        enforcement: enforce\n";
+
+    fn policies(thread: &[&str]) -> OwnerPolicies {
+        OwnerPolicies {
+            standard: [
+                ("thread-minion", thread),
+                ("team-workspace", [RELEASE].as_slice()),
+            ]
+            .into_iter()
+            .map(|(template, texts)| {
+                (
+                    template.to_owned(),
+                    texts.iter().map(|text| (*text).to_owned()).collect(),
+                )
+            })
+            .collect(),
+        }
+    }
+
+    fn canonical(text: &str) -> Vec<u8> {
+        system_sandbox_placement_policy::SandboxPolicy::parse(text)
+            .expect("policy")
+            .canonical()
+    }
+
+    #[tokio::test]
+    async fn tenant_policies_are_appended_to_the_operators_never_in_their_place() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        // Without the normal runtime there is nothing to add them to.
+        assert!(config.with_owner_policies(&policies(&[RELEASE])).is_err());
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        let operator = config.owner_policies.clone();
+        let applied = RELEASE.replace("registry.npmjs.org", "registry.yarnpkg.com");
+        let tenant = config
+            .with_owner_policies(&policies(&[RELEASE, applied.as_str()]))
+            .expect("tenant policies");
+        let mut expected = operator.clone();
+        expected.extend([
+            ("team-workspace".to_owned(), canonical(RELEASE)),
+            ("thread-minion".to_owned(), canonical(RELEASE)),
+            ("thread-minion".to_owned(), canonical(&applied)),
+        ]);
+        assert_eq!(
+            tenant
+                .standard_runtime
+                .as_ref()
+                .expect("normal runtime")
+                .owner_policies,
+            expected
+        );
+        // The Docker runtime and the configuration it came from are unchanged.
+        assert_eq!(tenant.owner_policies, operator);
+        assert_eq!(
+            config
+                .standard_runtime
+                .as_ref()
+                .expect("normal runtime")
+                .owner_policies,
+            operator
+        );
+        let unreadable = config
+            .with_owner_policies(&policies(&["version: 1\nnetwork_middlewares: {}\n"]))
+            .expect_err("unknown policy field");
+        assert!(unreadable.downcast_ref::<UnreadableOwnerPolicy>().is_some());
+        let shape = config
+            .with_owner_policies(&policies(&[RELEASE, RELEASE, RELEASE]))
+            .expect_err("three policies");
+        assert!(shape.downcast_ref::<UnreadableOwnerPolicy>().is_none());
     }
 }
 

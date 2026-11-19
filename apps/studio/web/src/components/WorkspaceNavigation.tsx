@@ -3,7 +3,7 @@ import { AccountMenu } from "./AccountMenu";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { ProjectPicker } from "./ProjectPicker";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
   Activity,
@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
+import { preferenceSaved } from "../run-action";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
 import {
@@ -28,6 +29,7 @@ import {
 } from "../sidebar-state.mjs";
 import "./nav-row.css";
 import "./workspace-navigation.css";
+import { UncertainLines, UncertainLinesContext } from "../thread-action";
 
 export function WorkspaceNavigation({
   creating,
@@ -80,6 +82,8 @@ export function WorkspaceNavigation({
   onUnpin: (target: PinTarget) => void;
 }) {
   const mobileMenuId = useId();
+  // An unpin's uncertain outcome (`App.tsx` `pin`) shows under the pins, even when none is left.
+  const pinsUncertain = useContext(UncertainLinesContext)?.lines.some(line => line.scope.kind === "pins") ?? false;
   const mobileTrigger = useRef<HTMLButtonElement>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => {
@@ -94,14 +98,7 @@ export function WorkspaceNavigation({
     setMobileOpen(false);
     action();
   }
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return readSidebarCollapsed(window.localStorage);
-    } catch {
-      return false;
-    }
-  });
-  const [storageError, setStorageError] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(() => window.localStorage));
   const navigation = useRef<HTMLElement>(null);
   const dragStart = useRef<{
     pointer: number;
@@ -135,11 +132,7 @@ export function WorkspaceNavigation({
   }
   function changeCollapsed(value: boolean) {
     setCollapsed(value);
-    try {
-      setStorageError(!saveSidebarCollapsed(window.localStorage, value));
-    } catch {
-      setStorageError(true);
-    }
+    preferenceSaved(saveSidebarCollapsed(() => window.localStorage, value), "prefs:sidebar", "Menu preference could not be saved in this browser.");
   }
   const navigationContent = (compact = false) => (
     <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
@@ -198,7 +191,7 @@ export function WorkspaceNavigation({
       </nav>}
       {onSignals && <nav aria-label="Signals"><Button aria-label="Signals" title={compact ? "Signals" : undefined} className="nav-row" variant="ghost" aria-current={signalsActive ? "page" : undefined} onClick={() => navigate(onSignals)}><Activity size={16} aria-hidden="true" />{!compact && "Signals"}</Button></nav>}
       {onReleases && <nav aria-label="Releases"><Button aria-label="Releases" title={compact ? "Releases" : undefined} className="nav-row" variant="ghost" aria-current={releasesActive ? "page" : undefined} onClick={() => navigate(onReleases)}><Package size={16} aria-hidden="true" />{!compact && "Releases"}</Button></nav>}
-      {!compact && pins.length > 0 && <nav aria-label="Pinned">
+      {!compact && (pins.length > 0 || pinsUncertain) && <nav aria-label="Pinned">
         <div className="nav-section-label" aria-hidden="true">Pinned</div>
         {pins.map(({ target, title, description, active }) => (
           <PinnedNavigationItem
@@ -211,6 +204,7 @@ export function WorkspaceNavigation({
             onUnpin={() => onUnpin(target)}
           />
         ))}
+        <UncertainLines scope={{ kind: "pins" }} className="nav-uncertain" />
       </nav>}
     </div>
   );
@@ -286,11 +280,6 @@ export function WorkspaceNavigation({
         {navigationContent(!showContent)}
         {accountMenu}
       </div>
-      {storageError && (
-        <span className="sr-only" role="status">
-          Menu preference could not be saved in this browser.
-        </span>
-      )}
       <ResizeHandle
         active={dragging}
         className="nav-resize-handle"

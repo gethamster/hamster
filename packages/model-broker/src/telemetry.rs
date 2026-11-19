@@ -1,7 +1,10 @@
 //! Bounded, metadata-only OTLP export; telemetry never gates model execution.
 use crate::contract::Lease;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -24,9 +27,8 @@ impl Telemetry {
                 "invalid telemetry endpoint"
             );
             let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")
-                .or_else(|| std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE"))
                 .ok_or_else(|| anyhow::anyhow!("inference telemetry credential is missing"))?;
-            let token = crate::config::private_file(std::path::Path::new(&path), 512)?;
+            let token = crate::config::private_text(std::path::Path::new(&path), 512)?;
             let token = zeroize::Zeroizing::new(token.trim().to_string());
             anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
             let client = reqwest::Client::builder()
@@ -60,6 +62,7 @@ impl Telemetry {
     pub fn request(&self) -> RequestTrace {
         RequestTrace {
             sink: self.clone(),
+            relay: None,
             started: Instant::now(),
             unix_nanos: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -71,6 +74,7 @@ impl Telemetry {
             attributes: Vec::new(),
             stages: Vec::new(),
             outcome: "rejected",
+            error_code: None,
             first_byte: false,
             first_token: false,
             last_chunk: None,
@@ -81,6 +85,7 @@ impl Telemetry {
 }
 pub(crate) struct RequestTrace {
     sink: Telemetry,
+    relay: Option<(Arc<crate::config::Tenant>, Value)>,
     started: Instant,
     unix_nanos: u128,
     trace_id: String,
@@ -89,6 +94,7 @@ pub(crate) struct RequestTrace {
     attributes: Vec<Value>,
     stages: Vec<Value>,
     outcome: &'static str,
+    error_code: Option<&'static str>,
     first_byte: bool,
     first_token: bool,
     last_chunk: Option<Instant>,
@@ -118,7 +124,11 @@ impl RequestTrace {
         format!("00-{}-{}-01", self.trace_id, self.span_id)
     }
 
-    pub fn bind(&mut self, lease: &Lease) {
+    pub fn bind(&mut self, tenant: Arc<crate::config::Tenant>, lease: &Lease) {
+        self.relay = Some((
+            tenant,
+            serde_json::to_value(lease.binding()).expect("lease binding serializes"),
+        ));
         self.outcome = "unknown";
         for (key, value) in [
             ("app.tenant_id", lease.tenant_id.clone()),
@@ -185,12 +195,36 @@ impl RequestTrace {
             self.number("gen_ai.usage.output_tokens", output as f64);
         }
     }
+    pub fn usage_detail(
+        &mut self,
+        cache_read: Option<u64>,
+        cache_write: Option<u64>,
+        reasoning: Option<u64>,
+        cost: Option<f64>,
+    ) {
+        for (name, value) in [
+            ("gen_ai.usage.cache_read_tokens", cache_read),
+            ("gen_ai.usage.cache_write_tokens", cache_write),
+            ("gen_ai.usage.reasoning_tokens", reasoning),
+        ] {
+            if let Some(value) = value {
+                self.number(name, value as f64);
+            }
+        }
+        if let Some(cost) = cost.filter(|cost| cost.is_finite() && *cost >= 0.0) {
+            self.number("gen_ai.usage.cost_usd", cost);
+        }
+    }
+    pub fn failure(&mut self, outcome: &'static str, code: &'static str) {
+        self.outcome = outcome;
+        self.error_code = Some(code);
+    }
+    pub fn error_code(&self) -> Option<&'static str> {
+        self.error_code
+    }
 }
 impl Drop for RequestTrace {
     fn drop(&mut self) {
-        let Some(send) = self.sink.0.clone() else {
-            return;
-        };
         if let Some(last) = self.last_chunk {
             self.max_gap = self.max_gap.max(last.elapsed());
         }
@@ -201,6 +235,9 @@ impl Drop for RequestTrace {
             );
         }
         self.attribute("inference.outcome", self.outcome.into());
+        if let Some(code) = self.error_code {
+            self.attribute("error.type", code.into());
+        }
         self.number(
             "inference.max_chunk_gap_ms",
             self.max_gap.as_secs_f64() * 1000.0,
@@ -210,11 +247,51 @@ impl Drop for RequestTrace {
             self.downstream.as_secs_f64() * 1000.0,
         );
         self.stages.push(json!({"traceId":self.trace_id,"spanId":self.span_id,"parentSpanId":self.parent_span_id,"name":"gen_ai.client.inference","kind":3,"startTimeUnixNano":self.unix_nanos.to_string(),"endTimeUnixNano":(self.unix_nanos+self.started.elapsed().as_nanos()).to_string(),"attributes":self.attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}));
-        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"model-broker"}}]},"scopeSpans":[{"scope":{"name":"system.model-broker"},"spans":self.stages}]}]});
-        if send.try_send(body).is_err() {
+        let sent = if let Some((tenant, mut body)) = self.relay.take() {
+            body["spans"] = json!(self.stages);
+            relay_exporter().try_send((tenant, body)).is_ok()
+        } else if let Some(send) = &self.sink.0 {
+            let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"model-broker"}}]},"scopeSpans":[{"scope":{"name":"system.model-broker"},"spans":self.stages}]}]});
+            send.try_send(body).is_ok()
+        } else {
+            return;
+        };
+        if !sent {
             tracing::warn!("Model telemetry queue full; sample dropped");
         }
     }
+}
+
+type RelaySample = (Arc<crate::config::Tenant>, Value);
+
+fn relay_exporter() -> &'static mpsc::Sender<RelaySample> {
+    static RELAY: OnceLock<mpsc::Sender<RelaySample>> = OnceLock::new();
+    RELAY.get_or_init(|| {
+        let (send, mut receive) = mpsc::channel::<RelaySample>(1024);
+        tokio::spawn(async move {
+            while let Some((tenant, body)) = receive.recv().await {
+                let mut accepted = false;
+                for attempt in 0..3 {
+                    if tenant
+                        .authority
+                        .post::<_, Value>("/internal/models/telemetry", &body)
+                        .await
+                        .is_ok_and(|result| result["accepted"] == true)
+                    {
+                        accepted = true;
+                        break;
+                    }
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+                if !accepted {
+                    tracing::warn!("Model telemetry relay unavailable; sample dropped");
+                }
+            }
+        });
+        send
+    })
 }
 
 #[cfg(test)]

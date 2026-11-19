@@ -20,7 +20,14 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod browse;
+mod installation;
 mod signal_releases;
+
+pub(crate) use browse::{
+    Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
+    WINDOW, browse, read_incident, sources_for, work_for,
+};
+pub use installation::retire as retire_installation_projects;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -81,19 +88,24 @@ fn private(value: Value) -> Response {
 struct Selection {
     view: Option<String>,
 }
-async fn list(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, project)): Path<(Uuid, Uuid)>,
-    Query(selection): Query<Selection>,
-) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+/// The record lists the Signals page reads with `?view=`. The System MCP names each one
+/// (`system_mcp::signals::VIEW_PARITY`).
+pub(crate) const VIEWS: [&str; 4] = ["credentials", "issues", "incidents", "inference"];
+
+/// A Signals record list: `credentials`, `issues`, `incidents` or `inference`, only this
+/// project's records.
+pub(crate) async fn records(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    view: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
-    let name = match selection.view.as_deref() {
-        None | Some("credentials") => "telemetry/credentials",
-        Some("issues") => "issues",
-        Some("incidents") => "incidents",
-        Some("inference") => "inference",
+    let name = match view.unwrap_or("credentials") {
+        "credentials" => "telemetry/credentials",
+        view if VIEWS.contains(&view) => view,
         _ => return Err(AppError::Invalid("Choose a supported Signals view.".into())),
     };
     let data =
@@ -110,24 +122,48 @@ async fn list(
                 )
                 .await?
         };
-    let items = data["items"]
+    Ok(data["items"]
         .as_array()
-        .ok_or_else(|| AppError::Unavailable("Signals returned invalid records.".into()))?
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "Signals sent data Studio cannot read. Ask an administrator to check Signals."
+                    .into(),
+            )
+        })?
         .iter()
         .filter(|item| item["project_id"] == backend && item["tenant_id"] == tenant)
         .cloned()
-        .collect::<Vec<_>>();
-    let endpoint = format!("{}/otlp", state.config.public_origin.trim_end_matches('/'));
-    Ok(private(
-        json!({"items":items,"endpoint":endpoint,"grpc_endpoint":grpc_endpoint(&state.config.public_origin, studio_core::env::var("STUDIO_OTLP_GRPC_ORIGIN").ok().as_deref())?}),
-    ))
+        .collect())
+}
+/// Where applications send telemetry: the OTLP HTTP and gRPC endpoints.
+pub(crate) fn endpoints(state: &AppState) -> AppResult<Value> {
+    let origin = &state.config.public_origin;
+    let endpoint = format!("{}/otlp", origin.trim_end_matches('/'));
+    let configured = studio_core::env::var("STUDIO_OTLP_GRPC_ORIGIN").ok();
+    let grpc = grpc_endpoint(origin, configured.as_deref())?;
+    Ok(json!({"endpoint":endpoint,"grpc_endpoint":grpc}))
+}
+async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(selection): Query<Selection>,
+) -> AppResult<Response> {
+    let view = selection.view.as_deref();
+    let items = records(&state, user.user_id, org, project, view).await?;
+    let mut data = endpoints(&state)?;
+    data["items"] = json!(items);
+    Ok(private(data))
 }
 fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
     let Some(origin) = configured else {
         return Ok(default.to_owned());
     };
-    let url = url::Url::parse(origin)
-        .map_err(|_| AppError::Unavailable("Invalid OTLP gRPC origin.".into()))?;
+    let url = url::Url::parse(origin).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
+        )
+    })?;
     if url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -138,7 +174,9 @@ fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
             || (url.scheme() == "http"
                 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
     {
-        return Err(AppError::Unavailable("Invalid OTLP gRPC origin.".into()));
+        return Err(AppError::Unavailable(
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
+        ));
     }
     Ok(origin.trim_end_matches('/').to_owned())
 }
@@ -213,7 +251,23 @@ async fn revoke(
     Path((org, project, credential)): Path<(Uuid, Uuid, Uuid)>,
     Json(input): Json<Revoke>,
 ) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    let (actor, operation) = (user.user_id, input.operation_id);
+    Ok(private(
+        revoke_credential(&state, actor, org, project, credential, operation).await?,
+    ))
+}
+
+/// Revokes one of the project's application credentials under the member's
+/// `manage_access`, once per operation. Its token stops working; this cannot be undone.
+pub(crate) async fn revoke_credential(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    credential: Uuid,
+    operation: Uuid,
+) -> AppResult<Value> {
+    let (tenant, backend) = scope(state, actor, org, project, true).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let id = credential.to_string();
@@ -226,17 +280,15 @@ async fn revoke(
     {
         return Err(AppError::Forbidden);
     }
-    Ok(private(
-        client
-            .signals(
-                &backend,
-                &tenant,
-                &["v1", "telemetry", "credentials", &id, "revoke"],
-                &input.operation_id.to_string(),
-                &json!({}),
-            )
-            .await?,
-    ))
+    client
+        .signals(
+            &backend,
+            &tenant,
+            &["v1", "telemetry", "credentials", &id, "revoke"],
+            &operation.to_string(),
+            &json!({}),
+        )
+        .await
 }
 
 fn require_local_producer(client: &Clients, backend: &str, tenant: &str) -> AppResult<()> {
@@ -263,17 +315,25 @@ async fn ingest(
     let authorization = headers
         .get(header::AUTHORIZATION)
         .ok_or(AppError::Forbidden)?;
-    let base = studio_core::env::var("STUDIO_SIGNALS_URL")
-        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
-    let url = url::Url::parse(&base)
-        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
+    let base = studio_core::env::var("STUDIO_SIGNALS_URL").map_err(|_| {
+        AppError::Unavailable(
+            "Telemetry is not set up for this installation. Ask an administrator to set it up."
+                .into(),
+        )
+    })?;
+    let url = url::Url::parse(&base).map_err(|_| {
+        AppError::Unavailable(
+            "Telemetry is not set up for this installation. Ask an administrator to set it up."
+                .into(),
+        )
+    })?;
     if !["http", "https"].contains(&url.scheme())
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return Err(AppError::Unavailable(
-            "Invalid telemetry service origin.".into(),
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
         ));
     }
     let client = reqwest::Client::builder()
@@ -289,23 +349,21 @@ async fn ingest(
             request = request.header(key, value)
         }
     }
-    let upstream = request
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| AppError::Unavailable("Telemetry collector is unavailable.".into()))?;
+    let upstream = request.body(body).send().await.map_err(|_| {
+        AppError::Unavailable(
+            "The telemetry collector is unavailable. Try again in a few minutes.".into(),
+        )
+    })?;
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let mut upstream = upstream;
     let mut body = Vec::new();
-    while let Some(chunk) = upstream
-        .chunk()
-        .await
-        .map_err(|_| AppError::Unavailable("Telemetry response interrupted.".into()))?
-    {
+    while let Some(chunk) = upstream.chunk().await.map_err(|_| {
+        AppError::Unavailable("The telemetry response stopped early. Try again.".into())
+    })? {
         if body.len() + chunk.len() > 4 * 1024 * 1024 {
             return Err(AppError::Unavailable(
-                "Telemetry response exceeded its bound.".into(),
+                "The telemetry response is too large. Narrow the filter, then try again.".into(),
             ));
         }
         body.extend_from_slice(&chunk)
@@ -320,12 +378,15 @@ async fn ingest(
     Ok(response)
 }
 
-async fn issue_detail(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, project, issue)): Path<(Uuid, Uuid, Uuid)>,
-) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+/// One issue with its finding, occurrences, incidents, investigations and resolutions.
+pub(crate) async fn issue(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    issue: Uuid,
+) -> AppResult<Value> {
+    let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let data = Clients::configured(org)?
         .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
@@ -333,7 +394,47 @@ async fn issue_detail(
     if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
         return Err(AppError::Forbidden);
     }
-    Ok(private(data))
+    Ok(data)
+}
+
+async fn issue_detail(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        issue(&state, user.user_id, org, project, id).await?,
+    ))
+}
+
+/// Closes an incident under the member's `manage_access`, once per operation.
+pub(crate) async fn close(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    incident: Uuid,
+    operation: Uuid,
+    reason: &str,
+) -> AppResult<Value> {
+    let (tenant, backend) = scope(state, actor, org, project, true).await?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    let id = incident.to_string();
+    let record = client
+        .signals_read(&backend, &tenant, &["v1", "incidents", &id])
+        .await?;
+    if record["tenant_id"] != tenant || record["project_id"] != backend {
+        return Err(AppError::Forbidden);
+    }
+    client
+        .signals(
+            &backend,
+            &tenant,
+            &["v1", "incidents", &id, "close"],
+            &operation.to_string(),
+            &json!({"reason":reason}),
+        )
+        .await
 }
 
 #[derive(Deserialize)]
@@ -348,24 +449,17 @@ async fn close_incident(
     Path((org, project, incident)): Path<(Uuid, Uuid, Uuid)>,
     Json(input): Json<CloseIncident>,
 ) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
-    let client = Clients::configured(org)?.within_signals_project(project);
-    let id = incident.to_string();
-    let record = client
-        .signals_read(&backend, &tenant, &["v1", "incidents", &id])
-        .await?;
-    if record["tenant_id"] != tenant || record["project_id"] != backend {
-        return Err(AppError::Forbidden);
-    }
+    let (actor, operation) = (user.user_id, input.operation_id);
     Ok(private(
-        client
-            .signals(
-                &backend,
-                &tenant,
-                &["v1", "incidents", &id, "close"],
-                &input.operation_id.to_string(),
-                &json!({"reason":input.reason}),
-            )
-            .await?,
+        close(
+            &state,
+            actor,
+            org,
+            project,
+            incident,
+            operation,
+            &input.reason,
+        )
+        .await?,
     ))
 }

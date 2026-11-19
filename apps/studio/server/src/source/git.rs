@@ -81,6 +81,22 @@ impl Checkout {
         input: Option<&str>,
         date: Option<&str>,
     ) -> AppResult<String> {
+        match self.exit(args, input, date).await? {
+            (0, output) => Ok(output),
+            _ => Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            )),
+        }
+    }
+
+    /// Run `git` and return its exit code with its output, for commands such as
+    /// `merge-tree` whose non-zero result is an answer rather than a failure.
+    pub async fn exit(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        date: Option<&str>,
+    ) -> AppResult<(i32, String)> {
         let mut command = hardened(self.path(), Some(&format!("Bearer {}", self.token)));
         command
             .args(args)
@@ -111,18 +127,18 @@ impl Checkout {
                 )
             })?
             .map_err(|e| AppError::Internal(e.into()))?;
-        if !output.status.success() {
-            return Err(AppError::Conflict(
-                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
-            ));
-        }
+        let code = output.status.code().unwrap_or(-1);
         if output.stdout.len() > 1024 * 1024 {
             return Err(AppError::Invalid(
                 "Source review exceeds 1 MiB. Review this commit in your Git client.".into(),
             ));
         }
+        if code != 0 {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            return Ok((code, text));
+        }
         String::from_utf8(output.stdout)
-            .map(|value| value.trim().to_owned())
+            .map(|value| (0, value.trim().to_owned()))
             .map_err(|e| AppError::Internal(e.into()))
     }
 }
@@ -133,7 +149,7 @@ pub(super) fn our_git_token() -> AppResult<String> {
         .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(AppError::Unavailable(
-            "Invalid Our Git merge credential.".into(),
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
         ));
     }
     Ok(token)
@@ -192,7 +208,9 @@ pub(crate) async fn branch_subjects(
         || remote.chars().any(char::is_control)
         || !valid_branch(branch)
     {
-        return Err(AppError::Invalid("Invalid source branch.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot use this branch name. Enter a different branch.".into(),
+        ));
     }
     let checkout = Checkout::empty(remote).await?;
     let spec = format!("+refs/heads/{branch}:refs/heads/tip");

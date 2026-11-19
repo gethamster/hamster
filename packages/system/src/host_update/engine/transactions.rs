@@ -78,18 +78,76 @@ impl Engine<'_> {
         pins: &BTreeMap<String, String>,
         selection: &Selection,
     ) -> Result<Resolved> {
-        let base =
-            self.checked_platform(stage::resolve(self.source, &self.state, uri, &self.pem)?)?;
+        let (base, pins) = self.selected_manifests(uri, pins, selection)?;
+        self.materialize_selection(base, pins)
+    }
+    fn selected_manifests(
+        &self,
+        uri: &str,
+        pins: &BTreeMap<String, String>,
+        selection: &Selection,
+    ) -> Result<(stage::Verified, BTreeMap<String, stage::Verified>)> {
+        let base = stage::load(self.source, uri, &self.pem)?;
+        self.check_manifest_platform(&base.release)?;
         let mut effective = pins.clone();
         effective.extend(selection.pins.clone());
-        let mut resolved = BTreeMap::new();
+        let mut verified = BTreeMap::new();
         for (id, release) in effective {
             ensure!(
                 base.release.artifacts.contains_key(&id),
                 "pinned component not in target release"
             );
-            resolved.insert(id, self.resolve_release(&release)?);
+            let manifest = match stage::cached_manifest(&self.state, &release, &self.pem)? {
+                Some(manifest) => manifest,
+                None => stage::load(
+                    self.source,
+                    &self
+                        .source
+                        .immutable_manifest_uri(&release, &self.config.update_manifest_uri)?,
+                    &self.pem,
+                )?,
+            };
+            ensure!(
+                manifest.release.release_id == release,
+                "immutable release object identity mismatch"
+            );
+            self.check_manifest_platform(&manifest.release)?;
+            ensure!(
+                manifest.release.artifacts.contains_key(&id),
+                "pinned release omits selected artifact"
+            );
+            verified.insert(id, manifest);
         }
+        Ok((base, verified))
+    }
+    pub(super) fn check_manifest_platform(&self, release: &ReleaseManifest) -> Result<()> {
+        ensure!(
+            release.platform == self.host.platform(),
+            "signed release platform differs from this installation"
+        );
+        Ok(())
+    }
+    fn materialize_selection(
+        &self,
+        base: stage::Verified,
+        pins: BTreeMap<String, stage::Verified>,
+    ) -> Result<Resolved> {
+        let base = stage::materialize(self.source, &self.state, base, &self.pem, None)?;
+        let resolved = pins
+            .into_iter()
+            .map(|(id, manifest)| {
+                Ok((
+                    id,
+                    stage::materialize(
+                        self.source,
+                        &self.state,
+                        manifest,
+                        &self.pem,
+                        Some(&self.config.catalog_path),
+                    )?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         super::super::compose::compose(base, &resolved)
     }
     pub fn plan(
@@ -120,7 +178,9 @@ impl Engine<'_> {
         let held = if planned.no_change {
             None
         } else {
-            self.host.hold(&release.catalog)?
+            self.host
+                .hold(&release.catalog, &planned.services)?
+                .map(|hold| hold.to_string())
         };
         Ok(
             json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change,"held":held}),
@@ -134,6 +194,7 @@ impl Engine<'_> {
     ) -> Result<Value> {
         self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.state.remove("held-release.json")?;
         self.apply_locked(uri, request, pins)
     }
@@ -153,8 +214,24 @@ impl Engine<'_> {
             "interrupted update requires explicit rollback recovery"
         );
         let before = self.initialise()?;
-        let resolved = self.selected_release(uri, pins, &before)?;
-        self.apply_resolved_locked(resolved, request, before)
+        ensure!(
+            !self.state.path("reader-journal.json")?.exists(),
+            "finish pending reader installation before application updates"
+        );
+        let (base, pins) = self.selected_manifests(uri, pins, &before)?;
+        let candidates = std::iter::once(&base.release)
+            .chain(pins.values().map(|manifest| &manifest.release))
+            .collect::<Vec<_>>();
+        let cleanup_held = self
+            .cleanup_candidates(&candidates)
+            .err()
+            .map(|error| error.to_string());
+        let resolved = self.materialize_selection(base, pins)?;
+        let mut outcome = self.apply_resolved_locked(resolved, request, before)?;
+        if outcome["cleanup_held"].is_null() {
+            outcome["cleanup_held"] = serde_json::to_value(cleanup_held)?;
+        }
+        Ok(outcome)
     }
     pub(super) fn apply_resolved_locked(
         &self,
@@ -243,13 +320,12 @@ impl Engine<'_> {
             };
             Self::bind_observation(&mut selected, track_observation);
             self.state.write("selection.json", &selected)?;
+            let cleanup_held = self.cleanup().err().map(|error| error.to_string());
             return Ok(
-                json!({"status":"ready","changed":false,"release_id":resolved.release.release_id}),
+                json!({"status":"ready","changed":false,"release_id":resolved.release.release_id,"cleanup_held":cleanup_held}),
             );
         }
-        if let Some(reason) = self.host.hold(&resolved.catalog)? {
-            anyhow::bail!(reason);
-        }
+        self.admit(&resolved.catalog, &plan.services)?;
         self.verify_receipt(
             before
                 .current
@@ -264,6 +340,8 @@ impl Engine<'_> {
             &proposed.artifacts,
             &self.config.release_dir,
         )?;
+        // A download can take minutes; a hold that began meanwhile still stops nothing.
+        self.admit(&resolved.catalog, &plan.services)?;
         let journal = Journal {
             schema_version: 1,
             operation_id: uuid::Uuid::new_v4().to_string(),
@@ -276,6 +354,15 @@ impl Engine<'_> {
         };
         self.state.write("journal.json", &journal)?;
         self.finish_journal(&journal, &path)
+    }
+    /// Refuse to proceed while the host holds this update. A wait stays typed so
+    /// Settings can tell it from a failure; a block keeps its plain reason.
+    fn admit(&self, catalog: &Value, services: &[String]) -> Result<()> {
+        match self.host.hold(catalog, services)? {
+            None => Ok(()),
+            Some(Hold::Block(reason)) => anyhow::bail!(reason),
+            Some(wait) => Err(wait.into()),
+        }
     }
     fn bind_observation(
         selection: &mut Selection,
@@ -468,7 +555,8 @@ impl Engine<'_> {
         );
         self.state.write("selection.json", &journal.before)?;
         self.state.remove("journal.json")?;
-        Ok(json!({"status":"ready","rolled_back_to":old.release_id}))
+        let cleanup_held = self.cleanup().err().map(|error| error.to_string());
+        Ok(json!({"status":"ready","rolled_back_to":old.release_id,"cleanup_held":cleanup_held}))
     }
     pub fn rollback(&self) -> Result<Value> {
         if self.config.general_release_only {
@@ -493,6 +581,9 @@ impl Engine<'_> {
             !self.state.path("quiesced.json")?.exists(),
             "cannot roll back during image replacement"
         );
+        if !self.state.path("journal.json")?.exists() {
+            self.require_no_pending_resume()?;
+        }
         if let Some(journal) = self.state.read::<Journal>("journal.json")? {
             // A crash after the selection commit leaves an applying journal for a release that already passed health.
             if journal.phase == "applying"

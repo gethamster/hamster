@@ -15,18 +15,21 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .filter(|n| *n >= 0)
         .ok_or(AppError::Forbidden)
 }
-fn exhausted() -> AppError {
-    AppError::Conflict("The model call or byte budget is exhausted.".into())
-}
 fn config() -> AppResult<studio_core::model_access_config::Config> {
     if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {
-        let policy = serde_json::from_str(&policy)
-            .map_err(|_| AppError::Invalid("Invalid provider model policy.".into()))?;
+        let policy = serde_json::from_str(&policy).map_err(|_| {
+            AppError::Invalid(
+                "This installation’s model limits are not valid, so Studio can’t start the model call. Ask the people who run this Studio installation.".into(),
+            )
+        })?;
         // Direct OpenShell calls use admission accounting without the hosted broker transport.
         return studio_core::model_access_config::Config::new(
             tenant()?,
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
-                .map_err(|_| AppError::Unavailable("Provider admission is unavailable.".into()))?,
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").map_err(|_| {
+                AppError::Unavailable(
+                    "Model access is unavailable. Try again in a few minutes.".into(),
+                )
+            })?,
             policy,
         );
     }
@@ -44,8 +47,11 @@ pub(crate) fn hosted_config() -> AppResult<studio_core::model_access_config::Con
     {
         return Ok(config.admission);
     }
-    crate::model_access::config::from_env()?
-        .ok_or_else(|| AppError::Unavailable("Hosted provider admission is unavailable.".into()))
+    crate::model_access::config::from_env()?.ok_or_else(|| {
+        AppError::Unavailable(
+            "Hosted model access is unavailable. Try again in a few minutes.".into(),
+        )
+    })
 }
 /// Return None only for calls still owned by the installation's existing model path.
 pub(crate) async fn try_execute(
@@ -67,8 +73,7 @@ pub(crate) async fn try_execute(
         };
     }
     let (state, context) = native::scoped(state, &args["scope"]).await?;
-    let Some(selection) = selected(&state, &context, args["scope"]["specialist"].as_str()).await?
-    else {
+    let Some(selection) = selected(&state, &context).await? else {
         return Ok(None);
     };
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
@@ -111,8 +116,9 @@ fn projection(
     cfg: &studio_core::model_access_config::Config,
 ) -> AppResult<Value> {
     let deadline: DateTime<Utc> = row.get("deadline");
+    // An ended window is replaced by the next call (`interactive_window`).
     if deadline <= Utc::now() {
-        return Err(exhausted());
+        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
     }
     Ok(
         json!({"kind":"bounded_calls","budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
@@ -134,6 +140,14 @@ async fn reserve(
     selection: &selection::Selection,
     args: &Value,
 ) -> AppResult<Value> {
+    // The coding class needs the hosted transport, which this direct path is not.
+    if crate::model_access::coding::BudgetClass::of(args)?
+        != crate::model_access::coding::BudgetClass::Conversation
+    {
+        return Err(crate::model_access::denied(
+            "reserve: coding class needs the hosted transport",
+        ));
+    }
     let cfg = config()?;
     let current = interactive(state, ctx, &cfg).await?;
     let call = id(args, "callId")?;
@@ -164,38 +178,46 @@ async fn reserve(
         .fetch_one(&mut *tx)
         .await?;
     let policy = projection(&row, selection, &cfg)?;
-    // Shared admission windows include calls made before a model-default change.
-    let totals=sqlx::query("SELECT coalesce(sum(calls),0)::bigint AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT count(*)::bigint AS calls,coalesce(sum(input_bytes),0)::bigint AS input,coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint AS output FROM provider_model_calls WHERE budget_id=$1 UNION ALL SELECT count(*)::bigint,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint FROM model_call_permits WHERE interactive_budget_id=$1) totals")
-        .bind(row.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
+    // These are the hosted path's windows, so they answer with the same refusals
+    // (`model_access::permits`): first a request no window can ever hold, then a used window.
+    if input > number(&policy, "maxInputBytes")?
+        || input > aggregate.get::<i64, _>("max_input_bytes")
+    {
+        return Err(ModelRefusal::ModelRequestTooLarge.into());
+    }
+    // Shared admission windows include calls made before a model-default change, counted
+    // by the same rule as hosted calls.
+    let totals =
+        crate::model_access::budget_usage(&mut tx, row.get::<Uuid, _>("id"), false).await?;
     if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
         || totals
             .get::<i64, _>("input")
             .checked_add(input)
             .is_none_or(|v| v > number(&policy, "maxInputBytes").unwrap_or(0))
     {
-        return Err(exhausted());
+        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
     }
     let output = number(&policy, "maxOutputBytes")?
         .checked_sub(totals.get("output"))
         .filter(|v| *v > 0)
-        .ok_or_else(exhausted)?;
-    let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
-    let aggregate_totals=sqlx::query("SELECT coalesce(sum(calls),0)::bigint AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT count(*)::bigint AS calls,coalesce(sum(input_bytes),0)::bigint AS input,coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint AS output FROM provider_model_calls WHERE aggregate_budget_id=$1 UNION ALL SELECT count(*)::bigint,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint FROM model_call_permits WHERE aggregate_budget_id=$1) totals")
-        .bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+        .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
+    let aggregate_totals =
+        crate::model_access::budget_usage(&mut tx, aggregate.get::<Uuid, _>("id"), true).await?;
     if aggregate_totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls")
         || aggregate_totals
             .get::<i64, _>("input")
             .checked_add(input)
             .is_none_or(|v| v > aggregate.get::<i64, _>("max_input_bytes"))
     {
-        return Err(exhausted());
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let output = output.min(
         aggregate
             .get::<i64, _>("max_output_bytes")
             .checked_sub(aggregate_totals.get("output"))
             .filter(|v| *v > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     let max_tokens = number(&policy, "maxTokens")?;
     let requested = args["requestedOutputTokens"]
@@ -249,7 +271,7 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
                 .await?;
         if saved != Some(receipt) {
             return Err(AppError::Conflict(
-                "Model accounting receipt changed.".into(),
+                "The model usage record changed. Send the message again.".into(),
             ));
         }
     }

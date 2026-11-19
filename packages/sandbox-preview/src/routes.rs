@@ -36,6 +36,7 @@ pub fn control(app: App) -> Router {
         .route("/sandbox-previews/launch", post(launch))
         .route("/sandbox-previews/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(16_384))
+        .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
 }
 
@@ -46,6 +47,7 @@ pub fn public(app: App) -> Router {
         .route("/__preview/launch", post(consume))
         .fallback(guest)
         .layer(DefaultBodyLimit::max(4096))
+        .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
 }
 

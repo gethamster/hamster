@@ -21,6 +21,10 @@ pub struct Resolved {
     pub release: ReleaseManifest,
     pub catalog: Value,
 }
+pub(super) struct Verified {
+    pub release: ReleaseManifest,
+    bytes: Option<Vec<u8>>,
+}
 fn digest(path: &Path) -> Result<(String, u64)> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
@@ -60,7 +64,7 @@ fn cache_dir(state: &State) -> Result<PathBuf> {
     crate::native_profile::paths::private_directory(&path)?;
     Ok(path)
 }
-fn recover_downloads(path: &Path) -> Result<()> {
+pub(super) fn recover_downloads(path: &Path) -> Result<()> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         if entry
@@ -160,13 +164,7 @@ fn remember(state: &State, release: &ReleaseManifest, bytes: &[u8], pem: &str) -
     }
     state.write(&name, &serde_json::from_slice::<Value>(bytes)?)
 }
-pub fn cached(
-    source: &dyn Storage,
-    state: &State,
-    id: &str,
-    pem: &str,
-    baked_catalog: &Path,
-) -> Result<Option<Resolved>> {
+pub(super) fn cached_manifest(state: &State, id: &str, pem: &str) -> Result<Option<Verified>> {
     ensure!(
         super::model::identifier(id),
         "invalid cached release identity"
@@ -174,67 +172,81 @@ pub fn cached(
     let Some(envelope) = state.read::<Value>(&format!("release-{id}.json"))? else {
         return Ok(None);
     };
-    let release = verify_envelope(&serde_json::to_vec(&envelope)?, pem)?;
-    ensure!(release.release_id == id, "cached release identity mismatch");
-    let baked = if valid(
-        baked_catalog,
-        &release.catalog.sha256,
-        release.catalog.bytes,
-    )? {
-        Some(baked_catalog)
-    } else {
-        None
-    };
-    let path = acquire(
-        source,
-        state,
-        &release.catalog.uri,
-        &release.catalog.sha256,
-        release.catalog.bytes,
-        baked,
-    )?;
-    let catalog: Value = serde_json::from_slice(&fs::read(path)?)?;
-    validate_catalog(&catalog, &release)?;
-    Ok(Some(Resolved { release, catalog }))
+    let mut verified = verify_bytes("", serde_json::to_vec(&envelope)?, pem)?;
+    ensure!(
+        verified.release.release_id == id,
+        "cached release identity mismatch"
+    );
+    verified.bytes = None;
+    Ok(Some(verified))
 }
-pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Result<Resolved> {
+pub fn cached(
+    source: &dyn Storage,
+    state: &State,
+    id: &str,
+    pem: &str,
+    baked_catalog: &Path,
+) -> Result<Option<Resolved>> {
+    cached_manifest(state, id, pem)?
+        .map(|verified| materialize(source, state, verified, pem, Some(baked_catalog)))
+        .transpose()
+}
+pub(super) fn load(source: &dyn Storage, uri: &str, pem: &str) -> Result<Verified> {
     let mut bytes = Vec::new();
     ensure!(
         source.fetch_uri(uri, MAX_MANIFEST_BYTES as u64, &mut bytes)?,
         "signed release manifest is not available"
     );
-    resolve_bytes(source, state, uri, &bytes, pem)
+    verify_bytes(uri, bytes, pem)
 }
-
-pub(super) fn resolve_bytes(
-    source: &dyn Storage,
-    state: &State,
-    uri: &str,
-    bytes: &[u8],
-    pem: &str,
-) -> Result<Resolved> {
+pub(super) fn verify_bytes(uri: &str, bytes: Vec<u8>, pem: &str) -> Result<Verified> {
     ensure!(
         bytes.len() <= MAX_MANIFEST_BYTES,
         "release envelope exceeds bound"
     );
-    let release = verify_envelope(bytes, pem)?;
+    let release = verify_envelope(&bytes, pem)?;
     if let Ok((tag, _)) = super::model::github_asset(uri) {
         ensure!(
             release.release_id == tag,
             "immutable release object identity mismatch"
         );
     }
-    let path = acquire(
-        source,
-        state,
-        &release.catalog.uri,
-        &release.catalog.sha256,
-        release.catalog.bytes,
-        None,
-    )?;
-    let catalog: Value = serde_json::from_slice(&fs::read(path)?)?;
+    Ok(Verified {
+        release,
+        bytes: Some(bytes),
+    })
+}
+pub fn resolve(source: &dyn Storage, state: &State, uri: &str, pem: &str) -> Result<Resolved> {
+    materialize(source, state, load(source, uri, pem)?, pem, None)
+}
+pub(super) fn materialize(
+    source: &dyn Storage,
+    state: &State,
+    verified: Verified,
+    pem: &str,
+    baked_catalog: Option<&Path>,
+) -> Result<Resolved> {
+    let Verified { release, bytes } = verified;
+    let baked = match baked_catalog {
+        Some(path) if valid(path, &release.catalog.sha256, release.catalog.bytes)? => Some(path),
+        _ => None,
+    };
+    let path: std::borrow::Cow<'_, Path> = match baked {
+        Some(path) => std::borrow::Cow::Borrowed(path),
+        None => std::borrow::Cow::Owned(acquire(
+            source,
+            state,
+            &release.catalog.uri,
+            &release.catalog.sha256,
+            release.catalog.bytes,
+            None,
+        )?),
+    };
+    let catalog: Value = serde_json::from_slice(&fs::read(path.as_ref())?)?;
     validate_catalog(&catalog, &release)?;
-    remember(state, &release, bytes, pem)?;
+    if let Some(bytes) = bytes {
+        remember(state, &release, &bytes, pem)?;
+    }
     Ok(Resolved { release, catalog })
 }
 pub fn baked(
@@ -406,6 +418,53 @@ mod tests {
                 None
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn validated_raw_cache_hit_bypasses_full_cache_admission() {
+        let temp = tempfile::tempdir().expect("temp");
+        let state = State::new(&temp.path().canonicalize().expect("canonical")).expect("state");
+        let source = Source {
+            bytes: b"verified".to_vec(),
+            calls: Cell::new(0),
+        };
+        let cache = cache_dir(&state).expect("cache");
+        let filler = cache.join("f".repeat(64));
+        File::create(&filler)
+            .expect("filler")
+            .set_len(CACHE_BUDGET)
+            .expect("sparse full cache");
+        let sha = format!("{:x}", Sha256::digest(&source.bytes));
+        let path = cache.join(&sha);
+        fs::write(&path, &source.bytes).expect("cached artifact");
+        assert_eq!(
+            acquire(
+                &source,
+                &state,
+                "gs://system-test-system-artifacts/r/a",
+                &sha,
+                8,
+                None,
+            )
+            .expect("validated cache hit"),
+            path
+        );
+        fs::write(&path, b"tampered").expect("tamper");
+        assert!(
+            acquire(
+                &source,
+                &state,
+                "gs://system-test-system-artifacts/r/a",
+                &sha,
+                8,
+                None,
+            )
+            .is_err()
+        );
+        assert_eq!(source.calls.get(), 0);
+        assert_eq!(
+            fs::metadata(filler).expect("retained filler").len(),
+            CACHE_BUDGET
         );
     }
     #[test]

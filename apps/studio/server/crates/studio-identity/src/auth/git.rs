@@ -1,4 +1,5 @@
 //! Verify Git credentials with their issuer before applying Studio project roles.
+mod public;
 mod receive;
 use super::{identity::ZitadelClient, tenant_roles};
 use crate::{AppState, error::AppError};
@@ -7,7 +8,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -18,6 +19,9 @@ pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/internal/git/authorize", get(authorize))
         .route("/internal/git/receive-pack", post(receive::receive))
+        .route("/git", any(public::serve))
+        .route("/git/", any(public::serve))
+        .route("/git/{*rest}", any(public::serve))
 }
 
 struct Config {
@@ -239,6 +243,17 @@ fn transport() -> Result<reqwest::Client, StatusCode> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// For Git transfers: no total limit short of an hour, so a large clone or push ends.
+fn streaming_transport() -> Result<reqwest::Client, StatusCode> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(3600))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }

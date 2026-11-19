@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const artifact=Buffer.from('fixture artifact');
 const digest=createHash('sha256').update(artifact).digest('hex');
@@ -18,14 +19,18 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror', error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+const painted=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+const savedToast=toastWith(page, 'Release settings saved.');
 const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
 let configurationEditable=true;
 let repositories;
+let buildsFailure=false;
 const queuedAt=1_700_000_000, startedAt=queuedAt+600, finishedAt=startedAt+600;
 const builds=[{id,state:'succeeded',queued_at:queuedAt,started_at:startedAt,finished_at:finishedAt,source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
+await page.route('**/api/v1/organizations/org-1/projects/*/build-connection', route => reply(route, {connectionId:null,connections:[]}));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'New project'}],
@@ -33,6 +38,7 @@ await page.route('**/auth/session', route=>reply(route,{
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', route=>{
  const path=new URL(route.request().url()).pathname;
  if(path.endsWith('/changes'))return reply(route,{changes:[]});
+ if(buildsFailure&&route.request().method()==='GET'&&path.includes('/project-1/'))return reply(route,{error:'Release builds are temporarily unavailable.'},503);
  if(path.includes('/project-3/')) {
   if(route.request().method()==='GET')return reply(route,{available:true,configuration:null,builds:[],source:{provider:'github',repositoryId:'43',name:'example/component',branch:'main'},publicationAvailable:true});
   const input=route.request().postDataJSON();
@@ -71,21 +77,23 @@ try{
  await page.getByLabel('Recipe',{exact:true}).fill('ci/release.json');
  await page.getByLabel('Required checks',{exact:true}).fill('test, lint');
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
- await page.getByText('Release settings saved.',{exact:true}).waitFor();
+ await savedToast.waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
  assert.equal(configuration.mode,'build_only');
  assert.equal(configuration.recipe,'ci/release.json');
  assert.deepEqual(configuration.requiredChecks,['test','lint']);
  await page.getByLabel('Build environment',{exact:true}).fill('qa');
+ await savedToast.waitFor({state:'hidden'});
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
- await page.getByText('Release settings saved.',{exact:true}).waitFor();
+ await savedToast.waitFor();
  assert.equal(configuration.environment,'qa');
  variablesChanged=true;
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Release variables or secret versions have changed. Save settings to apply them.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isEnabled(),true);
+ await savedToast.waitFor({state:'hidden'});
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
- await page.getByText('Release settings saved.',{exact:true}).waitFor();
+ await savedToast.waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
  await page.getByRole('button',{name:'Close build settings',exact:true}).click();
  await page.getByRole('button',{name:'Quote the decision',exact:true}).click();
@@ -106,8 +114,14 @@ try{
  await page.getByRole('button',{name:'Build settings',exact:true}).click();
  configuration.revision++;
  await page.getByLabel('Recipe',{exact:true}).fill('stale.json');
+ const staleSave=page.waitForResponse(response=>response.request().method()!=='GET'&&response.status()===409);
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
- await page.getByRole('alert').waitFor();
+ await staleSave;
+ const saveRejection=page.getByRole('alert').filter({hasText:'Release settings changed. Reload before saving.'});
+ await saveRejection.waitFor();
+ assert.equal(await page.getByRole('form',{name:'Build settings',exact:true}).getAttribute('aria-describedby'),await saveRejection.getAttribute('id'),'the rejected save is linked to its form');
+ await painted();
+ assert.equal(await toastWith(page, 'Release settings changed. Reload before saving.').count(),0,'a rejected save stays at the form and does not toast');
  assert.equal(configuration.recipe,'ci/release.json');
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'stale.json','refresh preserves an unsaved settings draft');
@@ -147,7 +161,7 @@ try{
  await page.getByRole('combobox',{name:'Release mode',exact:true}).click();
  await page.getByRole('option',{name:'Build and publish',exact:true}).click();
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
- await page.getByText('Release settings saved.',{exact:true}).waitFor();
+ await savedToast.waitFor();
  if(process.env.RELEASES_INITIAL_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_INITIAL_SCREENSHOT});
  await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html#settings/projects/project-1/releases`);
  await page.getByRole('tab',{name:'Builds',exact:true}).click();
@@ -159,7 +173,10 @@ try{
  variablesChanged=true;
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
+ await page.getByRole('combobox',{name:'Build provider',exact:true}).waitFor();
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
+ await page.getByRole('button',{name:'Close build settings',exact:true}).click();
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
  repositories=[{repositoryId:'example/app',name:'example/app'},{repositoryId:'example/other',name:'example/other'}];
@@ -168,6 +185,64 @@ try{
  await page.reload();
  await page.waitForURL(/repository=example%2Fother$/);
  await page.locator('[aria-label="Filter build status"]',{hasText:'Build passed'}).first().waitFor();
+ builds[0] = {...builds[0], change:{...builds[0].change,
+  title:"Merge remote-tracking branch 'origin/main' into feat/invite-flow-scenarios",
+  author:'Jeremiah Harvey'}};
+ repositories=[...repositories,...['openshell','adam','signals','openshell-kata','zitadel','releases','delivery'].map(name=>({repositoryId:`example/${name}`,name:`example/${name}`}))];
+ await page.reload();
+ await page.getByRole('table',{name:'Build history',exact:true}).waitFor();
+ await page.evaluate(()=>document.documentElement.classList.add('dark'));
+ for (const width of [1280,720,390]) {
+  await page.setViewportSize({width,height:1000});
+  const repositoryPicker=page.getByRole('combobox',{name:'Repository',exact:true});
+  await repositoryPicker.click();
+  const popup=page.locator('.pill-picker-popup[aria-label="Repository"]');
+  await popup.waitFor();
+  const bounds=await popup.boundingBox();
+  assert.ok(bounds.width < 400,'Repository menu fits its contents');
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width,'Repository menu stays in the viewport');
+  if(process.env.RELEASES_MENU_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_MENU_SCREENSHOT,animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'hidden'});
+  const layout=await page.getByRole('table',{name:'Build history',exact:true}).evaluate(table=>({
+   viewport:window.innerWidth,pageWidth:document.documentElement.scrollWidth,
+   scrollWidth:table.parentElement.scrollWidth,clientWidth:table.parentElement.clientWidth,
+   cells:[...table.querySelectorAll('td')].map(cell=>getComputedStyle(cell).whiteSpace),
+   title:getComputedStyle(table.querySelector('.release-table-title')).whiteSpace,
+  }));
+  assert.ok(layout.pageWidth <= layout.viewport,'Only the table scrolls horizontally');
+  assert.ok(layout.scrollWidth > layout.clientWidth,'Long build rows scroll horizontally');
+  assert.ok(layout.cells.every(value=>value==='nowrap'));
+  assert.equal(layout.title,'nowrap');
+  if(process.env.RELEASES_LAYOUT_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_LAYOUT_SCREENSHOT,animations:'disabled'});
+  if(process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT && width===390)await page.screenshot({path:process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT,animations:'disabled'});
+ }
+ await page.getByRole('combobox',{name:'Repository',exact:true}).click();
+ await page.getByRole('option',{name:'example/app',exact:true}).click();
+ await page.waitForURL(/repository=example%2Fapp$/);
+ await page.getByRole('table',{name:'Build history',exact:true}).waitFor();
+ const buildsRegion=page.getByRole('region',{name:'Builds',exact:true});
+ buildsFailure=true;
+ const failedPoll=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/projects/project-1/releases')&&response.status()===503);
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await failedPoll;
+ await painted();
+ assert.equal(await page.getByText('Release builds are temporarily unavailable.',{exact:true}).count(),0,'a failed poll over loaded builds shows nothing');
+ assert.equal(await toastWith(page, 'Release builds are temporarily unavailable.').count(),0,'a failed poll over loaded builds does not toast');
+ assert.equal(await page.getByRole('table',{name:'Build history',exact:true}).count(),1,'a failed poll keeps the loaded builds');
+ const failedDetail=page.waitForResponse(response=>response.url().includes('/builds/')&&response.status()===503);
+ await buildsRegion.getByRole('button',{name:/Merge remote-tracking branch/}).click();
+ await failedDetail;
+ await buildsRegion.getByRole('alert').filter({hasText:'Release builds are temporarily unavailable.'}).waitFor();
+ const listReload=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/projects/project-1/releases')&&response.status()===503);
+ await page.getByRole('button',{name:'Close build details',exact:true}).click();
+ await page.getByRole('table',{name:'Build history',exact:true}).waitFor();
+ await listReload;
+ await painted();
+ await buildsRegion.getByRole('button',{name:'Try again',exact:true}).click();
+ await toastWith(page, 'Release builds are temporarily unavailable.').waitFor();
+ assert.equal(await page.getByRole('table',{name:'Build history',exact:true}).count(),1,'a failed Try again over loaded builds toasts and keeps them');
+ buildsFailure=false;
  assert.deepEqual(errors,[]);
  console.log('Release configuration, stale writes, separate publication status, project isolation, and narrow layout passed.');
 }finally{await browser.close();await server.close();}

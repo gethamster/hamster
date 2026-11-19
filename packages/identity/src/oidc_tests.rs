@@ -329,6 +329,43 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
     assert!(misread.is_empty(), "{misread:#?}");
 }
 
+/// A 404 for the discovery document means nothing serves the issuer at its address, as
+/// for a hosted tenant whose public route is not published: `NotServed`, which names the
+/// route, not `Rejected`, which reads as refused credentials. No credential is sent. Any
+/// other 4xx for discovery, and a 404 from the token endpoint, stay `Rejected`.
+#[tokio::test]
+async fn an_issuer_address_that_serves_no_discovery_document_is_not_served() {
+    let grant = |authority: Authority| async move {
+        let principal = Principal::new(authority.issuer.clone(), "agent-123").unwrap();
+        authority
+            .client_credentials(&principal, "system", &["system:call"], "client", "bad", 60)
+            .await
+            .err()
+    };
+    for (discovery, expected) in [(404, Error::NotServed), (403, Error::Rejected)] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(discovery))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let authority = Authority::new(&server.uri(), None).unwrap();
+        assert_eq!(grant(authority).await, Some(expected), "{discovery}");
+    }
+    let (server, authority, _, _) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    assert_eq!(grant(authority).await, Some(Error::Rejected));
+}
+
 /// An issuer at `https://localhost` whose certificate no configured root signs.
 async fn untrusted_tls_issuer() -> String {
     use tokio_rustls::rustls::{
@@ -360,4 +397,120 @@ async fn untrusted_tls_issuer() -> String {
         }
     });
     format!("https://localhost:{port}")
+}
+
+/// An issuer that stops answering after its metadata was read once keeps verifying
+/// tokens with the keys it last published. An issuer that answers with a refusal does not.
+#[tokio::test]
+async fn cached_metadata_outlives_an_issuer_that_gives_no_answer() {
+    let (server, authority, key, claims) = setup().await;
+    let presented = token(&key, &claims);
+    authority.verify(&presented, "system", 60).await.unwrap();
+    let expire = |authority: &Authority| {
+        let metadata = authority.metadata.clone();
+        async move {
+            let mut cached = metadata.lock().await;
+            let entry = cached.as_mut().unwrap();
+            entry.loaded = Instant::now().checked_sub(CACHE_TTL * 2).unwrap();
+            entry.unanswered = None;
+        }
+    };
+
+    // The issuer answers 503 to every refresh: no decision, so the cached keys stand.
+    server.reset().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    expire(&authority).await;
+    authority.verify(&presented, "system", 60).await.unwrap();
+    // The next call inside the retry pause does not ask the issuer again.
+    let asked = server.received_requests().await.unwrap().len();
+    authority.verify(&presented, "system", 60).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
+
+    // Past the limit the cached keys are not used.
+    {
+        let mut cached = authority.metadata.lock().await;
+        let entry = cached.as_mut().unwrap();
+        entry.loaded = Instant::now().checked_sub(STALE_LIMIT * 2).unwrap();
+        entry.unanswered = None;
+    }
+    assert!(matches!(
+        authority.verify(&presented, "system", 60).await,
+        Err(Error::Unavailable)
+    ));
+
+    // A refusal is an answer: the cached keys do not cover it.
+    authority.metadata.lock().await.as_mut().unwrap().loaded = Instant::now();
+    authority.verify(&presented, "system", 60).await.unwrap();
+    server.reset().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    expire(&authority).await;
+    assert!(matches!(
+        authority.verify(&presented, "system", 60).await,
+        Err(Error::Rejected)
+    ));
+}
+
+/// Production (2026-11): the owner's pooled connection to the issuer was reset after the
+/// request went out (`SendRequest`, `ConnectionReset`), and the call failed. One retry on a
+/// fresh connection must hide a reset of a reused connection.
+#[tokio::test]
+async fn a_reset_reused_connection_is_retried_once() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::AsRawFd;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let (_, keys, _) = fixture();
+    let discovery = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),
+        "token_endpoint":format!("{issuer}/token"),"introspection_endpoint":format!("{issuer}/introspect")})
+    .to_string();
+    let keys = serde_json::to_string(&keys).unwrap();
+    std::thread::spawn(move || {
+        let read_request = |reader: &mut BufReader<std::net::TcpStream>| {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+        };
+        let reply = |stream: &mut std::net::TcpStream, body: &str| {
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+        };
+        // First connection: serve discovery, then reset the reused connection on the next request.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        read_request(&mut reader);
+        reply(&mut stream, &discovery);
+        read_request(&mut reader);
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: a valid socket and a correctly sized `linger` value.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                std::ptr::from_ref(&linger).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            );
+        }
+        drop(reader);
+        drop(stream);
+        // Second connection: the retry is served.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        read_request(&mut reader);
+        reply(&mut stream, &keys);
+    });
+    let authority = Authority::new(&issuer, None).unwrap();
+    assert!(authority.load().await.is_ok());
 }

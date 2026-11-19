@@ -125,6 +125,13 @@ async fn a_passing_run_records_command_exit_revision_and_environment() {
     assert_eq!(passed.command, ["sh", "-c", "echo ok"]);
     let revision = &passed.revisions[&workspace_key(&s)];
     assert_eq!(revision.commit.len(), 40);
+    let tree = std::process::Command::new("git")
+        .arg("-C")
+        .arg(s.workspace())
+        .args(["rev-parse", "HEAD^{tree}"])
+        .output()
+        .unwrap();
+    assert_eq!(revision.tree, String::from_utf8_lossy(&tree.stdout).trim());
     assert!(!revision.dirty);
     assert_eq!(
         passed.environment["toolchain"],
@@ -159,6 +166,27 @@ async fn evidence_from_an_earlier_revision_does_not_validate_the_final_code() {
 }
 
 #[tokio::test]
+async fn a_run_on_uncommitted_changes_does_not_validate_any_delivered_code() {
+    let s = Sandbox::new();
+    std::fs::write(s.workspace().join("README"), "v2").unwrap();
+    let dirty = s.run("uncommitted", &["sh", "-c", "exit 0"]).await.unwrap();
+    assert!(dirty.passed());
+    let refused = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(refused.contains("uncommitted changes"), "{refused}");
+    assert!(refused.contains(&workspace_key(&s)), "{refused}");
+    // Different uncommitted bytes on the same commit: the run tested neither them
+    // nor the commit.
+    std::fs::write(s.workspace().join("README"), "v3").unwrap();
+    let refused = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(refused.contains("uncommitted changes"), "{refused}");
+    s.commit();
+    let stale = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(stale.contains("rerun validation"), "{stale}");
+    s.run("committed", &["sh", "-c", "exit 0"]).await.unwrap();
+    s.cite(&["committed"]).unwrap();
+}
+
+#[tokio::test]
 async fn an_operation_replays_its_record_and_never_names_another_command() {
     let s = Sandbox::new();
     let counter = s.dir.path().join("count");
@@ -172,6 +200,109 @@ async fn an_operation_replays_its_record_and_never_names_another_command() {
         "ran once"
     );
     assert!(s.run("replayed", &["sh", "-c", "exit 0"]).await.is_err());
+}
+
+#[tokio::test]
+async fn early_missing_diagnostics_survive_large_dual_stream_output() {
+    let s = Sandbox::new();
+    for (id, diagnostic, code, expected) in [
+        (
+            "early-shell",
+            "sh: 1: absent-tool: not found",
+            127,
+            "absent-tool",
+        ),
+        (
+            "early-python",
+            "python: No module named 'absent_module'",
+            1,
+            "absent_module",
+        ),
+    ] {
+        let script = format!(
+            "printf '%s\\n' \"{diagnostic}\"; \
+             stdout='{}'; stderr='{}'; i=0; while [ \"$i\" -lt 1024 ]; do \
+             printf '%s' \"$stdout\"; printf '%s' \"$stderr\" >&2; i=$((i+1)); done; exit {code}",
+            "x".repeat(1024),
+            "y".repeat(1024)
+        );
+        let record = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            s.run(id, &["sh", "-c", &script]),
+        )
+        .await
+        .expect("validation did not drain both pipes")
+        .unwrap();
+        assert_eq!(record.missing_toolchain.as_deref(), Some(expected));
+        assert_eq!(record.exit_code, None);
+        assert_eq!(record.output_tail, "y".repeat(4000));
+        let replay = s.run(id, &["sh", "-c", &script]).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(record).unwrap(),
+            serde_json::to_value(replay).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn binary_and_multibyte_output_fits_the_studio_contract() {
+    let s = Sandbox::new();
+    let record = s
+        .run(
+            "binary-output",
+            &[
+                "sh",
+                "-c",
+                "i=0; while [ \"$i\" -lt 3000 ]; do \
+         printf '\\377\\000\\360\\237\\230\\200'; \
+         printf '\\377\\000\\360\\237\\230\\200' >&2; i=$((i+1)); done",
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(record.passed());
+    assert!(record.output_tail.len() <= 8000);
+    assert!(record.output_tail.chars().count() <= 4000);
+    assert!(!record.output_tail.contains('\0'));
+    assert!(record.output_tail.ends_with("\u{fffd}\u{fffd}😀"));
+    assert!(record.output_tail.len() >= 7990);
+}
+
+#[tokio::test]
+async fn diagnostic_names_are_bounded_and_pipe_fragments_do_not_form_a_diagnostic() {
+    let s = Sandbox::new();
+    let direct = s.run("long-direct", &[&"x".repeat(257)]).await.unwrap();
+    let name = direct.missing_toolchain.unwrap();
+    assert_eq!(name.chars().count(), 256);
+    assert!(name.ends_with('…'));
+    for (id, script) in [
+        (
+            "long-shell",
+            format!("printf 'sh: {}: not found\\n'; exit 127", "x".repeat(400)),
+        ),
+        (
+            "long-python",
+            format!("printf 'No module named {}\\n'; exit 1", "x".repeat(400)),
+        ),
+    ] {
+        let record = s.run(id, &["sh", "-c", &script]).await.unwrap();
+        let name = record.missing_toolchain.unwrap();
+        assert_eq!(name.chars().count(), 256);
+        assert!(name.ends_with('…'));
+    }
+    let record = s
+        .run(
+            "split-diagnostic",
+            &[
+                "sh",
+                "-c",
+                "printf 'No module '; printf 'named imaginary' >&2; exit 1",
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.exit_code, Some(1));
+    assert_eq!(record.missing_toolchain, None);
 }
 
 #[test]

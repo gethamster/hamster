@@ -36,7 +36,7 @@ pub(super) async fn get(
     let choices=sqlx::query("SELECT r.id,r.full_name,r.base_branch,p.label FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND p.tenant_id=$3 AND p.library_id='our-git' AND p.state='active' ORDER BY r.full_name,r.base_branch")
         .bind(project).bind(org).bind(&tenant).fetch_all(&mut *tx).await?;
     let choices=choices.into_iter().map(|row|json!({"repositoryId":row.get::<Uuid,_>("id"),"fullName":row.get::<String,_>("full_name"),"baseBranch":row.get::<String,_>("base_branch"),"displayName":if row.get::<String,_>("label")=="Our Git" {row.get::<String,_>("full_name")} else {row.get::<String,_>("label")}})).collect::<Vec<_>>();
-    let available = studio_core::env::var("STUDIO_OUR_GIT_URL").is_ok();
+    let available = super::our_git::configured_base().is_some();
     let creation_available = super::create::available();
     let enrollment_available = super::our_git::installation_access_available();
     let pending=sqlx::query("SELECT r.id,r.base_branch,p.label FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND p.tenant_id=$3 AND p.library_id='our-git' AND p.state='pending' AND p.slot='source-create-'||r.id::text ORDER BY p.created_at LIMIT 50")
@@ -50,6 +50,8 @@ pub(super) async fn get(
         "ourGitEnrollmentAvailable":enrollment_available,
         "ourGitCreations":pending,
         "ourGitRepositories":choices,
+        "exportAvailable":crate::variables::secret_store::available(),
+        "exports":super::export::targets(&mut tx, project).await?,
     });
     if !selected.is_empty() {
         let mut repositories = Vec::with_capacity(selected.len());

@@ -26,8 +26,8 @@ use uuid::Uuid;
 /// Up to 500 threads, most recently updated first, each as a summary:
 /// - the thread's own fields, the parents the viewer can read, and whether the viewer pinned it;
 /// - `stage` and `state` from its stored execution status, the viewer's open execution
-///   questions and team work, as `team.get` gives them (`teamWork` carries only that
-///   `attention`);
+///   questions and team work, as `team.get` gives them (`teamWork` carries its viewer
+///   `attention` and independent execution `activity`);
 /// - `lastMessage`, the latest message the viewer can read, for the thread and each discussion;
 /// - the discussions and artifacts the viewer can read, an artifact with its review status and
 ///   its current version's reviews;
@@ -265,11 +265,12 @@ pub(super) async fn list_thread_page_in_tx(
         .copied()
         .filter(|id| readable.contains(id))
         .collect();
-    let latest = sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
+    let latest = sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.operation_id,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
         .bind(&ids).bind(&conversations).bind(&hidden_in).bind(&hidden).fetch_all(&mut *conn).await?;
     let review_rows = sqlx::query("SELECT id,document_id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=ANY($1) ORDER BY created_at,id")
         .bind(&documents).fetch_all(&mut *conn).await?;
-    let mut attention = crate::team_work::attention::attentions_in_tx(conn, &listed, actor).await?;
+    let (mut attention, mut activities) =
+        crate::team_work::attention::projections_in_tx(conn, &listed, actor).await?;
     let asked = open_questions_in_tx(&mut *conn, actor, &listed).await?;
     let mut latest: HashMap<(Uuid, Option<Uuid>), Value> = latest
         .iter()
@@ -344,6 +345,17 @@ pub(super) async fn list_thread_page_in_tx(
             Vec::new()
         };
         summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"threadKind":r.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
+        let activity = activities.remove(&id);
+        let execution = r.get::<Option<&str>, _>("execution");
+        if activity.is_some() || execution == Some("cancelled") {
+            summaries.get_mut(&id).unwrap()["teamWork"]["activity"] =
+                crate::team_work::attention::project_activity(
+                    activity,
+                    execution,
+                    source_access,
+                    asked.contains(&id),
+                );
+        }
     }
     Ok((
         ids.iter().filter_map(|id| summaries.remove(id)).collect(),
@@ -352,7 +364,7 @@ pub(super) async fn list_thread_page_in_tx(
 }
 
 fn decode_cursor(cursor: &str) -> AppResult<(DateTime<Utc>, Uuid)> {
-    let invalid = || AppError::Invalid("Invalid thread list cursor.".into());
+    let invalid = || AppError::Invalid("This thread list is out of date. Reload the page.".into());
     let (at, id) = cursor.rsplit_once('_').ok_or_else(invalid)?;
     Ok((
         DateTime::parse_from_rfc3339(at)

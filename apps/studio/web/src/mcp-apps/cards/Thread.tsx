@@ -1,9 +1,10 @@
+import { repositoryLabel } from '../../repository-label.mjs';
 import { useEffect, useRef, useState } from "react";
 import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -139,7 +140,7 @@ function Gallery({ card }: { card: ThreadCard }) {
 function SourceChangeLinks({ card }: { card: ThreadCard }) {
   if (card.changes.length < 2) return null;
   return <Section label={THREAD_WORDS.changes}>
-    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={change.repository}
+    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={repositoryLabel(change.repository)}
       trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
   </Section>;
 }
@@ -154,7 +155,7 @@ function Changes({ card }: { card: ThreadCard }) {
   return <Section label={THREAD_WORDS.changes}>
     <div className="mcp-apps-stack-tight">
       <p className="mcp-apps-prose" dir="auto">
-        {change.repository && <span className="mcp-apps-muted">{change.repository} · </span>}
+        {change.repository && <span className="mcp-apps-muted">{repositoryLabel(change.repository)} · </span>}
         <span className="mcp-apps-nowrap">{change.branch}</span> → <span className="mcp-apps-nowrap">{change.baseBranch}</span>
       </p>
       {change.state === "merged" && change.mergeSha && <p className="mcp-apps-prose">{THREAD_WORDS.mergedAs(change.mergeSha)}</p>}
@@ -236,7 +237,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
       <Gallery card={card} />
       <Changes card={card} />
       <SourceChangeLinks card={card} />
-      {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
+      {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{threadProgress(card)}</p></Section>}
       {card.questions.length > 0 && <Section label="Questions">
         <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
           subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>
@@ -285,7 +286,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
   const { limit, action } = useRowLimit(card.threads.length);
   return <CardFrame full={full} studioUrl={card.studioUrl}>
-    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No delivery threads yet." />}
+    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No delivery threads yet. Ask for a change in this chat to start one." />}
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }

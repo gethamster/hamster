@@ -122,7 +122,7 @@ async fn session_context(state: &AppState, scope: &Value) -> AppResult<Execution
     let mut scoped = state.clone();
     if let Some(id) = scope["externalGrantId"].as_str() {
         let id = id.parse().map_err(|_| AppError::Forbidden)?;
-        let grant = crate::agent_access::active_grant(state, id).await?;
+        let grant = crate::agent_access::conversation_grant(state, id, org, conversation).await?;
         if grant.actor_id != actor || grant.org_id != org {
             return Err(AppError::Forbidden);
         }
@@ -421,7 +421,13 @@ pub async fn execute(state: &AppState, operation: &str, args: Value) -> AppResul
         .map_err(|_| AppError::Forbidden)?;
     if let Some(id) = grant_id {
         let guard = crate::agent_access::operation_guard(state, id).await?;
-        let grant = crate::agent_access::active_grant(state, id).await?;
+        let grant = crate::agent_access::conversation_grant(
+            state,
+            id,
+            c::id(scope, "organizationId")?,
+            c::id(scope, "conversationId")?,
+        )
+        .await?;
         if grant.actor_id != c::id(scope, "actorId")?
             || grant.org_id != c::id(scope, "organizationId")?
         {
@@ -471,13 +477,7 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
     match operation {
         "model.selection" => {
             let (scoped, context) = super::budgets::scoped(state, &args["scope"]).await?;
-            crate::provider_models::native(
-                &scoped,
-                &context,
-                &args,
-                args["scope"]["specialist"].as_str(),
-            )
-            .await
+            crate::provider_models::native(&scoped, &context, &args).await
         }
         "budget.policy" | "budget.reserve" | "budget.settle" => {
             crate::intelligence::budgets::execute(state, operation, args).await
@@ -575,6 +575,34 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
     }
 }
 
+/// Admission checks recovery repeats per row, applied before `LIMIT` so refused rows cannot
+/// fill a batch. The policy revision already excludes what a revision bump changes; each
+/// clause covers a refusal that reaches a current-revision envelope without one: an ended
+/// session generation, a lapsed member (an expired invitation), a connection repointed to
+/// another resource or mailbox, and a revoked confirmed email binding. Enqueue pins
+/// `e.resource_id` to the conversation's thread, which changes only with a bump, so checking
+/// `e.resource_id` also checks that thread. `channels::configured` admits only email, so the
+/// confirmation always applies. The loop below still rechecks each row.
+fn recoverable() -> String {
+    let actor = "e.context->'scope'->>'actorId'";
+    let thread = channels::bound_thread(
+        "e.org_id",
+        "e.connection_id",
+        "$6",
+        "e.thread_key",
+        "ac.id",
+        actor,
+        "$7",
+    );
+    let confirmed =
+        channels::email_confirmations::confirmed("e.connection_id", actor, "ac.id::text");
+    format!(
+        "ac.harness_session_id=e.context->'scope'->>'sessionId' AND e.resource_id=$8 \
+AND EXISTS(SELECT 1 FROM users u WHERE u.id::text={actor} AND authz_member_valid(o.id,u.id)) \
+AND EXISTS(SELECT 1 FROM intelligence_channel_threads t WHERE {thread}) AND {confirmed}"
+    )
+}
+
 async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
     let connection = channels::configured(c::id(args, "connectionId")?)?;
     let limit = args["limit"].as_i64().unwrap_or(10);
@@ -584,8 +612,15 @@ async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
         ));
     }
     let (owner, legacy) = super::runtime_affinity::selection(args)?;
+    // The policy revision only goes up, so no runtime can lease an envelope stamped with an
+    // older one again. Once no lease is live, withdraw it as migration 0055 withdrew unconfirmed
+    // email: `deliveryConfirmed` false, with its attempts and any earlier receipt kept, because
+    // an earlier lease can have sent it.
+    let stale = super::runtime_affinity::conversation_selector("ac", 3, 4);
+    sqlx::query(&format!("UPDATE intelligence_events e SET state='suppressed',lease_id=NULL,lease_owner=NULL,lease_until=NULL,receipt=COALESCE(e.receipt,'{{}}'::jsonb)||jsonb_build_object('suppressedReason','policy-revision-changed','deliveryConfirmed',false),updated_at=now() FROM agent_conversations ac, organizations o WHERE ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id AND o.id=e.org_id AND {stale} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.context->'policyRevision'<>to_jsonb(o.auth_revision)")).bind(connection.organization_id).bind(connection.connection_id).bind(&owner).bind(&legacy).execute(&state.pool).await?;
     let filter = super::runtime_affinity::conversation_selector("ac", 4, 5);
-    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).fetch_all(&state.pool).await?;
+    let recoverable = recoverable();
+    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id JOIN organizations o ON o.id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 AND e.context->'policyRevision'=to_jsonb(o.auth_revision) AND {recoverable} ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).bind(&connection.provider_workspace).bind(&connection.provider).bind(connection.resource_id).fetch_all(&state.pool).await?;
     let mut deliveries = Vec::new();
     for row in rows {
         let persisted: Value = row.get("context");

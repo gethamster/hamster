@@ -2,22 +2,31 @@
 //! invocations, threads or proposals whose stored state moved since its last sweep, through
 //! the same operation its read tool runs under the subscribing grant, and deliver each change.
 //! The request path never waits on it; deliveries run on their own tasks.
+//!
+//! A subscription observes every project its connection covers, or the one project its
+//! `arguments.project` names; one that names only a resource observes the home project. Each
+//! project is read under its own grant and the member's live policy there ([`Scopes`]), and
+//! every payload names its project. The subscription keeps one `observed_through` cursor:
+//! changes are taken oldest first across its projects, so the cursor is the earliest point
+//! every project was observed through.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, OFFERS, SUBSCRIPTION_HEADER,
+    THREAD_UPDATED, event_id,
+    message::{self, MessageKey},
     observe::{
-        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe, finish_summary,
-        invocation_payload, thread_payload,
+        DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
+        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
 };
 use crate::{
     AppState, agent_access,
-    agent_access::Grant,
+    agent_access::{CoveredProject, Grant},
     error::{AppError, AppResult},
     integrations::external_agents,
     knowledge_files::{self, acceptance},
-    system_mcp::links,
+    system_mcp::{links, mcp_apps, tools},
     webhooks::{Delivery, Secret, Sender},
 };
 use chrono::{DateTime, Utc};
@@ -39,7 +48,28 @@ const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 pub(super) trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        _status: &Value,
+        _since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        Self::changes(previous, now)
+    }
     fn payload(change: &str, status: &Value) -> Value;
+    /// The events to send: each change with the ID of the source change it is about (empty
+    /// when it is about the thread or its one change) and its payload.
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| (change, String::new(), Self::payload(change, status)))
+            .collect()
+    }
 }
 
 impl Observed for InvocationKey {
@@ -55,6 +85,14 @@ impl Observed for InvocationKey {
 }
 
 impl Observed for ThreadKey {
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        ThreadKey::recent_changes(previous, now, status, since)
+    }
     fn of(status: &Value) -> Self {
         ThreadKey::of(status)
     }
@@ -63,6 +101,31 @@ impl Observed for ThreadKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         thread_payload(change, status)
+    }
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        let mut events: Vec<_> = Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| (change, String::new(), thread_payload(change, status)))
+            .collect();
+        // Each change of a thread that spans several repositories is the thread's change in
+        // the payload of its own event.
+        for (change, id) in ThreadKey::moved_changes(previous, now) {
+            let mut of_change = status.clone();
+            of_change["sourceChange"] = status["sourceChanges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["id"] == id.as_str())
+                .cloned()
+                .unwrap_or(Value::Null);
+            events.push((change, id, thread_payload(change, &of_change)));
+        }
+        events
     }
 }
 
@@ -78,6 +141,18 @@ impl Observed for DecisionKey {
     }
 }
 
+impl Observed for MessageKey {
+    fn of(status: &Value) -> Self {
+        MessageKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        MessageKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        message::payload(change, status)
+    }
+}
+
 /// One signed event waiting to be sent.
 pub(super) struct Outgoing {
     subscription: Subscription,
@@ -87,7 +162,7 @@ pub(super) struct Outgoing {
 
 /// Runs forever, one sweep per interval.
 pub async fn run(state: AppState) {
-    let sender = Sender::default();
+    let sender = Sender::for_config(&state.config);
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -99,6 +174,25 @@ pub async fn run(state: AppState) {
 }
 
 pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
+    // Two Studios run while a release replaces one. Each observation is recorded under
+    // its own lock, but a sweep reads a resource before it records it, so two sweeps
+    // at once could record states out of order and send a stale event. One sweeps at a
+    // time; the other skips this pass.
+    let mut alone = state.pool.begin().await?;
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.mcp-events-sweep',0))",
+    )
+    .fetch_one(&mut *alone)
+    .await?;
+    if !owner {
+        return Ok(());
+    }
+    let swept = sweep_alone(state, sender).await;
+    alone.commit().await?;
+    swept
+}
+
+async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
@@ -122,7 +216,7 @@ async fn sweep_grant(
     now: DateTime<Utc>,
 ) -> AppResult<Vec<Outgoing>> {
     let guard = agent_access::operation_guard(state, grant_id).await?;
-    let grant = match agent_access::active_grant(state, grant_id).await {
+    let grant = match agent_access::home_grant(state, grant_id).await {
         Ok(grant) => grant,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             guard.commit().await?;
@@ -132,43 +226,22 @@ async fn sweep_grant(
         }
         Err(error) => return Err(error),
     };
-    let scoped = scoped(state, &grant);
-    let mut approval = Approval::Unknown;
+    let covered = agent_access::covering(&state.pool, grant_id).await?;
+    let mut scopes = Scopes::new(state, &grant, covered);
     let mut outgoing = Vec::new();
     for subscription in subscriptions {
         let observed = match subscription.event.as_str() {
             DISCOVERY_UPDATED => {
-                observe::<InvocationKey>(
-                    &scoped,
-                    &grant,
-                    subscription,
-                    &mut approval,
-                    now,
-                    &mut outgoing,
-                )
-                .await
+                observe::<InvocationKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             THREAD_UPDATED => {
-                observe::<ThreadKey>(
-                    &scoped,
-                    &grant,
-                    subscription,
-                    &mut approval,
-                    now,
-                    &mut outgoing,
-                )
-                .await
+                observe::<ThreadKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             DECISION_REQUESTED => {
-                observe::<DecisionKey>(
-                    &scoped,
-                    &grant,
-                    subscription,
-                    &mut approval,
-                    now,
-                    &mut outgoing,
-                )
-                .await
+                observe::<DecisionKey>(&mut scopes, subscription, now, &mut outgoing).await
+            }
+            MESSAGE_UPDATED => {
+                observe::<MessageKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             _ => Ok(()),
         };
@@ -180,8 +253,117 @@ async fn sweep_grant(
     Ok(outgoing)
 }
 
-/// Whether the grant's member may decide proposals, on their own policy: asked at most once
-/// per sweep, and only when a decision subscription needs it.
+/// One covered project a sweep observes in.
+pub(super) struct Scope {
+    /// Studio as this project's grant sees it: project-scoped authorization, as a tool call.
+    state: AppState,
+    /// The connection's grant acting in this project.
+    grant: Grant,
+    /// The project as every payload names it (`tools::project_summary`).
+    project: Value,
+    home: bool,
+    approval: Approval,
+}
+
+impl Scope {
+    fn new(state: &AppState, home: &Grant, project: &CoveredProject) -> Self {
+        let grant = Grant {
+            project_id: project.id,
+            ..home.clone()
+        };
+        Self {
+            state: scoped(state, &grant),
+            grant,
+            project: tools::project_summary(project),
+            home: project.home,
+            approval: Approval::Unknown,
+        }
+    }
+
+    /// Marks a status read in a project other than the home project, for its recorded key.
+    fn mark(&self, status: &mut Value) {
+        if !self.home {
+            status[OBSERVED_PROJECT] = json!(self.grant.project_id);
+        }
+    }
+
+    /// Whether a recorded key is of a document in this project.
+    fn holds(&self, key: &DecisionKey) -> bool {
+        key.project == (!self.home).then_some(self.grant.project_id)
+    }
+}
+
+/// The projects one grant's sweep observes in. Coverage is read once per sweep; the member's
+/// live policy on a project is checked when a change in it is first met, at most once.
+pub(super) struct Scopes {
+    state: AppState,
+    home: Grant,
+    covered: Vec<CoveredProject>,
+    resolved: BTreeMap<Uuid, Option<Scope>>,
+}
+
+impl Scopes {
+    /// `state` is Studio unscoped, `home` the connection's grant in its home project.
+    pub(super) fn new(state: &AppState, home: &Grant, covered: Vec<CoveredProject>) -> Self {
+        Self {
+            state: super::unscoped(state),
+            home: home.clone(),
+            covered,
+            resolved: BTreeMap::new(),
+        }
+    }
+
+    /// The projects a subscription observes: the one its arguments name, while the
+    /// connection still covers it; the home project when they name only a resource; every
+    /// covered project otherwise.
+    fn selected(&self, arguments: &Value, resource: bool) -> Vec<Uuid> {
+        let named = arguments["project"]
+            .as_str()
+            .map(|id| Uuid::parse_str(id).ok());
+        self.covered
+            .iter()
+            .filter(|project| match named {
+                Some(named) => named == Some(project.id),
+                None => !resource || project.home,
+            })
+            .map(|project| project.id)
+            .collect()
+    }
+
+    /// The project's scope, or `None` when the connection no longer covers it or the member
+    /// can no longer read it.
+    async fn scope(&mut self, project: Uuid) -> AppResult<Option<&mut Scope>> {
+        if !self.resolved.contains_key(&project) {
+            let scope = match self.covered.iter().find(|covered| covered.id == project) {
+                None => None,
+                Some(covered) => match self
+                    .state
+                    .authz
+                    .check(self.home.actor_id, self.home.org_id, project, "read")
+                    .await
+                {
+                    Ok(()) => Some(Scope::new(&self.state, &self.home, covered)),
+                    Err(AppError::Forbidden | AppError::NotFound) => None,
+                    Err(error) => return Err(error),
+                },
+            };
+            self.resolved.insert(project, scope);
+        }
+        Ok(self.resolved.get_mut(&project).and_then(Option::as_mut))
+    }
+
+    /// For a test: the approval check of one project has already failed this sweep.
+    #[cfg(test)]
+    pub(super) async fn fail_approval(&mut self, project: Uuid) -> AppResult<()> {
+        if let Some(scope) = self.scope(project).await? {
+            scope.approval = Approval::Failed;
+        }
+        Ok(())
+    }
+}
+
+/// Whether the grant's member may decide proposals in one project, on their own policy: asked
+/// at most once per sweep, and only when a decision subscription needs it.
 pub(super) enum Approval {
     Unknown,
     Known(bool),
@@ -192,10 +374,10 @@ pub(super) enum Approval {
 impl Approval {
     async fn decider(&mut self, state: &AppState, grant: &Grant) -> Option<bool> {
         if matches!(self, Approval::Unknown) {
-            *self = match acceptance::member_approval(state, grant).await {
+            *self = match acceptance::member_may(state, grant, "approve").await {
                 Ok(member) => Approval::Known(member.is_some()),
                 Err(error) => {
-                    tracing::warn!(grant = %grant.id, %error, "MCP Events approval check pending; decision subscriptions wait");
+                    tracing::warn!(grant = %grant.id, project = %grant.project_id, %error, "MCP Events approval check pending; decision subscriptions wait");
                     Approval::Failed
                 }
             };
@@ -207,15 +389,12 @@ impl Approval {
     }
 }
 
-/// One changed resource: when it changed, and its status when it is already read.
-type Changed = (Uuid, DateTime<Utc>, Option<Value>);
+/// One changed resource: its project, when it changed, and its status when it is already read.
+type Changed = (Uuid, Uuid, DateTime<Utc>, Option<Value>);
 
-/// `approval` is asked only for `decision.requested`.
 pub(super) async fn observe<K: Observed>(
-    state: &AppState,
-    grant: &Grant,
+    scopes: &mut Scopes,
     subscription: &Subscription,
-    approval: &mut Approval,
     now: DateTime<Utc>,
     outgoing: &mut Vec<Outgoing>,
 ) -> AppResult<()> {
@@ -225,40 +404,98 @@ pub(super) async fn observe<K: Observed>(
     let only = subscription.arguments[offer.argument]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
+    let projects = scopes.selected(&subscription.arguments, only.is_some());
     let since = subscription.observed_through - OVERLAP;
+    let pool = scopes.state.pool.clone();
+    let mut complete = true;
     let (changed, through): (Vec<Changed>, _) = match offer.name {
         DISCOVERY_UPDATED => paged(
-            store::changed_invocations(&state.pool, grant, only, since).await?,
+            store::changed_invocations(&pool, &scopes.home, &projects, only, since).await?,
             now,
         ),
         THREAD_UPDATED => paged(
-            store::changed_threads(&state.pool, grant, only, since).await?,
+            store::changed_threads(&pool, &scopes.home, &projects, only, since).await?,
+            now,
+        ),
+        // A message is for its member, not a project: the connection hears messages sent in
+        // any project its member reads, and reads each through its home project.
+        MESSAGE_UPDATED => paged(
+            crate::team_messages::changed(
+                &pool,
+                &scopes.home,
+                only,
+                since,
+                store::CHANGED_LIMIT as i64,
+            )
+            .await?,
             now,
         ),
         DECISION_REQUESTED => {
-            match decision_statuses(state, grant, subscription, only, since, approval).await? {
-                Some(statuses) => (
-                    statuses
-                        .into_iter()
-                        .map(|(id, at, status)| (id, at, Some(status)))
-                        .collect(),
-                    now,
-                ),
-                None => return Ok(()),
+            let projects = start_from(scopes, subscription, projects, only, &mut complete).await?;
+            let mut changed = Vec::new();
+            for (project, moved) in store::knowledge_moved(&pool, &projects, since).await? {
+                let statuses = match scopes.scope(project).await {
+                    Ok(Some(scope)) => decision_statuses(scope, subscription, only).await,
+                    Ok(None) => continue,
+                    Err(error) => Err(error),
+                };
+                match statuses {
+                    Ok(Some(statuses)) => changed.extend(
+                        statuses
+                            .into_iter()
+                            .map(|(id, status)| (project, id, moved, Some(status))),
+                    ),
+                    // The approval check failed: this project waits for the next sweep.
+                    Ok(None) => complete = false,
+                    Err(error) => {
+                        tracing::warn!(subscription = %subscription.id, %project, %error, "MCP Events decision read pending");
+                        complete = false;
+                    }
+                }
             }
+            (changed, now)
         }
         _ => return Ok(()),
     };
-    let mut complete = true;
-    for (resource, at, read) in changed {
+    let cards = matches!(offer.name, DECISION_REQUESTED | MESSAGE_UPDATED)
+        && !changed.is_empty()
+        && mcp_apps::enabled(&scopes.state, &scopes.home)
+            .await
+            .is_some_and(|host| mcp_apps::cards(&host));
+    let origin = scopes.state.config.origin().to_owned();
+    let public_origin = scopes.state.config.public_origin.clone();
+    // Messages that waited for the member before this subscription existed, per project:
+    // one goes out as itself, several as one catch-up event.
+    let mut waited: BTreeMap<Uuid, Vec<(Outgoing, Value)>> = BTreeMap::new();
+    for (project, resource, at, read) in changed {
+        let scope = match scopes.scope(project).await {
+            Ok(Some(scope)) => scope,
+            // No longer covered or readable: nothing of it is reported.
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(%resource, %project, %error, "MCP Events project check pending");
+                complete = false;
+                continue;
+            }
+        };
+        let (state, grant) = (&scope.state, &scope.grant);
         let mut status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
             None => {
-                let args = json!({ offer.args_key: resource });
+                let mut args = json!({ offer.args_key: resource });
+                if offer.name == DISCOVERY_UPDATED {
+                    args["questionOutcomes"] = json!(true);
+                }
                 match external_agents::execute(state, grant, offer.operation, &args).await {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
+                    // A starting workspace is retried next sweep; it is not a platform error.
+                    Err(error) if crate::team_work::workspace::is_starting(&error) => {
+                        tracing::debug!(%resource, %error, "MCP Events status read pending");
+                        complete = false;
+                        continue;
+                    }
                     Err(error) => {
                         tracing::warn!(%resource, %error, "MCP Events status read pending");
                         complete = false;
@@ -267,49 +504,70 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
+        // A message from before the subscription existed is news only while it still waits
+        // for the member: one already answered, or an acknowledgement, is history.
+        if offer.name == MESSAGE_UPDATED
+            && at < subscription.created_at
+            && status["yourState"] != "pending"
+        {
+            continue;
+        }
         // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
-            links::annotate(
-                offer.operation,
-                &mut status,
-                state.config.origin(),
-                grant.project_id,
-            );
+            links::annotate(offer.operation, &mut status, &origin, grant.project_id);
         }
         let mut observed = K::of(&status);
-        // A thread whose change couldn't be read this time keeps the change it last recorded:
-        // its change reads neither as gone nor, next time, as news, and the thread's own
-        // events still go out. The cursor moves on: a change that moves while it can't be
-        // read is shown on the card and in Studio, but not announced.
-        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
-            tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
-            let last = store::previous(&state.pool, &subscription.id, resource).await?;
+        // A thread whose change couldn't be read this time, or whose live branch still waits
+        // to be brought up to date, keeps the change it last recorded: its change reads
+        // neither as gone nor, next time, as news, and the thread's own events still go out.
+        // The cursor moves on: a change that moves while it can't be read is shown on the
+        // card and in Studio, but not announced.
+        let unread = status[crate::team_work::CHANGE_UNAVAILABLE] == true;
+        if offer.name == THREAD_UPDATED && (unread || change_unsettled(&status)) {
+            if unread {
+                tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+            }
+            let last = store::previous(&pool, &subscription.id, resource).await?;
             let key = serde_json::to_value(&observed).map_err(anyhow::Error::from)?;
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
                 .map_err(anyhow::Error::from)?;
         }
-        if progress_held(state, subscription, resource, &observed, now).await? {
+        if progress_held(&pool, subscription, resource, &observed, &status, now).await? {
             continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
         let Some((previous, revision)) =
-            store::swap(&state.pool, &subscription.id, resource, &key).await?
+            store::swap(&pool, &subscription.id, resource, &key).await?
         else {
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
-        for change in K::changes(previous.as_ref(), &observed) {
-            let id = event_id(&subscription.id, resource, revision, change);
-            let mut data = K::payload(change, &status);
+        for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
+            let id = if of.is_empty() {
+                event_id(&subscription.id, resource, revision, change)
+            } else {
+                event_id(
+                    &subscription.id,
+                    resource,
+                    revision,
+                    &format!("{change}:{of}"),
+                )
+            };
+            // Every path in the payload is relative to this project: `project.path` goes
+            // before it, except in the connection's home project, where no prefix is needed.
+            data["project"] = scope.project.clone();
             describe(&subscription.event, change, &mut data, grant.actor_id);
+            if cards {
+                with_card(&subscription.event, &mut data);
+            }
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",
-                    state.config.public_origin.trim_end_matches('/')
+                    public_origin.trim_end_matches('/')
                 ));
             } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
                 data["studioUrl"] = json!(links::document(
-                    state.config.origin(),
+                    &origin,
                     grant.project_id,
                     &resource.to_string(),
                     status["revision"].as_str(),
@@ -320,32 +578,116 @@ pub(super) async fn observe<K: Observed>(
                 "eventId": id,
                 "name": subscription.event,
                 "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "data": data,
+                "data": &data,
                 "cursor": null,
             })
             .to_string();
-            outgoing.push(Outgoing {
+            let event = Outgoing {
                 subscription: subscription.clone(),
                 id,
                 body,
-            });
+            };
+            if offer.name == MESSAGE_UPDATED && at < subscription.created_at {
+                waited.entry(project).or_default().push((event, data));
+            } else {
+                outgoing.push(event);
+            }
         }
     }
+    for (_, mut messages) in waited {
+        if messages.len() == 1 {
+            outgoing.extend(messages.pop().map(|(event, _)| event));
+            continue;
+        }
+        let first = &messages[0].0.id;
+        let id = event_id(&subscription.id, Uuid::nil(), 1, first);
+        let items: Vec<Value> = messages.iter().map(|(_, data)| data.clone()).collect();
+        let mut data = message::digest(&items, now);
+        data["project"] = items[0]["project"].clone();
+        let body = json!({
+            "eventId": id,
+            "name": subscription.event,
+            "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "data": data,
+            "cursor": null,
+        })
+        .to_string();
+        outgoing.push(Outgoing {
+            subscription: subscription.clone(),
+            id,
+            body,
+        });
+    }
     if complete {
-        store::observed_through(&state.pool, &subscription.id, through).await?;
+        store::observed_through(&pool, &subscription.id, through).await?;
     }
     Ok(())
 }
 
+/// The projects a `decision.requested` subscription observes this sweep, once each one it has
+/// not met before is started from as a new subscription is (`seen`): a project the member
+/// added to the connection later, or one a subscription made before it covered several. Its
+/// proposals already waiting are recorded without delivery, so they do not arrive as a burst
+/// on its next change. A project that could not be started from waits for the next sweep.
+async fn start_from(
+    scopes: &mut Scopes,
+    subscription: &Subscription,
+    projects: Vec<Uuid>,
+    only: Option<Uuid>,
+    complete: &mut bool,
+) -> AppResult<Vec<Uuid>> {
+    let pool = scopes.state.pool.clone();
+    let others: Vec<Uuid> = scopes
+        .covered
+        .iter()
+        .filter(|project| !project.home && projects.contains(&project.id))
+        .map(|project| project.id)
+        .collect();
+    if others.is_empty() {
+        return Ok(projects);
+    }
+    let mut waiting = Vec::new();
+    for project in store::unseeded(&pool, &subscription.id, &others).await? {
+        let Some(covered) = scopes.covered.iter().find(|c| c.id == project).cloned() else {
+            continue;
+        };
+        let started = match scopes.scope(project).await {
+            // Not readable now: nothing of it is observed, and it is met again when it is.
+            Ok(None) => continue,
+            Ok(Some(scope)) => {
+                let grant = scope.grant.clone();
+                seen(&scopes.state, &[(grant, covered)], only).await
+            }
+            Err(error) => Err(error),
+        };
+        let recorded = match started {
+            Ok(seen) => store::record(&pool, &subscription.id, &seen.keys).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = recorded {
+            tracing::warn!(subscription = %subscription.id, %project, %error, "MCP Events could not start from a project; it waits");
+            *complete = false;
+            waiting.push(project);
+        }
+    }
+    Ok(projects
+        .into_iter()
+        .filter(|project| !waiting.contains(project))
+        .collect())
+}
+
 /// The changed resources, each still to be read, and where the next sweep continues: `now`,
 /// or after the last one read when a full page may leave later changes unread.
-fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Changed>, DateTime<Utc>) {
+fn paged(changed: Vec<store::Changed>, now: DateTime<Utc>) -> (Vec<Changed>, DateTime<Utc>) {
     let through = match changed.last() {
-        Some((_, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
+        Some((_, _, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
         _ => now,
     };
     (
-        changed.into_iter().map(|(id, at)| (id, at, None)).collect(),
+        changed
+            .into_iter()
+            .map(|(project, id, at)| (project, id, at, None))
+            .collect(),
         through,
     )
 }
@@ -353,48 +695,56 @@ fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Change
 /// A thread's observed key with the change (`source`) of the key it last recorded, or none
 /// when nothing was recorded: for a thread whose change couldn't be read this time.
 pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
+    let last = last.and_then(|last| serde_json::from_str::<Value>(&last).ok());
     let source = last
-        .and_then(|last| serde_json::from_str::<Value>(&last).ok())
+        .as_ref()
         .map(|last| last["source"].clone())
         .filter(Value::is_string);
+    let sources = last
+        .as_ref()
+        .map(|last| last["sources"].clone())
+        .filter(Value::is_object);
     if let Some(key) = key.as_object_mut() {
         match source {
             Some(source) => key.insert("source".into(), source),
             None => key.remove("source"),
         };
+        match sources {
+            Some(sources) => key.insert("sources".into(), sources),
+            None => key.remove("sources"),
+        };
     }
     key
 }
 
-/// What a `decision.requested` subscription observes this sweep, by document, each status
-/// carrying the member's `decider`. Nothing while no knowledge in the project moved, or while
-/// a member who cannot decide has no proposal on record. Otherwise the grant's listed
-/// proposals (or its one document), a read of each recorded proposal no longer listed, so
-/// a decided, removed or unreadable one is seen, and a full read of each listed proposal that
-/// starts waiting, for `proposedBy`. `None`: the approval check failed, so this subscription
-/// waits for the next sweep.
+/// What a `decision.requested` subscription observes this sweep in one project whose knowledge
+/// moved, by document, each status carrying the member's `decider`. Nothing while a member who
+/// cannot decide has no proposal on record. Otherwise the grant's listed proposals (or its one
+/// document), a read of each proposal recorded in this project and no longer listed, so a
+/// decided, removed or unreadable one is seen, and a full read of each listed proposal that
+/// starts waiting, for `proposedBy`. `None`: the approval check failed, so this project waits
+/// for the next sweep.
 ///
 /// A publication names no document, so each change carries when the project's knowledge last
 /// moved: exact when one proposal moved, the latest movement when several did.
 async fn decision_statuses(
-    state: &AppState,
-    grant: &Grant,
+    scope: &mut Scope,
     subscription: &Subscription,
     only: Option<Uuid>,
-    since: DateTime<Utc>,
-    approval: &mut Approval,
-) -> AppResult<Option<Vec<(Uuid, DateTime<Utc>, Value)>>> {
-    let Some(moved) = store::knowledge_moved(&state.pool, grant, since).await? else {
-        return Ok(Some(Vec::new()));
-    };
-    let Some(decider) = approval.decider(state, grant).await else {
+) -> AppResult<Option<Vec<(Uuid, Value)>>> {
+    let Some(decider) = scope.approval.decider(&scope.state, &scope.grant).await else {
         return Ok(None);
     };
-    // Every key this subscription recorded, read once: unchanged proposals are skipped here,
-    // so only a change costs a swap.
+    let (state, grant) = (&scope.state, &scope.grant);
+    // Every key this subscription recorded in this project, read once: unchanged proposals
+    // are skipped here, so only a change costs a swap.
     let keys: BTreeMap<Uuid, String> = store::observations(&state.pool, &subscription.id)
         .await?
         .into_iter()
+        .filter(|(_, key)| {
+            // A key that no longer parses is compared in the home project, as before.
+            serde_json::from_str::<DecisionKey>(key).map_or(scope.home, |key| scope.holds(&key))
+        })
         .collect();
     // Only a key that involved this member can turn into `accepted`, `rejected` or `withdrawn`.
     // A member who cannot decide still lists proposals: they may have proposed one.
@@ -411,7 +761,9 @@ async fn decision_statuses(
     }
     for status in statuses.values_mut() {
         status["decider"] = json!(decider && named(status, grant));
+        status["awaited"] = json!(asks_by_name(status, grant));
         status["proposer"] = json!(proposed_by(status, grant));
+        scope.mark(status);
     }
     statuses.retain(|resource, status| {
         let key = serde_json::to_string(&DecisionKey::of(status)).ok();
@@ -424,12 +776,7 @@ async fn decision_statuses(
             read_in_full(status, read, *resource);
         }
     }
-    Ok(Some(
-        statuses
-            .into_iter()
-            .map(|(resource, status)| (resource, moved, status))
-            .collect(),
-    ))
+    Ok(Some(statuses.into_iter().collect()))
 }
 
 /// A listed proposal's full read replaces its listed status. A failed read keeps the listed
@@ -437,11 +784,19 @@ async fn decision_statuses(
 pub(super) fn read_in_full(status: &mut Value, read: AppResult<Value>, resource: Uuid) {
     match read {
         Ok(read) => {
-            // The listing already decided this member's part in it.
-            let (decider, proposer) = (status["decider"].clone(), status["proposer"].clone());
+            // The listing already decided this member's part in it, and its project.
+            let kept = [
+                ("awaited", status["awaited"].take()),
+                ("decider", status["decider"].take()),
+                ("proposer", status["proposer"].take()),
+                (OBSERVED_PROJECT, status[OBSERVED_PROJECT].take()),
+            ];
             *status = read;
-            status["decider"] = decider;
-            status["proposer"] = proposer;
+            for (name, value) in kept {
+                if !value.is_null() {
+                    status[name] = value;
+                }
+            }
         }
         Err(error) => {
             tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
@@ -539,37 +894,75 @@ fn proposed_by(status: &Value, grant: &Grant) -> bool {
 }
 
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
-/// grant can read now, recorded with the subscription and without delivery, so proposals
-/// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
-/// they are never asked.
+/// connection can read now in the projects it will observe (`projects`, each the connection's
+/// grant acting in one project), recorded with the subscription and without delivery, so
+/// proposals already waiting do not arrive as a burst. Named participants without approval
+/// are tracked for outcomes, but are never asked to approve. `state` is Studio unscoped.
 pub(super) async fn seen(
     state: &AppState,
-    grant: &Grant,
+    projects: &[(Grant, CoveredProject)],
     only: Option<Uuid>,
 ) -> AppResult<store::Seen> {
     let mut seen = store::Seen::default();
-    // Nothing published yet: nothing to list, and no object storage to ask.
-    if knowledge_files::head(state, grant.project_id)
-        .await?
-        .is_none()
-    {
-        return Ok(seen);
-    }
-    if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(seen);
-    }
-    for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
-        status["decider"] = json!(named(&status, grant));
-        status["proposer"] = json!(proposed_by(&status, grant));
-        // Asked of this member by name: sent once the subscription exists, not recorded.
-        if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
-            seen.owed = true;
+    for (grant, project) in projects {
+        if !project.home {
+            seen.keys.push((project.id, store::SEEDED.to_owned()));
+        }
+        // Nothing published yet: nothing to list, and no object storage to ask.
+        if knowledge_files::head(state, grant.project_id)
+            .await?
+            .is_none()
+        {
             continue;
         }
-        let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
-        seen.keys.push((resource, key));
+        let scope = Scope::new(&super::unscoped(state), grant, project);
+        let can_approve = acceptance::member_may(state, grant, "approve")
+            .await?
+            .is_some();
+        for (resource, mut status) in current(&scope.state, grant, only).await? {
+            status["decider"] = json!(can_approve && named(&status, grant));
+            status["awaited"] = json!(asks_by_name(&status, grant));
+            status["proposer"] = json!(proposed_by(&status, grant));
+            scope.mark(&mut status);
+            // Asked of this member by name: sent once the subscription exists, not recorded.
+            if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
+                seen.owed = true;
+                continue;
+            }
+            let key =
+                serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
+            seen.keys.push((resource, key));
+        }
     }
     Ok(seen)
+}
+
+/// The projects a subscription made now observes, each with the connection's grant acting in
+/// it: the one `named`; the grant's own project when the subscription names only a resource;
+/// every project the connection covers and its member can read otherwise.
+pub(super) async fn observed_projects(
+    state: &AppState,
+    grant: &Grant,
+    named: Option<&(Grant, CoveredProject)>,
+    resource: bool,
+) -> AppResult<Vec<(Grant, CoveredProject)>> {
+    if let Some(named) = named {
+        return Ok(vec![named.clone()]);
+    }
+    Ok(
+        agent_access::covered_projects(&super::unscoped(state), grant)
+            .await?
+            .into_iter()
+            .filter(|project| !resource || project.home)
+            .map(|project| {
+                let grant = Grant {
+                    project_id: project.id,
+                    ..grant.clone()
+                };
+                (grant, project)
+            })
+            .collect(),
+    )
 }
 
 /// Whether the proposal names this member among its deciders (not merely names none).
@@ -583,19 +976,26 @@ fn asks_by_name(status: &Value, grant: &Grant) -> bool {
 /// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after
 /// the last recorded one: then it is not recorded, and a later sweep reports the newest.
 async fn progress_held<K: Observed>(
-    state: &AppState,
+    pool: &sqlx::PgPool,
     subscription: &Subscription,
     resource: Uuid,
     observed: &K,
+    status: &Value,
     now: DateTime<Utc>,
 ) -> AppResult<bool> {
-    let Some((key, at)) = store::previous(&state.pool, &subscription.id, resource).await? else {
+    let Some((key, at)) = store::previous(pool, &subscription.id, resource).await? else {
         return Ok(false);
     };
     let Ok(previous) = serde_json::from_str::<K>(&key) else {
         return Ok(false);
     };
-    Ok(K::changes(Some(&previous), observed) == ["progress"] && now - at < PROGRESS_GAP)
+    Ok(K::recent_changes(
+        Some(&previous),
+        observed,
+        status,
+        subscription.observed_through - OVERLAP,
+    ) == ["progress"]
+        && now - at < PROGRESS_GAP)
 }
 
 /// Send one event; 410 ends the subscription, 413 drops only this event.
@@ -618,15 +1018,34 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     if let Some(value) = &subscription.auth_header {
         headers.push(("authorization", value.as_str()));
     }
-    let outcome = sender
-        .deliver(
+    let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
+    observation.attribute("mcp.event.type", json!(subscription.event));
+    observation.attribute("mcp.subscription.id", json!(subscription.id));
+    let outcome = observation
+        .scope(sender.deliver(
             &subscription.url,
             &event.id,
             &secret,
             &headers,
             event.body.as_bytes(),
-        )
+        ))
         .await;
+    match &outcome {
+        Delivery::Delivered | Delivery::Gone => {}
+        Delivery::TooLarge => observation.failure(
+            "rejected",
+            "http",
+            "413",
+            "MCP event receiver refused the event size",
+        ),
+        Delivery::Failed(failure) => observation.failure(
+            "provider_error",
+            "transport",
+            "delivery_failed",
+            failure.describe(),
+        ),
+    }
+    observation.finish(true);
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),

@@ -15,6 +15,22 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: agent_connection_covers(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.agent_connection_covers(connection uuid, project uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT EXISTS(
+        SELECT 1 FROM agent_connections c
+        WHERE c.id = connection
+          AND (c.project_id = project
+               OR EXISTS(SELECT 1 FROM agent_connection_projects p
+                         WHERE p.connection_id = c.id AND p.project_id = project AND p.org_id = c.org_id))
+    )
+$$;
+
+--
 -- Name: authz_grant_expiry(uuid, text, uuid[]); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -107,7 +123,7 @@ DECLARE candidate RECORD; best TIMESTAMPTZ := now(); candidate_expiry TIMESTAMPT
 BEGIN
  IF NOT authz_permission_valid(org_uuid,actor_uuid,resource_uuid,action_value,delegation,visited) THEN RETURN best; END IF;
  FOR candidate IN SELECT DISTINCT c.id,CASE WHEN action_value=ANY(c.actions) THEN action_value ELSE 'manage_org' END AS checked_action
- FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid) c
+ FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid,visited) c
  WHERE NOT c.blocked AND c.effect='allow'
  AND ((action_value=ANY(c.actions) AND (NOT delegation OR c.delegable)) OR (admin_root AND c.resource_id=org_uuid AND 'manage_org'=ANY(c.actions)))
  LOOP
@@ -135,7 +151,7 @@ BEGIN
  SELECT c.id,c.effect,c.delegable,c.blocked,c.overflow,
   CASE WHEN action=ANY(c.actions) THEN action ELSE 'manage_org' END AS checked_action,
   NOT action=ANY(c.actions) AS via_admin
- FROM authz_scope_grants(org,actor,resource) c
+ FROM authz_scope_grants(org,actor,resource,visited) c
  WHERE c.overflow OR ((action=ANY(c.actions) OR (admin_root AND c.resource_id=org AND c.effect='allow' AND 'manage_org'=ANY(c.actions))) AND (c.expires_at IS NULL OR c.expires_at>now()))
  LOOP
   IF candidate.overflow THEN RETURN FALSE; END IF;
@@ -154,16 +170,36 @@ END $$;
 CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resource_uuid uuid) RETURNS TABLE(id uuid, effect text, delegable boolean, actions text[], resource_id uuid, expires_at timestamp with time zone, blocked boolean, overflow boolean)
     LANGUAGE sql STABLE
     AS $$
+ SELECT * FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid,ARRAY[]::uuid[])
+$$;
+
+--
+-- Name: authz_scope_grants(uuid, uuid, uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resource_uuid uuid, visited uuid[]) RETURNS TABLE(id uuid, effect text, delegable boolean, actions text[], resource_id uuid, expires_at timestamp with time zone, blocked boolean, overflow boolean)
+    LANGUAGE sql STABLE
+    AS $$
  WITH RECURSIVE actor_grants AS MATERIALIZED (
   SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=org_uuid AND g.subject_type='user' AND g.subject_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
   UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
   WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org_uuid AND m.user_id=actor_uuid AND m.kind<>'guest')
  ), a AS (
-  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
-  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
- ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE)
- SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,s.blocked,FALSE
- FROM scopes s JOIN actor_grants g ON g.org_id=org_uuid AND g.resource_id=s.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+  SELECT id,parent_id,private,kind,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
+  UNION ALL SELECT p.id,p.parent_id,p.private,p.kind,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private,r.kind FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE),
+ weighed AS MATERIALIZED (
+  SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,
+   r.tier IS NOT NULL AND g.effect='allow' AS tiered,
+   g.source='role' AND r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   r.tier=3 AND g.effect='allow' AND (g.resource_id=org_uuid OR EXISTS(SELECT 1 FROM a WHERE a.id=g.resource_id AND a.kind='project')) AS admin,
+   CASE WHEN g.resource_id=org_uuid THEN 129 ELSE (SELECT min(a.depth) FROM a WHERE a.id=g.resource_id) END AS depth
+  FROM actor_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+ )
+ SELECT w.id,w.effect,w.delegable OR COALESCE(w.admin,FALSE),w.actions,w.resource_id,w.expires_at,s.blocked,FALSE
+ FROM scopes s JOIN weighed w ON w.resource_id=s.id
+ WHERE NOT (w.tiered AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id AND c.depth<w.depth AND authz_grant_valid(c.id,c.actions[1],visited)))
+ AND NOT (w.resource_id=org_uuid AND w.effect='allow' AND w.source IN ('tenant_identity','invitation','bootstrap') AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.resource_id=org_uuid AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id AND authz_grant_valid(c.id,c.actions[1],visited)))
  UNION ALL SELECT NULL::uuid,'deny',FALSE,NULL::text[],NULL::uuid,NULL::timestamptz,FALSE,TRUE FROM a WHERE depth=128 AND parent_id IS NOT NULL
 $$;
 
@@ -404,6 +440,17 @@ CREATE TABLE public.agent_authorization_codes (
 );
 
 --
+-- Name: agent_connection_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_connection_projects (
+    connection_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: agent_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -453,7 +500,7 @@ CREATE TABLE public.agent_oauth_registrations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_used_at timestamp with time zone,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT agent_oauth_registrations_client_id_check CHECK ((client_id ~ '^dcr_[A-Za-z0-9_-]{43}$'::text)),
+    fetched_at timestamp with time zone,
     CONSTRAINT agent_oauth_registrations_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
     CONSTRAINT agent_oauth_registrations_redirect_uris_check CHECK (((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 10)))
 );
@@ -488,6 +535,24 @@ CREATE TABLE public.agent_token_bindings (
     expires_at timestamp with time zone NOT NULL,
     CONSTRAINT agent_token_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT agent_token_bindings_token_sha256_check CHECK ((token_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
+-- Name: alert_destinations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_destinations (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    name text NOT NULL,
+    url text NOT NULL,
+    headers jsonb DEFAULT '{}'::jsonb NOT NULL,
+    body_template jsonb,
+    signing_secret text NOT NULL,
+    request_hash text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -611,7 +676,9 @@ CREATE TABLE public.authz_roles (
     org_id uuid NOT NULL,
     name text NOT NULL,
     actions text[] NOT NULL,
-    builtin boolean DEFAULT false NOT NULL
+    builtin boolean DEFAULT false NOT NULL,
+    tier smallint,
+    CONSTRAINT authz_roles_tier_check CHECK ((tier = ANY (ARRAY[1, 2, 3])))
 );
 
 --
@@ -736,6 +803,15 @@ CREATE TABLE public.browser_sessions (
 );
 
 --
+-- Name: build_connection_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_connection_projects (
+    connection_id uuid NOT NULL,
+    project_id uuid NOT NULL
+);
+
+--
 -- Name: business_units; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -798,6 +874,18 @@ CREATE TABLE public.conversation_sessions (
     CONSTRAINT conversation_sessions_harness_session_id_check CHECK (((length(harness_session_id) >= 1) AND (length(harness_session_id) <= 256))),
     CONSTRAINT conversation_sessions_state_check CHECK ((state = ANY (ARRAY['active'::text, 'ended'::text]))),
     CONSTRAINT conversation_sessions_synced_index_check CHECK ((synced_index >= '-1'::integer))
+);
+
+--
+-- Name: dependency_preparation_runtimes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.dependency_preparation_runtimes (
+    singleton boolean DEFAULT true NOT NULL,
+    runtimes jsonb NOT NULL,
+    studio_started_at timestamp with time zone NOT NULL,
+    seen_at timestamp with time zone NOT NULL,
+    CONSTRAINT dependency_preparation_runtimes_singleton_check CHECK (singleton)
 );
 
 --
@@ -1003,6 +1091,22 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_device_codes (
+    org_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    handle text NOT NULL,
+    poll_seconds integer NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    next_poll_at timestamp with time zone NOT NULL,
+    status text DEFAULT 'waiting'::text NOT NULL,
+    detail text DEFAULT ''::text NOT NULL,
+    CONSTRAINT github_device_codes_status_check CHECK ((status = ANY (ARRAY['waiting'::text, 'expired'::text, 'failed'::text])))
+);
+
+--
 -- Name: github_flows; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1014,8 +1118,7 @@ CREATE TABLE public.github_flows (
     installation_id bigint,
     return_to text DEFAULT 'github'::text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL))),
-    CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text])))
+    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL)))
 );
 
 --
@@ -1065,7 +1168,23 @@ CREATE TABLE public.identity_invitations (
     subject text NOT NULL,
     invited_by uuid NOT NULL,
     expires_at timestamp with time zone,
-    revoked_at timestamp with time zone
+    revoked_at timestamp with time zone,
+    proof_required boolean DEFAULT false NOT NULL,
+    email text,
+    join_token_hash text,
+    issued_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: identity_join_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_join_requests (
+    binding_hash text NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    token_hash text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL
 );
 
 --
@@ -1078,7 +1197,8 @@ CREATE TABLE public.identity_login_flows (
     provider_session_id text NOT NULL,
     provider_session_token text NOT NULL,
     auth_request text,
-    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
+    return_path text
 );
 
 --
@@ -1635,6 +1755,38 @@ CREATE TABLE public.local_credentials (
 );
 
 --
+-- Name: managed_tenant_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity (
+    tenant_id text NOT NULL,
+    last_meaningful_activity_at timestamp with time zone,
+    activity_sequence bigint DEFAULT 0 NOT NULL,
+    mcp_calls bigint DEFAULT 0 NOT NULL,
+    ui_actions bigint DEFAULT 0 NOT NULL,
+    workspace_events bigint DEFAULT 0 NOT NULL,
+    next_report_at timestamp with time zone DEFAULT now() NOT NULL,
+    pending_report jsonb,
+    urgent_report boolean DEFAULT false NOT NULL,
+    delivery_lease_until timestamp with time zone,
+    last_acknowledged_at timestamp with time zone,
+    CONSTRAINT managed_tenant_activity_activity_sequence_check CHECK ((activity_sequence >= 0)),
+    CONSTRAINT managed_tenant_activity_mcp_calls_check CHECK ((mcp_calls >= 0)),
+    CONSTRAINT managed_tenant_activity_ui_actions_check CHECK ((ui_actions >= 0)),
+    CONSTRAINT managed_tenant_activity_workspace_events_check CHECK ((workspace_events >= 0))
+);
+
+--
+-- Name: managed_tenant_activity_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity_events (
+    tenant_id text NOT NULL,
+    event_key text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: mcp_card_approvals; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1758,7 +1910,8 @@ CREATE TABLE public.member_github_accounts (
     user_id uuid NOT NULL,
     github_user_id bigint NOT NULL,
     login text NOT NULL,
-    linked_at timestamp with time zone DEFAULT now() NOT NULL
+    linked_at timestamp with time zone DEFAULT now() NOT NULL,
+    reach jsonb
 );
 
 --
@@ -1770,6 +1923,7 @@ CREATE TABLE public.memberships (
     user_id uuid NOT NULL,
     kind text DEFAULT 'member'::text NOT NULL,
     active boolean DEFAULT true NOT NULL,
+    suspended_at timestamp with time zone,
     CONSTRAINT memberships_kind_check CHECK ((kind = ANY (ARRAY['member'::text, 'guest'::text])))
 );
 
@@ -1946,6 +2100,7 @@ CREATE TABLE public.model_aggregate_budgets (
     max_calls bigint NOT NULL,
     max_input_bytes bigint NOT NULL,
     max_output_bytes bigint NOT NULL,
+    coding_max_calls bigint,
     CONSTRAINT model_aggregate_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 10000))),
     CONSTRAINT model_aggregate_budgets_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 1073741824))),
     CONSTRAINT model_aggregate_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 268435456)))
@@ -1984,6 +2139,7 @@ CREATE TABLE public.model_call_permits (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     native_call boolean DEFAULT false NOT NULL,
     provider_connection_id uuid,
+    class text DEFAULT 'conversation'::text NOT NULL,
     CONSTRAINT model_call_permits_check1 CHECK ((((lease_id IS NULL) AND (wire_sha256 IS NULL) AND (claimed_at IS NULL) AND (wire_input_bytes IS NULL)) OR ((lease_id IS NOT NULL) AND (wire_sha256 IS NOT NULL) AND (claimed_at IS NOT NULL) AND (wire_input_bytes IS NOT NULL)))),
     CONSTRAINT model_call_permits_connection_revision_check CHECK ((connection_revision > 0)),
     CONSTRAINT model_call_permits_input_reserved_check CHECK ((input_reserved > 0)),
@@ -2043,7 +2199,7 @@ CREATE TABLE public.model_interactive_budgets (
     max_output_tokens bigint NOT NULL,
     deadline timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT model_interactive_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 100))),
+    class text DEFAULT 'conversation'::text NOT NULL,
     CONSTRAINT model_interactive_budgets_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 67108864))),
     CONSTRAINT model_interactive_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 16777216))),
     CONSTRAINT model_interactive_budgets_max_output_tokens_check CHECK (((max_output_tokens >= 1) AND (max_output_tokens <= 65536)))
@@ -2086,6 +2242,28 @@ CREATE TABLE public.our_git_repositories (
 CREATE TABLE public.platform_telemetry_windows (
     window_start timestamp with time zone NOT NULL,
     summary jsonb NOT NULL
+);
+
+--
+-- Name: project_build_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_build_candidates (
+    project_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    CONSTRAINT project_build_candidates_position_check CHECK ((("position" >= 0) AND ("position" < 32)))
+);
+
+--
+-- Name: project_build_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_build_connections (
+    project_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -2237,6 +2415,7 @@ CREATE TABLE public.projects (
     delivery_variable_environment text DEFAULT ''::text NOT NULL,
     delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     archived_at timestamp with time zone,
+    preview_links boolean DEFAULT false NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -2264,6 +2443,7 @@ CREATE TABLE public.provider_connections (
     legacy_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    secret_reference text,
     CONSTRAINT provider_connections_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (org_id IS NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL) AND (org_id IS NULL)) OR ((scope = 'organization'::text) AND (owner_user_id IS NULL) AND (org_id IS NOT NULL)))),
     CONSTRAINT provider_connections_check1 CHECK (((NOT selected) OR (state = 'active'::text))),
     CONSTRAINT provider_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
@@ -2322,6 +2502,26 @@ CREATE TABLE public.provider_model_defaults (
     CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
+);
+
+--
+-- Name: provider_model_reasoning; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_model_reasoning (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    scope text NOT NULL,
+    owner_user_id uuid,
+    role text NOT NULL,
+    effort text NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_model_reasoning_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
+    CONSTRAINT provider_model_reasoning_effort_check CHECK ((effort = ANY (ARRAY['none'::text, 'minimal'::text, 'low'::text, 'medium'::text, 'high'::text, 'xhigh'::text, 'max'::text]))),
+    CONSTRAINT provider_model_reasoning_role_check CHECK ((role = 'discovery'::text)),
+    CONSTRAINT provider_model_reasoning_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
+    CONSTRAINT provider_model_reasoning_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
 
 --
@@ -2397,6 +2597,47 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
+-- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_pulls (
+    repository_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    head_sha text,
+    number text,
+    url text,
+    open boolean DEFAULT false NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    attempted_at timestamp with time zone,
+    claimed_until timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: source_export_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_targets (
+    repository_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    kind text NOT NULL,
+    remote text NOT NULL,
+    secret_reference text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    pushed_sha text,
+    revision_sha text,
+    attempted_at timestamp with time zone,
+    failures integer DEFAULT 0 NOT NULL,
+    claimed_until timestamp with time zone,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_export_targets_kind_check CHECK ((kind = ANY (ARRAY['github'::text, 'gitlab'::text, 'bitbucket'::text, 'gitea'::text]))),
+    CONSTRAINT source_export_targets_remote_check CHECK (((length(remote) >= 12) AND (length(remote) <= 2048))),
+    CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text])))
+);
+
+--
 -- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2449,6 +2690,7 @@ CREATE TABLE public.source_review_operations (
     merge_sha text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    head_ref text,
     CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
     CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
 );
@@ -2472,7 +2714,8 @@ CREATE TABLE public.source_submissions (
     merge_sha text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+    rejected_by uuid,
+    rejected_at timestamp with time zone
 );
 
 --
@@ -2507,6 +2750,7 @@ CREATE TABLE public.team_code_checkpoints (
     sandbox_id text NOT NULL,
     repositories jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    progressed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT team_code_checkpoints_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_code_checkpoints_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
@@ -2530,6 +2774,8 @@ CREATE TABLE public.team_coding_attempts (
     member_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    output_bytes bigint,
+    progressed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT team_coding_attempts_turn_check CHECK ((turn > 0))
 );
 
@@ -2635,6 +2881,7 @@ CREATE TABLE public.team_delivery_environments (
     last_preview_at timestamp with time zone,
     preview_hold_started_at timestamp with time zone,
     retire_reason text,
+    hosted_coding boolean DEFAULT false NOT NULL,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -2695,6 +2942,41 @@ CREATE TABLE public.team_delivery_suspensions (
 );
 
 --
+-- Name: team_message_recipients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_message_recipients (
+    message_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    responded_at timestamp with time zone,
+    CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
+    CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
+);
+
+--
+-- Name: team_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_messages (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    reply_to uuid,
+    body text,
+    operation_id text NOT NULL,
+    digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    body_sealed bytea,
+    key_version bigint,
+    digest_version bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
+);
+
+--
 -- Name: team_questions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2707,7 +2989,8 @@ CREATE TABLE public.team_questions (
     answer text,
     answered_by uuid,
     answer_operation text,
-    answered_at timestamp with time zone
+    answered_at timestamp with time zone,
+    wait_for_answer boolean DEFAULT true NOT NULL
 );
 
 --
@@ -2752,7 +3035,8 @@ CREATE TABLE public.team_work (
     workspace_id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_observation jsonb,
     scope_binding jsonb,
-    agent_principal_id uuid
+    agent_principal_id uuid,
+    ended_by text
 );
 
 --
@@ -2770,6 +3054,7 @@ CREATE TABLE public.team_workspace_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     revoke_reason text,
+    application_revision text,
     CONSTRAINT team_workspace_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_workspace_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -2795,7 +3080,55 @@ CREATE TABLE public.team_workspaces (
     agent_principal_id uuid,
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
+    start_failure_class text,
+    start_failed_at timestamp with time zone,
+    start_retry_at timestamp with time zone,
+    start_attempt_at timestamp with time zone,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
+);
+
+--
+-- Name: telemetry_alert_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_alert_deliveries (
+    id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    payload jsonb NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_id uuid,
+    lease_until timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT telemetry_alert_deliveries_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'delivered'::text, 'cancelled'::text])))
+);
+
+--
+-- Name: telemetry_alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_alerts (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    agent_id uuid,
+    definition jsonb NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    enabled boolean NOT NULL,
+    last_evaluated_at timestamp with time zone,
+    last_value double precision,
+    breached_since timestamp with time zone,
+    firing boolean DEFAULT false NOT NULL,
+    incident_id uuid,
+    lease_id uuid,
+    lease_until timestamp with time zone,
+    last_delivery_at timestamp with time zone,
+    last_delivery_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -3152,6 +3485,13 @@ ALTER TABLE ONLY public.agent_authorization_codes
     ADD CONSTRAINT agent_authorization_codes_pkey PRIMARY KEY (code_hash);
 
 --
+-- Name: agent_connection_projects agent_connection_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
+
+--
 -- Name: agent_connections agent_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3178,6 +3518,13 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_oauth_registrations
+    ADD CONSTRAINT agent_oauth_registrations_client_id_check CHECK ((((client_id ~ '^dcr_[A-Za-z0-9_-]{43}$'::text) AND (fetched_at IS NULL)) OR ((client_id ~ '^https://'::text) AND (char_length(client_id) <= 512) AND (fetched_at IS NOT NULL)))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3213,6 +3560,13 @@ ALTER TABLE ONLY public.agent_principals
 
 ALTER TABLE ONLY public.agent_token_bindings
     ADD CONSTRAINT agent_token_bindings_pkey PRIMARY KEY (token_sha256, binding_id);
+
+--
+-- Name: alert_destinations alert_destinations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_destinations
+    ADD CONSTRAINT alert_destinations_pkey PRIMARY KEY (id);
 
 --
 -- Name: audit_events audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3376,6 +3730,13 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_session_hash_key UNIQUE (session_hash);
 
 --
+-- Name: build_connection_projects build_connection_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
+
+--
 -- Name: business_units business_units_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3416,6 +3777,13 @@ ALTER TABLE public.conversation_sessions
 
 ALTER TABLE ONLY public.conversation_sessions
     ADD CONSTRAINT conversation_sessions_pkey PRIMARY KEY (conversation_id, generation);
+
+--
+-- Name: dependency_preparation_runtimes dependency_preparation_runtimes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dependency_preparation_runtimes
+    ADD CONSTRAINT dependency_preparation_runtimes_pkey PRIMARY KEY (singleton);
 
 --
 -- Name: documents documents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3551,11 +3919,25 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: github_device_codes github_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_pkey PRIMARY KEY (org_id, user_id);
+
+--
 -- Name: github_flows github_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.github_flows
     ADD CONSTRAINT github_flows_pkey PRIMARY KEY (state_hash);
+
+--
+-- Name: github_flows github_flows_purpose_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.github_flows
+    ADD CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text, 'app'::text]))) NOT VALID;
 
 --
 -- Name: github_installations github_installations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3591,6 +3973,13 @@ ALTER TABLE ONLY public.identity_invitations
 
 ALTER TABLE ONLY public.identity_invitations
     ADD CONSTRAINT identity_invitations_pkey PRIMARY KEY (id);
+
+--
+-- Name: identity_join_requests identity_join_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_join_requests
+    ADD CONSTRAINT identity_join_requests_pkey PRIMARY KEY (binding_hash);
 
 --
 -- Name: identity_login_flows identity_login_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3929,6 +4318,20 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
 
 --
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_pkey PRIMARY KEY (tenant_id, event_key);
+
+--
+-- Name: managed_tenant_activity managed_tenant_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity
+    ADD CONSTRAINT managed_tenant_activity_pkey PRIMARY KEY (tenant_id);
+
+--
 -- Name: mcp_card_approvals mcp_card_approvals_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3961,7 +4364,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_last_delivery_error_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4111,6 +4514,13 @@ ALTER TABLE ONLY public.memory_suppressions
     ADD CONSTRAINT memory_suppressions_pkey PRIMARY KEY (id);
 
 --
+-- Name: model_aggregate_budgets model_aggregate_budgets_coding_max_calls_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_aggregate_budgets
+    ADD CONSTRAINT model_aggregate_budgets_coding_max_calls_check CHECK (((coding_max_calls >= 1) AND (coding_max_calls <= 10000))) NOT VALID;
+
+--
 -- Name: model_aggregate_budgets model_aggregate_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4123,6 +4533,13 @@ ALTER TABLE ONLY public.model_aggregate_budgets
 
 ALTER TABLE ONLY public.model_aggregate_budgets
     ADD CONSTRAINT model_aggregate_budgets_tenant_id_window_start_key UNIQUE (tenant_id, window_start);
+
+--
+-- Name: model_call_permits model_call_permits_class_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_call_permits
+    ADD CONSTRAINT model_call_permits_class_check CHECK ((class = ANY (ARRAY['conversation'::text, 'coding'::text]))) NOT VALID;
 
 --
 -- Name: model_call_permits model_call_permits_connection_owner; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4199,6 +4616,20 @@ ALTER TABLE public.model_connections
     ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
+-- Name: model_interactive_budgets model_interactive_budgets_class_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_interactive_budgets
+    ADD CONSTRAINT model_interactive_budgets_class_check CHECK ((class = ANY (ARRAY['conversation'::text, 'coding'::text]))) NOT VALID;
+
+--
+-- Name: model_interactive_budgets model_interactive_budgets_max_calls_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_interactive_budgets
+    ADD CONSTRAINT model_interactive_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 1000))) NOT VALID;
+
+--
 -- Name: model_interactive_budgets model_interactive_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4239,6 +4670,27 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
 
 ALTER TABLE ONLY public.platform_telemetry_windows
     ADD CONSTRAINT platform_telemetry_windows_pkey PRIMARY KEY (window_start);
+
+--
+-- Name: project_build_candidates project_build_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_pkey PRIMARY KEY (project_id, connection_id);
+
+--
+-- Name: project_build_candidates project_build_candidates_project_id_position_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_project_id_position_key UNIQUE (project_id, "position");
+
+--
+-- Name: project_build_connections project_build_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: project_dependency_preparations project_dependency_preparations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4353,6 +4805,20 @@ ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
 
 --
+-- Name: provider_model_reasoning provider_model_reasoning_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_reasoning provider_model_reasoning_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
+
+--
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4416,6 +4882,20 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
 
 --
+-- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_pkey PRIMARY KEY (repository_id, thread_id);
+
+--
+-- Name: source_export_targets source_export_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_pkey PRIMARY KEY (repository_id);
+
+--
 -- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4458,6 +4938,13 @@ ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
 
 --
+-- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text, 'rejected'::text]))) NOT VALID;
+
+--
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4483,7 +4970,7 @@ ALTER TABLE ONLY public.team_code_checkpoints
 --
 
 ALTER TABLE public.team_coding_attempts
-    ADD CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
+    ADD CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text, 'native'::text]))) NOT VALID;
 
 --
 -- Name: team_coding_attempts team_coding_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4584,6 +5071,41 @@ ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_pkey PRIMARY KEY (thread_id, generation);
 
 --
+-- Name: team_message_recipients team_message_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_pkey PRIMARY KEY (message_id, recipient_id);
+
+--
+-- Name: team_messages team_messages_body_once; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_messages
+    ADD CONSTRAINT team_messages_body_once CHECK ((((body IS NULL) <> (body_sealed IS NULL)) AND ((body_sealed IS NULL) = (key_version IS NULL)))) NOT VALID;
+
+--
+-- Name: team_messages team_messages_digest_version_known; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_messages
+    ADD CONSTRAINT team_messages_digest_version_known CHECK ((digest_version = ANY (ARRAY[(0)::bigint, (1)::bigint]))) NOT VALID;
+
+--
+-- Name: team_messages team_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_messages team_messages_project_id_sender_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_project_id_sender_id_operation_id_key UNIQUE (project_id, sender_id, operation_id);
+
+--
 -- Name: team_questions team_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4645,6 +5167,20 @@ ALTER TABLE ONLY public.team_workspace_bindings
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: telemetry_alert_deliveries telemetry_alert_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alert_deliveries
+    ADD CONSTRAINT telemetry_alert_deliveries_pkey PRIMARY KEY (id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
 
 --
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4831,6 +5367,12 @@ CREATE INDEX agent_oauth_registrations_expiry ON public.agent_oauth_registration
 CREATE INDEX agent_token_bindings_expiry ON public.agent_token_bindings USING btree (expires_at);
 
 --
+-- Name: alert_destinations_actor_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX alert_destinations_actor_idx ON public.alert_destinations USING btree (actor_id);
+
+--
 -- Name: audit_events_org_cursor; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4849,6 +5391,12 @@ CREATE INDEX authz_grants_lookup ON public.authz_grants USING btree (org_id, sub
 CREATE INDEX authz_grants_resource ON public.authz_grants USING btree (org_id, resource_id);
 
 --
+-- Name: authz_grants_role_assignment; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_grants_role_assignment ON public.authz_grants USING btree (org_id, resource_id, subject_type, subject_id) WHERE (source = 'role'::text);
+
+--
 -- Name: authz_group_members_user; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4859,6 +5407,12 @@ CREATE INDEX authz_group_members_user ON public.authz_group_members USING btree 
 --
 
 CREATE INDEX authz_lineage_issuer ON public.authz_grant_lineage USING btree (org_id, issuer_id, authority_resource_id);
+
+--
+-- Name: authz_roles_org_tier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_roles_org_tier ON public.authz_roles USING btree (org_id, tier) WHERE (tier IS NOT NULL);
 
 --
 -- Name: browser_logins_created; Type: INDEX; Schema: public; Owner: -
@@ -4931,6 +5485,24 @@ CREATE INDEX intelligence_events_queue ON public.intelligence_events USING btree
 --
 
 CREATE INDEX intelligence_events_resource_cursor ON public.intelligence_events USING btree (org_id, resource_id, cursor);
+
+--
+-- Name: intelligence_hosted_feedback_admission; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_admission ON public.intelligence_events USING btree (created_at) INCLUDE (thread_key) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_identity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX intelligence_hosted_feedback_identity ON public.intelligence_events USING btree (operation_id) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_pending ON public.intelligence_events USING btree (thread_key, created_at, id) WHERE ((producer = 'studio:hosted-tool-feedback'::text) AND (kind = 'hosted-tool-feedback.send'::text) AND (direction = 'outbox'::text) AND (state = ANY (ARRAY['queued'::text, 'leased'::text])));
 
 --
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -
@@ -5179,10 +5751,40 @@ CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_i
 CREATE INDEX team_delivery_unlinked_continuation ON public.team_deliveries USING btree (thread_id) WHERE ((recovery_generation IS NULL) AND (origin_actor_id IS NULL) AND (operation_id ~~ 'replacement:%'::text));
 
 --
+-- Name: team_message_recipients_inbox; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_message_recipients_inbox ON public.team_message_recipients USING btree (recipient_id, message_id);
+
+--
+-- Name: team_messages_reply_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_reply_to ON public.team_messages USING btree (reply_to) WHERE (reply_to IS NOT NULL);
+
+--
+-- Name: team_messages_sender_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (project_id, sender_id, created_at);
+
+--
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings USING btree (project_id) WHERE (state = 'active'::text);
+
+--
+-- Name: telemetry_alert_deliveries_pending_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_deliveries USING btree (next_attempt_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: telemetry_alerts_actor_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
@@ -5336,6 +5938,20 @@ ALTER TABLE ONLY public.agent_authorization_codes
     ADD CONSTRAINT agent_authorization_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
 
 --
+-- Name: agent_connection_projects agent_connection_projects_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_connection_projects agent_connection_projects_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id);
+
+--
 -- Name: agent_connections agent_connections_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5418,6 +6034,13 @@ ALTER TABLE ONLY public.agent_principals
 
 ALTER TABLE ONLY public.agent_token_bindings
     ADD CONSTRAINT agent_token_bindings_agent_principal_id_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id);
+
+--
+-- Name: alert_destinations alert_destinations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_destinations
+    ADD CONSTRAINT alert_destinations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
 
 --
 -- Name: audit_events audit_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5630,6 +6253,20 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
+-- Name: build_connection_projects build_connection_projects_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: build_connection_projects build_connection_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
 -- Name: business_units business_units_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5838,6 +6475,20 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: github_device_codes github_device_codes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
 -- Name: github_flows github_flows_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6470,6 +7121,13 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.managed_tenant_activity(tenant_id) ON DELETE CASCADE;
+
+--
 -- Name: mcp_event_observations mcp_event_observations_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6736,6 +7394,41 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
 
 --
+-- Name: project_build_candidates project_build_candidates_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: project_build_candidates project_build_candidates_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: project_build_connections project_build_connections_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: project_build_connections project_build_connections_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: project_build_connections project_build_connections_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
 -- Name: project_dependency_preparations project_dependency_preparations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6995,6 +7688,34 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
 
 --
+-- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.source_export_targets(repository_id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: source_export_targets source_export_targets_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7042,6 +7763,13 @@ ALTER TABLE ONLY public.source_submissions
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_rejected_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_rejected_by_fkey FOREIGN KEY (rejected_by) REFERENCES public.users(id) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7212,6 +7940,41 @@ ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
 
 --
+-- Name: team_message_recipients team_message_recipients_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.team_messages(id) ON DELETE CASCADE;
+
+--
+-- Name: team_message_recipients team_message_recipients_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: team_messages team_messages_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: team_messages team_messages_reply_to_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_reply_to_fkey FOREIGN KEY (reply_to) REFERENCES public.team_messages(id) ON DELETE SET NULL;
+
+--
+-- Name: team_messages team_messages_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
 -- Name: team_questions team_questions_answered_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7322,6 +8085,41 @@ ALTER TABLE ONLY public.team_workspaces
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: telemetry_alert_deliveries telemetry_alert_deliveries_alert_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alert_deliveries
+    ADD CONSTRAINT telemetry_alert_deliveries_alert_id_fkey FOREIGN KEY (alert_id) REFERENCES public.telemetry_alerts(id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_alerts telemetry_alerts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES public.agent_connections(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -84,12 +84,19 @@ COMPILED_MARKDOWN_FILES = frozenset({
     'packages/sandbox-access/README.md',
 })
 
+# Provider profiles sandbox-access compiles in (src/fixed_profiles.rs) and imports
+# at enrollment. A change to them runs its tests as well as Studio's.
+SANDBOX_ACCESS_PROFILES = frozenset({
+    'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
+    'apps/studio/server/examples/thread-minion/github-installation.profile.yaml',
+})
+
 # Agent files Studio's tests read to pin Studio's copies: the delivery branch name
-# (instructions.md). A change to them runs Studio's tests as well as the agent's. The
+# (session.md, the coding session's guide). A change to them runs Studio's tests as well as the agent's. The
 # test that reads it is team_work.rs (delivery_branch), under apps/studio/server/src; it
 # names this set, so keep the two in step.
 STUDIO_PINNED_AGENT_PATHS = frozenset({
-    'apps/agent/delivery/instructions.md',
+    'apps/agent/delivery/session.md',
 })
 
 SYSTEM_TREES = (
@@ -151,6 +158,9 @@ def affected(path):
     if under(path, 'packages/identity'):
         jobs.update(('system_runtime', 'native_macos', 'studio_runtime', 'studio_database',
                      'agent_runtime', 'sandbox_access'))
+    if under(path, 'packages/github-authority'):
+        # A root workspace member that Studio and sandbox access compile.
+        jobs.update(('system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access'))
     if under(path, 'packages/provider-library'):
         # Root `cargo test` and Studio/sandbox compile this crate. The macOS
         # job only tests system libs, which do not depend on it.
@@ -169,13 +179,18 @@ def affected(path):
         jobs.update(('agent_runtime', 'sandbox_access'))
     elif under(path, 'apps/agent/extensions/model-federation'):
         jobs.update(('agent_runtime', 'model_broker'))
+    elif under(path, 'apps/agent/extensions/service-lifecycle'):
+        # Every service compiles this crate.
+        jobs.update(('agent_runtime', 'model_broker', 'sandbox_access', 'studio_runtime',
+                     'studio_database', 'system_runtime'))
     elif under(path, 'apps/agent'):
         jobs.add('agent_runtime')
         if path in STUDIO_PINNED_AGENT_PATHS:
             jobs.add('studio_runtime')
     if under(path, 'packages/dependency-preparation'):
         jobs.update(('agent_runtime', 'studio_runtime', 'system_runtime'))
-    if under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay'):
+    if (under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay')
+            or path in SANDBOX_ACCESS_PROFILES):
         jobs.add('sandbox_access')
     if under(path, 'packages/sandbox-credential-relay'):
         jobs.update(('studio_runtime', 'studio_database'))
@@ -183,6 +198,8 @@ def affected(path):
         jobs.add('model_broker')
     if under(path, 'packages/sandbox-preview'):
         jobs.add('system_runtime')
+    if under(path, 'packages/platform-telemetry'):
+        jobs.update(('sandbox_access', 'system_runtime'))
     if any(under(path, root) for root in SYSTEM_TREES):
         jobs.add('system_runtime')
     if native_related(path):

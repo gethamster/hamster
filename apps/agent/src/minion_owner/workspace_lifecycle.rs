@@ -133,6 +133,9 @@ impl Owner {
             .task
             .await
             .context("workspace placement task failed")?;
+        if pending.action != Action::Stop && self.defer_start(&key, work) {
+            return Ok(());
+        }
         let phase = match outcome {
             Ok(phase) => phase,
             Err(error) if pending.action != Action::Stop => {

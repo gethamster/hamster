@@ -12,6 +12,15 @@ const RETRY: Duration = Duration::from_secs(60);
 /// ChatGPT's model list does not advertise a window. Every Codex model advertises at least
 /// 272k on its backend; this matches the agent compiler's ChatGPT default below that.
 const CHATGPT_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
+/// Reasoning levels from least to most, as OpenRouter's index and the agent harness name them.
+pub(crate) const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// What a model advertises about its reasoning: the levels it accepts, least first, and the
+/// one it uses when a call names none. Both are empty for a model that advertises neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reasoning {
+    pub efforts: Vec<String>,
+    pub default: Option<String>,
+}
 type CachedModels = Option<(Instant, Option<Vec<Value>>)>;
 static CACHE: OnceLock<Mutex<CachedModels>> = OnceLock::new();
 fn unavailable() -> AppError {
@@ -70,6 +79,23 @@ fn parse(value: &Value) -> Option<Vec<Value>> {
                 if let Some(context) = item["context_length"].as_u64() {
                     model["contextWindowTokens"] = json!(context.clamp(4096, 2_000_000));
                 }
+                let supported: Vec<&str> = item["reasoning"]["supported_efforts"]
+                    .as_array()
+                    .map(|efforts| efforts.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let efforts: Vec<&str> = EFFORTS
+                    .into_iter()
+                    .filter(|effort| supported.contains(effort))
+                    .collect();
+                if !efforts.is_empty() {
+                    model["reasoningEfforts"] = json!(efforts);
+                }
+                if let Some(default) = item["reasoning"]["default_effort"]
+                    .as_str()
+                    .filter(|effort| EFFORTS.contains(effort))
+                {
+                    model["defaultReasoningEffort"] = json!(default);
+                }
                 Some(model)
             })
             .collect(),
@@ -90,6 +116,40 @@ fn window_in(models: &[Value], id: &str) -> Option<u64> {
         .iter()
         .find(|model| model["id"] == id)
         .and_then(|model| model["contextWindowTokens"].as_u64())
+}
+fn reasoning_in(models: &[Value], id: &str) -> Reasoning {
+    let Some(model) = models.iter().find(|model| model["id"] == id) else {
+        return Reasoning::default();
+    };
+    Reasoning {
+        efforts: model["reasoningEfforts"]
+            .as_array()
+            .map(|efforts| {
+                efforts
+                    .iter()
+                    .filter_map(|effort| effort.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        default: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+    }
+}
+/// The reasoning the model advertises, for an agent provider name and model id. Empty when
+/// the index is unavailable or lists nothing for the model.
+pub(crate) async fn advertised_reasoning(provider: &str, model: &str) -> Reasoning {
+    let Some(id) = advertised_id(provider, model) else {
+        return Reasoning::default();
+    };
+    match openrouter().await {
+        Ok(models) => reasoning_in(&models, &id),
+        Err(_) => Reasoning::default(),
+    }
+}
+/// Replaces the index with `models`, as OpenRouter's list would give them, so a test reads no network.
+#[cfg(test)]
+pub(crate) async fn set_for_test(models: Value) {
+    *CACHE.get_or_init(|| Mutex::new(None)).lock().await =
+        Some((Instant::now(), parse(&json!({"data":models}))));
 }
 /// The context window the model advertises, for an agent provider name and model id.
 pub(crate) async fn advertised_window(provider: &str, model: &str) -> Option<u64> {
@@ -116,5 +176,25 @@ mod advertised_tests {
         assert_eq!(window("anthropic", "claude-sonnet-5"), Some(1_000_000));
         assert_eq!(window("openai", "unadvertised"), None);
         assert_eq!(advertised_id("chatgpt", "gpt-6.1-sol"), None);
+    }
+    #[test]
+    fn a_model_advertises_its_reasoning_levels_least_first() {
+        let models = parse(&json!({"data":[
+            {"id":"particle-ai/particle-1","reasoning":{"supported_efforts":["max","xhigh","high","medium","low","minimal","none","turbo"],"default_effort":"high"}},
+            {"id":"google/gemini-4-argon","reasoning":{"mandatory":true,"supported_efforts":["high","medium","low"],"default_effort":"medium"}},
+            {"id":"openai/plain","reasoning":null}
+        ]}))
+        .unwrap();
+        let particle = reasoning_in(&models, "particle-ai/particle-1");
+        assert_eq!(particle.efforts, EFFORTS);
+        assert_eq!(particle.default.as_deref(), Some("high"));
+        let argon = reasoning_in(&models, &advertised_id("vertex", "gemini-4-argon").unwrap());
+        assert_eq!(argon.efforts, ["low", "medium", "high"]);
+        assert_eq!(argon.default.as_deref(), Some("medium"));
+        assert_eq!(reasoning_in(&models, "openai/plain"), Reasoning::default());
+        assert_eq!(
+            reasoning_in(&models, "openai/unlisted"),
+            Reasoning::default()
+        );
     }
 }

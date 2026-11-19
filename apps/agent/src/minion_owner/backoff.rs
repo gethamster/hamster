@@ -10,12 +10,34 @@ use std::{
 
 const FIRST: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(30 * 60);
+/// The longest delay before a lost environment is brought up again. A boot takes
+/// minutes, so a longer delay only leaves the person waiting on a healthy node.
+const LOSS_CAP: Duration = Duration::from_secs(5 * 60);
+/// Consecutive failed attempts, and consecutive counted losses with no healthy
+/// answer between them, after which the owner stops trying by itself. The failed
+/// attempts reach the 30 minute cap on the ninth, so this is about an hour.
+pub(super) const MAX_FAILURES: u32 = 10;
+pub(super) const MAX_LOSSES: u32 = 8;
 
-#[derive(Default)]
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
-    parked: HashMap<String, String>,
+    /// The signal in force when the person last asked for a retry is in the key's value.
+    parked: HashMap<String, (String, String)>,
+    /// The latest `resumeRequestedAt` Studio reported per subject (see `observe`).
+    asked: HashMap<String, String>,
+    /// Consecutive counted losses per subject. A successful attempt does not clear
+    /// them, because a boot that is reported lost minutes later is a success of the
+    /// attempt that started it; only a healthy answer from the agent does.
+    losses: HashMap<String, u32>,
+    /// The longest delay between two attempts.
+    cap: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::capped(CAP)
+    }
 }
 
 /// Whether the gateway's answer to this error will stay the same on a retry: it
@@ -30,6 +52,21 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Only a safe classification crosses the owner lifecycle API.
+pub(super) fn failure_class(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+    {
+        Some(tonic::Code::ResourceExhausted) => "capacity",
+        Some(tonic::Code::PermissionDenied | tonic::Code::Unauthenticated) => "access_denied",
+        Some(tonic::Code::DeadlineExceeded) => "provisioning_timeout",
+        Some(tonic::Code::Unavailable) => "unavailable",
+        _ if refused_by_caller(error) => "unavailable",
+        _ => "startup_failed",
+    }
+}
+
 /// Whether the gateway or Access declined the call for its own reasons (an admission
 /// or rate limit, or an overloaded or unreachable service) rather than anything about
 /// the sandbox. Such a failure is retried under backoff and is never evidence that the
@@ -42,7 +79,99 @@ pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
         .is_some()
 }
 
+/// An attempt that ended in a wait the owner expects to pass: a deletion the
+/// provider is still carrying out, or a name it has just freed. The next attempt
+/// follows after `delay` and the wait is not counted as a failure, so a replacement
+/// interrupted by an owner restart does not double its retry delay at every step.
+#[derive(Debug)]
+pub(super) struct Waiting {
+    pub delay: Duration,
+    pub state: &'static str,
+}
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.state)
+    }
+}
+
+impl std::error::Error for Waiting {}
+
+/// The longest an attempt waits after Access refused it because the tenant's calls
+/// for the minute are spent. The refusal spends nothing and ends when the minute
+/// does, so the wait does not grow with each refusal.
+const RATE_LIMITED: Duration = Duration::from_secs(20);
+
+/// The delay an attempt asked for when it ended in an expected wait: its own, or
+/// 10 to 20 s after a rate-limit refusal, spread so that the subjects refused in
+/// one minute do not all return in the same second of the next.
+pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
+    waiting_with(error, jitter())
+}
+
+const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
+
+/// An existing sandbox is waiting for a scheduler node, not reporting a failed start.
+#[derive(Debug)]
+struct CapacityWait;
+
+impl std::fmt::Display for CapacityWait {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(NO_CAPACITY)
+    }
+}
+
+pub(super) fn no_capacity(context: &str) -> anyhow::Error {
+    crate::openshell::rpc::status_error(context, &tonic::Status::resource_exhausted(NO_CAPACITY))
+        .context(CapacityWait)
+}
+
+/// How soon a sandbox that waits for a node is looked at again. The provider is
+/// adding a node, which takes about a minute, so the wait is steady, not doubled:
+/// a doubled wait slept through the node's arrival (edwin-org-3, 2026-11-13: ready
+/// 20 s into a 60 s wait). CAPACITY_WINDOW in `mod.rs` bounds a serving sandbox.
+/// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
+/// that stays full makes these lookups a load on Access.
+const CAPACITY_POLL: Duration = Duration::from_secs(5);
+
+/// How the journal names an attempt's outcome. A sandbox that waits for a node is
+/// the owner's own expected wait, not a refusal: it is journaled as
+/// `waiting_for_capacity` with the plain reason, without the `CallerRefused` text
+/// ("declined by the gateway or Access") its error carries for classification.
+pub(super) fn journal_outcome(error: &anyhow::Error) -> (&'static str, String) {
+    if awaiting_capacity(error) {
+        return ("waiting_for_capacity", NO_CAPACITY.to_owned());
+    }
+    ("failed", format!("{error:#}"))
+}
+
+pub(super) fn awaiting_capacity(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CapacityWait>().is_some()
+}
+
+fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
+    if let Some(waiting) = error.downcast_ref::<Waiting>() {
+        return Some(waiting.delay);
+    }
+    if awaiting_capacity(error) {
+        return Some(CAPACITY_POLL);
+    }
+    crate::openshell::rpc::rate_limited(error)
+        .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))
+}
+
 impl Backoff {
+    /// A backoff whose delay doubles from 5s to `cap`.
+    pub(super) fn capped(cap: Duration) -> Self {
+        Self {
+            subjects: HashMap::new(),
+            parked: HashMap::new(),
+            asked: HashMap::new(),
+            losses: HashMap::new(),
+            cap,
+        }
+    }
+
     /// Whether the subject's previous failure has waited out its delay.
     pub(super) fn ready(&self, subject: &str, now: Instant) -> bool {
         self.subjects
@@ -64,17 +193,80 @@ impl Backoff {
     pub(super) fn parked(&self, subject: &str, state: &str) -> bool {
         self.parked
             .get(subject)
-            .is_some_and(|parked| parked == state)
+            .is_some_and(|(parked, _)| parked == state)
     }
 
-    /// Stops retrying the subject until its desired state changes.
+    /// Notes the retry request Studio reports for the subject: the time of the
+    /// person's last retry or message, or empty. An older Studio reports none.
+    pub(super) fn observe(&mut self, subject: &str, asked: &str) {
+        if self.asked.get(subject).is_none_or(|seen| seen != asked) {
+            self.asked.insert(subject.to_owned(), asked.to_owned());
+        }
+    }
+
+    /// Stops retrying the subject until its desired state changes or the person asks
+    /// again: a retry request newer than the one seen now resumes it.
     pub(super) fn park(&mut self, subject: &str, state: &str) {
+        let asked = self.asked.get(subject).cloned().unwrap_or_default();
+        self.park_asked(subject, state, asked);
+    }
+
+    /// Parks after a loss, which clears Studio's retry request: the next one is new.
+    pub(super) fn park_after_loss(&mut self, subject: &str, state: &str) {
+        self.park_asked(subject, state, String::new());
+    }
+
+    fn park_asked(&mut self, subject: &str, state: &str, asked: String) {
         self.subjects.remove(subject);
-        self.parked.insert(subject.to_owned(), state.to_owned());
+        self.parked
+            .insert(subject.to_owned(), (state.to_owned(), asked));
+    }
+
+    /// A desired state other than the one the subject was parked in, or a new retry
+    /// request from the person, starts it over with a full set of attempts.
+    pub(super) fn resume_if_changed(&mut self, subject: &str, state: &str) {
+        let asked = self.asked.get(subject).map_or("", String::as_str);
+        if self
+            .parked
+            .get(subject)
+            .is_some_and(|(parked, then)| parked != state || then != asked)
+        {
+            self.parked.remove(subject);
+            self.losses.remove(subject);
+            self.subjects.remove(subject);
+        }
+    }
+
+    /// Whether the subject has failed `MAX_FAILURES` attempts in a row.
+    pub(super) fn exhausted(&self, subject: &str) -> bool {
+        self.subjects
+            .get(subject)
+            .is_some_and(|(failures, _)| *failures >= MAX_FAILURES)
+    }
+
+    /// Records a counted loss and returns the losses in a row and the delay before
+    /// the environment is brought up again: 5s doubling to 5 minutes, jittered.
+    pub(super) fn lost(&mut self, subject: &str, now: Instant) -> (u32, Duration) {
+        self.lost_with(subject, now, jitter())
+    }
+
+    fn lost_with(&mut self, subject: &str, now: Instant, unit: f64) -> (u32, Duration) {
+        let streak = self.losses.get(subject).copied().unwrap_or(0) + 1;
+        self.losses.insert(subject.to_owned(), streak);
+        let full = FIRST
+            .saturating_mul(1u32 << (streak - 1).min(16))
+            .min(LOSS_CAP);
+        let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
+        (streak, self.wait(subject, now, delay))
+    }
+
+    /// The agent answered: the losses before it are history.
+    pub(super) fn recovered(&mut self, subject: &str) {
+        self.losses.remove(subject);
     }
 
     /// Records a failure and returns the delay before the next attempt:
-    /// 5s doubling to a 30-minute cap, jittered into its upper half.
+    /// 5s doubling to the cap (30 minutes by default), jittered into its upper half.
     pub(super) fn failed(&mut self, subject: &str, now: Instant) -> Duration {
         self.failed_with(subject, now, jitter())
     }
@@ -83,11 +275,27 @@ impl Backoff {
         let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n) + 1;
         let full = FIRST
             .saturating_mul(1u32 << (failures - 1).min(16))
-            .min(CAP);
+            .min(self.cap);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
         self.subjects
             .insert(subject.to_owned(), (failures, now + delay));
         delay
+    }
+
+    /// Paces the next attempt after an expected wait, keeping the subject's failures.
+    pub(super) fn wait(&mut self, subject: &str, now: Instant, delay: Duration) -> Duration {
+        let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n);
+        self.subjects
+            .insert(subject.to_owned(), (failures, now + delay));
+        delay
+    }
+
+    /// Ends the subject's current delay, as if it had passed, keeping its failures.
+    #[cfg(test)]
+    pub(super) fn elapse(&mut self, subject: &str) {
+        if let Some((_, retry_at)) = self.subjects.get_mut(subject) {
+            *retry_at = Instant::now();
+        }
     }
 
     pub(super) fn succeeded(&mut self, subject: &str) {
@@ -104,6 +312,74 @@ pub(super) fn jitter() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 2026-11-11: an owner restart left each replacement a target to delete.
+    /// "Deletion still in flight" and "deletion confirmed" were counted as failures,
+    /// so the fresh target was created four minutes after a one-minute deletion.
+    #[test]
+    fn an_expected_wait_keeps_its_own_delay_and_adds_no_failure() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        let waiting = anyhow::Error::from(Waiting {
+            delay: Duration::from_secs(10),
+            state: "recorded sandbox deletion is still in flight",
+        });
+        assert_eq!(
+            format!("{waiting:#}"),
+            "recorded sandbox deletion is still in flight"
+        );
+        assert!(!permanent(&waiting) && !refused_by_caller(&waiting));
+        for _ in 0..6 {
+            let delay = super::waiting(&waiting).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), Duration::from_secs(10));
+            assert!(!backoff.ready("p", now + Duration::from_secs(9)));
+            assert!(backoff.ready("p", now + Duration::from_secs(10)));
+        }
+        assert_eq!(backoff.wait("p", now, Duration::ZERO), Duration::ZERO);
+        assert!(backoff.ready("p", now));
+        // The next real failure is the second, not the ninth.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
+        assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+        // A sandbox that waits for a node is looked at again at a steady pace.
+        let capacity = no_capacity("OpenShell workspace placement returned");
+        assert_eq!(failure_class(&capacity), "capacity");
+        for _ in 0..6 {
+            let delay = super::waiting(&capacity).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), CAPACITY_POLL);
+        }
+    }
+
+    /// Foundry, 2026-11-11: an owner restart spent the tenant's 120 calls in 20 s.
+    /// Each workspace was then refused four times and waited 4, 8, 15 and 33 s, the
+    /// last one past the start of the next minute.
+    #[test]
+    fn a_rate_limit_refusal_waits_a_steady_time_and_adds_no_failure() {
+        let refused = crate::openshell::rpc::status_error(
+            "OpenShell lookup returned",
+            &tonic::Status::internal(
+                r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
+            ),
+        );
+        assert!(refused_by_caller(&refused) && !permanent(&refused));
+        assert_eq!(waiting_with(&refused, 0.0), Some(Duration::from_secs(10)));
+        assert_eq!(waiting_with(&refused, 1.0), Some(Duration::from_secs(20)));
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..8 {
+            let delay = super::waiting(&refused).unwrap();
+            assert!(delay >= Duration::from_secs(10) && delay <= RATE_LIMITED);
+            backoff.wait("p", now, delay);
+        }
+        // The first real failure after them is still the first.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        // Another refusal by the caller's side, such as a failing proxy, still backs off.
+        let proxy = crate::openshell::rpc::status_error(
+            "OpenShell access returned",
+            &tonic::Status::internal("HTTP 502 Bad Gateway: "),
+        );
+        assert!(refused_by_caller(&proxy) && super::waiting(&proxy).is_none());
+    }
 
     #[test]
     fn failures_double_to_a_cap_and_success_resets() {
@@ -168,11 +444,108 @@ mod tests {
         assert!(!backoff.parked("t", "requested:3"));
     }
 
+    /// A thread restarted every 3 minutes for 6 hours: each boot was a successful
+    /// attempt, so the failure backoff reset and the next boot started at once.
+    #[test]
+    fn consecutive_losses_back_off_and_park_and_a_new_state_resumes() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        let delays: Vec<_> = (0..MAX_LOSSES)
+            .map(|_| backoff.lost_with("t", now, 1.0))
+            .collect();
+        let secs: Vec<_> = delays.iter().map(|(_, d)| d.as_secs()).collect();
+        assert_eq!(secs, [5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(delays[7].0, MAX_LOSSES);
+        // A successful attempt in between does not forget the losses.
+        backoff.succeeded("t");
+        assert_eq!(backoff.lost_with("t", now, 1.0).0, MAX_LOSSES + 1);
+        backoff.park("t", "lost:4");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(backoff.parked("t", "lost:4"), "the same state stays parked");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(!backoff.parked("t", "lost:4"));
+        assert_eq!(
+            backoff.lost_with("t", now, 1.0).0,
+            1,
+            "a new state starts over"
+        );
+        // A healthy answer ends the streak.
+        backoff.recovered("t");
+        assert_eq!(backoff.lost_with("t", now, 1.0).0, 1);
+    }
+
+    /// A person's retry or message reaches the owner as a new `resumeRequestedAt`.
+    #[test]
+    fn a_parked_subject_resumes_when_the_person_asks_again() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..MAX_LOSSES {
+            backoff.lost_with("t", now, 1.0);
+        }
+        // Studio cleared its request when it recorded the loss, so none is reported.
+        backoff.observe("t", "");
+        backoff.park_after_loss("t", "lost:4");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(backoff.parked("t", "lost:4"), "still parked, no request");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(!backoff.parked("t", "lost:4"), "the request resumes it");
+        assert_eq!(
+            backoff.lost_with("t", now, 1.0).0,
+            1,
+            "with a full set of tries"
+        );
+        // A park after failed attempts keeps the request that led to it: the same one
+        // does not resume it, a newer one does.
+        backoff.park("t", "requested:4");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(backoff.parked("t", "requested:4"));
+        backoff.observe("t", "2026-11-14T02:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(!backoff.parked("t", "requested:4"));
+        // An older Studio reports nothing, so only a state change resumes.
+        backoff.observe("old", "");
+        backoff.park("old", "lost:1");
+        backoff.resume_if_changed("old", "lost:1");
+        assert!(backoff.parked("old", "lost:1"));
+    }
+
+    #[test]
+    fn failed_attempts_are_exhausted_after_the_bound() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..MAX_FAILURES - 1 {
+            backoff.failed_with("t", now, 1.0);
+        }
+        assert!(!backoff.exhausted("t"));
+        backoff.failed_with("t", now, 1.0);
+        assert!(backoff.exhausted("t"));
+    }
+
     #[test]
     fn jitter_stays_in_unit_range() {
         for _ in 0..1000 {
             let value = jitter();
             assert!((0.0..1.0).contains(&value));
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_node_is_journaled_as_a_wait_not_a_refusal() {
+        let error = no_capacity("OpenShell placement returned");
+        let (event, reason) = journal_outcome(&error);
+        assert_eq!(
+            (event, reason.as_str()),
+            ("waiting_for_capacity", NO_CAPACITY)
+        );
+        // Classification still sees the refusal marker and the capacity class.
+        assert!(refused_by_caller(&error));
+        assert_eq!(failure_class(&error), "capacity");
+        let (event, reason) = journal_outcome(&anyhow::anyhow!("sandbox command exited 74"));
+        assert_eq!(
+            (event, reason.as_str()),
+            ("failed", "sandbox command exited 74")
+        );
     }
 }

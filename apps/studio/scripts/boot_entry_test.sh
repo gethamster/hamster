@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Proves the boot block of thread-minion/entry.sh consumes only the boot the owner
+# Proves the boot block of apps/agent/sandbox/entry.sh (baked agent) consumes only the boot the owner
 # uploads after this start. An earlier generation's whole boot, kept in boot/ across
 # a restart, is discarded with everything in it; an upload already in progress at
-# start is kept and consumed once its ready marker arrives.
+# start is kept and consumed once its ready marker arrives. The run block records why
+# the agent stopped, for the owner to report at once.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-entry="$here/../server/examples/thread-minion/entry.sh"
+entry="$here/../../agent/sandbox/entry.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/boot-entry.XXXXXX")"
 block_pid=
 trap 'test -z "$block_pid" || kill "$block_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -76,3 +77,17 @@ binding 8 > "$state/boot/binding.json"
 printf 8 > "$state/boot/ready"
 finish 8
 echo "ok: the entry consumes only the boot uploaded after its start"
+
+# 5. The agent exits at its start, as with a configuration it refuses: the run block
+# records its exit status and the cause the agent wrote, in current/stopped.
+sed -n '/^# run:begin$/,/^# run:end$/p' "$entry" | sed "s|/sandbox|$work/sandbox|g" > "$work/run.sh"
+test -s "$work/run.sh" || fail "run block not found in entry.sh"
+printf '#!/bin/sh\nprintf %%s "Vertex requires the OpenShell sandbox backend" > "$SYSTEM_AGENT_START_FAILURE"\nexit 2\n' > "$work/agent"
+chmod +x "$work/agent"
+status=0
+state="$state" agent="$work/agent" ADAM_PUBLIC_URL=http://agent.invalid \
+  sh -eu -c '. "$1"' run "$work/run.sh" || status=$?
+test "$status" = 2 || fail "the run block exited $status, not as the agent did"
+test "$(cat "$state/current/stopped")" = "exit status 2
+Vertex requires the OpenShell sandbox backend" || fail "current/stopped: $(cat "$state/current/stopped")"
+echo "ok: the entry records why the agent stopped"

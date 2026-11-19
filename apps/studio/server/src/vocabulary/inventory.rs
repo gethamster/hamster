@@ -57,7 +57,6 @@ fn local_sources() -> Vec<LocalSource> {
 /// Where one repository's code comes from.
 enum Location {
     GitHub {
-        installation: u64,
         repository: u64,
         full_name: String,
         branch: String,
@@ -86,7 +85,6 @@ async fn sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<So
         Source {
             repo: full_name.clone(),
             location: Location::GitHub {
-                installation: row.get::<i64, _>("installation_id") as u64,
                 repository: row.get::<i64, _>("repository_id") as u64,
                 full_name,
                 branch: row.get("default_branch"),
@@ -242,6 +240,30 @@ async fn known(
     }))
 }
 
+/// A GitHub source's grant and head commit; none while it waits for its binder.
+async fn github_head(
+    pool: &sqlx::PgPool,
+    app: &crate::github::GitHubApp,
+    org: Uuid,
+    project: Uuid,
+    repository: u64,
+    full_name: &str,
+    branch: &str,
+) -> AppResult<Option<(crate::github::authority::Grant, String)>> {
+    use crate::{error::AppError, github::authority::Grant};
+    let grant = match Grant::load(pool, org, project, repository).await {
+        Ok(Some(grant)) => grant,
+        // Gone from the project since its sources were read, or waiting.
+        Ok(None) | Err(AppError::BinderWaiting(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match app.branch_head(&grant, full_name, branch).await {
+        Ok(commit) => Ok(Some((grant, commit))),
+        Err(AppError::BinderWaiting(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Checks every source of the project and scans commits not seen before.
 pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Scanned>> {
     let storage = Storage::configured()?;
@@ -249,22 +271,30 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
     for source in sources(state, org, project).await? {
         let (commit, tree) = match &source.location {
             Location::GitHub {
-                installation,
                 repository,
                 full_name,
                 branch,
             } => {
-                let app = crate::github::GitHubApp::configured()?;
-                let commit = app
-                    .branch_head(*installation, *repository, full_name, branch)
-                    .await?;
+                let app = crate::github::GitHubApp::configured().await?;
+                // A repository waiting for its binder is skipped; the others are scanned.
+                let Some((grant, commit)) = github_head(
+                    &state.pool,
+                    &app,
+                    org,
+                    project,
+                    *repository,
+                    full_name,
+                    branch,
+                )
+                .await?
+                else {
+                    continue;
+                };
                 if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
                     results.push(scanned);
                     continue;
                 }
-                let bytes = app
-                    .tarball(*installation, *repository, full_name, &commit, MAX_ARCHIVE)
-                    .await?;
+                let bytes = app.tarball(&grant, full_name, &commit, MAX_ARCHIVE).await?;
                 let tree = tokio::task::spawn_blocking(move || untar(&bytes))
                     .await
                     .map_err(anyhow::Error::from)??;
@@ -410,6 +440,31 @@ pub async fn receipts(state: &AppState, project: Uuid) -> AppResult<Vec<Value>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_a_repository_waiting_for_its_binder_leaves_the_others_scanned()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("vocabulary_waiting", |pool| async move {
+            let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+            let app = crate::github::GitHubApp::fixture(&api);
+            // acme/two's binder linked as `writer`; acme/three's never linked GitHub.
+            let (org, project, _) =
+                crate::github::tokens::tests::seed(&pool, Some("writer"), None).await?;
+            let waiting = github_head(&pool, &app, org, project, 3, "acme/three", "main").await?;
+            assert!(waiting.is_none());
+            assert!(
+                github.minted().is_empty(),
+                "nothing is asked of GitHub for it"
+            );
+            let (_, commit) = github_head(&pool, &app, org, project, 2, "acme/two", "main")
+                .await?
+                .expect("the linked repository is scanned");
+            assert_eq!(commit, format!("{:0>40}", 2));
+            Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn a_github_tarball_reads_without_its_top_directory() {

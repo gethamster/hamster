@@ -1,36 +1,50 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { ApiError, request } from "./api";
+import { request } from "./api";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 export const SignalActivity = createContext(true);
 
-export function useSignalRead<T>(url: string | null, pollMs = 0) {
+export function useSignalRead<T>(url: string | null, pollMs = 0, inlineErrors = false) {
   const active = useContext(SignalActivity);
-  const [result, setResult] = useState<{ url: string; data: T | null; error: string } | null>(null);
+  const [result, setResult] = useState<{ url: string; data: T | null; error: string; refused: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const asked = useRef<boolean | string>(false);
+  const data = result?.url === url ? result.data : null;
+  // A ref, because the load closure outlives this render.
+  const shown = useRef(data);
+  shown.current = data;
 
   useEffect(() => {
     if (!url || !active) return;
     const controller = new AbortController();
+    const person = asked.current;
+    asked.current = false;
     let timer: ReturnType<typeof setTimeout>;
-    async function load(path: string) {
+    async function load(path: string, started: boolean | string) {
       try {
-        const data = await request<T>(path, { signal: controller.signal });
-        if (!controller.signal.aborted) setResult({ url: path, data, error: "" });
+        const next = await request<T>(path, { signal: controller.signal });
+        if (!controller.signal.aborted) setResult({ url: path, data: next, error: "", refused: false });
       } catch (cause) {
-        if (!controller.signal.aborted) {
-          setResult(previous => ({ url: path, data: !(cause instanceof ApiError && [401, 403].includes(cause.status)) && previous?.url === path ? previous.data : null, error: (cause as Error).message }));
-        }
+        if (controller.signal.aborted) return;
+        const outcome = failedReadOutcome(cause, { shown: !inlineErrors && !!shown.current, started: !!started });
+        if (outcome === "toast") {
+          if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
+          else toast.error(userMessage(cause), { id: "signals:refresh" });
+        } else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
       } finally {
-        if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path), pollMs);
+        if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path, false), pollMs);
       }
     }
-    void load(url);
+    void load(url, person);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [url, attempt, pollMs, active]);
+  }, [url, attempt, pollMs, active, inlineErrors]);
 
-  const data = result?.url === url ? result.data : null;
   const error = result?.url === url ? result.error : "";
-  return { data, error, loading: !!url && !data && !error, refresh: () => setAttempt(value => value + 1) };
+  const refused = result?.url === url && result.refused;
+  const refresh = () => { asked.current = true; setAttempt(value => value + 1); };
+  const refreshAfter = (sentence: string) => { asked.current = sentence; setAttempt(value => value + 1); };
+  return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
 type Collection = "items" | "spans";
@@ -39,7 +53,7 @@ type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null 
 export function useSignalPages<T>(url: string | null, collection: Collection = "items") {
   const active = useContext(SignalActivity);
   const first = useSignalRead<Page<T>>(url);
-  const [more, setMore] = useState<{ first: Page<T>; items: T[]; cursor: string | null; error: string } | null>(null);
+  const [more, setMore] = useState<{ first: Page<T>; items: T[]; cursor: string | null; error: string; refused: boolean } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const current = more?.first === first.data ? more : null;
@@ -56,13 +70,18 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
     const controller = new AbortController();
     pending.current = controller;
     setLoadingMore(true);
-    const state = { first: first.data, items: current?.items ?? [], cursor, error: "" };
+    const state = { first: first.data, items: current?.items ?? [], cursor, error: "", refused: false };
     setMore(state);
     try {
       const page = await request<Page<T>>(`${url}${url.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal });
       if (!controller.signal.aborted) setMore({ ...state, items: [...state.items, ...(page[collection] ?? [])], cursor: page.next_cursor ?? null });
     } catch (cause) {
-      if (!controller.signal.aborted) setMore({ ...state, error: (cause as Error).message });
+      if (!controller.signal.aborted) {
+        const message = userMessage(cause);
+        const outcome = failedReadOutcome(cause, { shown: true, started: true });
+        setMore({ ...state, error: message, refused: outcome === "refused" });
+        if (outcome === "toast") toast.error(message, { id: "signals:load-more" });
+      }
     } finally {
       if (pending.current === controller) {
         pending.current = null;
@@ -71,6 +90,8 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
     }
   }
 
+  // A refused page drops the whole list; Retry reloads the first page.
+  if (current?.refused) return { ...first, data: null, error: current.error, items: [], next, hasMore: false, loadingMore: false, moreError: "" };
   return { ...first, items, next, hasMore: !!cursor, loadingMore: loadingMore && !!pending.current, moreError: current?.error ?? "" };
 }
 

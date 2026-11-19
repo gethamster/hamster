@@ -28,8 +28,40 @@ pub fn router() -> Router<AppState> {
         .route("/internal/agent/external-native/owner", post(owner))
         .route("/internal/agent/external-native/lifecycle", post(lifecycle))
 }
+/// The grant for a native session call: acting in the team workspace's own project when the
+/// workspace calls (ADR 0006), which the connection must cover, and otherwise in the
+/// connection's home project.
+async fn session_grant(
+    state: &AppState,
+    workspace: &Option<crate::team_work::workspace::Binding>,
+    id: Uuid,
+) -> AppResult<agent_access::Grant> {
+    match workspace {
+        Some(binding) => {
+            let grant = agent_access::active_grant(state, id, binding.project).await?;
+            if grant.org_id != binding.org {
+                return Err(AppError::Forbidden);
+            }
+            Ok(grant)
+        }
+        None => agent_access::home_grant(state, id).await,
+    }
+}
 fn valid_session(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+/// [`admit`] as a workspace or the host Agent calls it, for contract tests.
+#[cfg(test)]
+pub(crate) async fn admit_for_test(
+    state: &AppState,
+    headers: HeaderMap,
+    input: Value,
+) -> AppResult<Value> {
+    let input = serde_json::from_value(input)
+        .map_err(|_| AppError::Invalid("Provide a native admission.".into()))?;
+    admit(State(state.clone()), headers, Json(input))
+        .await
+        .map(|Json(admitted)| admitted)
 }
 async fn admit(
     State(state): State<AppState>,
@@ -46,11 +78,14 @@ async fn admit(
         ));
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     // A team workspace admits only its own project's members (ADR 0006).
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     // Existing roots keep their qualified runtime when the organization's
     // default changes. The live grant is still revalidated on every admission.
+    let booted_revision = workspace
+        .as_ref()
+        .and_then(|binding| binding.revision.clone());
     let existing = sqlx::query("SELECT b.conversation_id,c.runtime_url,c.application_id,c.application_revision,c.execution_tenant,c.execution_project FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.external_grant_id=$1 AND b.root_session_id=$2")
         .bind(grant.id).bind(&input.session_id).fetch_optional(&state.pool).await?;
     let execution = if let Some(row) = existing.as_ref() {
@@ -70,7 +105,13 @@ async fn admit(
                 .ok_or(AppError::Forbidden)?,
         }
     } else {
-        clients::organization_execution(grant.org_id)?
+        let mut execution = clients::organization_execution(grant.org_id)?;
+        // A workspace generation works under the revision it booted with (its binding
+        // records it), which a later release leaves behind the organization's.
+        if let Some(revision) = booted_revision.clone() {
+            execution.revision = revision;
+        }
+        execution
     };
     if execution.application_id != input.application_id
         || execution.revision != input.application_revision
@@ -89,6 +130,7 @@ async fn admit(
         "external-native-{}",
         hex::encode(Sha256::digest(format!("{}:{}", grant.id, input.session_id)))
     );
+    let created = existing.is_none();
     let conversation = if let Some(row) = existing {
         row.get("conversation_id")
     } else {
@@ -110,6 +152,15 @@ async fn admit(
         ))
         .execute(&mut *tx)
         .await?;
+    // A new root is created under the organization's revision; it belongs to its
+    // workspace generation's.
+    if let Some(revision) = booted_revision.filter(|_| created) {
+        sqlx::query("UPDATE agent_conversations SET application_revision=$2 WHERE id=$1 AND harness_session_id IS NULL AND application_revision IS DISTINCT FROM $2")
+            .bind(conversation)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+    }
     let row=sqlx::query("SELECT org_id,project_id,creator_id,application_id,application_revision,runtime_url,harness_session_id FROM agent_conversations WHERE id=$1 FOR UPDATE").bind(conversation).fetch_one(&mut *tx).await?;
     if row.get::<Uuid, _>("org_id") != grant.org_id
         || row.get::<Option<Uuid>, _>("project_id") != Some(grant.project_id)
@@ -173,7 +224,12 @@ pub async fn validate_binding(
         {
             return Err(AppError::Forbidden);
         }
-        let active = agent_access::active_grant(state, grant.ok_or(AppError::Forbidden)?).await?;
+        let active = agent_access::active_grant(
+            state,
+            grant.ok_or(AppError::Forbidden)?,
+            row.get("project_id"),
+        )
+        .await?;
         if active.actor_id != actor
             || active.org_id != org
             || active.project_id != row.get::<Uuid, _>("project_id")
@@ -213,7 +269,7 @@ async fn owner(
         agent_access::service_auth(&state, &headers).await?;
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     // A team workspace admits only its own project's members (ADR 0006).
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     validate_binding(
@@ -267,7 +323,7 @@ async fn lifecycle(
     if !valid_session(&input.root_session_id) {
         return Err(AppError::Invalid("Provide the exact native root.".into()));
     }
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     let conversation: Uuid = sqlx::query_scalar("SELECT conversation_id FROM intelligence_external_native_sessions WHERE external_grant_id=$1 AND root_session_id=$2")
         .bind(input.grant_id).bind(&input.root_session_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;

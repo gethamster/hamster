@@ -1,7 +1,12 @@
 //! Source owns project repositories and source finalization. Repository access
 //! does not depend on enabling managed builds, publication, or deployment.
+pub(crate) mod agent;
 mod config;
 mod create;
+mod export;
+mod export_hosts;
+mod export_pulls;
+mod import_remote;
 pub use config::{Provider, RepositoryBinding};
 pub use create::converge_policies;
 mod bindings;
@@ -22,14 +27,16 @@ pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
-    approve_as_member, github_thread_merge, submit_as_member, thread_changes,
+    ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
+    reject_as_member, submit_as_member, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod status;
 mod submissions;
 pub(crate) use bindings::{
-    authorize_remote, git_author, require_our_git_access, require_repository_access,
-    require_repository_access_in, restore_sources, thread_repositories, thread_source,
+    authorize_remote, checkpoint_directories, git_author, require_our_git_access,
+    require_repository_access, require_repository_access_in, restore_sources, thread_repositories,
+    thread_source,
 };
 pub(crate) use git::{branch_subjects, hardened};
 pub(crate) use providers::providers_in;
@@ -46,6 +53,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/reject", post(changes::reject))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports/{commit}", get(imports::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports", post(imports::approve))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/installation", post(our_git::enroll_installation))
@@ -54,6 +62,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}", get(submissions::detail))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions", get(submissions::list).post(submissions::submit))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
+            put(export::save).delete(export::remove),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
             post(github_observer::refresh),

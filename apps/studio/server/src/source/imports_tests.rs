@@ -39,6 +39,10 @@ async fn postgres_imported_source_approval_preserves_pins_and_reconciles_retries
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
     // The database runner launches each ignored test in its own process.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "source-import-test");

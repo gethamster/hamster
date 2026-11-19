@@ -70,6 +70,7 @@ pub(super) async fn complete(
     binding: &minion::Binding,
     args: &Value,
     lifecycle: &str,
+    owner: AppResult<agent_access::RoleRechecked>,
 ) -> AppResult<()> {
     if matches!(lifecycle, "failed" | "stopped") {
         return Err(AppError::Conflict(format!(
@@ -90,14 +91,15 @@ pub(super) async fn complete(
     let scope: Value = row
         .get::<Option<Value>, _>("scope_binding")
         .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND wait_for_answer) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
         .bind(binding.thread).fetch_one(&mut **tx).await?;
     if busy {
         return Err(AppError::Conflict(
-            "Resolve outstanding questions, messages and coding attempts before completing.".into(),
+            "Resolve blocking questions, messages and coding attempts before completing.".into(),
         ));
     }
     let new_terms = new_terms(args)?;
+    let delivered = delivered(args)?;
     let runs = validation::cited(tx, binding.thread, args).await?;
     recovery::reconcile(tx, binding.thread, &runs).await?;
     let cited: Vec<&Value> = runs.iter().map(|run| &run["operationId"]).collect();
@@ -161,9 +163,9 @@ pub(super) async fn complete(
         &crate::knowledge_files::storage::Storage::configured()?,
     )
     .await?;
-    // The result inherits its thread's visibility, including private work. It is
+    // The result inherits its delivery thread's team visibility. It is
     // never widened to everyone who can read the containing project.
-    let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
+    let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs,"delivered":delivered});
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
         .bind(file).bind(context.organization_id).bind(project).bind(binding.thread).bind(context.actor_id).bind(data).execute(&mut **tx).await?;
     // Storage I/O must not outlive the current principal, generation or grant.
@@ -171,7 +173,9 @@ pub(super) async fn complete(
     if live.generation != binding.generation {
         return Err(AppError::Forbidden);
     }
-    agent_access::active_grant(state, binding.grant).await?;
+    // The owner's role was re-read before this transaction (`native`): a role sync here
+    // would wait on the organization row this transaction holds.
+    super::rechecked_thread_grant(state, &owner?, binding.thread).await?;
     state
         .authz
         .check(
@@ -216,6 +220,68 @@ pub(super) async fn complete(
 }
 
 /// `newTerms`: names the delivery invented, each with what it means.
+/// What the thread's status card shows for this result (level 8 of studio-agent-api): the
+/// agent's short `title`, its `details` (the session's own words, without the place lines the
+/// summary appends) and the `repositories` it changed, from the session's report. All are
+/// optional, so an agent that sends none completes as before; the summary still holds the
+/// same facts as text.
+fn delivered(args: &Value) -> AppResult<Value> {
+    fn bounded(value: &Value, max: usize) -> Option<&str> {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= max && !s.contains(['\0', '\n']))
+    }
+    let title = match args.get("title").filter(|v| !v.is_null()) {
+        None => None,
+        Some(title) => Some(bounded(title, 120).ok_or_else(|| {
+            AppError::Invalid("title is one line of at most 120 characters.".into())
+        })?),
+    };
+    let details = match args.get("details").filter(|v| !v.is_null()) {
+        None => None,
+        Some(details) => Some(
+            details
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && d.len() <= 4000 && !d.contains('\0'))
+                .ok_or_else(|| {
+                    AppError::Invalid("details is text of at most 4000 bytes.".into())
+                })?,
+        ),
+    };
+    let Some(items) = args.get("repositories").filter(|v| !v.is_null()) else {
+        return Ok(json!({"title": title, "details": details, "repositories": []}));
+    };
+    let items = items
+        .as_array()
+        .filter(|a| a.len() <= 20)
+        .ok_or_else(|| AppError::Invalid("repositories lists at most 20 repositories.".into()))?;
+    let repositories = items
+        .iter()
+        .map(|item| {
+            let name = bounded(&item["name"], 200);
+            let branch = bounded(&item["branch"], 255);
+            let commit = item["commit"]
+                .as_str()
+                .filter(|c| (7..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_hexdigit()));
+            let pull_request = match item.get("pullRequest").filter(|v| !v.is_null()) {
+                None => Some(None),
+                Some(url) => bounded(url, 500).filter(|u| u.starts_with("https://")).map(Some),
+            };
+            match (name, branch, commit, pull_request) {
+                (Some(name), Some(branch), Some(commit), Some(pull_request)) => Ok(
+                    json!({"name": name, "branch": branch, "commit": commit, "pullRequest": pull_request}),
+                ),
+                _ => Err(AppError::Invalid(
+                    "Each repository has a name, a branch, a hexadecimal commit and, optionally, an https pullRequest.".into(),
+                )),
+            }
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(json!({"title": title, "details": details, "repositories": repositories}))
+}
+
 fn new_terms(args: &Value) -> AppResult<Vec<Value>> {
     let Some(items) = args.get("newTerms").filter(|v| !v.is_null()) else {
         return Ok(Vec::new());

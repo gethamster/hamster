@@ -11,9 +11,13 @@
 //! provisioner assigns them (`PUT /v1/tenants/{tenant}/workspace/owner-images`) inside the
 //! operator's `owner_image_repository`, and every later placement, convergence,
 //! enrollment and snapshot for that tenant resolves through them.
+//!
+//! Its release's standard owner policies reach Access the same way
+//! (`PUT /v1/tenants/{tenant}/workspace/owner-policies`): Access then accepts
+//! that tenant's placements with them as well as with the operator's.
 use crate::{
     ApiError, App,
-    store::{Binding, Caller, OwnerImages},
+    store::{Binding, Caller, OwnerImages, OwnerPolicies},
     templates::OwnerWorkload,
 };
 use axum::{
@@ -27,7 +31,10 @@ use serde_json::json;
 /// `POST /v1/owner/workloads`: converges each runtime's configured owner
 /// placements and returns `{"tenant_id", "owner_workloads"}` in enrollment's shape.
 pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "owner_workloads")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)
@@ -37,9 +44,10 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
         return Err(ApiError(StatusCode::FORBIDDEN, "owner_required"));
     }
     let app = app.for_tenant(&binding.tenant_id)?;
+    let (window, limit) = crate::limits::budget(&binding.tenant_id, "workloads", caller);
     let _permit = app
         .limits
-        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .admit_as(&window, limit, "owner:workloads")
         .await?;
     // Serialized with enrollment and placement, as every template write is.
     let _guard = app.store.mutation.lock().await;
@@ -86,6 +94,56 @@ pub async fn assign(
     tenant_app.config = std::sync::Arc::new(config);
     let owners = converge(&tenant_app, &binding).await?;
     Ok(response(&binding, owners))
+}
+
+/// `PUT /v1/tenants/{tenant}/workspace/owner-policies`: the provisioner gives an
+/// enrolled tenant its release's standard owner policies, one or two per owner
+/// template. Access accepts that tenant's placements with them in addition to the
+/// operator's, and returns `{"tenant_id", "owner_policies"}`. Each call replaces
+/// the tenant's previous set; templates hold no policy, so nothing converges.
+pub async fn assign_policies(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+    Json(policies): Json<OwnerPolicies>,
+) -> Result<Response, ApiError> {
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
+    app.identity
+        .provisioner(&app.config, &app.http, &headers)
+        .await?;
+    app.config
+        .tenant_name(&tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    app.config.with_owner_policies(&policies).map_err(|error| {
+        if error
+            .downcast_ref::<crate::config::UnreadableOwnerPolicy>()
+            .is_some()
+        {
+            ApiError(StatusCode::BAD_REQUEST, "owner_policy_unreadable")
+        } else {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "owner_policies_outside_operator_templates",
+            )
+        }
+    })?;
+    let _guard = app.store.mutation.lock().await;
+    let binding = app
+        .store
+        .binding(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+        .ok_or(ApiError(StatusCode::CONFLICT, "workspace_not_enrolled"))?;
+    app.store
+        .set_owner_policies(&tenant, &policies)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"tenant_id": binding.tenant_id, "owner_policies": policies})),
+    )
+        .into_response())
 }
 
 /// Converge each runtime's owner placements for one tenant; the caller holds the

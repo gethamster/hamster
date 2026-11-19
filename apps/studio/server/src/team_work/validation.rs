@@ -4,7 +4,7 @@
 //! executed: its argv, exit code, the code revisions it ran against and the
 //! toolchain that ran it. The model never supplies these fields; it names a
 //! command and the runtime reports what happened. A completion then cites runs by
-//! operation ID and is refused unless every cited run passed.
+//! operation ID and is refused unless every cited run passed on committed code.
 use super::*;
 
 const MAX_ARGS: usize = 64;
@@ -38,7 +38,13 @@ fn command(args: &Value) -> AppResult<Value> {
     Ok(args["command"].clone())
 }
 
-/// `{ "<repository path>": { "commit": "<hex>", "dirty": bool } }`
+/// A Git object ID: SHA-1 or SHA-256 in hex.
+fn object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `{ "<repository path>": { "commit": "<hex>", "tree": "<hex>", "dirty": bool } }`.
+/// Runtimes that predate recorded trees omit `tree`.
 fn revisions(args: &Value) -> AppResult<Value> {
     let map = args["revisions"]
         .as_object()
@@ -48,10 +54,11 @@ fn revisions(args: &Value) -> AppResult<Value> {
         })?;
     for (path, revision) in map {
         let commit = revision["commit"].as_str().unwrap_or_default();
+        let tree = &revision["tree"];
         if path.is_empty()
             || path.len() > 512
-            || !matches!(commit.len(), 40 | 64)
-            || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+            || !object_id(commit)
+            || !(tree.is_null() || tree.as_str().is_some_and(object_id))
             || !revision["dirty"].is_boolean()
         {
             return Err(AppError::Invalid("Invalid recorded code revision.".into()));
@@ -168,7 +175,8 @@ fn quoted(command: &Value) -> String {
 }
 
 /// The cited runs, in citation order. Refuses a completion that cites no run,
-/// an unrecorded run, a run whose toolchain was missing, or a failed run.
+/// an unrecorded run, a run whose toolchain was missing, a failed run, or a run
+/// recorded with uncommitted changes to tracked files.
 pub(super) async fn cited(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -221,6 +229,19 @@ pub(super) async fn cited(
                 "Validation run {id} names no code revision; run it in the committed workspace."
             )));
         }
+        let dirty: Vec<&str> = run["revisions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, r)| r["dirty"] == true)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        if !dirty.is_empty() {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} ran with uncommitted changes in {}; commit them (and push them if the repository has a remote), then run validation again.",
+                dirty.join(", ")
+            )));
+        }
         runs.push(run);
     }
     Ok(runs)
@@ -237,17 +258,7 @@ pub(super) fn markdown(runs: &[Value]) -> String {
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(path, r)| {
-                format!(
-                    "{path}@{}{}",
-                    r["commit"].as_str().unwrap_or_default(),
-                    if r["dirty"] == true {
-                        " (uncommitted changes)"
-                    } else {
-                        ""
-                    }
-                )
-            })
+            .map(|(path, r)| format!("{path}@{}", r["commit"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>()
             .join(", ");
         let env = &run["environment"];
@@ -266,4 +277,39 @@ pub(super) fn markdown(runs: &[Value]) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(revision: Value) -> AppResult<Value> {
+        revisions(&json!({"revisions":{"/sandbox/app":revision}}))
+    }
+
+    #[test]
+    fn a_revision_may_name_its_tree() {
+        let commit = "a".repeat(40);
+        let with_tree = json!({"commit":commit,"tree":"b".repeat(40),"dirty":false});
+        assert_eq!(
+            checked(with_tree.clone()).unwrap()["/sandbox/app"],
+            with_tree
+        );
+        assert!(checked(json!({"commit":commit,"dirty":false})).is_ok());
+        assert!(checked(json!({"commit":commit,"tree":"c".repeat(64),"dirty":true})).is_ok());
+        for tree in [
+            json!(""),
+            json!("b".repeat(39)),
+            json!("z".repeat(40)),
+            json!(1),
+        ] {
+            assert!(
+                matches!(
+                    checked(json!({"commit":commit,"tree":tree,"dirty":false})),
+                    Err(AppError::Invalid(_))
+                ),
+                "{tree}"
+            );
+        }
+    }
 }

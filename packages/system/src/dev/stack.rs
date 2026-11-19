@@ -23,7 +23,7 @@ use std::{
 };
 
 /// The local model profile for Chief and the environment images it compiles.
-pub(super) const MODEL: &str = "gemini-4-argon";
+pub(super) const MODEL: &str = "gemini-4-hydrogen";
 
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
@@ -184,12 +184,19 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// Finite local budget. A Delivery thread spends one model call per tool step,
 /// so a coding task needs far more than a chat turn: 20 calls an hour ran out
 /// within about three minutes of real work. 100 is the most Studio accepts
-/// (`studio-core` `model_access_config`). Per-call limits stay unchanged.
+/// (`studio-core` `model_access_config`). Long collaboration histories also need
+/// room for repeated context: 4 MiB allowed only a few steps before an hour-long
+/// hold. Keep finite 64 MiB input and 8 MiB output windows: the former 1 MiB
+/// output window exhausted during a reviewed, multi-step delivery. Per-call token
+/// and aggregate limits remain, and existing windows retain their recorded limits.
+/// A call may ask for 16,384 output tokens, the agent's default request: a reasoning
+/// model spends its allowance on reasoning first, and 4,096 ended calls before their
+/// answer. Three such calls fit in the output window at once.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
-        "max_calls": 100, "max_input_bytes": 4_194_304,
-        "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+        "max_calls": 100, "max_input_bytes": 67_108_864,
+        "max_output_bytes": 8_388_608, "max_output_tokens": 16_384,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
             "max_output_bytes": 134_217_728, "window_seconds": 3600 }
@@ -211,6 +218,12 @@ fn vertex_binding() -> Value {
 
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
+    studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
+    // A Git host on this machine can receive a Source export.
+    studio.env("STUDIO_DEV_SOURCE_EXPORT", "loopback");
+    if let Some(path) = env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {
+        studio.env("SYSTEM_TEAM_IMPORT_CODEX", path);
+    }
     let model_settings = [
         "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
         "STUDIO_MODEL_TENANT_ID",
@@ -237,10 +250,13 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     }
     for name in model_settings.into_iter().chain([
         "STUDIO_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_PROJECT_SECRETS_GCLOUD",
+        "STUDIO_PROJECT_SECRETS_PROJECT",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
         "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",
+        "STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE",
         "STUDIO_VOCABULARY_SOURCES_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
@@ -256,18 +272,25 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "SYSTEM_OWNER_SUBJECT",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
-        // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
-        "SYSTEM_CLAUDE_BINARY",
-        "SYSTEM_CODEX_BINARY",
-        "STUDIO_GITHUB_APP_ID",
-        "STUDIO_GITHUB_APP_SLUG",
-        "STUDIO_GITHUB_CLIENT_ID",
-        "STUDIO_GITHUB_CLIENT_SECRET",
-        "STUDIO_GITHUB_CLIENT_SECRET_FILE",
-        "STUDIO_GITHUB_PRIVATE_KEY_FILE",
     ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
+        }
+    }
+    // With the App in sandbox access, Studio gets none of its settings and learns
+    // it from access (`access.rs`); some of them would stop Studio's startup.
+    if !access::github_access_mode() {
+        for name in [
+            "STUDIO_GITHUB_APP_ID",
+            "STUDIO_GITHUB_APP_SLUG",
+            "STUDIO_GITHUB_CLIENT_ID",
+            "STUDIO_GITHUB_CLIENT_SECRET",
+            "STUDIO_GITHUB_CLIENT_SECRET_FILE",
+            "STUDIO_GITHUB_PRIVATE_KEY_FILE",
+        ] {
+            if let Some(value) = env::var_os(name) {
+                studio.env(name, value);
+            }
         }
     }
     studio.env(
@@ -353,6 +376,9 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 /// sandbox-owner principal and serves Studio through its private ingress.
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
+    if let Some(deployments) = env::var_os("ADAM_COMPATIBLE_DEPLOYMENTS_JSON") {
+        owner.env("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", deployments);
+    }
     let ingress = format!("127.0.0.1:{}", ports().ingress);
     owner
         .env(
@@ -373,12 +399,9 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
-        .args([
-            "--workspace-image-revision",
-            &artifacts.workspace_image,
-            "--retain-replaced-workspaces",
-            "true",
-        ])
+        .arg("--sandbox-agent")
+        .arg(&artifacts.sandbox_agent)
+        .args(["--retain-replaced-workspaces", "true"])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([
@@ -464,7 +487,9 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
     Ok(page)
 }
 
-pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
+/// With `sandboxes` false, only Studio, identity, Postgres, RustFS, Chief and the web
+/// server start: no images, OpenShell gateway, sandbox access or lifecycle owner.
+pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     services::require_docker()?;
     super::orphans::sweep(slot());
     leftovers::stop(layout);
@@ -476,52 +501,60 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     super::orphans::record(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
-    let token = std::thread::spawn(access::provisioner_token);
-    let artifacts = build::all(layout)?;
-    let preparation = match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
-        Ok(preparation) => preparation,
-        Err(error) => {
-            eprintln!(
-                "[dev] Dependency preparation unavailable ({error}); threads install normally"
-            );
-            None
+    let token = sandboxes.then(|| std::thread::spawn(access::provisioner_token));
+    let artifacts = build::all(layout, sandboxes)?;
+    let preparation = if !sandboxes {
+        None
+    } else {
+        match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+            Ok(preparation) => preparation,
+            Err(error) => {
+                eprintln!(
+                    "[dev] Dependency preparation unavailable ({error}); threads install normally"
+                );
+                None
+            }
         }
     };
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
-    let our_git = super::our_git::ensure(layout);
+    let our_git = super::our_git::ensure(layout, &secrets);
     let minion_image = &artifacts.minion_image;
     identity::ensure(layout)?;
-    gateway::ensure_pki(layout)?;
-    gateway::write_config(layout)?;
     supervise::install_signal_handlers();
     let mut supervisor = Supervisor::new(&layout.path("logs"))?;
-    let mut gateway_process = command(&layout.openshell_gateway);
-    gateway_process
-        .arg("--config")
-        .arg(layout.path("gateway.toml"))
-        .env(
-            "RUST_LOG",
-            env::var("RUST_LOG").unwrap_or_else(|_| "info,openshell_server::multiplex=warn".into()),
-        );
-    openshell_env(&mut gateway_process, layout);
-    supervisor.spawn("gateway", &mut gateway_process)?;
-    wait_for(&mut supervisor, "gateway", || {
-        gateway::cli(layout, &["workspace", "list"]).is_ok()
-    })?;
-    access::write_config(layout, minion_image, &artifacts.workspace_image)?;
-    let mut access_process = command(&artifacts.sandbox_access);
-    access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
-    supervisor.spawn("access", &mut access_process)?;
-    wait_for(&mut supervisor, "access", access::ready)?;
-    eprintln!("==> Enroll the local workspace with sandbox access");
-    let token = token
-        .join()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
-    access::enroll(&token)?;
-    gateway::ensure_profiles(layout)?;
-    let model = gateway::ensure_vertex(layout)?;
+    let mut model = true;
+    if let Some(token) = token {
+        gateway::ensure_pki(layout)?;
+        gateway::write_config(layout)?;
+        let mut gateway_process = command(&layout.openshell_gateway);
+        gateway_process
+            .arg("--config")
+            .arg(layout.path("gateway.toml"))
+            .env(
+                "RUST_LOG",
+                env::var("RUST_LOG")
+                    .unwrap_or_else(|_| "info,openshell_server::multiplex=warn".into()),
+            );
+        openshell_env(&mut gateway_process, layout);
+        supervisor.spawn("gateway", &mut gateway_process)?;
+        wait_for(&mut supervisor, "gateway", || {
+            gateway::cli(layout, &["workspace", "list"]).is_ok()
+        })?;
+        access::write_config(layout, minion_image, &artifacts.workspace_image)?;
+        let mut access_process = command(&artifacts.sandbox_access);
+        access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
+        supervisor.spawn("access", &mut access_process)?;
+        wait_for(&mut supervisor, "access", access::ready)?;
+        eprintln!("==> Enroll the local workspace with sandbox access");
+        let token = token
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
+        access::enroll(&token)?;
+        gateway::ensure_profiles(layout)?;
+        model = gateway::ensure_vertex(layout)?;
+    }
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
@@ -567,11 +600,20 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports().chief))?;
-    supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
+    if sandboxes {
+        supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
+    }
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
+    if !sandboxes {
+        eprintln!(
+            "Started with --no-sandboxes: no sandbox images, OpenShell gateway, sandbox access or \
+             owner. Anything that needs a sandbox (threads, Discovery, Delivery, team workspaces, \
+             provider sign-in) fails until you restart without it.\n"
+        );
+    }
     if open_browser && cfg!(target_os = "macos") {
         let _ = Command::new("open").arg(&link).status();
     }

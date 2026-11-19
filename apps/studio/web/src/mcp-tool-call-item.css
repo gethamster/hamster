@@ -1,0 +1,59 @@
+.mcp-tool-call-row code {
+  font-family: var(--brand-font-mono, monospace);
+  font-size: inherit;
+  white-space: nowrap;
+}
+
+.mcp-tool-call-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  padding-block: var(--space-1);
+  color: var(--brand-ink);
+  text-decoration: none;
+}
+
+.mcp-tool-call-exception {
+  color: var(--brand-muted);
+  font-size: max(14px, var(--text-meta));
+}
+
+.mcp-tool-call-exception {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.mcp-tool-call-row:focus-visible {
+  outline: 2px solid var(--brand-ink);
+  outline-offset: 2px;
+}
+
+.mcp-tool-call-missing {
+  border: 1px dashed var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  padding: var(--space-2);
+}
+
+.mcp-tool-call-missing.journey-step-details {
+  font-size: inherit;
+}
+
+
+.mcp-talk-call {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--stroke-default);
+  border-radius: var(--brand-radius);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mcp-talk-call-name { display: block; font-family: var(--brand-font-mono, monospace); overflow-wrap: anywhere; }
+.mcp-talk-payload { display: grid; gap: var(--space-1); margin: var(--space-1) 0 0; color: var(--text-muted); }
+.mcp-talk-payload > div { overflow-wrap: anywhere; }
+.mcp-talk-payload :is(dt, dd) { display: inline; margin: 0; }
+.mcp-talk-payload dt::after { content: ": "; }
+.mcp-talk-payload code { font-family: var(--brand-font-mono, monospace); font-size: inherit; }

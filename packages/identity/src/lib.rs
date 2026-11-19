@@ -4,7 +4,8 @@
 //! owner must additionally enforce the current grant and execution binding.
 //! It also holds the out-of-turn capability list that binding verification enforces,
 //! the thread agent's own ports, which are reserved from previews, and the bounds on a
-//! sandbox's wake that the preview open page waits out.
+//! sandbox's wake that the preview open page waits out, and the names by which a caller
+//! renews the token of an open sandbox access stream.
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +18,9 @@ pub mod test_util;
 mod oidc;
 pub use oidc::{Authority, Token};
 mod service;
-pub use service::{ServiceClient, read_private_secret};
+pub use service::{
+    ISSUER_TRANSPORT_CA_FILE, ISSUER_TRANSPORT_ORIGIN, ServiceClient, read_private_secret,
+};
 
 /// Directional Ed25519 session proofs, separate from Zitadel access tokens.
 pub mod proof;
@@ -35,7 +38,7 @@ pub const RUNTIME_CAPABILITIES: &[&str] = &[
 ];
 
 /// Port the thread agent serves on inside its sandbox. The sandbox entry
-/// (`apps/studio/server/examples/thread-minion/entry.sh`) spells it again in shell, in
+/// (`apps/agent/sandbox/entry.sh`) spells it again in shell, in
 /// the agent's `--bind`: change both together.
 pub const AGENT_PORT: u16 = 18785;
 /// The agent's System relay: a reserved guest-loopback endpoint inside the sandbox, never
@@ -58,6 +61,20 @@ pub const PREVIEW_READY_WITHIN: Duration = Duration::from_secs(150);
 pub const PREVIEW_WAKE_WITHIN: Duration = SANDBOX_CAPACITY_WITHIN
     .saturating_add(SANDBOX_START_WITHIN)
     .saturating_add(PREVIEW_READY_WITHIN);
+
+/// Response header by which sandbox access says that a `ForwardTcp` stream takes a newer
+/// token in a frame. An older sandbox access sends no such header and ends a stream that
+/// sends the frame, so a caller sends the frame only after it read this header with the
+/// value [`STREAM_RENEWAL_VERSION`].
+pub const STREAM_RENEWAL_HEADER: &str = "x-system-stream-renewal";
+/// The one renewal frame format: a `TcpForwardFrame` whose only field is
+/// [`STREAM_RENEWAL_FIELD`], a string that holds the caller's newer token.
+pub const STREAM_RENEWAL_VERSION: &str = "1";
+/// Protobuf field number of the newer token in a renewal frame. OpenShell's frame uses
+/// fields 1 and 2. Protobuf keeps 50000 to 99999 for an organization's own use, so a
+/// later OpenShell field cannot take this number. Sandbox access consumes the frame; the
+/// gateway never receives it.
+pub const STREAM_RENEWAL_FIELD: u32 = 50_001;
 
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -166,6 +183,14 @@ pub enum Error {
     /// not change it.
     #[error("identity service rejected the request")]
     Rejected,
+    /// The issuer's address answered 404 for the OIDC discovery document, so nothing
+    /// serves the identity service there. The credentials were not sent. Either the
+    /// configured issuer is wrong, or the route to it is not in place: a proxy without
+    /// the identity paths, or a hosted tenant whose public route is not published. It
+    /// works once that route serves the issuer. Every caller that treats a 4xx as final
+    /// treats this the same way.
+    #[error("identity service is not served at its issuer address (discovery answered 404)")]
+    NotServed,
     /// The request got no usable reply, though the service was not unreachable: a non-2xx
     /// other than a 4xx or a 502-504 (such as the service's own 500), an oversized body, a
     /// body that is not the expected JSON, or a request error other than a connect failure,
@@ -186,7 +211,13 @@ impl Error {
         match status.as_u16() {
             502..=504 => Self::Unavailable,
             400..=499 => Self::Rejected,
-            _ => Self::Failed,
+            _ => {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "identity service answered a status that is not a refusal"
+                );
+                Self::Failed
+            }
         }
     }
 
@@ -203,6 +234,9 @@ impl Error {
         } else if error.is_connect() || error.is_timeout() {
             Self::Unavailable
         } else {
+            // `Failed` alone does not say what broke; the cause is not a secret.
+            let error = error.without_url();
+            tracing::warn!(%error, cause = ?std::error::Error::source(&error), "identity service request failed");
             Self::Failed
         }
     }

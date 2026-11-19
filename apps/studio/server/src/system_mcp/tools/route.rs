@@ -2,13 +2,70 @@
 //! Studio operation with its arguments.
 
 use super::*;
+use crate::system_mcp::{people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
 /// The route a person's decision takes; `SystemMcp::path` runs it itself.
 pub const DECIDE_OPERATION: &str = "knowledge.decide";
+/// The project's Source changes, read and moved along by the member's agent under the
+/// member's own Git permissions; `SystemMcp::path` runs them itself.
+pub const CHANGES_LIST: &str = "changes.list";
+pub const CHANGES_GET: &str = "changes.get";
+pub const CHANGES_SUBMIT: &str = "changes.submit";
+pub const CHANGES_APPROVE: &str = "changes.approve";
+pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
+    // `delete` is no longer a listed tool: ending a thing is an update to its end state.
+    (
+        Verb::Delete,
+        &[Seg::Lit("threads"), THREAD],
+        None,
+        "update with path threads/<threadId>/cancellation?key=<key>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("discovery"), INVOCATION],
+        None,
+        "update with path discovery/<invocationId>/cancellation",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("memory"), FACT],
+        None,
+        "update with path memory/<factId>/removal?key=<key>&version=<n>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("invitations"), INVITATION],
+        None,
+        "update with path invitations/<invitationId>/revocation",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("grants"), ACCESS_GRANT],
+        None,
+        "update with path grants/<grantId>/removal",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("members"), MEMBER, Seg::Lit("groups"), GROUP],
+        None,
+        "update with path members/<memberId>/groups/<groupId>/removal",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("models"), Seg::Lit("defaults"), JOB],
+        None,
+        "update with path models/defaults/<job>/removal?scope=personal|instance",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("webhook")],
+        None,
+        "update with path webhook/removal",
+    ),
     (
         Verb::Create,
         &[Seg::Lit("threads"), THREAD, Seg::Lit("messages")],
@@ -37,7 +94,60 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
         Verb::Update,
         &[Seg::Lit("discovery"), INVOCATION],
         Some("state"),
-        "delete with path discovery/<invocationId> to cancel the ask",
+        "update with path discovery/<invocationId>/cancellation to cancel the ask",
+    ),
+    (
+        Verb::Create,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "update with path source/export/removal",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "read with path source (its exports lists each export and its state), or source?wait=export&remote=<HTTPS address> after the person saves the token",
+    ),
+    (
+        Verb::Update,
+        &[
+            Seg::Lit("source"),
+            Seg::Lit("our-git"),
+            Seg::Lit("repositories"),
+        ],
+        None,
+        "create with path source/our-git/repositories?key=<key> and the repository name as body",
+    ),
+    // A secret's value never passes through this connection: the person adds it in Supabuild.
+    (
+        Verb::Create,
+        &[Seg::Lit("secrets")],
+        None,
+        "read with path variables, then give the person its connectUrl to add the secret in Supabuild",
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("variables")],
+        None,
+        "update with path variables/<variableId>?revision=<n> and the new value as body; read variables for the id and revision",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("variables"), VARIABLE],
+        None,
+        "update with path variables/<variableId>/removal?revision=<n>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("secrets"), SECRET],
+        None,
+        "update with path secrets/<secretId>/removal?revision=<n>",
     ),
 ];
 
@@ -114,7 +224,8 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory`, `help` or `webhook`.
+    /// Starts with the entity, a noun. A step on an existing thing is a noun under it
+    /// (`changes/<id>/approval`), never a new verb or tool.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -147,10 +258,60 @@ const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
 };
+const MEMBER: Seg = Seg::Id {
+    name: "memberId",
+    arg: "memberId",
+};
+const GROUP: Seg = Seg::Id {
+    name: "groupId",
+    arg: "groupId",
+};
+const MESSAGE: Seg = Seg::Id {
+    name: "messageId",
+    arg: "messageId",
+};
+const CHANGE: Seg = Seg::Name {
+    name: "changeId",
+    arg: "changeId",
+};
+const INCIDENT: Seg = Seg::Id {
+    name: "incidentId",
+    arg: "incidentId",
+};
+const INVITATION: Seg = Seg::Id {
+    name: "invitationId",
+    arg: "invitationId",
+};
+const ACCESS_GRANT: Seg = Seg::Id {
+    name: "grantId",
+    arg: "grantId",
+};
+const JOB: Seg = Seg::Name {
+    name: "job",
+    arg: "job",
+};
+const VARIABLE: Seg = Seg::Id {
+    name: "variableId",
+    arg: "variableId",
+};
+const SECRET: Seg = Seg::Id {
+    name: "secretId",
+    arg: "secretId",
+};
+const START_AT: Query = Query::Text("start", "start");
+const END_AT: Query = Query::Text("end", "end");
+const SCOPE: Query = Query::Text("scope", "scope");
+const ENVIRONMENT: Query = Query::Text("environment", "environment");
+const Q: Query = Query::Text("q", "q");
+const CURSOR: Query = Query::Text("cursor", "cursor");
+const SERVICE: Query = Query::Text("service", "service");
+const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
+const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
+const CONSUMERS: Query = Query::List("consumers", "consumers");
 
 /// A `read` route with no key, body or query: the base every route overrides.
 const fn base(path: &'static [Seg], operation: &'static str) -> Route {
@@ -166,8 +327,123 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 44] = [
-    base(&[Seg::Lit("threads")], "threads.list"),
+pub(super) static ROUTES: [Route; 100] = [
+    base(&[Seg::Lit("invitations")], "invitations.help"),
+    // Settings > People and Settings > Access for an organization admin's agent
+    // (`people.rs`), under the member's own permissions.
+    Route {
+        verb: Verb::Create,
+        body: Body::Optional("name"),
+        query: &[Query::Text("email", "email")],
+        ..base(&[Seg::Lit("invitations")], people::INVITE)
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("invitations"), INVITATION, Seg::Lit("revocation")],
+            people::REVOKE_INVITATION,
+        )
+    },
+    base(&[Seg::Lit("members")], people::MEMBERS),
+    Route {
+        verb: Verb::Create,
+        query: &[
+            Query::Text("member", "memberId"),
+            Query::Text("group", "groupId"),
+            Query::Text("role", "roleId"),
+            Query::Text("resource", "resourceId"),
+        ],
+        requires: Some("role"),
+        ..base(&[Seg::Lit("grants")], people::GRANT)
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("grants"), ACCESS_GRANT, Seg::Lit("removal")],
+            people::REMOVE_GRANT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("members"), MEMBER, Seg::Lit("suspension")],
+            people::SUSPEND,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("members"), MEMBER, Seg::Lit("restoration")],
+            people::RESTORE,
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        query: &[Query::Text("group", "groupId")],
+        requires: Some("group"),
+        ..base(
+            &[Seg::Lit("members"), MEMBER, Seg::Lit("groups")],
+            people::ADD_TO_GROUP,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("members"),
+                MEMBER,
+                Seg::Lit("groups"),
+                GROUP,
+                Seg::Lit("removal"),
+            ],
+            people::REMOVE_FROM_GROUP,
+        )
+    },
+    // Settings > Variables and secrets for an organization admin's agent (`variables.rs`). A
+    // secret's value is never a body: the person adds or replaces it in Supabuild.
+    base(&[Seg::Lit("variables")], variables::LIST),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("value"),
+        query: &[Query::Text("name", "name"), ENVIRONMENT, CONSUMERS],
+        requires: Some("name"),
+        ..base(&[Seg::Lit("variables")], variables::CREATE)
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("value"),
+        query: &[VARIABLE_REVISION, CONSUMERS],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("variables"), VARIABLE], variables::UPDATE)
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("variables"), VARIABLE, Seg::Lit("removal")],
+            variables::REMOVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("secrets"), SECRET, Seg::Lit("removal")],
+            variables::REMOVE_SECRET,
+        )
+    },
+    base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
+    Route {
+        query: &[
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("threads")], "threads.list")
+    },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
         project: Some(("questions", Empty::List)),
@@ -225,11 +501,14 @@ pub(super) static ROUTES: [Route; 44] = [
             "team.retry",
         )
     },
-    // Ending a thread's work: its sandbox is deleted and it takes no more messages.
+    // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
-        verb: Verb::Delete,
+        verb: Verb::Update,
         key: Some("operationId"),
-        ..base(&[Seg::Lit("threads"), THREAD], "team.stop")
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("cancellation")],
+            "team.stop",
+        )
     },
     Route {
         verb: Verb::Create,
@@ -252,14 +531,67 @@ pub(super) static ROUTES: [Route; 44] = [
             "chief.start",
         )
     },
+    // A report about these tools for the people who run this installation. It needs no key:
+    // the same report from the same person within a day is recorded once.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind"), Query::Text("tool", "tool")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("tools")],
+            crate::system_mcp::feedback::TOOLS_OPERATION,
+        )
+    },
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::Text("traceId", "traceId")],
+        query: &[
+            Query::Text("traceId", "traceId"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+        ],
         ..base(
             &[Seg::Lit("feedback")],
             crate::system_mcp::feedback::PROJECT_OPERATION,
+        )
+    },
+    base(
+        &[Seg::Lit("feedback")],
+        crate::system_mcp::feedback::LIST_OPERATION,
+    ),
+    base(
+        &[
+            Seg::Lit("feedback"),
+            Seg::Id {
+                name: "feedbackId",
+                arg: "feedbackId",
+            },
+        ],
+        crate::system_mcp::feedback::GET_OPERATION,
+    ),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+            Query::Text("status", "status"),
+            Query::Text("duplicateOf", "duplicateOf"),
+        ],
+        ..base(
+            &[
+                Seg::Lit("feedback"),
+                Seg::Id {
+                    name: "feedbackId",
+                    arg: "feedbackId",
+                },
+                Seg::Lit("entries"),
+            ],
+            crate::system_mcp::feedback::ENTRY_OPERATION,
         )
     },
     base(
@@ -274,6 +606,18 @@ pub(super) static ROUTES: [Route; 44] = [
             "chief.get",
         )
     },
+    base(
+        &[
+            Seg::Lit("discovery"),
+            INVOCATION,
+            Seg::Lit("requests"),
+            Seg::Name {
+                name: "requestId",
+                arg: "requestId",
+            },
+        ],
+        "chief.get",
+    ),
     Route {
         verb: Verb::Update,
         body: Body::Optional("text"),
@@ -292,8 +636,11 @@ pub(super) static ROUTES: [Route; 44] = [
         )
     },
     Route {
-        verb: Verb::Delete,
-        ..base(&[Seg::Lit("discovery"), INVOCATION], "chief.cancel")
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("cancellation")],
+            "chief.cancel",
+        )
     },
     Route {
         verb: Verb::Search,
@@ -366,6 +713,7 @@ pub(super) static ROUTES: [Route; 44] = [
         verb: Verb::Update,
         key: Some("operationId"),
         body: Body::Required("action"),
+        query: &[REVISION],
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
             DECIDE_OPERATION,
@@ -388,8 +736,95 @@ pub(super) static ROUTES: [Route; 44] = [
             "knowledge.create",
         )
     },
+    Route {
+        query: &[
+            Query::Text("group", "group"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+            Query::Text("snapshot", "snapshot"),
+        ],
+        ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
+    },
+    // The project's Source changes. Any connection holding the member's grant reads them and,
+    // at the exact head it read, submits, approves or rejects one under the member's own Git
+    // permissions: no card and no further consent, including for a change this agent wrote.
+    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("submission")],
+            CHANGES_SUBMIT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[
+            HEAD,
+            Query::Text("base", "baseSha"),
+            Query::Text("method", "mergeMethod"),
+        ],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("approval")],
+            CHANGES_APPROVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
+            CHANGES_REJECT,
+        )
+    },
     // Whether the project can start delivery, and what a person still has to connect.
-    base(&[Seg::Lit("source")], "source.get"),
+    // `?wait=github` holds the read while the member's GitHub device code is pending;
+    // `?wait=export&remote=<address>` holds it while the export to that address is pending.
+    Route {
+        query: &[Query::Text("wait", "wait"), Query::Text("remote", "remote")],
+        ..base(&[Seg::Lit("source")], "source.get")
+    },
+    // Our Git: the repository's name is the body, and the key names the creation so a retry
+    // applies once.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[
+                Seg::Lit("source"),
+                Seg::Lit("our-git"),
+                Seg::Lit("repositories"),
+            ],
+            crate::system_mcp::source_export::OUR_GIT_CREATE,
+        )
+    },
+    // Without a body: checks the address and sends the person to Supabuild to enter the
+    // access token; stores nothing. With the token as body: connects the export.
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("body"),
+        query: &[Query::Text("kind", "kind"), Query::Text("remote", "remote")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export")],
+            crate::system_mcp::source_export::EXPORT_CONNECT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export"), Seg::Lit("removal")],
+            crate::system_mcp::source_export::EXPORT_REMOVE,
+        )
+    },
     // The person picks the project's repositories and base branches; replacing a selection
     // with the same body changes nothing more, so it needs no key.
     base(
@@ -446,6 +881,43 @@ pub(super) static ROUTES: [Route; 44] = [
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
         )
     },
+    // Settings > Models: the model each job runs on (`models.rs`). Setting or clearing the same
+    // choice again changes nothing more, so these need no key.
+    base(&[Seg::Lit("models")], crate::system_mcp::models::SETTINGS),
+    base(
+        &[
+            Seg::Lit("models"),
+            Seg::Lit("connections"),
+            Seg::Id {
+                name: "connectionId",
+                arg: "connectionId",
+            },
+            Seg::Lit("catalog"),
+        ],
+        crate::system_mcp::models::CATALOG,
+    ),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("body"),
+        query: &[SCOPE, Query::Text("connection", "connectionId")],
+        ..base(
+            &[Seg::Lit("models"), Seg::Lit("defaults"), JOB],
+            crate::system_mcp::models::SAVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[SCOPE],
+        ..base(
+            &[
+                Seg::Lit("models"),
+                Seg::Lit("defaults"),
+                JOB,
+                Seg::Lit("removal"),
+            ],
+            crate::system_mcp::models::CLEAR,
+        )
+    },
     // Same name in the organization returns the existing project. Not `projects`:
     // that word is not a path, so a read of it stays not found.
     Route {
@@ -468,8 +940,11 @@ pub(super) static ROUTES: [Route; 44] = [
         ..base(&[Seg::Lit("webhook")], "webhook.save")
     },
     Route {
-        verb: Verb::Delete,
-        ..base(&[Seg::Lit("webhook")], "webhook.remove")
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("webhook"), Seg::Lit("removal")],
+            "webhook.remove",
+        )
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {
@@ -517,11 +992,193 @@ pub(super) static ROUTES: [Route; 44] = [
         ..base(&[Seg::Lit("memory"), FACT], "memory.remember")
     },
     Route {
-        verb: Verb::Delete,
+        verb: Verb::Update,
         key: Some("operationId"),
         query: &[VERSION],
         requires: Some("version"),
-        ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
+        ..base(
+            &[Seg::Lit("memory"), FACT, Seg::Lit("removal")],
+            "memory.forget",
+        )
+    },
+    // Direct messages between members, word for word: no agent turn and no thread.
+    Route {
+        query: &[Query::Text("grantors", "grantors")],
+        ..base(&[Seg::Lit("teammates")], "teammates.list")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("to", "recipientIds")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("teammates")], "messages.send")
+    },
+    Route {
+        query: &[
+            Query::Text("box", "box"),
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("messages")], "messages.list")
+    },
+    base(&[Seg::Lit("messages"), MESSAGE], "messages.get"),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        ..base(&[Seg::Lit("messages"), MESSAGE], "messages.respond")
+    },
+    // What the Signals page shows, under the member's own project permissions
+    // (`signals.rs`). Every telemetry read takes the page's time window.
+    base(&[Seg::Lit("signals")], signals::SOURCES),
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Q,
+            CURSOR,
+            SERVICE,
+            Query::Text("status", "status"),
+            Query::Text("min_duration_ms", "min_duration_ms"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("traces")], signals::TRACES)
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, CURSOR],
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("traces"),
+                Seg::Name {
+                    name: "traceId",
+                    arg: "traceId",
+                },
+            ],
+            signals::TRACE,
+        )
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, Q, CURSOR, SERVICE],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics")],
+            signals::METRICS,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Query::Text("name", "name"),
+            Query::Text("type", "type"),
+            Query::Text("unit", "unit"),
+            SERVICE,
+            Query::Text("aggregation", "aggregation"),
+            Query::Text("attribute", "attribute"),
+            Query::Text("attribute_value", "attribute_value"),
+            Query::Text("group_by", "group_by"),
+        ],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics"), Seg::Lit("series")],
+            signals::SERIES,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            CURSOR,
+            SERVICE,
+            Query::Text("operation", "operation"),
+            Query::Text("fingerprint", "fingerprint"),
+            Query::Text("cohort", "cohort"),
+            Query::Text("track", "track"),
+            Query::Text("code", "code"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("errors")], signals::ERRORS)
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("inference")],
+        signals::INFERENCE,
+    ),
+    base(&[Seg::Lit("signals"), Seg::Lit("issues")], signals::ISSUES),
+    base(
+        &[
+            Seg::Lit("signals"),
+            Seg::Lit("issues"),
+            Seg::Id {
+                name: "issueId",
+                arg: "issueId",
+            },
+        ],
+        signals::ISSUE,
+    ),
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("credentials")],
+        signals::CREDENTIALS,
+    ),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("credentials"),
+                Seg::Id {
+                    name: "credentialId",
+                    arg: "credentialId",
+                },
+                Seg::Lit("revocation"),
+            ],
+            signals::REVOKE,
+        )
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("suggestions")],
+        signals::SUGGESTIONS,
+    ),
+    // Starting a started suggestion returns it unchanged, so it needs no key.
+    Route {
+        verb: Verb::Create,
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("suggestions"),
+                Seg::Id {
+                    name: "suggestionId",
+                    arg: "suggestionId",
+                },
+                Seg::Lit("thread"),
+            ],
+            signals::START,
+        )
+    },
+    Route {
+        query: &[Query::Text("status", "status")],
+        ..base(&[Seg::Lit("incidents")], signals::INCIDENTS)
+    },
+    base(&[Seg::Lit("incidents"), INCIDENT], signals::INCIDENT),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("incidents"), INCIDENT, Seg::Lit("closure")],
+            signals::CLOSE,
+        )
     },
 ];
 
@@ -570,6 +1227,30 @@ impl Route {
     }
 }
 
+/// Every first path segment an agent can call, as one sentence part ("a, b or c"): the
+/// routes' entities, then `projects` and `ontology`, which are served before routing.
+/// Built from `ROUTES` so the `not_found` hint cannot drift from what exists.
+pub(super) fn path_starts() -> &'static str {
+    static STARTS: LazyLock<String> = LazyLock::new(|| {
+        let entities: Vec<&str> = ROUTES
+            .iter()
+            .map(Route::entity)
+            .chain(["projects", "ontology"])
+            .fold(Vec::new(), |mut seen, entity| {
+                if !seen.contains(&entity) {
+                    seen.push(entity);
+                }
+                seen
+            });
+        match entities.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            Some((last, _)) => (*last).to_owned(),
+            None => String::new(),
+        }
+    });
+    &STARTS
+}
+
 /// The segments a path's placeholders captured, when the path has this shape.
 pub(super) fn shape(
     path: &'static [Seg],
@@ -601,6 +1282,26 @@ pub(super) fn shape(
         }
     }
     rest.is_empty().then_some(captured)
+}
+
+pub(in crate::system_mcp) fn reported_template(tool: &str) -> Option<String> {
+    let (verb, path) = tool.split_once(char::is_whitespace)?;
+    let verb = Verb::parse(verb)?;
+    let path = path.trim().split('?').next()?.trim_matches('/');
+    let decoded = path
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<_>>>()?;
+    let segments: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let segments = match segments.as_slice() {
+        ["projects", _, rest @ ..] if !rest.is_empty() => rest,
+        _ => segments.as_slice(),
+    };
+    ROUTES
+        .iter()
+        .find(|route| route.verb == verb && shape(route.path, segments).is_some())
+        .map(Route::label)
+        .filter(|label| label.is_ascii() && label.len() <= 120)
 }
 
 /// The route a tool call names, with the operation's arguments. A tool error when the path,
@@ -641,7 +1342,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
     if !issues.is_empty() {
         return Err(invalid(
             &format!(
-                "Invalid arguments for {}: {}",
+                "These arguments don't fit {}: {}",
                 verb.name(),
                 issues.join("; ")
             ),
@@ -692,6 +1393,47 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
                 &[Verb::Read],
                 section("How to call"),
             ))
+        };
+    }
+    if segments[0] == "ontology" {
+        let recovery = r#"Read path "/" for the list of sections, then read ontology/<section>."#;
+        if verb != Verb::Read {
+            return Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} {path} is not allowed; the ontology takes read.",
+                    verb.name()
+                ),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            ));
+        }
+        return match segments[1..] {
+            [] => Ok(Resolved::Whole),
+            [name] => entity_section(name).map(Resolved::Section).ok_or_else(|| {
+                let names: Vec<&str> = section_names().collect();
+                misrouted(
+                    "not_found",
+                    404,
+                    &format!(
+                        "The ontology has no section {name}. Sections: {}.",
+                        names.join(", ")
+                    ),
+                    recovery,
+                    &[Verb::Read],
+                    section("How to call"),
+                )
+            }),
+            _ => Err(misrouted(
+                "not_found",
+                404,
+                &format!("No path {path} exists."),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            )),
         };
     }
     // The query decodes like the path: `%XX` escapes only, so `+` stays a plus.
@@ -748,10 +1490,8 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         return Err(misrouted(
             "not_found",
             404,
-            &format!(
-                "No path {path} exists. Paths start with discovery, threads, knowledge or memory."
-            ),
-            r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            &format!("No path {path} exists. Paths start with {}.", path_starts()),
+            r#"For this instance's people and their access, read members. For inviting a teammate to this instance, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -779,9 +1519,10 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             .collect();
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
+            ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(
@@ -943,6 +1684,84 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         ));
     }
     Ok(Resolved::Call(Call { route, arguments }))
+}
+
+/// Where a path call acts.
+pub enum Scope {
+    /// No `projects` prefix: the connection's home project, with the arguments as given.
+    Home,
+    /// `read projects`: the projects this connection covers.
+    Projects,
+    /// `projects/<project>/<path>`: the project named by slug or ID, and the same arguments
+    /// with the path that project's own routes take (`/` when nothing follows the project).
+    Project { reference: String, arguments: Value },
+}
+
+/// The project a call's path names with a `projects/<project>/` prefix, checked before
+/// routing: the rest of the path is routed exactly as the same call in the home project is.
+/// A tool error when `projects` is called with a verb or query it does not take.
+pub fn project_scope(verb: Verb, arguments: &Value) -> Result<Scope, Value> {
+    let Some(raw) = arguments["path"].as_str() else {
+        return Ok(Scope::Home);
+    };
+    let (path, query) = match raw.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (raw, None),
+    };
+    let mut segments = path.trim_matches('/').splitn(3, '/');
+    if segments.next() != Some("projects") {
+        return Ok(Scope::Home);
+    }
+    let Some(reference) = segments.next().filter(|reference| !reference.is_empty()) else {
+        return if verb != Verb::Read {
+            Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} projects is not allowed; projects takes read.",
+                    verb.name()
+                ),
+                "Call read with path projects to list the projects this connection covers. To act in one, put projects/<project>/ before any other path.",
+                &[Verb::Read],
+                section("projects"),
+            ))
+        } else if query.is_some_and(|query| !query.is_empty()) || arguments.get("body").is_some() {
+            Err(invalid(
+                "read projects takes no query and no body.",
+                "Call read with path projects and nothing else.",
+                section("projects"),
+            ))
+        } else {
+            Ok(Scope::Projects)
+        };
+    };
+    let Some(reference) = percent_decode(reference) else {
+        return Err(invalid(
+            &format!("{path} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 and call again.",
+            section("How to call"),
+        ));
+    };
+    let rest = segments.next().unwrap_or_default();
+    if rest.trim_matches('/').split('/').next() == Some("projects") {
+        return Err(invalid(
+            &format!("{path} names a project inside a project."),
+            "Use one projects/<project>/ prefix, then the path inside that project.",
+            section("projects"),
+        ));
+    }
+    let inner = match (rest.is_empty(), query) {
+        (true, None) => "/".to_owned(),
+        (true, Some(query)) => format!("/?{query}"),
+        (false, None) => rest.to_owned(),
+        (false, Some(query)) => format!("{rest}?{query}"),
+    };
+    let mut arguments = arguments.clone();
+    arguments["path"] = json!(inner);
+    Ok(Scope::Project {
+        reference,
+        arguments,
+    })
 }
 
 /// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII

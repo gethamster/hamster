@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Authored-source contracts and an explicit isolated native build gate; no model."""
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -26,14 +27,176 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
 
 
+class LaunchVerificationCostTests(unittest.TestCase):
+    def test_a_file_is_hashed_once_until_it_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "payload"
+            path.write_bytes(b"first")
+            first = package.digest(path)
+            with patch.object(pathlib.Path, "open", side_effect=AssertionError("read twice")):
+                self.assertEqual(package.digest(path), first)
+            path.write_bytes(b"second!")
+            self.assertEqual(package.digest(path), hashlib.sha256(b"second!").hexdigest())
+
+    def test_a_launch_checks_the_sandbox_archive_record_without_unpacking_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "sandbox").mkdir()
+            (root / "sandbox/agent.tar.gz").write_bytes(b"not an archive")
+            sha = package.digest(root / "sandbox/agent.tar.gz")
+            record = {"schemaVersion": 1, "contract": 1, "digest": "0" * 64,
+                      "archive": {"name": "agent.tar.gz", "sha256": sha, "bytes": 14}}
+            (root / "sandbox/agent.json").write_text(package.json.dumps(record))
+            manifest = {"files": {"sandbox/agent.tar.gz": sha, "sandbox/agent.json": "0" * 64},
+                        "platform": {"os": "Linux"}, "artifacts": {"binarySha256": "0" * 64}}
+            package.verify_sandbox(root, manifest, executable=False)
+            with self.assertRaises(Exception):
+                package.verify_sandbox(root, manifest)
+            record["archive"]["sha256"] = "1" * 64
+            (root / "sandbox/agent.json").write_text(package.json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "disagrees with its archive"):
+                package.verify_sandbox(root, manifest, executable=False)
+
+
+class SealedPackageTests(unittest.TestCase):
+    """A sealed image package is not read again at launch; anything else is."""
+
+    def package(self, directory):
+        root = pathlib.Path(directory) / "system-native"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/system-agent").write_bytes(b"executable")
+        (root / "manifest.json").write_text(package.json.dumps(
+            {"files": {"bin/system-agent": hashlib.sha256(b"executable").hexdigest()}}))
+        seal = root.with_name("system-native.seal")
+        seal.write_text(package.digest(root / "manifest.json") + "\n")
+        return root, seal
+
+    def reads(self, root, **options):
+        """Whether the seal was accepted, and whether the executable was then read."""
+        package._DIGESTS.clear()
+        sealed = package.adopt_seal(root, **options)
+        with patch.object(pathlib.Path, "open", side_effect=AssertionError("read")):
+            try:
+                package.digest(root / "bin/system-agent")
+            except AssertionError:
+                return sealed, True
+        return sealed, False
+
+    def image(self):
+        """Stands for the release image: root owns everything, the root is read-only."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(package, "unwritable", return_value=True))
+        stack.enter_context(patch.object(package, "read_only", return_value=True))
+        return stack
+
+    def test_a_sealed_package_this_process_cannot_write_is_not_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            self.assertEqual(self.reads(root), (True, False))
+            self.assertEqual(package.digest(root / "bin/system-agent"), hashlib.sha256(b"executable").hexdigest())
+
+    def test_a_package_without_a_seal_or_with_another_manifests_seal_is_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, seal = self.package(directory)
+            for content in ("0" * 64 + "\n", "", "x" * 200):
+                seal.write_text(content)
+                self.assertEqual(self.reads(root), (False, True), content[:8])
+            seal.unlink()
+            self.assertEqual(self.reads(root), (False, True))
+            seal.symlink_to(root / "manifest.json")
+            self.assertEqual(self.reads(root), (False, True))
+
+    def test_a_package_this_process_could_have_written_is_read(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(package, "read_only", return_value=True):
+            root, seal = self.package(directory)
+            # The files of this test belong to the user that runs it.
+            self.assertFalse(package.unwritable(seal.lstat()))
+            self.assertEqual(self.reads(root), (False, True))
+            for writable in (root / "bin/system-agent", root / "bin", root, root / "manifest.json", seal):
+                inode = writable.lstat().st_ino
+                with patch.object(package, "unwritable", side_effect=lambda status: status.st_ino != inode):
+                    self.assertEqual(self.reads(root), (False, True), writable)
+
+    def test_a_package_on_a_writable_file_system_is_read_except_by_the_image_build(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(package, "unwritable", return_value=True):
+            root, _ = self.package(directory)
+            with patch.object(package, "read_only", return_value=False):
+                self.assertEqual(self.reads(root), (False, True))
+                self.assertEqual(self.reads(root, mounted_read_only=False), (True, False))
+            # The directory of this test is writable, and the real check says so.
+            self.assertFalse(package.read_only(root))
+
+    def test_only_a_file_of_root_that_others_cannot_write_counts(self):
+        status = lambda uid, mode: os.stat_result((mode, 1, 1, 1, uid, 0, 1, 0, 0, 0))
+        with patch.object(os, "geteuid", return_value=10001):
+            self.assertTrue(package.unwritable(status(0, 0o100644)))
+            self.assertFalse(package.unwritable(status(0, 0o100664)))
+            self.assertFalse(package.unwritable(status(0, 0o100646)))
+            self.assertFalse(package.unwritable(status(10001, 0o100644)))
+        with patch.object(os, "geteuid", return_value=0):
+            self.assertFalse(package.unwritable(status(0, 0o100644)))
+
+    def test_a_changed_sealed_file_is_read_again(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            package._DIGESTS.clear()
+            self.assertTrue(package.adopt_seal(root))
+            (root / "bin/system-agent").write_bytes(b"another executable")
+            self.assertEqual(package.digest(root / "bin/system-agent"), hashlib.sha256(b"another executable").hexdigest())
+
+    def test_a_file_the_manifest_does_not_list_is_still_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            (root / "bin/extra").write_bytes(b"unlisted")
+            package._DIGESTS.clear()
+            self.assertTrue(package.adopt_seal(root))
+            self.assertEqual(package.inventory(root)["bin/extra"], hashlib.sha256(b"unlisted").hexdigest())
+            self.assertNotEqual(package.inventory(root), package.read_json(root / "manifest.json")["files"])
+
+    def test_a_manifest_never_supplies_its_own_hash_and_a_malformed_one_is_not_a_seal(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, seal = self.package(directory)
+            for manifest in ({"files": {"bin/system-agent": "1" * 64, "manifest.json": "0" * 64}},
+                             {"files": {"../outside": "0" * 64}}, {"files": {"bin/system-agent": "short"}},
+                             {"files": {"bin/missing": "0" * 64}}, {"files": []}, {"files": {}}, {}, []):
+                (root / "manifest.json").write_text(package.json.dumps(manifest))
+                real = hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+                seal.write_text(real + "\n")
+                package._DIGESTS.clear()
+                self.assertFalse(package.adopt_seal(root), manifest)
+                self.assertEqual(package.digest(root / "manifest.json"), real)
+            (root / "manifest.json").write_text("not json")
+            seal.write_text(hashlib.sha256(b"not json").hexdigest())
+            self.assertFalse(package.adopt_seal(root))
+
+
+class LauncherStopRequestTests(unittest.TestCase):
+    def test_a_stop_request_during_launch_ends_the_launcher_at_the_next_step(self):
+        import signal
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            stop = package.StopRequest()
+            stop.exit_if_requested()
+            os.kill(os.getpid(), signal.SIGTERM)
+            with self.assertRaises(SystemExit) as stopped:
+                stop.exit_if_requested()
+            self.assertEqual(stopped.exception.code, 143)
+            # A request recorded before the launch began (first lines of the script).
+            with patch.object(package, "_EARLY_STOP", [True]), self.assertRaises(SystemExit):
+                package.StopRequest().exit_if_requested()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
 class VertexExecutionIdentityTests(unittest.TestCase):
     def execution(self, **changes):
         return {"sandboxBackend": "openshell", "profile": "studio",
-                "modelProvider": "vertex", "modelId": "gemini-4-argon",
+                "modelProvider": "vertex", "modelId": "gemini-4-hydrogen",
                 "contextWindowTokens": 32000, **changes}
 
     def test_vertex_package_freezes_provider_model_and_openshell_backend(self):
-        self.assertTrue(package.valid_execution(self.execution()))
+        for model in package.VERTEX_MODELS:
+            self.assertTrue(package.valid_execution(self.execution(modelId=model)))
         env = package.execution_environment(self.execution())
         self.assertEqual(env["SYSTEM_AGENT_MODEL_PROVIDER"], "vertex")
         self.assertEqual(env["SYSTEM_AGENT_SANDBOX_BACKEND"], "openshell")
@@ -63,8 +226,45 @@ class VertexExecutionIdentityTests(unittest.TestCase):
         with patch.object(sys, "argv", ["native_package.py", "build", "--sandbox-backend", "openshell", "--model-provider", "vertex"]), patch.object(package, "build") as build:
             package.main()
         args = build.call_args.args[0]
-        self.assertEqual(args.model_id, "gemini-4-argon")
+        self.assertEqual(args.model_id, "gemini-4-hydrogen")
         self.assertEqual(args.execution_profile, "studio")
+
+    def test_launch_uses_packaged_model_and_rejects_other_execution_mismatches(self):
+        import argparse
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
+            root = pathlib.Path(temporary).resolve()
+            execution = self.execution()
+            manifest = {"application": {"revision": "source:fixture"},
+                        "platform": {"os": package.platform.system(), "architecture": package.platform.machine()},
+                        "build": {"execution": execution}, "artifacts": {"nativeDeploymentId": "build:fixture"}}
+            env = {**package.execution_environment(execution),
+                   "SYSTEM_AGENT_MODEL_ID": "gemini-4-argon",
+                   "SYSTEM_AGENT_STATE_DIR": str(root / "state"),
+                   "SYSTEM_OBSERVATION_SPOOL": str(root / "spool"),
+                   "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": package.json.dumps({
+                       "tenant": {"applicationId": package.APPLICATION, "revision": "source:fixture"}})}
+            args = argparse.Namespace(package=str(root / "package"), manifest_sha256=None, arguments=[])
+            stack.enter_context(patch.object(package, "StopRequest"))
+            stack.enter_context(patch.object(package, "adopt_seal"))
+            stack.enter_context(patch.object(package, "verify", return_value=manifest))
+            stack.enter_context(patch.object(package, "runtime_snapshot", return_value=root / "state/app"))
+            native = stack.enter_context(patch.object(package, "exec_native"))
+            with patch.dict(os.environ, env, clear=True):
+                package.launch(args)
+            launched = native.call_args.args[3]
+            self.assertEqual(launched["SYSTEM_AGENT_MODEL_ID"], "gemini-4-hydrogen")
+            for key, value in package.execution_environment(execution).items():
+                self.assertEqual(launched[key], value)
+            for key, value in {"SYSTEM_AGENT_SANDBOX_BACKEND": "process",
+                               "SYSTEM_AGENT_PROFILE": "local",
+                               "SYSTEM_AGENT_MODEL_PROVIDER": "openai",
+                               "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": "4096",
+                               "ADAM_SANDBOX": "process"}.items():
+                with self.subTest(key=key), patch.dict(os.environ, {**env, key: value}, clear=True):
+                    native.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "Runtime .* disagrees"):
+                        package.launch(args)
+                    native.assert_not_called()
 
     def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -139,6 +339,46 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
                 source.write("\n// changed shared identity\n")
             self.assertNotEqual(package.source_digest(package.source_files(app)),
                                 package.source_digest(original))
+
+    def test_reused_stage_matches_a_fresh_stage_and_keeps_unchanged_mtimes(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        original = package.source_files(root)
+        with tempfile.TemporaryDirectory() as temporary:
+            fresh = pathlib.Path(temporary) / "fresh/release/app"
+            package.stage_source(root, fresh, original)
+            package.stage_build_dependencies(fresh)
+            reused = pathlib.Path(temporary) / "reused/release/app"
+            package.stage_source(root, reused, original, reuse=True)
+            package.stage_build_dependencies(reused, reuse=True)
+            # Leave the earlier stage as a package does: read-only files, a changed
+            # source, a removed source, compiler output and a generated manifest
+            # (its build script regenerates it).
+            changed, kept = reused / "src/main.rs", reused / "Cargo.toml"
+            generated = reused / "extensions/system-shared/extension/_manifest.json"
+            generated.write_text("{}\n")
+            for path in reused.rglob("*"):
+                if path.is_file():
+                    path.chmod(0o444)
+            changed.chmod(0o644)
+            changed.write_text("// stale\n")
+            changed.chmod(0o444)
+            (reused / "src/removed.rs").write_text("// removed\n")
+            (reused / ".adam/compile").mkdir(parents=True)
+            (reused / ".adam/compile/stale.json").write_text("{}\n")
+            identity = reused.parent.parent / "packages/identity"
+            (identity / "src/removed.rs").write_text("// removed\n")
+            os.utime(kept, ns=(1_000_000_000, 1_000_000_000))
+            package.stage_source(root, reused, original, reuse=True)
+            package.stage_build_dependencies(reused, reuse=True)
+            self.assertFalse(generated.exists())
+            self.assertEqual(package.source_files(reused, generated=True), package.source_files(fresh, generated=True))
+            self.assertFalse((reused / ".adam").exists())
+            self.assertEqual(kept.stat().st_mtime_ns, 1_000_000_000)
+            self.assertEqual(package.digest(changed), original["src/main.rs"])
+            listing = lambda base: sorted(p.relative_to(base).as_posix() for p in base.rglob("*"))
+            self.assertEqual(listing(identity), listing(fresh.parent.parent / "packages/identity"))
+            with self.assertRaises(FileExistsError):
+                package.stage_source(root, fresh, original)
 
     def test_staging_rejects_changes_after_the_authored_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:

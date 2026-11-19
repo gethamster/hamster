@@ -97,77 +97,183 @@ fn skill_modules_use_canonical_descriptions_and_bodies() {
     }
 }
 
-#[test]
-fn delivery_chooses_a_captioned_walkthrough_rather_than_a_fixed_pair() {
-    // The agent picks what demonstrates the change; Before / After is one choice among them,
-    // and every image says what it shows.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "You choose what demonstrates the change",
-        "a caption",
-        "side before",
-        "set viewport 390 844",
-        "its index again with a new operationId",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
-    }
-    assert!(!instructions.contains("Every such change gets a before and an after"));
+/// A source file with each run of white space as one space, so a phrase matches across the
+/// file's line breaks.
+fn flat(path: &str) -> String {
+    source(path)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
-fn delivery_frames_each_image_on_what_changed() {
-    // A full 1280 px viewport with wide gutters left the change a sliver at card width, and a
-    // full page ten viewports tall was unreadable anywhere.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "the element or region that changed",
-        "wide empty gutters",
-        "taller than about twice the viewport",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
+fn delivery_has_no_walkthrough_or_preview_step() {
+    // Foundry, 12 November 2026: a thread's change was committed, pushed and validated in its
+    // first run. The minion then spent 150 model calls in three runs on a walkthrough, never
+    // completed, and its model budget ran out. Nothing consumed the walkthrough, so delivery
+    // has no such step until it is built again; completion follows validation.
+    let instructions = flat("delivery/instructions.md");
+    assert!(instructions.contains("Take no screenshots and open no preview"));
+    for text in [instructions, flat("delivery/session.md")] {
+        for gone in [
+            "walkthrough",
+            "thread_screenshot",
+            "preview_open",
+            "agent-browser --session",
+        ] {
+            assert!(!text.contains(gone), "{gone}");
+        }
     }
-}
-
-#[test]
-fn delivery_leaves_each_captures_server_and_load_check_to_thread_screenshot() {
-    // A live After shot captured the orphaned Before server: its `kill` hit the npm
-    // wrapper, the After server lost the port, and the page had no styles. The tool now
-    // starts and stops each server and refuses a page whose assets failed, so the
-    // instructions carry no process or browser steps of their own for that.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "a different port for each side",
-        "serves the built app in the foreground",
-        "stops the app afterwards",
-        "images did not load",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
-    }
-    for gone in [
-        "setsid",
-        "kill --",
-        "naturalWidth",
-        "agent-browser --session",
-        "/sandbox/.shots",
-        "absolute path of its PNG",
-    ] {
-        assert!(!instructions.contains(gone), "{gone}");
+    let tools = source("src/capabilities.rs");
+    for gone in ["\"thread_screenshot\"", "\"walkthrough_base\""] {
+        assert!(!tools.contains(gone), "{gone}");
     }
 }
 
 #[test]
-fn delivery_checks_out_the_before_base_through_walkthrough_base() {
-    // `git merge-base HEAD origin/<default branch>` never resolved in /sandbox/app, which
-    // has no remote, so those projects got no Before image.
-    let instructions = source("delivery/instructions.md");
-    assert!(instructions.contains("call walkthrough_base with the repository's path"));
-    for gone in [
-        "git merge-base",
-        "origin/<default branch>",
-        "git worktree add",
+fn delivery_never_asks_members_about_missing_platform_capabilities() {
+    // Staging, 16 November 2026, thread 0373500b: asked to start a live preview, the minion
+    // asked the member "can the platform start the preview for port 8000?" and the thread
+    // waited more than three hours on a question no member can answer.
+    let instructions = flat("delivery/instructions.md");
+    for needle in [
+        "Never ask whether the platform can provide a tool or capability",
+        "complete or fail the thread instead of waiting on a question",
     ] {
-        assert!(!instructions.contains(gone), "{gone}");
+        assert!(instructions.contains(needle), "{needle}");
     }
+}
+
+#[test]
+fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
+    // Staging, 16 November 2026, Todo App: Chief delegated a backend with passwords while an
+    // open Brief left login to the team, asked a clarifying question only in prose, and
+    // answered with file paths and revision IDs.
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "Before create_thread, check the request against work in flight",
+        "ask with ask_question and give two to four concrete options",
+        "leave file paths, document or revision IDs and timestamps out of replies",
+        "offer to invite someone to review it first",
+        "Do not decide your own proposal for the member.",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
+    // 19 November 2026: two threads on a repository the starter's GitHub account could only
+    // read did the work, then GitHub refused the push. Chief explained it with a server-side
+    // delivery step that does not exist, reading a delivered message as delivered work.
+    let chief = flat("agent/instructions.md");
+    assert!(chief.contains(
+        "In a project whose repositories are on GitHub, the thread's minion pushes the branch and opens the pull request as the GitHub account of the member who started the thread."
+    ));
+    assert!(!chief.contains("nothing in Studio pushes for it"));
+    assert!(source("src/capabilities.rs").contains(
+        "A thread's deliveries are messages to its minion: delivered means the minion received the message. Pushed or completed work shows in the thread's status."
+    ));
+}
+
+#[test]
+fn a_push_github_refuses_for_want_of_write_access_is_reported_blocked() {
+    // 19 November 2026: GitHub refused a push from a linked account that could only read the
+    // repository. The guide covered only an unlinked account, so the refusal had no rule.
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "cannot write to the repository",
+        "report that as blocked with GitHub's exact error",
+        "do not try to push it another way",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
+    // Foundry, 12 November 2026, thread 78749e9f: the coding session captured Before and
+    // After screenshots of a change to a repository on Studio's own Git, then wrote "there
+    // is no pull request and they are not attached". Its guide named no way to hand them
+    // over, so the thread showed none.
+    let session = flat("delivery/session.md");
+    for needle in [
+        "list it in the report's `screenshots`",
+        "System attaches them to the thread",
+        "whether or not the repository has pull requests",
+        "Never leave a screenshot you captured out of the report because there is no pull request",
+        "\"side\": \"before\"",
+        "A caption is one line of plain text of at most 200 characters",
+        "List at most 8",
+    ] {
+        assert!(session.contains(needle), "{needle}");
+    }
+    for skip in ["not attached", "skip the screenshots", "only on GitHub"] {
+        assert!(!session.contains(skip), "{skip}");
+    }
+    let instructions = flat("delivery/instructions.md");
+    assert!(
+        instructions.contains("screenshots that were not attached"),
+        "the minion says plainly which screenshots did not reach the thread"
+    );
+}
+
+#[test]
+fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_the_work() {
+    // Foundry, 12 November 2026: a thread that cherry-picked one prepared commit took 26
+    // model calls and 823,000 input tokens. 18 of the calls were the minion's own shell:
+    // other deliveries' scopes, the repository's documents, this binary's help text and
+    // its environment, all against its instructions. The fixed steps now run in one tool
+    // call, and the rules of the work on the code are in the session's guide, which only
+    // the session reads, not in a prompt that every model call carries.
+    let instructions = flat("delivery/instructions.md");
+    for needle in [
+        "call delivery_run with a new stable operationId and `message` set to that text, word for word",
+        "do not read team_status, the knowledge tree or the code before it",
+        "Never take over the session's work",
+        "You do not read, write or test code",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+    // What only the session needs is not in the minion's prompt.
+    for moved in [
+        "gh pr create",
+        "npm ci",
+        "AGENT_BROWSER_ARGS",
+        "threads/<thread-id>",
+    ] {
+        assert!(!instructions.contains(moved), "{moved}");
+    }
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "gh pr create --base",
+        "threads/<thread-id>",
+        "merge, never force-push",
+        "$AGENT_BROWSER_ARGS",
+        "/sandbox/.coding/report.json",
+        "never a command you wrote only so that it passes",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+    assert_eq!(
+        source("delivery/session.md"),
+        system_agent::delivery_run::GUIDE,
+        "the session reads the guide this binary carries"
+    );
+    // The model cannot run a check or write evidence itself: delivery_run runs the checks
+    // the session names, in code. Foundry, 12 November 2026: a minion validated its work
+    // with a command it wrote for the purpose (`sh -c 'test "$(git rev-parse HEAD)" = …'`).
+    let tools = source("src/capabilities.rs");
+    assert!(
+        !tools.contains("\"validation_run\","),
+        "validation_run is not a tool"
+    );
+    assert!(tools.contains("\"delivery_run\","));
+    assert!(instructions.contains("You have no shell"));
+    assert!(
+        source("delivery/instructions.md").lines().count() <= 80,
+        "the minion's prompt is paid on every model call"
+    );
 }
 
 #[test]
@@ -175,18 +281,49 @@ fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
     // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
     // default branch is a different branch when the project sets one, and `gh pr create`
     // without --base targets that default.
-    let instructions = source("delivery/instructions.md");
-    assert!(instructions.contains("gh pr create --base"));
-    assert!(!instructions.contains("from the default branch"));
-    let walkthrough_base = source("src/capabilities.rs");
-    let walkthrough_base = walkthrough_base
-        .split_once("\"walkthrough_base\",")
-        .expect("the walkthrough_base tool description")
-        .1;
-    let walkthrough_base = walkthrough_base.split("tool!(").next().unwrap();
+    let guide = source("delivery/session.md");
+    assert!(guide.contains("gh pr create --base"));
+    assert!(!guide.contains("from the default branch"));
+}
+
+#[test]
+fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
+    // Foundry, 12 November 2026: prepared dependencies were missing, `cargo fetch` could not
+    // log in to the private repository `apps/agent` pins, and the session reported itself
+    // blocked. The project had that repository. A local stack on 13 November showed the
+    // same with the dependency's checkout beside the application; with this guide and
+    // Cargo on the `git` command the session fetched from the checkout and delivered.
+    // Each half is useless alone: Cargo's built-in client ignores `url.<base>.insteadOf`.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("cat-file -e <commit>^{commit}"));
+    assert!(guide.contains("git config --global url.\"/sandbox/repos/<repository>\".insteadOf"));
     assert!(
-        !walkthrough_base.contains("default branch"),
-        "{walkthrough_base}"
+        system_agent::sandbox_env::DEFAULTS.contains(&("CARGO_NET_GIT_FETCH_WITH_CLI", "true"))
     );
-    assert!(walkthrough_base.contains("the branch the thread cloned"));
+}
+
+#[test]
+fn an_unreachable_dependency_download_does_not_stop_the_work() {
+    // edwin-org, 17 November 2026: a GitHub dependency and an install script's GitHub
+    // Release download were unreachable; the session reported blocked and the thread
+    // waited 20 minutes, though the installed dependencies built and checked the change.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("Do not stop for these."));
+    assert!(guide.contains("install again with scripts off (`--ignore-scripts`)"));
+    assert!(guide.contains(
+        "Report blocked only when the change cannot be built or checked without the missing dependency."
+    ));
+}
+
+#[test]
+fn an_install_that_cannot_reach_its_index_is_reported_blocked() {
+    // Grok Tenant Run, 14 November 2026: the hosted policy did not allow the npm registry,
+    // and the guide said package indexes were reachable. The session retried `pnpm install`
+    // for about 18 minutes before it asked the member anything.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("Package indexes are meant to be reachable read-only."));
+    assert!(guide.contains(
+        "If an install cannot reach its index after two tries, report that as blocked with the exact error."
+    ));
+    assert!(!guide.contains("Package indexes are reachable read-only."));
 }

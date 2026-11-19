@@ -1,7 +1,7 @@
 //! The provider-neutral surface through which the owner places whole thread and
 //! team environments. OpenShell through sandbox-access is the one implementation;
 //! another provider implements the same operations.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -31,6 +31,9 @@ pub enum Phase {
     Stopped,
     Starting,
     Failed,
+    /// The main process ended with success. The provider may still run the
+    /// container it ended in, and then refuses a start until that is stopped.
+    Completed,
     /// The provider accepted deletion; the environment never serves again.
     Deleting,
     Other,
@@ -44,6 +47,12 @@ pub struct Sandbox {
     /// The provider has no node that can take it yet, as while its node pool
     /// scales up.
     pub unschedulable: bool,
+}
+
+/// Identity returned by create admission, independent of readiness.
+pub struct Admitted {
+    pub sandbox_id: String,
+    pub start_image: Option<serde_json::Value>,
 }
 
 /// The operator-pinned workload template (image and resources) for each environment.
@@ -124,6 +133,11 @@ pub trait Placement: Send + Sync {
         Ok(ids)
     }
 
+    /// Counts the complete live export without quiescing; transfer validates frozen bytes.
+    async fn preflight_workspace(&self, _source: &Authority, _name: &str, _id: &str) -> Result<()> {
+        anyhow::bail!("placement does not support workspace preflight")
+    }
+
     /// Quiesces and exports the source in one admitted execution, then verifies its copy.
     async fn transfer_workspace(
         &self,
@@ -160,7 +174,20 @@ pub trait Placement: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+    /// Tells the placement service that one hosted model call is in progress, from
+    /// before the call is sent to the model broker until its response has reached the
+    /// sandbox, so that a stop of the service waits for the call. The call is in
+    /// progress until the returned hold is dropped.
+    /// - `Ok(None)`: there is no hold to take (a placement without the service, or a
+    ///   service that gave neither a hold nor a refusal). The call goes ahead.
+    /// - `Err`: the service is stopping or did not answer. The response could not reach
+    ///   the sandbox, so the call must not be sent.
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        Ok(None)
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
+    /// Admits a create and returns its authoritative identity without waiting for Ready.
+    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
     /// [`Placement::create`], with the image the provider reports the new
@@ -220,7 +247,9 @@ pub trait Placement: Send + Sync {
             remote.starts_with("/sandbox/") && !remote.split('/').any(|part| part == ".."),
             "uploads stay inside /sandbox"
         );
+        let started = std::time::Instant::now();
         let bytes = tokio::fs::read(local).await?;
+        let size = bytes.len();
         let script =
             r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
         self.exec(
@@ -232,7 +261,16 @@ pub trait Placement: Send + Sync {
                 .to_vec(),
             bytes,
         )
-        .await
+        .await?;
+        tracing::info!(
+            target: "step_timing",
+            flow = "upload",
+            remote,
+            bytes = size,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "step timing"
+        );
+        Ok(())
     }
 
     /// Uploads every regular file below `local` to `remote/<relative path>`.
@@ -245,6 +283,7 @@ pub trait Placement: Send + Sync {
         remote: &str,
     ) -> Result<()> {
         let mut pending = vec![local.to_path_buf()];
+        let mut files = Vec::new();
         while let Some(path) = pending.pop() {
             if path.is_dir() {
                 for entry in std::fs::read_dir(&path)? {
@@ -254,19 +293,28 @@ pub trait Placement: Send + Sync {
                 let relative = path.strip_prefix(local)?.to_str().map(str::to_owned);
                 let relative =
                     relative.ok_or_else(|| anyhow::anyhow!("upload path must be UTF-8"))?;
-                self.upload(
-                    authority,
-                    name,
-                    id,
-                    &path,
-                    &format!("{}/{relative}", remote.trim_end_matches('/')),
-                )
-                .await?;
+                files.push((path, format!("{}/{relative}", remote.trim_end_matches('/'))));
             }
+        }
+        // Each file is written atomically to its own path, so they are independent: a
+        // few at once instead of one round trip per file. The first failure fails the
+        // tree and drops the uploads of its batch still running; the caller's boot is
+        // discarded.
+        for batch in files.chunks(TREE_UPLOADS_AT_ONCE) {
+            futures::future::try_join_all(
+                batch
+                    .iter()
+                    .map(|(path, target)| self.upload(authority, name, id, path, target)),
+            )
+            .await?;
         }
         Ok(())
     }
 }
+
+/// How many files of one tree upload the owner places at once. Each is one command
+/// through sandbox access, so this stays small against the tenant's operation limit.
+const TREE_UPLOADS_AT_ONCE: usize = 4;
 
 /// Provider-safe sandbox names: lowercase letters, digits and '-'.
 pub fn valid_name(name: &str) -> bool {
@@ -281,18 +329,46 @@ pub fn valid_name(name: &str) -> bool {
 /// The gateway's hint on a start refused because the sandbox is in an Error
 /// phase it only restarts after a stop (a failed main process restarts directly).
 const STOP_BEFORE_START: &str = "stop the sandbox before retrying start";
+/// A sandbox whose main process completed keeps its container running, and the
+/// provider refuses to start it again until it is stopped. Each driver names
+/// itself first: "Podman sandbox is already running generation", "Docker sandbox
+/// is already running generation", "VM sandbox is already running generation".
+const ALREADY_RUNNING: &str = "sandbox is already running generation";
 
 /// Whether the provider refused a start until the sandbox is stopped.
 pub fn start_needs_stop(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}");
     error
         .downcast_ref::<tonic::Status>()
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
-        && format!("{error:#}").contains(STOP_BEFORE_START)
+        && (message.contains(STOP_BEFORE_START) || message.contains(ALREADY_RUNNING))
+}
+
+/// Whether the provider refused a start because the sandbox's container still
+/// runs an earlier start.
+pub fn already_running(error: &anyhow::Error) -> bool {
+    start_needs_stop(error) && format!("{error:#}").contains(ALREADY_RUNNING)
+}
+
+/// How soon the owner looks again at a sandbox the gateway holds in `Starting`.
+const HELD_STARTING_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The gateway holds the sandbox in `Starting` while its container still runs an
+/// earlier start: it refuses the start for that reason and refuses a stop because
+/// the sandbox is starting. Only its own start deadline ends that state, so the
+/// owner looks again later and waits no further now.
+fn held_starting() -> anyhow::Error {
+    super::backoff::Waiting {
+        delay: HELD_STARTING_RETRY,
+        state: "the gateway holds the sandbox in Starting while its container runs an earlier start; it can be stopped after the gateway's start deadline",
+    }
+    .into()
 }
 
 /// Starts the exact recorded environment. A sandbox whose container exited into
-/// an Error phase is refused a start until it is stopped, so stop it, keeping its
-/// files, and start it again instead of retrying the refused start forever.
+/// an Error phase, or whose main process completed while its container still
+/// runs, is refused a start until it is stopped, so stop it, keeping its files,
+/// and start it again instead of retrying the refused start forever.
 pub async fn start(
     placement: &dyn Placement,
     authority: &Authority,
@@ -301,7 +377,40 @@ pub async fn start(
 ) -> Result<()> {
     match placement.start(authority, name, id).await {
         Err(error) if start_needs_stop(&error) => {
-            placement.stop(authority, name, id).await?;
+            let running = already_running(&error);
+            let current = placement
+                .sandbox(authority, name)
+                .await?
+                .context("sandbox is missing")?;
+            ensure!(current.id == id, "sandbox identity changed");
+            // A sandbox that is starting after another refusal is on its way. One
+            // that is starting while its container runs an earlier start is not:
+            // ask for the stop, which the gateway takes once it leaves `Starting`.
+            if current.phase == Phase::Ready
+                || (!running && matches!(current.phase, Phase::Provisioning | Phase::Starting))
+            {
+                return placement.start(authority, name, id).await;
+            }
+            if let Err(error) = placement.stop(authority, name, id).await {
+                // An automatic restart can begin after the lookup. Only a state
+                // refusal can be resolved by observing that same sandbox start.
+                if error
+                    .downcast_ref::<tonic::Status>()
+                    .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+                    && let Ok(Some(current)) = placement.sandbox(authority, name).await
+                    && current.id == id
+                    && matches!(
+                        current.phase,
+                        Phase::Provisioning | Phase::Starting | Phase::Ready
+                    )
+                {
+                    if running && current.phase != Phase::Ready {
+                        return Err(held_starting());
+                    }
+                    return placement.start(authority, name, id).await;
+                }
+                return Err(error);
+            }
             placement.start(authority, name, id).await
         }
         started => started,
@@ -311,6 +420,35 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completed_sandbox_is_stopped_before_starting_again_on_every_driver() {
+        let refused = |message: &str| {
+            crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(message.to_owned()),
+            )
+        };
+        // Foundry (Podman) and a `cargo dev` stack (Docker), 11 November 2026.
+        for driver in ["Podman", "Docker", "VM"] {
+            let error = refused(&format!(
+                "start sandbox failed: {driver} sandbox is already running generation \
+                 c58fba43-69e0-40b9-9b70-72104ee52c9e"
+            ));
+            assert!(start_needs_stop(&error), "{driver}");
+            assert!(already_running(&error), "{driver}");
+        }
+        let error_phase = refused(
+            "sandbox must be Stopped to start (current phase: Error); stop the sandbox before retrying start",
+        );
+        assert!(start_needs_stop(&error_phase));
+        assert!(!already_running(&error_phase));
+        assert!(!start_needs_stop(&refused("sandbox is being deleted")));
+        // The same words outside a state refusal are not a reason to stop.
+        assert!(!start_needs_stop(&anyhow::anyhow!(
+            "Docker sandbox is already running generation 1"
+        )));
+    }
 
     #[test]
     fn names_are_provider_safe() {

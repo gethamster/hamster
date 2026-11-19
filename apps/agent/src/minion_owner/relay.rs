@@ -1,5 +1,5 @@
 //! The host polls a single sandbox through its authenticated OpenShell forward.
-use super::{ingress::Ingress, state::Record};
+use super::{drain::Drain, ingress::Ingress, placement::Placement, state::Record};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
@@ -61,7 +61,8 @@ pub(super) async fn credential(
 /// Anything answered is final, because waiting would not change it: Studio's 4xx (a
 /// revoked or retired binding, a refused permit), a complete Studio reply the owner
 /// cannot read, a credential that fails its own checks (stale), the identity service's
-/// 4xx (`Rejected`, such as a 401 for misconfigured client credentials), and a failed
+/// 4xx (`Rejected`, such as a 401 for misconfigured client credentials, or `NotServed`,
+/// a 404 for its discovery document), and a failed
 /// TLS handshake with either (`InvalidTrust` from the identity client): an untrusted
 /// certificate is a misconfiguration, not an outage.
 pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
@@ -76,6 +77,40 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
                 && !system_identity::tls_handshake_failed(error)
         })
     })
+}
+
+/// The reply for a callback Studio received but did not answer. Studio may have acted,
+/// so the reply has no `code`: the agent's client does not send it again by itself.
+/// The binding's credential was already issued, so this is not an authorization failure.
+fn unanswered_reply(timed_out: bool) -> crate::system_relay::Reply {
+    let what = if timed_out {
+        format!(
+            "Studio did not answer this call in {} seconds.",
+            super::ingress::STUDIO_WAIT.as_secs()
+        )
+    } else {
+        "Studio did not answer this call.".to_owned()
+    };
+    crate::system_relay::Reply {
+        status: 503,
+        body: serde_json::json!({
+            "error": format!(
+                "{what} The call may have taken effect, so check its result before you send it again."
+            ),
+        })
+        .to_string(),
+    }
+}
+
+/// The capability a callback names, for the owner's log only. A guest writes the body, so
+/// the name is cut short and logged quoted.
+fn capability_of(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Named {
+        capability: Option<String>,
+    }
+    let name = serde_json::from_str::<Named>(body).ok()?.capability?;
+    Some(name.chars().take(64).collect())
 }
 
 /// Callbacks the host dispatches at once for one sandbox. The guest relay answers
@@ -132,7 +167,7 @@ impl Callbacks {
             }
             _ => {
                 // Each failed poll opens a new tunnel connection, a rate-limited access
-                // operation (120/min per tenant): back off while the sandbox is down.
+                // operation (600/min for the owner's forwards): back off while the sandbox is down.
                 tokio::time::sleep(*pause).await;
                 *pause = (*pause * 2).min(Duration::from_secs(30));
                 None
@@ -176,12 +211,45 @@ impl Callbacks {
         if !crate::system_relay::allowed_path(&request.path) {
             return refused("Unsupported callback");
         }
+        let started = std::time::Instant::now();
+        let path = request.path.clone();
+        let capability = capability_of(&request.body);
+        // Set when Studio cannot have received the callback: its credential was not
+        // issued, or no connection to Studio was made.
+        let mut unreached = false;
+        // Set when Studio received the callback but did not answer in `STUDIO_WAIT`.
+        let mut timed_out = false;
         let outcome = match self.token().await {
-            Ok(token) => self
-                .ingress
-                .dispatch(request, &self.binding.to_string(), &token)
-                .await
-                .ok(),
+            Ok(token) => {
+                let credential_ms = started.elapsed().as_millis();
+                match self
+                    .ingress
+                    .dispatch(request, &self.binding.to_string(), &token)
+                    .await
+                {
+                    Ok(response) => Some(response),
+                    Err(error) => {
+                        let caused_by = |test: fn(&reqwest::Error) -> bool| {
+                            error.chain().any(|cause| {
+                                cause.downcast_ref::<reqwest::Error>().is_some_and(test)
+                            })
+                        };
+                        unreached = caused_by(reqwest::Error::is_connect);
+                        timed_out = caused_by(reqwest::Error::is_timeout);
+                        // The caller only learns that nothing answered. This names the
+                        // step and its time, so a stall can be told from an outage.
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            path,
+                            ?capability,
+                            credential_ms,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "forwarded sandbox callback got no answer"
+                        );
+                        None
+                    }
+                }
+            }
             // A revoked or stale binding stays refused: the caller fails now instead of
             // waiting for a Studio that is already up. A credential Studio did not issue
             // in an answer (no connection, its own 500, a timeout) is waited out below.
@@ -190,7 +258,16 @@ impl Callbacks {
                 *self.cached.lock().await = None;
                 return refused("System refused this sandbox binding");
             }
-            Err(_) => None,
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    path,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "sandbox callback credential got no answer"
+                );
+                unreached = true;
+                None
+            }
         };
         // Studio's own answers, a refusal included, pass through as they are, as do the
         // vault callback's own 502 when System's authorize step fails, the ingress's 4xx
@@ -202,13 +279,17 @@ impl Callbacks {
         // a restarting Studio from a lost reply, so it lets the caller wait and retry. The
         // known cost: a relayed reservation Studio took but did not answer leaves an
         // unclaimed permit (see `model_broker::studio_unavailable`).
+        // The 503 for a callback Studio cannot have received says so, and the agent's
+        // client then waits and sends any callback again. This relay does not wait: the
+        // guest answers its caller after 40 seconds whatever happens here.
         let response = match outcome {
             Some(response) => response,
             None => {
                 *self.cached.lock().await = None;
-                crate::system_relay::Reply {
-                    status: 503,
-                    body: "{\"error\":\"System authorization unavailable\"}".into(),
+                if unreached {
+                    crate::system_relay::unreached_reply()
+                } else {
+                    unanswered_reply(timed_out)
                 }
             }
         };
@@ -220,6 +301,29 @@ impl Callbacks {
         response
     }
 
+    /// Carries a reply back to the guest. The forward to the sandbox closes while sandbox
+    /// access restarts, so a reply that found no connection is sent again: the guest
+    /// matches it to its callback by ID and its caller is still waiting. A reply that
+    /// is lost anyway leaves that caller with the guest's 504.
+    async fn reply(&self, id: uuid::Uuid, response: &crate::system_relay::Reply) {
+        use system_service_lifecycle::wait::{Call, Failed, Wait, reach_of, ride_through};
+        let sent = ride_through(Wait::RELAY, Call::Identified, || async {
+            self.http
+                .post(format!("{}/_relay/reply/{id}", self.base))
+                .json(response)
+                .send()
+                .await
+                .map_err(|error| Failed {
+                    reach: reach_of(&error),
+                    error,
+                })
+        })
+        .await;
+        if let Err(error) = sent {
+            tracing::warn!(%error, "sandbox callback reply was not delivered");
+        }
+    }
+
     async fn worker(&self) {
         let mut pause = Duration::from_secs(1);
         loop {
@@ -229,12 +333,7 @@ impl Callbacks {
             let id = request.id;
             let response = self.dispatch(request).await;
             // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
-            let _ = self
-                .http
-                .post(format!("{}/_relay/reply/{id}", self.base))
-                .json(&response)
-                .send()
-                .await;
+            self.reply(id, &response).await;
         }
     }
 }
@@ -244,6 +343,8 @@ pub(super) fn start(
     system_url: String,
     identity: system_identity::ServiceClient,
     ingress: Arc<Ingress>,
+    placement: Arc<dyn Placement>,
+    drain: Drain,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let binding: uuid::Uuid = record
         .binding_id
@@ -273,10 +374,17 @@ pub(super) fn start(
         };
         let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
-            tokio::join!(
-                workers,
-                super::model_relay::run(&base, broker, &system_url, &identity, binding, generation)
-            );
+            let models = super::model_relay::run(super::model_relay::Relay {
+                base: &base,
+                broker,
+                system_url: &system_url,
+                identity: &identity,
+                binding,
+                generation,
+                access: &placement,
+                drain: &drain,
+            });
+            tokio::join!(workers, models);
         } else {
             workers.await;
         }
@@ -433,6 +541,20 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&failing)
             .await;
+        // Studio's answers while its own identity service gives it no answer: a 401
+        // would read as a revoked binding, so Studio answers 503.
+        let unauthorized = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&unauthorized)
+            .await;
+        let unavailable = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&unavailable)
+            .await;
         let stale = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/internal/agent-principals/token"))
@@ -497,6 +619,13 @@ mod tests {
             ),
             (failing.uri(), &identity.path, 503, "Studio answers 500"),
             (
+                unauthorized.uri(),
+                &identity.path,
+                403,
+                "Studio answers 401",
+            ),
+            (unavailable.uri(), &identity.path, 503, "Studio answers 503"),
+            (
                 revoked.uri(),
                 &identity_down,
                 503,
@@ -546,6 +675,68 @@ mod tests {
                 .await;
             assert_eq!(reply.status, expected, "{case}");
         }
+    }
+
+    /// A Studio that does not answer a forwarded callback in time is a 503 that says so.
+    /// It is not an authorization failure: the binding's credential was already issued.
+    #[tokio::test]
+    async fn a_studio_that_does_not_answer_in_time_is_not_an_authorization_failure() {
+        let studio = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({}))
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&studio)
+            .await;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let vaults = tempfile::tempdir().unwrap();
+        let callbacks = Callbacks {
+            http: reqwest::Client::new(),
+            base: String::new(),
+            ingress: Arc::new(
+                Ingress::with_wait(
+                    studio.uri(),
+                    vaults.path().join("vault"),
+                    Duration::from_millis(200),
+                )
+                .unwrap(),
+            ),
+            system_url: studio.uri(),
+            identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+            binding: uuid::Uuid::new_v4(),
+            generation: 1,
+            cached: tokio::sync::Mutex::new(Some(Credential {
+                access_token: "synthetic-callback-token".into(),
+                expires_at: 4_000_000_000,
+                principal: system_identity::Principal::new("synthetic-issuer", "synthetic")
+                    .unwrap(),
+                binding_id: uuid::Uuid::nil(),
+                generation: 1,
+            })),
+        };
+        let reply = callbacks
+            .dispatch(crate::system_relay::Request {
+                id: uuid::Uuid::new_v4(),
+                path: format!("/internal/agent/conversations/{CONVERSATION}/operations"),
+                assertion: None,
+                body: r#"{"capability":"team.progress","arguments":{}}"#.into(),
+            })
+            .await;
+        assert_eq!(reply.status, 503);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        let message = body["error"].as_str().unwrap();
+        assert!(
+            !message.contains("authorization"),
+            "a Studio timeout reads as an authorization failure: {message}"
+        );
+        assert!(
+            message.contains("did not answer"),
+            "the message does not say Studio did not answer: {message}"
+        );
+        // Studio may have acted, so the reply is not marked as a call it never received.
+        assert!(body.get("code").is_none(), "{body}");
     }
 
     /// The owner's own refusal of a callback it will not forward is final, so the caller

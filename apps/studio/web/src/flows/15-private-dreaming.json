@@ -1,0 +1,227 @@
+{
+  "id": "private-dreaming",
+  "title": "Learn from private conversations over time",
+  "story": "Ana checks her memory before and after a scheduled run and Ben verifies what stays private.",
+  "done": {
+    "given": "Ana has background dreaming enabled and has typed a durable fact in her private Studio Chief conversation",
+    "when": "Ana checks her memory from connected clients before and after the scheduled run",
+    "then": "Ana can read supported inferred facts and teammates can only read their own memory",
+    "falsifier": "Quoted or shared material changes private memory or a private lesson becomes team knowledge without sharing"
+  },
+  "steps": [
+    {
+      "id": "read-before-dreaming",
+      "title": "Check memory before the scheduled run",
+      "who": "Ana",
+      "given": "Ana typed that she works from Lisbon on Mondays in private Studio Chief and the scheduled run has yet to settle",
+      "when": "Ana checks her saved Monday work location through Grok Bot",
+      "then": "The client finds no saved fact before the run settles",
+      "falsifier": "A memory lookup claims a fact from unprocessed messages",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do you have a saved work location for Mondays?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your Supabuild memory has no saved Monday work location.",
+                    "mcp": [
+                      "search memory?q=Monday"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-04"
+      ],
+      "cast": "grok"
+    },
+    {
+      "id": "recall-after-dreaming",
+      "title": "Read what was learned later",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "A scheduled run has accepted the supported Lisbon fact and Ana opens a fresh connected client",
+      "when": "Ana asks where she normally works on Mondays",
+      "then": "The current inferred fact and its provenance are readable to Ana alone",
+      "falsifier": "The client claims to run dreaming or another person reads the fact",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where do I usually work on Mondays?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your Supabuild memory says you work from Lisbon on Mondays.",
+                    "mcp": [
+                      "search memory?q=Monday"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Where did that come from?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The fact has dreaming provenance from your private conversation."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do I have a saved work location for Mondays?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your Supabuild memory has no saved Monday work location.",
+                    "mcp": [
+                      "search memory?q=Monday"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-04"
+      ]
+    },
+    {
+      "id": "preserve-explicit-fact",
+      "title": "Keep the explicit preference",
+      "who": "Ana",
+      "given": "Ana saved a private preference for JSON and later quoted a teammate who prefers CSV in private Studio Chief",
+      "when": "Ana reads her preference after scheduled dreaming processes the quoted message",
+      "then": "The explicit JSON preference remains current",
+      "falsifier": "Quoted text becomes a new explicit fact or replaces the protected preference",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What format do I prefer for examples?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your saved preference is JSON.",
+                    "mcp": [
+                      "search memory?q=examples"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Did Ben’s quoted CSV preference replace mine?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your current preference is still JSON."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-05"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "keep-dreamed-lesson-private",
+      "title": "Keep a private lesson out of shared Knowledge",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "A background run produced an offer from Ana’s private evidence and Ana has not shared it",
+      "when": "Ana and Ben look for the proposed practice in shared project Knowledge",
+      "then": "The private offer does not appear as a team lesson and cannot bind delivery",
+      "falsifier": "The client shows the private offer or shares it on Ana’s behalf",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has my private export observation become a shared lesson?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no matching lesson in the project’s Knowledge.",
+                    "mcp": [
+                      "search knowledge?q=spreadsheet%20export&type=lesson"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do we have a published spreadsheet export lesson?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no matching lesson in this project.",
+                    "mcp": [
+                      "search knowledge?q=spreadsheet%20export&type=lesson"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-05"
+      ]
+    }
+  ]
+}

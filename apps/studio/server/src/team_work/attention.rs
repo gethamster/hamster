@@ -6,6 +6,9 @@
 use super::*;
 
 const IN_PROGRESS: &str = "Execution in progress";
+/// What the agent tells the person while a thread's agent works with nothing for them to do.
+/// Measured: about 100 seconds of coding, then about 1 minute of repository checks.
+const WORKING_EXPECTATION: &str = "The delivery agent is working. From the start of work to a pull request usually takes about 4 minutes: about 100 seconds of coding, then about 1 minute of repository checks. Tell the person that; if it takes over 10 minutes, tell them it is taking longer than usual. It has not finished.";
 
 /// Stored signals that explain a wait. Read in two statements for any number of threads: the
 /// signals, then which of their starters have a coding subscription.
@@ -13,7 +16,9 @@ struct Signals {
     state: String,
     progress: String,
     starter: Uuid,
-    subscribed: bool,
+    /// The starter can run a coding session: the hosted model is available, or they have a
+    /// coding subscription.
+    can_code: bool,
     /// Knowledge files brought to this thread and still awaiting a decision, by ID.
     proposals: Vec<Uuid>,
     environment: Option<String>,
@@ -24,6 +29,13 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
+    /// Ended work whose change is merged (`team_work::CHANGE_MERGED`); work that has not
+    /// ended is never asked, so it is false.
+    change_merged: bool,
+    execution: Value,
+    serving: bool,
+    continuation: bool,
+    last_turn: Option<String>,
 }
 
 struct Delivery {
@@ -34,25 +46,43 @@ struct Delivery {
     next_attempt_at: chrono::DateTime<chrono::Utc>,
 }
 
-const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
- (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
+static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
+ EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
+ w.conversation_id,c.harness_session_id,e.generation,\
+ (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
+ EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
+ EXISTS(SELECT 1 FROM team_deliveries x WHERE x.thread_id=w.thread_id AND x.recovery_generation=e.generation AND x.state='queued') AS continuation,\
+ (SELECT v.event->>'type' FROM conversation_sessions cs JOIN conversation_events v ON v.conversation_id=cs.conversation_id AND v.generation=cs.generation WHERE cs.conversation_id=w.conversation_id AND cs.state='active' AND cs.harness_session_id=c.harness_session_id AND v.event->>'type' IN ('turn.started','turn.completed','turn.failed') ORDER BY v.harness_index DESC LIMIT 1) AS last_turn,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
- (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id \
+ (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
+ CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
  FROM team_work w \
- LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
- LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
+ LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
+ LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
  LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
- WHERE w.thread_id=ANY($1)";
+ WHERE w.thread_id=ANY($1)"
+    )
+});
+
+/// With the hosted model, a thread needs no coding subscription. Without it, the starter
+/// needs their own, imported from the legacy columns or connected in Settings → Providers.
+fn starter_can_code(hosted: bool, legacy_subscribed: bool, connected: bool) -> bool {
+    hosted || legacy_subscribed || connected
+}
 
 async fn signals(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
 ) -> AppResult<std::collections::HashMap<Uuid, Signals>> {
-    let rows = sqlx::query(SIGNALS)
+    // One answer per request: hosted coding is an installation fact, not a per-row one.
+    let hosted = crate::provider_models::hosted_coding();
+    let rows = sqlx::query(&SIGNALS)
         .bind(threads)
         .fetch_all(&mut *conn)
         .await?;
@@ -68,10 +98,11 @@ async fn signals(
     } else {
         std::collections::HashSet::new()
     };
-    // Settings → Providers connections count; the legacy columns stay a fallback. One
-    // statement answers every starter the legacy columns don't.
+    // Settings → Providers connections count; an imported legacy sign-in still counts. One
+    // statement answers every starter with no imported legacy sign-in in `provider_connections`.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()
+        .filter(|_| !hosted)
         .filter(|r| !r.get::<bool, _>("legacy_subscribed"))
         .map(|r| (r.get("org_id"), r.get("actor_id")))
         .collect();
@@ -104,14 +135,18 @@ async fn signals(
             _ => None,
         };
         let starter = (r.get("org_id"), r.get("actor_id"));
-        let subscribed = r.get::<bool, _>("legacy_subscribed") || subscriptions.contains(&starter);
+        let can_code = starter_can_code(
+            hosted,
+            r.get::<bool, _>("legacy_subscribed"),
+            subscriptions.contains(&starter),
+        );
         signals.insert(
             r.get("thread_id"),
             Signals {
                 state: r.get("state"),
                 progress: r.get("progress"),
                 starter: starter.1,
-                subscribed,
+                can_code,
                 proposals: r.get("proposals"),
                 environment: r.get("phase"),
                 lost_reason: r.get("lost_reason"),
@@ -120,41 +155,154 @@ async fn signals(
                 question,
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
+                change_merged: r.get::<Option<bool>, _>("change_merged") == Some(true),
+                execution: json!({"conversationId":r.get::<Uuid,_>("conversation_id"),"sessionId":r.get::<Option<String>,_>("harness_session_id"),"retryId":r.get::<Option<String>,_>("retry_id"),"generation":r.get::<Option<i64>,_>("generation")}),
+                serving: r.get("serving"),
+                continuation: r.get("continuation"),
+                last_turn: r.get("last_turn"),
             },
         );
     }
     Ok(signals)
 }
 
-/// `None` when the thread has no team work.
-pub(crate) async fn attention(
-    state: &AppState,
-    thread: Uuid,
-    viewer: Uuid,
-) -> AppResult<Option<Value>> {
-    Ok(attentions(state, &[thread], viewer).await?.remove(&thread))
-}
-
-/// Each thread's attention for one viewer, keyed by thread; threads without team work are absent.
-pub(crate) async fn attentions(
-    state: &AppState,
-    threads: &[Uuid],
-    viewer: Uuid,
-) -> AppResult<std::collections::HashMap<Uuid, Value>> {
-    let mut conn = state.pool.acquire().await?;
-    attentions_in_tx(&mut conn, threads, viewer).await
-}
-
-pub(crate) async fn attentions_in_tx(
+/// Attention and activity share a stored snapshot, but neither is derived from the other.
+pub(crate) async fn projections_in_tx(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
     viewer: Uuid,
-) -> AppResult<std::collections::HashMap<Uuid, Value>> {
-    Ok(signals(conn, threads)
-        .await?
+) -> AppResult<(
+    std::collections::HashMap<Uuid, Value>,
+    std::collections::HashMap<Uuid, Value>,
+)> {
+    let facts = signals(conn, threads).await?;
+    let now = chrono::Utc::now();
+    Ok(facts
         .into_iter()
-        .map(|(thread, signals)| (thread, derive(&signals, viewer)))
-        .collect())
+        .map(|(thread, facts)| {
+            (
+                (thread, derive(&facts, viewer)),
+                (thread, derive_activity(&facts, now)),
+            )
+        })
+        .unzip())
+}
+
+/// Backend outcomes and required execution questions participate in the same precedence.
+/// A product phase, preview, or a conversation event alone never establishes active work.
+pub(crate) fn project_activity(
+    activity: Option<Value>,
+    execution: Option<&str>,
+    source_access: bool,
+    asked: bool,
+) -> Value {
+    // Neither is an unknown execution: a viewer without source access is told nothing about it,
+    // and a thread with neither delegated work nor another execution has none. `unknown` means an
+    // execution exists that this projection cannot confirm.
+    if !source_access {
+        return json!({
+            "kind":"restricted","reason":"source_access","execution":null,
+            "observedAt":chrono::Utc::now()
+        });
+    }
+    let mut activity = activity.unwrap_or_else(|| {
+        let (kind, reason) = if execution.is_some() {
+            ("unknown", "unsupported_execution")
+        } else {
+            ("none", "no_delegated_work")
+        };
+        json!({"kind":kind,"reason":reason,"execution":null,"observedAt":chrono::Utc::now()})
+    });
+    if activity["kind"] == "terminal" {
+        return activity;
+    }
+    let override_state = match execution {
+        Some("cancelled") => Some(("terminal", "cancelled")),
+        Some("blocked") => Some(("waiting", "blocked")),
+        _ if asked => Some(("waiting", "question")),
+        Some("paused" | "uncertain")
+            if activity["kind"] != "waiting" && activity["kind"] != "asleep" =>
+        {
+            Some(("unknown", "unconfirmed_execution"))
+        }
+        _ => None,
+    };
+    if let Some((kind, reason)) = override_state {
+        activity["kind"] = json!(kind);
+        activity["reason"] = json!(reason);
+    }
+    activity
+}
+
+fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> Value {
+    let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
+    let deliverable = s
+        .delivery
+        .as_ref()
+        .is_some_and(|d| d.state == "queued" && d.next_attempt_at <= observed_at);
+    let phase = s.environment.as_deref();
+    let (kind, reason) = if ended(&s.state) {
+        (
+            "terminal",
+            if s.change_merged {
+                "merged"
+            } else {
+                s.state.as_str()
+            },
+        )
+    } else if s.question.is_some() {
+        ("waiting", "question")
+    } else if !s.proposals.is_empty() {
+        ("waiting", "knowledge_acceptance")
+    } else if !s.can_code {
+        ("waiting", "coding_subscription")
+    } else if matches!(s.state.as_str(), "ready" | "waiting" | "blocked") {
+        ("waiting", s.state.as_str())
+    } else if let Some(d) = s
+        .delivery
+        .as_ref()
+        .filter(|d| matches!(d.state.as_str(), "blocked" | "exhausted"))
+    {
+        ("waiting", d.state.as_str())
+    } else if s.last_turn.as_deref() == Some("turn.failed") {
+        ("waiting", "failed_turn")
+    } else if matches!(phase, Some("suspended" | "quiesced" | "suspending"))
+        && !s.wake_requested
+        && !queued
+    {
+        ("asleep", phase.unwrap())
+    } else if s.wake_requested {
+        ("starting", "wake")
+    } else if matches!(phase, Some("starting" | "lost"))
+        || (phase == Some("requested") && !s.held_for_capacity)
+    {
+        ("starting", phase.unwrap())
+    } else if s.continuation {
+        ("starting", "continuation")
+    } else if deliverable
+        && matches!(
+            phase,
+            Some("suspended" | "quiesced" | "suspending" | "suspend_requested")
+        )
+    {
+        ("starting", "wake")
+    } else if s.state == "running"
+        && s.serving
+        && matches!(phase, Some("active" | "suspend_requested"))
+    {
+        ("active", "running")
+    } else if s.held_for_capacity {
+        ("queued", "capacity")
+    } else if s.delivery.as_ref().is_some_and(|d| {
+        d.state == "queued" && d.next_attempt_at > observed_at && d.failure_code.is_some()
+    }) {
+        ("queued", "backoff")
+    } else if queued || s.state == "queued" {
+        ("queued", "delivery")
+    } else {
+        ("unknown", "unconfirmed_execution")
+    };
+    json!({"kind":kind,"reason":reason,"execution":s.execution,"observedAt":observed_at})
 }
 
 /// A required human action by `actor` (anyone authorized when `None`).
@@ -206,19 +354,31 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":s.proposals}),
         );
     }
+    // A member may approve a change whose session failed (Foundry, 12 November 2026: the
+    // agent pushed and validated its change, then its last turn ran out of model budget).
+    // The work stays `failed`, which is true of the session; the thread reads as its merged
+    // change and asks nobody for a retry. A merge ends work that still runs as a stop does
+    // (`team_work::end_merged_in_tx`, 14 November 2026: a thread kept running its checks
+    // after its pull request merged), and that work reads as its merged change too, as does
+    // completed work whose change is merged after it completed. `progressBeforeMerge`: the
+    // progress of failed or completed work was written before the merge and is its last;
+    // a stop's progress already says why the work ended (`end_in_tx`).
+    if ended(&s.state) && s.change_merged {
+        return json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":s.state != "stopped"});
+    }
     if s.state == "completed" {
         return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
     }
     if s.state == "stopped" {
         return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
     }
-    if !s.subscribed {
+    if !s.can_code {
         return action(
             viewer,
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. From their agent chat: update providers/subscription with claude, codex or cursor. Or in Studio Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"This thread cannot run yet: the member who started it has no coding subscription connected. That member asks their agent in the chat to connect their coding subscription. The thread continues on its own once it is connected."}),
         );
     }
     if s.state == "failed" {
@@ -271,7 +431,21 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"message","message":"The delivery agent finished its turn without completing and is waiting for a message."}),
         );
     }
-    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
+    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null,"expectation":WORKING_EXPECTATION})
+}
+
+/// What the person reads once the owner has stopped restarting a lost environment:
+/// the tries, the last cause, and the one step to take. While their retry or message
+/// is waiting for the owner, it says that instead.
+fn parked(s: &Signals) -> Option<String> {
+    let (tries, cause) = super::minion::stopped_restarting(s.lost_reason.as_deref()?)?;
+    Some(if s.wake_requested {
+        "Supabuild is trying to restart the delivery environment again, as you asked.".to_owned()
+    } else {
+        format!(
+            "Supabuild stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+        )
+    })
 }
 
 /// The environment explains a wait while it is queued for the tenant's sandbox budget,
@@ -281,16 +455,11 @@ fn environment(s: &Signals) -> Option<Value> {
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
     let message = match phase {
         _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
-        "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
-        "starting" => "Waiting for the delivery environment to start.".to_owned(),
-        "lost" => format!(
-            "The delivery environment stopped serving{}; System is recovering it.",
-            s.lost_reason
-                .as_deref()
-                .filter(|r| !r.is_empty())
-                .map(|r| format!(" ({r})"))
-                .unwrap_or_default()
-        ),
+        "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
+        "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
+        "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
+        // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
+        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }

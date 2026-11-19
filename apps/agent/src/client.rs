@@ -4,6 +4,7 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use system_identity::RUNTIME_CAPABILITIES;
+use system_service_lifecycle::wait::{self, Call, Failed, Reach, Wait};
 
 /// A definitive capability response, distinguished from an uncertain transport failure.
 #[derive(Debug)]
@@ -11,6 +12,8 @@ pub struct CapabilityError {
     pub capability: String,
     pub status: reqwest::StatusCode,
     pub message: String,
+    pub code: Option<String>,
+    pub retryable: Option<bool>,
 }
 
 impl std::fmt::Display for CapabilityError {
@@ -23,6 +26,70 @@ impl std::fmt::Display for CapabilityError {
     }
 }
 impl std::error::Error for CapabilityError {}
+
+impl CapabilityError {
+    /// The sandbox relay or the lifecycle owner did not hand this call to Studio.
+    fn unreached(&self) -> bool {
+        self.status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && self.code.as_deref() == Some(wait::UNREACHED_CODE)
+    }
+
+    /// Studio's code for a refusal a person can act on, when it is one of
+    /// [`ADMISSION_REASONS`] on an admission call. Any other refusal has no reason.
+    pub(crate) fn admission_reason(&self) -> Option<&str> {
+        let code = self.code.as_deref()?;
+        (self.admission_conflict() && ADMISSION_REASONS.contains(&code)).then_some(code)
+    }
+
+    /// An earlier Studio's sentence for an admission refusal it sent without a code, exactly
+    /// as written (`EARLIER_STUDIO_SENTENCES`). Any other text has none.
+    pub(crate) fn earlier_studio_sentence(&self) -> Option<&'static str> {
+        (self.admission_conflict() && self.code.is_none())
+            .then(|| {
+                EARLIER_STUDIO_SENTENCES
+                    .iter()
+                    .copied()
+                    .find(|sentence| *sentence == self.message)
+            })
+            .flatten()
+    }
+
+    fn admission_conflict(&self) -> bool {
+        matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
+            && self.status == reqwest::StatusCode::CONFLICT
+    }
+}
+
+/// The codes of Studio's model refusals a person can act on (Studio's `ModelRefusal`, in its
+/// order). Only these reach the person, as their sentence in the web app; every other refusal
+/// reads as the agent's own fixed sentence. The build sees the whole repository, but this list
+/// stays a constant so the agent does not compile against a file of Studio's web app; its test
+/// checks it against that map (`apps/studio/web/src/model-refusals.json`).
+pub(crate) const ADMISSION_REASONS: &[&str] = &[
+    "hosted_model_not_enrolled",
+    "provider_not_supported_on_hosted_transport",
+    "hosted_provider_transport_not_configured",
+    "hosted_model_not_turned_on",
+    "platform_connection_not_added",
+    "conversation_model_budget_used",
+    "instance_model_budget_used",
+    "model_request_too_large",
+];
+
+/// The only call the built-in coding session makes to Studio: a model call's reservation.
+pub(crate) const CODING_CAPABILITIES: &[&str] = &["budget.reserve"];
+
+/// The sentences a Studio from before `studio-agent-api` level 3 answered admission refusals
+/// with, without a code. The agent passes exactly these on as its error, as it did before, so
+/// a person on an older Studio still reads them there; any other uncoded text never reaches
+/// the person. Kept until every Studio serves level 3 (`contracts/interfaces.json`).
+pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
+    "The hosted model budget is exhausted.",
+    "The model call or byte budget is exhausted.",
+    "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+    "This installation used its model budget. Ask an administrator to raise the budget.",
+    "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -349,6 +416,18 @@ impl StudioClient {
     }
     /// Channel and schedule broker; this is never exposed as a model tool.
     pub async fn broker_execute(capability: &str, arguments: Value) -> anyhow::Result<Value> {
+        if !waits_for_studio(capability) {
+            return Self::broker_execute_once(capability, arguments).await;
+        }
+        wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            Self::broker_execute_once(capability, arguments.clone())
+                .await
+                .map_err(|error| waiting(capability, error))
+        })
+        .await
+    }
+
+    async fn broker_execute_once(capability: &str, arguments: Value) -> anyhow::Result<Value> {
         // Admission, delivery and lifecycle stay with System outside the thread sandbox.
         anyhow::ensure!(
             !crate::minion::active(),
@@ -417,12 +496,20 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
-        let result: Value = response.json().await?;
-        anyhow::ensure!(
-            status.is_success(),
-            "Studio broker denied or unavailable ({status}); reconcile the original event identity"
-        );
+        // A model call's admission is read as the scoped route reads every answer, so its
+        // refusal keeps its status and code. The host route's other capabilities (staged
+        // email, channel context, events) are served only here and keep their reading.
+        let result = if capability.starts_with("budget.") {
+            capability_response(capability, response).await?
+        } else {
+            let status = response.status();
+            let result: Value = response.json().await?;
+            anyhow::ensure!(
+                status.is_success(),
+                "Studio broker denied or unavailable ({status}); reconcile the original event identity"
+            );
+            result
+        };
         owner.require_broker_result(capability, &result)?;
         Ok(result)
     }
@@ -553,6 +640,48 @@ impl StudioClient {
         })
     }
 
+    /// The built-in coding session's client (`native_coding`): the [`Self::broker_scope`] of
+    /// the turn that started or steered it, limited to [`CODING_CAPABILITIES`]. The scope
+    /// names no secret; the signing key stays in the session's environment.
+    pub(crate) fn for_coding_session(scope: &Value) -> anyhow::Result<Self> {
+        let field = |name: &str| {
+            scope[name]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("The coding session's scope has no {name}"))
+        };
+        let organization = field("organizationId")?;
+        let conversation = field("conversationId")?;
+        let actor = field("actorId")?;
+        for value in [&organization, &conversation, &actor] {
+            uuid::Uuid::parse_str(value)?;
+        }
+        let session = field("sessionId")?;
+        let external_grant = match scope.get("externalGrantId") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid external grant identity"))?;
+                uuid::Uuid::parse_str(value)?;
+                Some(value.to_owned())
+            }
+        };
+        Ok(Self {
+            http: crate::client_transport::scoped()?,
+            base: tools_url()?,
+            organization,
+            conversation,
+            actor,
+            lineage: SessionLineage::derive(&session, None)?,
+            session,
+            turn: None,
+            external_grant,
+            allowed: Some(CODING_CAPABILITIES),
+        })
+    }
+
     /// This client limited to [`RUNTIME_CAPABILITIES`], for calls outside a model turn.
     pub fn runtime_only(self) -> Self {
         Self {
@@ -578,6 +707,15 @@ impl StudioClient {
         }
     }
 
+    /// A test client that calls the Studio at `base` over the conversation operations route.
+    #[cfg(test)]
+    pub(crate) fn for_tests_at(base: &str) -> Self {
+        Self {
+            base: base.parse().unwrap(),
+            ..Self::for_tests()
+        }
+    }
+
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
@@ -596,9 +734,17 @@ impl StudioClient {
         );
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
-        let result = self
-            .execute_inner(capability, arguments, call_id, started)
-            .await;
+        let result = if waits_for_studio(capability) {
+            wait::ride_through(Wait::CALLER, call_of(capability), || async {
+                self.execute_inner(capability, arguments.clone(), call_id, started)
+                    .await
+                    .map_err(|error| waiting(capability, error))
+            })
+            .await
+        } else {
+            self.execute_inner(capability, arguments, call_id, started)
+                .await
+        };
         tracing::info!(target: "system_timing", phase="studio_complete", %call_id,
             session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
             conversation_id=%self.conversation, capability,
@@ -659,18 +805,72 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
         tracing::info!(target: "system_timing", phase="studio_headers", %call_id,
             session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
             conversation_id=%self.conversation, capability,
-            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=status.as_u16());
-        let bytes = response.bytes().await?;
-        anyhow::ensure!(
-            bytes.len() <= 2 * 1024 * 1024,
-            "Capability response exceeded context limit"
-        );
-        capability_result(capability, status, &bytes)
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=response.status().as_u16());
+        capability_response(capability, response).await
     }
+}
+
+/// Whether this client waits for a Studio that a call did not reach. It does for every
+/// capability but a model call's reservation: the model call owns that wait
+/// (`model_broker::wait_out_unavailability`), and two waits on one path would add up.
+/// Capabilities that only read, so a send of unknown outcome may be repeated. Model
+/// selection runs at every step; one transient Studio error must not end the session.
+fn reads_only(capability: &str) -> bool {
+    capability == "model.selection"
+}
+
+fn call_of(capability: &str) -> Call {
+    if reads_only(capability) {
+        Call::Identified
+    } else {
+        Call::Plain
+    }
+}
+
+fn waits_for_studio(capability: &str) -> bool {
+    capability != "budget.reserve"
+}
+
+/// How far a failed call to Studio got. Studio never received a call that found no
+/// connection, or that the sandbox relay or the lifecycle owner did not hand on
+/// (`system_relay::unreached_reply`); such a call is sent again. Any other transport
+/// failure, the relay's unmarked 503 and its 504 included, may have reached Studio and
+/// is final here, because a capability call carries no operation ID of its own.
+fn waiting(capability: &str, error: anyhow::Error) -> Failed<anyhow::Error> {
+    let reach = match error.downcast_ref::<CapabilityError>() {
+        Some(refused) if refused.unreached() => Reach::Unreached,
+        // A read has no effect to repeat, so a proxy's 502-504 or an unmarked 503 is an
+        // outage to wait out, not an answer.
+        Some(refused) if reads_only(capability) && matches!(refused.status.as_u16(), 502..=504) => {
+            Reach::Unknown
+        }
+        Some(_) => Reach::Answered,
+        None => error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .map_or(Reach::Answered, wait::reach_of),
+    };
+    if reach == Reach::Unreached {
+        tracing::warn!(capability, error = %format!("{error:#}"), "Studio call not received; waiting for Studio");
+    }
+    Failed { reach, error }
+}
+
+/// Studio's answer to a capability call, read within the context limit, by either transport.
+async fn capability_response(
+    capability: &str,
+    response: reqwest::Response,
+) -> anyhow::Result<Value> {
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    anyhow::ensure!(
+        bytes.len() <= 2 * 1024 * 1024,
+        "Capability response exceeded context limit"
+    );
+    capability_result(capability, status, &bytes)
 }
 
 /// A refusal keeps its status even without a JSON body: the sandbox relay answers a
@@ -683,16 +883,36 @@ fn capability_result(
     if status.is_success() {
         return Ok(serde_json::from_slice(bytes)?);
     }
-    let message = serde_json::from_slice::<Value>(bytes)
-        .ok()
+    let body = serde_json::from_slice::<Value>(bytes).ok();
+    Err(capability_error(capability, status, body.as_ref()).into())
+}
+
+fn capability_error(
+    capability: &str,
+    status: reqwest::StatusCode,
+    body: Option<&Value>,
+) -> CapabilityError {
+    let message = body
         .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
-    Err(CapabilityError {
+    let admission = matches!(capability, "budget.policy" | "budget.reserve");
+    let code = if wait::unreached_reply(status.as_u16(), body) {
+        Some(wait::UNREACHED_CODE.to_owned())
+    } else {
+        admission
+            .then(|| body?.get("code")?.as_str().map(str::to_owned))
+            .flatten()
+    };
+    let retryable = admission
+        .then(|| body?.get("retryable")?.as_bool())
+        .flatten();
+    CapabilityError {
         capability: capability.to_owned(),
         status,
         message,
+        code,
+        retryable,
     }
-    .into())
 }
 
 #[cfg(test)]
@@ -714,6 +934,83 @@ mod capability_result_tests {
         );
     }
 
+    /// Only a call Studio cannot have received is sent again: the relay's marked 503, or
+    /// no connection. The relay's unmarked 503 and its 504 may have reached Studio.
+    #[test]
+    fn only_a_call_studio_did_not_receive_is_sent_again() {
+        use super::{Call, Reach, waiting};
+        let reach = |status, body: &[u8]| {
+            let error = capability_result("team.progress", status, body).unwrap_err();
+            waiting("team.progress", error).reach
+        };
+        let unreached = crate::system_relay::unreached_reply();
+        assert_eq!(unreached.status, 503);
+        assert_eq!(
+            reach(StatusCode::SERVICE_UNAVAILABLE, unreached.body.as_bytes()),
+            Reach::Unreached
+        );
+        // Studio's own answer when its identity service gave it no answer about the
+        // caller: no handler ran, so the call is sent again. The 401 Studio gave before
+        // was final, and so is an unmarked 503.
+        assert_eq!(
+            reach(
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"The identity service did not answer. Try again.","code":"callee_unreached"}"#,
+            ),
+            Reach::Unreached
+        );
+        for (status, body) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                &br#"{"error":"Sign in to continue."}"#[..],
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"The identity service did not answer. Try again."}"#,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"System authorization unavailable"}"#,
+            ),
+            (StatusCode::GATEWAY_TIMEOUT, b""),
+            (StatusCode::FORBIDDEN, br#"{"error":"denied"}"#),
+        ] {
+            let reach = reach(status, body);
+            assert!(!Call::Plain.resends(reach), "{status} was sent again");
+        }
+        let local = waiting("team.progress", anyhow::anyhow!("Invalid capability"));
+        assert_eq!(local.reach, Reach::Answered);
+    }
+
+    /// Model selection only reads, so a 502-504 is waited out; a refusal and every other
+    /// capability's unmarked failure stay final.
+    #[test]
+    fn model_selection_waits_out_a_transient_studio_error() {
+        use super::{Reach, call_of, waiting};
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let error = capability_result("model.selection", status, b"").unwrap_err();
+            let reach = waiting("model.selection", error).reach;
+            assert!(
+                call_of("model.selection").resends(reach),
+                "{status} ended model selection"
+            );
+            let error = capability_result("team.progress", status, b"").unwrap_err();
+            let reach = waiting("team.progress", error).reach;
+            assert_eq!(reach, Reach::Answered, "{status} on a write");
+        }
+        let refused = capability_result(
+            "model.selection",
+            StatusCode::FORBIDDEN,
+            br#"{"error":"denied"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(waiting("model.selection", refused).reach, Reach::Answered);
+    }
+
     #[test]
     fn a_refusal_keeps_its_message_and_a_success_its_body() {
         let error = capability_result("team.get", StatusCode::FORBIDDEN, br#"{"error":"no"}"#)
@@ -723,6 +1020,147 @@ mod capability_result_tests {
         assert_eq!(error.message, "no");
         let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
         assert_eq!(ok["ok"], true);
+    }
+
+    #[test]
+    fn budget_admission_retains_optional_code_and_false_retryability() {
+        for capability in ["budget.policy", "budget.reserve"] {
+            for (body, code, retryable) in [
+                (
+                    r#"{"error":"original","code":"hosted_model_not_enrolled","retryable":false}"#,
+                    Some("hosted_model_not_enrolled"),
+                    Some(false),
+                ),
+                (r#"{"error":"original"}"#, None, None),
+                (
+                    r#"{"error":"original","code":"unknown","retryable":true}"#,
+                    Some("unknown"),
+                    Some(true),
+                ),
+            ] {
+                let error = capability_result(capability, StatusCode::CONFLICT, body.as_bytes())
+                    .unwrap_err()
+                    .downcast::<CapabilityError>()
+                    .unwrap();
+                assert_eq!(error.code.as_deref(), code);
+                assert_eq!(error.retryable, retryable);
+                assert_eq!(error.message, "original");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "Studio {capability} 409 Conflict: original. Preserve the original operation ID when reconciling."
+                    )
+                );
+            }
+        }
+    }
+
+    /// The web app's refusal map, `apps/studio/web/src/model-refusals.json`.
+    fn web_refusals() -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio/web/src/model-refusals.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
+    /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
+    /// tests check against its own table).
+    #[test]
+    fn the_allow_list_and_the_earlier_sentences_are_the_web_maps() {
+        let web = web_refusals();
+        let mut codes: Vec<&str> = web["sentences"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        codes.sort_unstable();
+        let mut listed = super::ADMISSION_REASONS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(codes, listed);
+        assert_eq!(
+            web["earlierSentences"],
+            serde_json::json!(super::EARLIER_STUDIO_SENTENCES)
+        );
+    }
+
+    #[test]
+    fn non_admission_capabilities_cannot_supply_admission_metadata() {
+        for capability in ["budget.settle", "team.get"] {
+            let error = capability_result(
+                capability,
+                StatusCode::CONFLICT,
+                br#"{"error":"original","code":"hosted_model_not_enrolled","retryable":false}"#,
+            )
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+            assert_eq!(error.code, None);
+            assert_eq!(error.retryable, None);
+            assert_eq!(error.admission_reason(), None);
+        }
+    }
+
+    #[test]
+    fn only_known_conflict_budget_admission_maps_to_typed_refusal() {
+        use adam_harness::{HarnessError, model_call_error::extract_model_call_error_details};
+        let web = web_refusals();
+        let message = web["sentences"]["hosted_model_not_enrolled"]
+            .as_str()
+            .unwrap();
+        for (capability, status, code, typed) in [
+            (
+                "budget.policy",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                true,
+            ),
+            (
+                "budget.reserve",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                true,
+            ),
+            ("budget.reserve", StatusCode::CONFLICT, "unknown", false),
+            (
+                "budget.reserve",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+            (
+                "budget.settle",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+            (
+                "team.get",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+        ] {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": message, "code": code, "retryable": false,
+            }))
+            .unwrap();
+            let error = capability_result(capability, status, &body).unwrap_err();
+            let mapped = crate::budgets::admission_refusal(&error);
+            assert_eq!(mapped.is_some(), typed, "{capability} {status} {code}");
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped.to_string(), message);
+                let error = HarnessError::from(mapped);
+                let details = extract_model_call_error_details(&error);
+                assert_eq!(details["personFacingReason"], "hosted_model_not_enrolled");
+                assert_eq!(details["retryable"], false);
+            }
+        }
     }
 }
 

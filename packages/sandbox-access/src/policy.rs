@@ -62,7 +62,8 @@ pub struct Policy {
     owner: OwnerRules,
 }
 
-/// Operator-pinned placements and installation credentials for the lifecycle owner.
+/// Operator-pinned placements, with a tenant's accepted policies beside them, and
+/// installation credentials for the lifecycle owner.
 #[derive(Clone, Default)]
 pub struct OwnerRules {
     pub runtime: crate::runtime::Runtime,
@@ -76,7 +77,15 @@ impl OwnerRules {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
-            installation_providers: config.owner_installation_providers.clone(),
+            installation_providers: config
+                .owner_installation_providers
+                .iter()
+                .cloned()
+                .chain(
+                    (config.deployment_profile == crate::config::DeploymentProfile::Hosted)
+                        .then(|| "hosted-vertex".into()),
+                )
+                .collect(),
         }
     }
 }
@@ -151,7 +160,8 @@ fn compact_named(name: &str, prefix: &str) -> bool {
 /// A member's GitHub user token, or a project's installation token. Studio
 /// authorizes which member or project each name belongs to.
 pub fn github_provider(name: &str) -> bool {
-    compact_named(name, "github-user-") || compact_named(name, "github-repo-")
+    compact_named(name, system_github_authority::USER_PROVIDER_PREFIX)
+        || compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX)
 }
 
 /// Connection-scoped providers use the full operation UUID, without hyphens.
@@ -170,11 +180,17 @@ fn credential_shape(name: &str) -> Option<(&'static str, &'static str)> {
     if member_provider(name) {
         return Some((MEMBER_PROVIDER_TYPE, MEMBER_PROVIDER_CREDENTIAL));
     }
-    if compact_named(name, "github-user-") {
-        return Some(("github-user", "GITHUB_USER_TOKEN"));
+    if compact_named(name, system_github_authority::USER_PROVIDER_PREFIX) {
+        return Some((
+            system_github_authority::USER_PROVIDER_TYPE,
+            system_github_authority::USER_CREDENTIAL,
+        ));
     }
-    if compact_named(name, "github-repo-") {
-        return Some(("github-installation", "GITHUB_INSTALLATION_TOKEN"));
+    if compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX) {
+        return Some((
+            system_github_authority::REPO_PROVIDER_TYPE,
+            system_github_authority::REPO_CREDENTIAL,
+        ));
     }
     if model_provider(name) {
         return if name.starts_with("openrouter-") {
@@ -286,7 +302,10 @@ impl Policy {
         ensure!(workspace == self.workspace, "workspace mismatch");
         if self.caller == Caller::Studio {
             let github_refresh = self.method == "ConfigureProviderRefresh"
-                && compact_named(&text(&target, "provider")?, "github-user-");
+                && compact_named(
+                    &text(&target, "provider")?,
+                    system_github_authority::USER_PROVIDER_PREFIX,
+                );
             if !github_refresh && let Some(operation) = self.accept_library(&target)? {
                 return Ok(operation);
             }
@@ -593,11 +612,11 @@ fn accept_refresh(target: &DynamicMessage) -> anyhow::Result<String> {
     )?;
     let name = text(target, "provider")?;
     ensure!(
-        compact_named(&name, "github-user-"),
+        compact_named(&name, system_github_authority::USER_PROVIDER_PREFIX),
         "unsupported refresh provider"
     );
     ensure!(
-        text(target, "credential_key")? == "GITHUB_USER_TOKEN",
+        text(target, "credential_key")? == system_github_authority::USER_CREDENTIAL,
         "unsupported refresh credential"
     );
     // PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN
@@ -867,6 +886,24 @@ mod tests {
         assert_eq!(
             allowed,
             BTreeSet::from(["registry.npmjs.org", "registry.yarnpkg.com"])
+        );
+        // Same check for the model conversation opt-out: the tag must be OpenShell's.
+        let unscanned: BTreeSet<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_uninspected_credentials)
+            .map(|endpoint| endpoint.host.as_str())
+            .collect();
+        assert_eq!(
+            unscanned,
+            BTreeSet::from([
+                "api.anthropic.com",
+                "api2.cursor.sh",
+                "chatgpt.com",
+                "openrouter.ai",
+                "tuara.com"
+            ])
         );
     }
     fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {

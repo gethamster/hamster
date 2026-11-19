@@ -1,0 +1,60 @@
+/* One type and spacing scale for web specimens and the MCP preview host. */
+.mcp-index-components,
+.component-brand {
+  --font-sans: var(--brand-font-ui);
+  --font-heading: var(--brand-font-ui);
+  --foreground: var(--brand-ink);
+  --secondary-foreground: var(--brand-ink);
+  --muted-foreground: var(--brand-muted);
+  --background: var(--brand-panel);
+  --border: var(--brand-hairline);
+  --input: var(--brand-hairline);
+  --secondary: var(--brand-raised);
+  --muted: var(--brand-raised);
+  --text-body: 1rem;
+  --text-body--line-height: 1.75rem;
+  --text-prose: var(--text-body);
+  --text-prose--line-height: var(--text-body--line-height);
+  --text-meta: 0.875rem;
+  --text-meta--line-height: 1.25rem;
+  --text-label: var(--text-meta);
+  --text-label--line-height: var(--text-meta--line-height);
+  --text-label--letter-spacing: 0;
+  --text-sm: var(--text-body);
+  --text-sm--line-height: var(--text-body--line-height);
+  --text-xs: var(--text-meta);
+  --text-xs--line-height: var(--text-meta--line-height);
+  --text-heading: var(--text-body);
+  --text-heading--line-height: var(--text-body--line-height);
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 500;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 500;
+  --font-weight-bold: 500;
+  --font-section-heading: 500 var(--text-body) / var(--text-body--line-height) var(--brand-font-ui);
+  --component-inset: var(--space-4);
+  --component-gap: var(--space-4);
+  --component-gap-small: var(--space-2);
+  font-family: var(--brand-font-ui);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: 400;
+}
+
+.mcp-index-components :is(button, input, textarea, select),
+.component-brand :is(button, input, textarea, select) {
+  font-family: var(--brand-font-ui);
+}
+
+.component-stage :is(h1, h2, h3, h4),
+.component-brand :is(h1, h2, h3, h4) {
+  font-family: var(--brand-font-ui);
+  font-size: var(--text-body);
+  font-weight: 500;
+}
+
+.component-stage .chat-message-author {
+  text-transform: none;
+}

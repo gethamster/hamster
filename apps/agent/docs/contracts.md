@@ -66,6 +66,23 @@ permit nonhuman replies. An assignee or actor identifier alone cannot confer
 human authority. Newly discovered retained Run questions are projected in the same
 workspace response that obtains them.
 
+Before it applies the bounded delivery limit, email outbox recovery skips
+envelopes with an older organization policy revision, an ended conversation
+session, an actor who is no longer a valid member, a connection now configured
+for another resource or mailbox, a thread binding no longer live for the actor,
+or a revoked confirmed email binding. Recovery checks every other refusal only
+per envelope, so such an envelope still takes a slot in the batch: source
+revalidation, another thread of the conversation, comment or read
+authorization, and an audience change. Recovery never resends an envelope
+stamped with an older policy revision. The revision only goes up, so no runtime
+can lease such an envelope again. When it has no live lease, recovery marks it
+`suppressed` with `suppressedReason` `policy-revision-changed` and
+`deliveryConfirmed` false. It keeps the attempts and any earlier receipt. A
+runtime can have sent the email under an earlier lease, so this state does not
+prove that no email went out.
+Current authorization, session, owner, and lease checks still run on each
+selected envelope before it is leased.
+
 ## Retained execution ownership
 
 An application upgrade keeps the retained runtime's URL, state and execution

@@ -5,6 +5,7 @@ use crate::{
     AppState, agent_access,
     auth::CurrentUser,
     error::{AppError, AppResult},
+    system_mcp::feedback::maintenance,
     workspace,
 };
 use axum::{
@@ -35,17 +36,44 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions/{id}/start",
             post(start_suggestion),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback",
+            get(list_feedback),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback/{id}/start",
+            post(start_feedback),
+        )
 }
 
-async fn suggestions(
+async fn list_feedback(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Response> {
-    state
-        .authz
-        .check(user.user_id, org, project, "read")
-        .await?;
+    Ok(private(
+        maintenance::list(&state, user.user_id, org, project).await?,
+    ))
+}
+
+async fn start_feedback(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        maintenance::start(&state, user.user_id, org, project, id).await?,
+    ))
+}
+
+/// Discovery's suggested threads from the project's Signals evidence, newest first.
+pub(crate) async fn suggestions_for(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "read").await?;
     let jobs = sqlx::query_as::<_, Job>(
         "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
          ORDER BY created_at DESC,id DESC LIMIT 100",
@@ -56,9 +84,21 @@ async fn suggestions(
     .await?;
     let mut items = Vec::with_capacity(jobs.len());
     for job in jobs {
-        items.push(projection_for(&state, user.user_id, &job).await?);
+        if job_visible(state, &job).await? {
+            items.push(projection_for(state, actor, &job).await?);
+        }
     }
-    Ok(private(json!({"items":items})))
+    Ok(json!({"items":items}))
+}
+
+async fn suggestions(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        suggestions_for(&state, user.user_id, org, project).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -76,10 +116,24 @@ async fn start_suggestion(
     if input.operation_id.is_nil() {
         return Err(AppError::Invalid("Provide a Thread operation ID.".into()));
     }
+    Ok(private(
+        start_suggested(&state, user.user_id, org, project, id).await?,
+    ))
+}
+
+/// Starts the thread Discovery suggested, as the member's own `create`. Starting a started
+/// suggestion returns it unchanged.
+pub(crate) async fn start_suggested(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, project, "create")
+        .check_in_tx(&mut tx, actor, org, project, "create")
         .await?;
     let job = sqlx::query_as::<_, Job>(
         "SELECT * FROM signals_discovery_jobs WHERE id=$1 AND org_id=$2 AND project_id=$3
@@ -91,9 +145,12 @@ async fn start_suggestion(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
+    if !job_visible(state, &job).await? {
+        return Err(AppError::NotFound);
+    }
     if job.state == "started" {
         tx.commit().await?;
-        return Ok(private(projection_for(&state, user.user_id, &job).await?));
+        return projection_for(state, actor, &job).await;
     }
     if job.state != "suggested" {
         return Err(AppError::Conflict(
@@ -103,23 +160,21 @@ async fn start_suggestion(
 
     // Reserve the actor before asking workspace creation to perform its own durable transaction.
     // A lost response is reconciled under the same actor and operation even on another replica.
-    let starter = job.start_actor_id.unwrap_or(user.user_id);
+    let starter = job.start_actor_id.unwrap_or(actor);
     sqlx::query("UPDATE signals_discovery_jobs SET start_actor_id=$2 WHERE id=$1")
         .bind(id)
         .bind(starter)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    if starter != user.user_id {
+    if starter != actor {
         return Err(AppError::Conflict(
             "A project member already started this Thread operation.".into(),
         ));
     }
-    start_thread(&state, &job, starter).await?;
-    let completed = load_job(&state, id).await?;
-    Ok(private(
-        projection_for(&state, user.user_id, &completed).await?,
-    ))
+    start_thread(state, &job, starter).await?;
+    let completed = load_job(state, id).await?;
+    projection_for(state, actor, &completed).await
 }
 
 fn private(value: Value) -> Response {
@@ -150,7 +205,7 @@ pub(crate) async fn investigate(
         .ok_or_else(|| {
             AppError::Conflict("Signals Discovery is not enabled for this project.".into())
         })?;
-    let grant = agent_access::active_grant(state, grant_id).await?;
+    let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.org_id != org || grant.project_id != project {
         return Err(AppError::Forbidden);
     }
@@ -298,7 +353,7 @@ async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
     )
 }
 
-async fn visible_thread(
+pub(crate) async fn visible_thread(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
@@ -327,6 +382,9 @@ async fn projection_for(state: &AppState, actor: Uuid, job: &Job) -> AppResult<V
 }
 
 async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()> {
+    if !job_visible(state, job).await? {
+        return Err(AppError::NotFound);
+    }
     let reference = if let Some(incident) = job.incident_id {
         format!("Signals incident {incident}")
     } else {
@@ -364,6 +422,39 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     Ok(())
 }
 
+/// Recheck stored jobs before exposing evidence or resuming work after a policy change.
+async fn job_visible(state: &AppState, job: &Job) -> AppResult<bool> {
+    use crate::integrations::clients::{Clients, signals_scope::contains_internal_scope};
+    let (tenant, backend) = worker::project_binding(state, job.org_id, job.project_id).await?;
+    let client = Clients::configured(job.org_id)?.within_signals_project(job.project_id);
+    if !client.product_telemetry(&backend, &tenant)? {
+        return Ok(true);
+    }
+    if contains_internal_scope(&job.reference)
+        || job
+            .analysis_input
+            .as_ref()
+            .is_some_and(contains_internal_scope)
+    {
+        return Ok(false);
+    }
+    if let Some(incident) = job.incident_id {
+        return match client
+            .signals_read(
+                &backend,
+                &tenant,
+                &["v1", "incidents", &incident.to_string()],
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    Ok(job.kind == "feedback" || job.reference["scope"] == "product")
+}
+
 fn clipped(text: &str, max: usize) -> String {
     text.trim()
         .chars()
@@ -382,7 +473,7 @@ pub(crate) async fn confine(
         return Ok(());
     };
     let row = sqlx::query(
-        "SELECT j.grant_id,j.state,j.dispatched_at,e.grant_id IS NOT NULL AS enrolled
+        "SELECT j.id,j.grant_id,j.state,j.dispatched_at,e.grant_id IS NOT NULL AS enrolled
          FROM agent_conversations c
          LEFT JOIN signals_discovery_jobs j ON j.conversation_id=c.id
          LEFT JOIN signals_discovery_cursors e ON e.project_id=j.project_id AND e.grant_id=j.grant_id
@@ -396,6 +487,11 @@ pub(crate) async fn confine(
         return Ok(());
     };
     context.capabilities.retain(|cap| cap == "context");
+    let job: Option<Uuid> = row.get("id");
+    let job = load_job(state, job.ok_or(AppError::Forbidden)?).await?;
+    if !job_visible(state, &job).await? {
+        return Err(AppError::Forbidden);
+    }
     let grant: Option<Uuid> = row.get("grant_id");
     if grant.is_none()
         || !row.get::<bool, _>("enrolled")
@@ -409,6 +505,7 @@ pub(crate) async fn confine(
             "context"
                 | "model.selection"
                 | "telemetry.inference"
+                | "telemetry.agent"
                 | "budget.policy"
                 | "budget.reserve"
                 | "budget.settle"

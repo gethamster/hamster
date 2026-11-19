@@ -1,5 +1,6 @@
-//! OAuth clients: those this installation configures, and MCP clients that register
-//! themselves (RFC 7591). Registration grants nothing. A registered client is a public PKCE
+//! OAuth clients: those this installation configures, MCP clients that register themselves
+//! (RFC 7591), and MCP clients whose `client_id` is the URL of their client metadata document
+//! (`client_metadata`). Registration grants nothing. A registered client is a public PKCE
 //! client marked unverified, and every connection still needs a signed-in member to consent
 //! to one project on Studio's own page.
 use super::*;
@@ -14,7 +15,7 @@ const MAX_REDIRECTS: usize = 10;
 const MAX_NAME: usize = 100;
 /// Unused registrations are bounded so anonymous registration cannot grow the table without
 /// limit; they lapse after a day, and a used one lapses 90 days after its last token.
-const MAX_UNUSED: i64 = 1000;
+pub(super) const MAX_UNUSED: i64 = 1000;
 pub(super) const BODY_MAX_BYTES: usize = 16 * 1024;
 /// `open` (the default) or `off`. Off, only configured clients can connect: registration is
 /// refused and not advertised, and earlier registrations can no longer start a connection.
@@ -48,10 +49,45 @@ pub(super) struct Client {
     pub verified: bool,
     /// The provider this installation configured the client as.
     pub provider: Option<String>,
+    /// For a client metadata document, the host that publishes it: its `client_id`'s host.
+    pub publisher: Option<String>,
 }
 
-/// A configured client, or a live registration.
+impl Client {
+    /// Whether the client may use this redirect URL: one it lists, exactly. A metadata
+    /// document's loopback HTTP URL also matches on any port (RFC 8252 §7.3), because a
+    /// published document cannot know the port a local client listens on.
+    pub fn allows_redirect(&self, uri: &str) -> bool {
+        self.redirect_uris.iter().any(|listed| {
+            listed == uri || self.publisher.is_some() && loopback_on_any_port(listed, uri)
+        })
+    }
+}
+
+fn loopback_on_any_port(listed: &str, uri: &str) -> bool {
+    let (Ok(mut listed), Ok(mut uri)) = (url::Url::parse(listed), url::Url::parse(uri)) else {
+        return false;
+    };
+    let loopback = match listed.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    listed.scheme() == "http"
+        && loopback
+        && listed.set_port(None).is_ok()
+        && uri.set_port(None).is_ok()
+        && listed == uri
+}
+
+/// A configured client, a live registration, or a client metadata document, read again when
+/// its stored copy is over an hour old. A document that cannot be used is `Invalid`.
 pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>> {
+    lookup(state, id, true).await
+}
+
+async fn lookup(state: &AppState, id: &str, refresh: bool) -> AppResult<Option<Client>> {
     if let Some(client) = state
         .config
         .agent_oauth_clients
@@ -64,9 +100,16 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
             redirect_uris: client.redirect_uris.clone(),
             verified: true,
             provider: Some(client.provider.clone()),
+            publisher: None,
         }));
     }
-    if !id.starts_with(PREFIX) || !open() {
+    if !open() {
+        return Ok(None);
+    }
+    if client_metadata::is_document(id) {
+        return client_metadata::find(state, id, refresh).await;
+    }
+    if !id.starts_with(PREFIX) {
         return Ok(None);
     }
     let row: Option<(String, Vec<String>)> = sqlx::query_as(
@@ -81,6 +124,7 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
         redirect_uris,
         verified: false,
         provider: None,
+        publisher: None,
     }))
 }
 
@@ -125,7 +169,7 @@ const HOST_REDIRECTS: [(&str, &[Callback]); 3] = [
     ("cursor", &[Callback::Exact(CURSOR_WEB_REDIRECT_URI)]),
 ];
 
-/// The agent host an OAuth client is: `openai`, `claude`, `cursor`, `grok` or `other`.
+/// The agent host an OAuth client is: `openai`, `claude`, `codex`, `cursor`, `grok` or `other`.
 /// `pinned` when its redirects are that host's own, so the kind is not just a chosen name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Host {
@@ -135,10 +179,11 @@ pub struct Host {
 
 /// Which host this OAuth client is, or `None` when it is neither configured nor a live
 /// registration. The kind comes from the redirects first, then from the configured provider,
-/// then from the registered name. The kind chooses what a connection sees; only a pinned host
-/// can be trusted with a person's decision (`mcp_apps::decides`).
+/// then from the registered or published name. The kind chooses what a connection sees; only a
+/// pinned host can be trusted with a person's decision (`mcp_apps::decides`). A metadata
+/// document is read from its stored copy, whatever its age, so this never fetches it.
 pub async fn host(state: &AppState, client_id: &str) -> AppResult<Option<Host>> {
-    Ok(find(state, client_id)
+    Ok(lookup(state, client_id, false)
         .await?
         .map(|client| classify(&client)))
 }
@@ -182,7 +227,10 @@ fn registered_kind(name: &str) -> &'static str {
     };
     if has("grok") || has("xai") {
         "grok"
-    } else if has("chatgpt") || has("openai") || has("codex") {
+    } else if has("codex") {
+        // OpenAI's, but not ChatGPT: Codex has no Work chat or dot to subscribe to events from.
+        "codex"
+    } else if has("chatgpt") || has("openai") {
         "openai"
     } else if has("claude") || has("anthropic") {
         "claude"
@@ -220,7 +268,7 @@ fn refuse(error: &str, description: &str) -> Response {
         .into_response()
 }
 
-fn redirects(uris: Option<Vec<String>>) -> Result<Vec<String>, &'static str> {
+pub(super) fn redirects(uris: Option<Vec<String>>) -> Result<Vec<String>, &'static str> {
     let uris = uris.unwrap_or_default();
     if uris.is_empty() || uris.len() > MAX_REDIRECTS {
         return Err("Register 1 to 10 redirect URLs.");
@@ -238,8 +286,8 @@ fn redirects(uris: Option<Vec<String>>) -> Result<Vec<String>, &'static str> {
     Ok(unique)
 }
 
-/// The client's own name, or its redirect host when it gives none.
-fn name(requested: Option<&str>, redirect: &str) -> String {
+/// The client's own name, or the host of `redirect` when it gives none.
+pub(super) fn name(requested: Option<&str>, redirect: &str) -> String {
     let cleaned: String = requested
         .unwrap_or_default()
         .chars()
@@ -337,6 +385,7 @@ mod tests {
                 redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
                 verified: false,
                 provider: None,
+                publisher: None,
             })
         };
         let pinned = |kind| Host { kind, pinned: true };
@@ -419,6 +468,48 @@ mod tests {
             ("Grokky Tools", "other"),
             ("Cursor", "cursor"),
             ("", "other"),
+        ] {
+            assert_eq!(registered_kind(name), kind, "{name}");
+        }
+    }
+
+    /// The names each client was seen registering with: ChatGPT and Claude by their own
+    /// callbacks, Codex by its client metadata document (`client_name` "Codex", loopback
+    /// callbacks), grok.com's connector as "Grok", and Grok Bot as "Cursor" with Cursor's
+    /// callbacks. Codex is not ChatGPT: it has no ChatGPT Work chat or dot to subscribe from.
+    #[test]
+    fn each_client_seen_registering_gets_its_own_kind() {
+        let client = |name: &str, redirect_uris: &[&str]| {
+            classify(&Client {
+                client_id: "dcr_x".into(),
+                name: name.into(),
+                redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
+                verified: false,
+                provider: None,
+                publisher: None,
+            })
+            .kind
+        };
+        let loopback = ["http://127.0.0.1/callback", "http://localhost/callback"];
+        assert_eq!(client("ChatGPT", &[CHATGPT_REDIRECT_URI]), "openai");
+        assert_eq!(client("Claude", &[CLAUDE_REDIRECT_URI]), "claude");
+        assert_eq!(client("Codex", &loopback), "codex");
+        assert_eq!(client("Grok", &["https://grok.com/oauth/callback"]), "grok");
+        assert_eq!(
+            client(
+                "Cursor",
+                &[CURSOR_WEB_REDIRECT_URI, "http://localhost:8787/callback"]
+            ),
+            "cursor"
+        );
+        for (name, kind) in [
+            ("ChatGPT", "openai"),
+            ("OpenAI", "openai"),
+            ("Codex", "codex"),
+            ("Codex CLI", "codex"),
+            ("Claude", "claude"),
+            ("Grok", "grok"),
+            ("Cursor", "cursor"),
         ] {
             assert_eq!(registered_kind(name), kind, "{name}");
         }

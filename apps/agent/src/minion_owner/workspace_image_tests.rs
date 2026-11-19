@@ -1,0 +1,208 @@
+//! When a serving team workspace is ended for its image (`workspace_image.rs`).
+use super::*;
+
+const REASON: &str = "workspace image revision changed";
+const DAY: u64 = 24 * 60 * 60;
+
+/// A serving workspace recorded at `image-1` while the installed revision is `image-2`.
+async fn behind() -> (Harness, String) {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = standard_workspace(&mut h);
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    (h, key)
+}
+
+fn quiet(seconds: Option<i64>) -> Value {
+    let mut env = active_workspace();
+    env["quietSeconds"] = json!(seconds);
+    env
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+async fn image_losses(h: &Harness) -> usize {
+    h.sent("workspace_lost")
+        .await
+        .iter()
+        .filter(|lost| lost["reason"] == REASON)
+        .count()
+}
+
+#[tokio::test]
+async fn a_behind_workspace_keeps_serving_until_it_is_quiet() {
+    for (seconds, replaced) in [(None, false), (Some(299), false), (Some(300), true)] {
+        let (mut h, key) = behind().await;
+        h.owner.converge(&quiet(seconds)).await.unwrap();
+        assert_eq!(image_losses(&h).await, usize::from(replaced), "{seconds:?}");
+        let record = h.owner.store.get(&key).unwrap();
+        assert_eq!(record.workspace_image_revision.as_deref(), Some("image-1"));
+        assert!(record.image_behind_since.is_some());
+        assert_eq!(
+            h.placement.preflight_requests.lock().unwrap().len(),
+            usize::from(replaced),
+            "a workspace that keeps serving is not asked to export"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_that_is_never_quiet_is_replaced_after_a_day_behind() {
+    for (behind_for, replaced) in [(DAY - 60, false), (DAY, true)] {
+        let (mut h, key) = behind().await;
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                image_behind_since: Some(unix_now() - behind_for),
+                ..record
+            })
+            .unwrap();
+        h.owner.converge(&quiet(Some(0))).await.unwrap();
+        assert_eq!(
+            image_losses(&h).await,
+            usize::from(replaced),
+            "{behind_for}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_record_without_a_declared_revision_is_adopted_and_not_replaced() {
+    for recorded in [None, Some(format!("sha256:{}", "a".repeat(64)))] {
+        let (mut h, key) = behind().await;
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                workspace_image_revision: recorded.clone(),
+                ..record
+            })
+            .unwrap();
+        h.owner.converge(&quiet(Some(3600))).await.unwrap();
+        assert!(h.sent("workspace_lost").await.is_empty(), "{recorded:?}");
+        let record = h.owner.store.get(&key).unwrap();
+        assert_eq!(record.workspace_image_revision.as_deref(), Some("image-2"));
+        assert!(record.image_behind_since.is_none());
+        assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_lost_workspace_without_a_declared_revision_restarts_in_place() {
+    let (mut h, key) = behind().await;
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            workspace_image_revision: None,
+            ..record
+        })
+        .unwrap();
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    h.owner.provision_workspace(&work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.workspace_image_revision.as_deref(), Some("image-2"));
+    assert!(record.promotion.is_none(), "no copy is recorded");
+    assert!(h.owner.workspace_steps.contains_key(&key));
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+}
+
+/// Another workspace whose copy for the installed image is recorded.
+fn copying(h: &mut Harness) -> String {
+    let other = workspace_key("project-2");
+    let mut record = h
+        .owner
+        .store
+        .get(&workspace_key("project-1"))
+        .unwrap()
+        .clone();
+    record.name = "tw-project2".into();
+    record.sandbox_id = Some("tw-project2-id".into());
+    record.promotion = Some(state::Promotion {
+        target_name: "tw-project2-4".into(),
+        target_id: None,
+        generation: 4,
+        requests: vec![],
+        workspace_image_revision: Some("image-2".into()),
+        create: None,
+    });
+    h.owner.store.put(&other, record).unwrap();
+    other
+}
+
+#[tokio::test]
+async fn one_workspace_at_a_time_is_ended_for_its_image() {
+    let (mut h, key) = behind().await;
+    let other = copying(&mut h);
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty());
+    assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+
+    // The other workspace's copy commits: this one is next.
+    h.owner
+        .store
+        .update(&other, |record| Record {
+            promotion: None,
+            workspace_image_revision: Some("image-2".into()),
+            ..record
+        })
+        .unwrap();
+    h.owner.next_check.remove(&key);
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(image_losses(&h).await, 1);
+}
+
+#[tokio::test]
+async fn a_workspace_ended_moments_ago_holds_back_the_next_until_its_copy_is_recorded() {
+    for (ended, held) in [
+        (Duration::from_secs(10), true),
+        (Duration::from_secs(301), false),
+    ] {
+        let (mut h, _key) = behind().await;
+        let other = copying(&mut h);
+        h.owner
+            .store
+            .update(&other, |record| Record {
+                promotion: None,
+                ..record
+            })
+            .unwrap();
+        h.owner.image_replacement = Some((other, Instant::now() - ended));
+        h.owner.converge(&quiet(Some(3600))).await.unwrap();
+        assert_eq!(image_losses(&h).await, usize::from(!held), "{ended:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_agent_waits_for_the_image_replacement_of_a_behind_workspace() {
+    let (mut h, key) = behind().await;
+    let installed = "b".repeat(64);
+    h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            agent_digest: Some("a".repeat(64)),
+            ..record
+        })
+        .unwrap();
+    copying(&mut h);
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert!(
+        h.sent("workspace_lost").await.is_empty(),
+        "the agent upgrade must not end a workspace the image replacement holds back"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_is_never_ended_for_the_workspace_image() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    let before = h.owner.store.get(THREAD).unwrap().clone();
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
+}

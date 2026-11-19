@@ -174,6 +174,15 @@ pub(crate) async fn decide_tx(
         native: None,
     };
     authorize_file(state, &authority, input.file_id, "approve").await?;
+    // Serialize decisions with publications before checking receipts or standing. A stale
+    // no-op is still stale, and simultaneous retries must observe the first receipt.
+    let head: Option<Uuid> = sqlx::query_scalar(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
     if let Some(prior) = sqlx::query("SELECT file_id,revision,action,result_revision FROM knowledge_file_acceptances WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
@@ -182,7 +191,12 @@ pub(crate) async fn decide_tx(
         if prior.get::<Uuid, _>("file_id") != input.file_id {
             return Err(AppError::Conflict("This decision operation recorded another decision.".into()));
         }
-        return Ok(json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
+        return Ok(json!({"fileId":input.file_id,"action":prior.get::<String, _>("action"),"reviewedRevision":prior.get::<Uuid, _>("revision"),"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
+    }
+    if head != Some(input.revision) {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; review the current revision first.".into(),
+        ));
     }
     let storage = Storage::configured()?;
     let snapshot = load_unchecked(state, project, Some(input.revision), &storage).await?;
@@ -290,16 +304,19 @@ pub(crate) async fn decide_tx(
     )
 }
 
-/// Acceptance is the member's own human authority, never the grant's: decide on their
-/// unscoped policy, and only when they hold approve and are present.
-pub(crate) async fn member_approval(
+/// The member's own human authority for `action` in the grant's project, never the grant's:
+/// their unscoped policy, when they hold the action and are present. Acceptance needs
+/// `approve`; a capture needs `edit`, because Chief publishes its proposal as them
+/// (`super::publish`). Returns the member's state to act in.
+pub(crate) async fn member_may(
     state: &AppState,
     grant: &Grant,
+    action: &str,
 ) -> AppResult<Option<AppState>> {
     let member = crate::member_state(state).await?;
     match member
         .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
+        .check(grant.actor_id, grant.org_id, grant.project_id, action)
         .await
     {
         Ok(()) => Ok(Some(member)),
@@ -316,14 +333,87 @@ pub(crate) async fn decide_as_member(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
-    let member = member_approval(state, grant)
+    let member = member_may(state, grant, "approve")
         .await?
         .ok_or(AppError::Forbidden)?;
     decide_approved(&member, grant, operation, input, channel).await
 }
 
+/// Discovery records an explicit decision by its requesting member, using the
+/// same exact-revision and member-approval boundary as a client decision.
+pub(super) async fn decide_native(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    authority: &Authority<'_>,
+    args: &Value,
+) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Request {
+        operation_id: String,
+        id: Uuid,
+        revision: Uuid,
+        action: String,
+        rationale: String,
+    }
+    let request: Request = serde_json::from_value(args.clone())
+        .map_err(|_| invalid("Provide operationId, id, revision, action and rationale."))?;
+    if request.operation_id.trim().is_empty() || request.operation_id.len() > 200 {
+        return Err(invalid(
+            "Provide a stable operationId of at most 200 bytes.",
+        ));
+    }
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    if context.actor_id != context.initiating_actor_id
+        || !context.audience.contains(&context.actor_id)
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)",
+        )
+        .bind(conversation)
+        .fetch_one(&state.pool)
+        .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    // Keep the connection and whole-audience read boundaries before using the
+    // person's own approval authority. A connection never grants approval.
+    authorize(state, authority, "read").await?;
+    authorize_file(state, authority, request.id, "read").await?;
+    let member = crate::member_state(state).await?;
+    let mut tx = member.pool.begin().await?;
+    crate::intelligence::knowledge::guard(
+        &member,
+        &mut tx,
+        context,
+        authority.project_id,
+        "approve",
+        true,
+    )
+    .await?;
+    let operation = format!("native-decision:{conversation}:{}", request.operation_id);
+    let result = decide_tx(
+        &member,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        authority.project_id,
+        None,
+        &operation,
+        Decide {
+            file_id: request.id,
+            revision: request.revision,
+            action: request.action,
+            rationale: request.rationale,
+        },
+        Channel::Studio,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
 /// One decision in its own transaction by a member whose approve authority
-/// [`member_approval`] confirmed; `member` is the state it returned.
+/// [`member_may`] confirmed; `member` is the state it returned.
 pub(crate) async fn decide_approved(
     member: &AppState,
     grant: &Grant,

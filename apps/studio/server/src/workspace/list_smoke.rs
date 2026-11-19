@@ -162,6 +162,26 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Activity source access',$5,now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    for thread in [sourced, restricted_run, garbled_run] {
+        let conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id) VALUES($1,'openshell','active',1,$2)")
+            .bind(thread).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'activity-access','http://127.0.0.1:1/')")
+            .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(&mut *tx).await?;
+    }
     // Open questions for the member: one on a thread whose sources they can read, one on a
     // thread whose sources they can't, which stays hidden.
     sqlx::query("INSERT INTO workspace_questions(id,thread_id,text,assignee_id) VALUES($1,$2,'Which provider?',$3),($4,$5,'Hidden question',$3)")
@@ -335,6 +355,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 "status {field} of {thread}"
             );
         }
+        if [sourced, restricted_run, garbled_run].contains(&thread) {
+            for activity in [
+                &summary["teamWork"]["activity"],
+                &detail["teamWork"]["activity"],
+                &status["activity"],
+            ] {
+                if thread == sourced {
+                    assert_eq!(activity["kind"], "active", "{activity}");
+                    assert_eq!(activity["reason"], "running");
+                    assert!(activity["execution"]["conversationId"].is_string());
+                    assert_eq!(activity["execution"]["generation"], 1);
+                } else {
+                    assert_eq!(activity["kind"], "restricted", "{activity}");
+                    assert_eq!(activity["reason"], "source_access");
+                    assert_eq!(activity["execution"], Value::Null);
+                }
+            }
+        }
     }
 
     // A summary's prototypes are the stored versions the detail shows the member: only with
@@ -454,7 +492,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let denied = Uuid::new_v4();
     let after_message = Uuid::new_v4();
     let mut writer = pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(denied).bind(org).bind(work).bind(actor).execute(&mut *writer).await?;
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'After revocation','after-revocation')")
         .bind(after_message).bind(work).bind(actor).execute(&mut *writer).await?;

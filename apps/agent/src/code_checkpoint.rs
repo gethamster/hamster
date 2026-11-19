@@ -34,6 +34,82 @@ const RESTORE_REFS: &str = "refs/system/restore";
 const MARKER: &str = "system-code-checkpoint";
 const MAX_REPOSITORIES: usize = 32;
 
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RestoreInput {
+    #[schemars(with = "String")]
+    checkpoint_id: uuid::Uuid,
+}
+
+/// Explicit follow-up recovery uses the same bounded archive verification and
+/// pristine-workspace checks as lifecycle restoration.
+pub(crate) async fn restore_retained(
+    client: crate::client::StudioClient,
+    input: RestoreInput,
+) -> anyhow::Result<Value> {
+    use base64::Engine;
+    ensure!(
+        !crate::coding::Supervisor::in_sandbox()?.any_running()?,
+        "Wait for the coding session to finish before restoring code"
+    );
+    let checkpoint = input.checkpoint_id;
+    let metadata = client
+        .execute(
+            "team.code_checkpoint.read",
+            json!({"checkpointId":checkpoint}),
+        )
+        .await?;
+    let parts = metadata["parts"]
+        .as_u64()
+        .context("Missing checkpoint part count")?;
+    ensure!(
+        (1..=MAX_PARTS as u64).contains(&parts),
+        "Invalid checkpoint part count"
+    );
+    let placed = tempfile::tempdir()?;
+    std::fs::write(
+        placed.path().join("checkpoint.json"),
+        serde_json::to_vec(&json!({
+            "id":metadata["id"],"digest":metadata["digest"],"parts":parts,
+            "generation":metadata["generation"],"savedAt":metadata["savedAt"]
+        }))?,
+    )?;
+    for part in 0..parts {
+        let response = client
+            .execute(
+                "team.code_checkpoint.read",
+                json!({"checkpointId":checkpoint,"part":part}),
+            )
+            .await?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(
+            response["data"]
+                .as_str()
+                .context("Missing checkpoint data")?,
+        )?;
+        ensure!(
+            bytes.len() <= PART_BYTES
+                && response["part"] == part
+                && response["sha256"].as_str() == Some(sha256(&bytes).as_str()),
+            "Checkpoint part failed integrity verification"
+        );
+        std::fs::write(placed.path().join(format!("part-{part:04}")), bytes)?;
+    }
+    ensure!(
+        !crate::coding::Supervisor::in_sandbox()?.any_running()?,
+        "A coding session started; retained code was not restored"
+    );
+    let mut report =
+        tokio::task::spawn_blocking(move || restore(placed.path(), Path::new(SANDBOX))).await?;
+    report["sourceThreadId"] = metadata["sourceThreadId"].clone();
+    std::fs::create_dir_all(
+        Path::new(REPORT)
+            .parent()
+            .context("Restore report directory")?,
+    )?;
+    std::fs::write(REPORT, serde_json::to_vec(&report)?)?;
+    Ok(report)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Head {
@@ -397,7 +473,8 @@ impl Restored {
     }
 }
 
-/// A repository still exactly as the entry cloned it: clean, one branch, at `origin/HEAD`.
+/// A clean clone with no local branch work beyond `origin/HEAD`. Repository
+/// checkout also creates the delivery branch at that same initial commit.
 fn pristine_clone(dir: &Path) -> anyhow::Result<bool> {
     if !git(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
         return Ok(false);
@@ -413,7 +490,10 @@ fn pristine_clone(dir: &Path) -> anyhow::Result<bool> {
             "refs/remotes/origin/HEAD^{commit}",
         ],
     );
-    Ok(heads.len() <= 1 && head == base)
+    Ok(head == base
+        && heads
+            .iter()
+            .all(|branch| Some(branch.commit.as_str()) == base.as_deref()))
 }
 
 fn marker(dir: &Path) -> PathBuf {

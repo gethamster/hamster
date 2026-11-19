@@ -6,7 +6,8 @@ export type ReleaseChange = {
   repositoryId: string; repository: string; branch: string; baseBranch: string;
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
   state: ChangeState;
-  mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean;
+  latestChangeId?: string;
+  mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
@@ -21,7 +22,7 @@ export const loadChange = (org: string, project: string, id: string, signal?: Ab
 const pendingOperations = new Map<string, string>();
 
 // An uncertain response must survive reload with the same operation and reviewed revision.
-export async function changeAction(org: string, project: string, change: ReleaseChange, action: 'review' | 'approve') {
+export async function changeAction(org: string, project: string, change: ReleaseChange, action: 'review' | 'approve' | 'reject') {
   const key = `studio:${apiSession()?.user.id}:release:${org}:${project}:${change.id}:${action}:${change.headSha}:${change.baseSha ?? ''}`;
   let operationId: string | null = pendingOperations.get(key) ?? null;
   try { operationId ??= sessionStorage.getItem(key); } catch { /* Storage is optional. */ }
@@ -45,12 +46,14 @@ export function releaseLocation(): ReleaseLocation {
   const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
   return { view: query.get('view') === 'tracks' ? 'tracks' : query.get('view') === 'builds' ? 'builds' : 'changes', change: query.get('change'), track: query.get('track'), file: query.get('file'), imported: query.get('review') === 'imported', build: query.get('build'), repository: query.get('repository') };
 }
-export function navigateReleases(project: string | null, patch: Partial<ReleaseLocation>) {
+export function navigateReleases(project: string | null, patch: Partial<ReleaseLocation>, replace = false) {
   const next = { ...releaseLocation(), ...patch };
   const query = new URLSearchParams();
   if (project) query.set('project', project);
   if (next.view === 'tracks') { query.set('view', 'tracks'); if (next.track) query.set('track', next.track); }
   else if (next.view === 'builds') { query.set('view', 'builds'); if (next.build) query.set('build', next.build); if (next.repository) query.set('repository', next.repository); }
   else { if (next.imported) query.set('review', 'imported'); if (next.change) query.set('change', next.change); if (next.file) query.set('file', next.file); }
-  window.location.hash = `releases${query.size ? `?${query}` : ''}`;
+  const hash = `#releases${query.size ? `?${query}` : ''}`;
+  if (window.location.hash === hash) return;
+  if (replace) window.location.replace(hash); else window.location.hash = hash;
 }

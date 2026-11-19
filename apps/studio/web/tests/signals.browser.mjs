@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { noToast, toastWith } from "./toasts.mjs";
 
 const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { host: "127.0.0.1", port: 0 } });
 await server.listen();
@@ -18,7 +19,7 @@ const childId = "3".repeat(16);
 const timestamp = new Date(Date.now() - 60_000).toISOString();
 const scope = "product";
 const environment = "qa";
-const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, scope, environment };
+const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, scope, environment, attributes: { "http.response.status_code": "503" } };
 const incident = { id: "incident-1", issue_id: "issue-1", status: "open", opened_at: timestamp, summary: "Queue errors", scope, environment };
 const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA." };
 let proposal;
@@ -37,6 +38,21 @@ let releaseKnowledge;
 const knowledgeGate = new Promise(resolve => { releaseKnowledge = resolve; });
 let holdKnowledge = false;
 let denyKnowledge = false;
+let failMore = false;
+let failMetrics = false;
+let failInvestigate = false;
+let failSuggestions = 0;
+let workUnavailable = false;
+let failWork = false;
+let failReloads = false;
+let refuseClose = false;
+let failStart = false;
+let uncertainStart = false;
+let uncertainInvestigate = false;
+const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
+const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const listPanel = page.locator('[data-panel-id="list"]');
+const detailPanel = page.locator('[data-panel-id="detail"]');
 
 
 await page.route("**/api/**", route => reply(route, []));
@@ -46,9 +62,22 @@ await page.route("**/auth/session", route => reply(route, {
   projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project" }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
 }));
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
+let savedAlert;
+const otherProject = "44444444-4444-4444-8444-444444444444";
+const otherAlert = { id: "other-alert", name: "Other project alert", projectId: otherProject, agentId: "agent-1", environment: "production", service: "other", kind: "log_count", message: "other", threshold: 0, windowSeconds: 60, durationSeconds: 0, enabled: true, lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
+await page.route("**/api/v1/alerts**", route => {
+  if (route.request().method() === "GET") return reply(route, {
+    projects: [{ id: projectId, orgId: "org-1", name: "Studio" }, { id: otherProject, orgId: "org-1", name: "Empty project" }],
+    agents: [{ id: "agent-1", label: "Operations bot", projectIds: [projectId, otherProject], webhookHost: "bot.example.com" }],
+    destinations: [], items: savedAlert ? [otherAlert, savedAlert] : [otherAlert],
+  });
+  savedAlert = { ...route.request().postDataJSON(), id: "created-alert", lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
+  return reply(route, savedAlert);
+});
+
 await page.route("**/knowledge/**", async route => {
   const path = new URL(route.request().url()).pathname;
-  if (path.endsWith("/decisions")) { await decisionGate; return reply(route, {}); }
+  if (path.endsWith("/decisions")) { await decisionGate; const input = route.request().postDataJSON(); return reply(route, { fileId: input.fileId, action: input.action, reviewedRevision: input.revision, revision }); }
   if (holdKnowledge) await knowledgeGate;
   if (denyKnowledge) return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "Knowledge access removed." }) });
   if (path.endsWith(documentId)) return reply(route, { document, revision, head: revision, canDecide: true, canEdit: false, links: { outgoing: [], backlinks: [], unresolved: [] }, history: [], receipts: [] });
@@ -67,6 +96,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       if (params.cursor) {
         assert.equal(params.cursor, "trace-page-2");
         assert.equal(params.q, traceId);
+        if (failMore) return failure(route, 500, "More traces could not load.");
         return reply(route, { items: [{ ...trace, trace_id: "a".repeat(32), operation: "GET /status" }] });
       }
       return reply(route, { items: [trace], next_cursor: params.q === traceId ? "trace-page-2" : null });
@@ -76,7 +106,11 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, { trace_id: traceId, spans: [
         trace, { ...trace, operation: "Generate response", span_id: childId, parent_span_id: spanId, attributes: { "inference.first_token_ms": "20", "gen_ai.request.model": "model-a" } },
       ] });
+    case "/errors":
+      assert.equal(params.q, undefined, "Error search is client-side");
+      return reply(route, { items: [{ event_id: "error-1", component: "queue", operation: "lease.renew", error_code: "lock_renewal_failed", message: "mutation lock could not be renewed", count: 2, first_seen: timestamp, last_seen: timestamp, scope, environment }] });
     case "/metrics":
+      if (failMetrics) return failure(route, 500, "Metrics could not load.");
       return reply(route, { items: [{ name: "queue.latency", type: "exponential_histogram", unit: "ms", description: "Queue latency" }] });
     case "/metrics/series":
       metricRequests.push(params);
@@ -92,23 +126,39 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       assert.equal(input.evidence.group_by, "service.name");
       assert.equal(input.evidence.aggregation, "p99");
       assert.equal(route.request().headers()["x-studio-csrf"], "fixture");
+      if (uncertainInvestigate) return failure(route, 504, "The investigation request may have gone through. Check the suggestions before asking again.");
+      if (failInvestigate) return failure(route, 500, "The investigation could not start.");
       proposal = suggestion;
       return reply(route, suggestion);
     }
-    case "/suggestions": return reply(route, { items: proposal ? [proposal] : [] });
+    case "/suggestions":
+      if (failSuggestions) return failure(route, failSuggestions, failSuggestions === 403 ? "Signals access removed." : "Suggestions could not load.");
+      return reply(route, { items: proposal ? [proposal] : [] });
     case "/suggestions/suggestion-1/start":
       assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
+      if (uncertainStart) return failure(route, 503, "The thread may have started. Check the suggestions before starting it again.");
+      if (failStart) return failure(route, 500, "The thread could not start.");
       proposal = { ...suggestion, status: "started", thread_id: "thread-1" };
       return reply(route, proposal);
     case "/incidents/incident-1": return reply(route, incident);
+    case "/incidents/incident-1/close":
+      assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
+      assert.equal(route.request().postDataJSON().reason, "Fixed by the cache release.");
+      if (refuseClose) return failure(route, 409, "This incident changed. Reload it, then try again.");
+      return reply(route, {});
     case "/incidents/incident-1/work":
       releaseRead = true;
-      return reply(route, { thread_id: "thread-1", releases: [{ build_id: "build-1", commit_sha: "f".repeat(40), stage: "deployed", artifacts: [{ name: "package", sha256: "e".repeat(64) }] }] });
+      if (failWork) return failure(route, 500, "Linked work could not load.");
+      if (failReloads) return failure(route, 500, "Incidents could not reload.");
+      return reply(route, { thread_id: "thread-1", ...(workUnavailable && { status: "unavailable" }), releases: [{ build_id: "build-1", commit_sha: "f".repeat(40), stage: "deployed", artifacts: [{ name: "package", sha256: "e".repeat(64) }] }] });
     case "/issues/issue-1":
+      if (failReloads) return failure(route, 500, "Incidents could not reload.");
       return reply(route, { issue: { id: "issue-1", summary: "Queue errors", scope, environment }, finding: { id: "finding-1" },
         occurrences: [{ failed: true, observed_at: timestamp, source_ref: `clickstack:source:trace:${traceId}:span:${childId}` }],
         incidents: [incident], investigations: [], resolutions: [] });
-    case "": return reply(route, { items: params.view === "incidents" ? [incident] : [] });
+    case "":
+      if (failReloads && params.view === "incidents") return failure(route, 500, "Incidents could not reload.");
+      return reply(route, { items: params.view === "incidents" ? [incident] : [] });
     default: throw new Error(`Unexpected telemetry route ${path}`);
   }
 });
@@ -117,7 +167,45 @@ try {
   await page.goto(`${origin}#signals`);
   const tabs = page.getByRole("tablist", { name: "Signals views" });
   await tabs.waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Incidents"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Errors", "Incidents", "Alerts"]);
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  await page.getByRole("button", { name: "Open POST /jobs" }).click();
+  await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("view"), "alerts");
+  const contextualForm = page.getByRole("form", { name: "Create alert", exact: true });
+  await contextualForm.getByText("Studio · queue · qa", { exact: true }).waitFor();
+  await contextualForm.getByText("HTTP 503 response count", { exact: true }).waitFor();
+  assert.equal(await contextualForm.getByLabel("Service", { exact: true }).count(), 0);
+  assert.equal(await contextualForm.getByRole("combobox", { name: "Project", exact: true }).count(), 0);
+  assert.equal(await contextualForm.getByLabel("Count above", { exact: true }).inputValue(), "0");
+  await contextualForm.getByRole("combobox", { name: "Send to", exact: true }).click();
+  await page.getByRole("option", { name: "Operations bot · bot.example.com", exact: true }).click();
+  if (process.env.SIGNALS_ALERT_SCREENSHOT) await page.screenshot({ path: process.env.SIGNALS_ALERT_SCREENSHOT });
+  await contextualForm.getByRole("button", { name: "Edit condition", exact: true }).click();
+  assert.equal(await contextualForm.getByLabel("Service", { exact: true }).inputValue(), "queue");
+  assert.equal(await contextualForm.getByLabel("Environment", { exact: true }).inputValue(), "qa");
+  assert.equal(await contextualForm.getByLabel("HTTP status", { exact: true }).inputValue(), "503");
+  await contextualForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("HTTP 503 on queue", { exact: true }).waitFor();
+  assert.equal(savedAlert.projectId, projectId);
+  assert.equal(savedAlert.statusCode, 503);
+  assert.equal(savedAlert.service, "queue");
+  assert.equal(savedAlert.environment, "qa");
+  assert.equal(await page.getByText("Other project alert", { exact: true }).count(), 0);
+  await tabs.getByRole("tab", { name: "Errors", exact: true }).click();
+  await page.getByRole("button", { name: "Open mutation lock could not be renewed", exact: true }).click();
+  await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
+  const errorForm = page.getByRole("form", { name: "Create alert", exact: true });
+  await errorForm.getByText('Log message “mutation lock could not be renewed”', { exact: true }).waitFor();
+  assert.equal(await errorForm.getByLabel("Exact message", { exact: true }).count(), 0);
+  await errorForm.getByRole("button", { name: "Edit condition", exact: true }).click();
+  assert.equal(await errorForm.getByLabel("Exact message", { exact: true }).inputValue(), "mutation lock could not be renewed");
+  assert.equal(await errorForm.getByLabel("Service", { exact: true }).inputValue(), "queue");
+  await tabs.getByRole("tab", { name: "Traces", exact: true }).click();
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
+  assert.equal(await page.getByRole("form", { name: "Create alert", exact: true }).count(), 0, "leaving Alerts discards an unsaved contextual draft");
+  await tabs.getByRole("tab", { name: "Traces", exact: true }).click();
   await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
   const initialPadding = await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding);
   const first = traceRequests.at(-1);
@@ -148,7 +236,7 @@ try {
   assert.equal(await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding), initialPadding, "hidden Knowledge panes do not change the active page layout");
   releaseDecision();
   await decision;
-  await page.waitForTimeout(100);
+  await painted();
   assert.ok(new URL(page.url()).hash.startsWith("#signals"), "a hidden Knowledge mutation must not take over navigation");
   holdKnowledge = true;
   const returnPaint = await page.evaluate(async () => {
@@ -160,7 +248,7 @@ try {
   });
   console.log(`Retained Knowledge return painted in ${returnPaint.toFixed(1)} ms with revalidation held.`);
   assert.equal(await page.getByRole("textbox", { name: "Search knowledge" }).inputValue(), "guidance", "Knowledge keeps its search while revalidation is pending");
-  await page.getByRole("button", { name: "Use as guidance", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop using as guidance", exact: true }).waitFor();
   assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).isVisible(), true, "the loaded document remains visible without waiting for revalidation");
   denyKnowledge = true;
   releaseKnowledge();
@@ -175,16 +263,27 @@ try {
   const cancelled = page.waitForEvent("requestfailed", request => new URL(request.url()).searchParams.get("q") === "slow");
   await search.fill(traceId);
   await cancelled;
+  failMore = true;
   await page.getByRole("button", { name: "Load more" }).click();
+  await toastWith(page, "More traces could not load.").waitFor();
+  assert.equal(await listPanel.locator('[role="alert"]').count(), 0, "a failed Load more toasts instead of leaving an inline alert");
+  failMore = false;
+  await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByRole("button", { name: "Open GET /status" }).waitFor();
   await page.getByRole("button", { name: "Open POST /jobs" }).click();
   await page.getByRole("button", { name: /Generate response/ }).click();
   await page.getByText("First token", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByRole("button", { name: "Create alert", exact: true }).count(), 0, "non-HTTP spans cannot invent a status condition");
   assert.ok(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("span").includes(childId));
   await page.reload();
   await page.getByText("First token", { exact: true }).waitFor();
 
+  failMetrics = true;
   await tabs.getByRole("tab", { name: "Metrics" }).click();
+  await listPanel.getByRole("alert").filter({ hasText: "Metrics could not load." }).waitFor();
+  assert.equal(await toastWith(page, "Metrics could not load.").count(), 0, "a first-load failure stays in place of the list, not in a toast");
+  failMetrics = false;
+  await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByRole("button", { name: "Open queue.latency" }).click();
   const chart = page.getByRole("figure", { name: "Metric time series" });
   await chart.waitFor();
@@ -197,9 +296,63 @@ try {
   await page.getByRole("option", { name: "Service", exact: true }).click();
   await chart.waitFor();
   assert.equal(metricRequests.at(-1).group_by, "service.name");
+  // An investigation whose outcome is not known says so in the detail panel, never in a toast; the next request clears it.
+  uncertainInvestigate = true;
   await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await detailPanel.locator('.uncertain-line[role="alert"]').filter({ hasText: "The investigation request may have gone through." }).waitFor();
+  await noToast(page, "an investigation whose outcome is not known shows inline, not in a toast");
+  uncertainInvestigate = false;
+  failInvestigate = true;
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  const investigateToast = toastWith(page, "The investigation could not start.");
+  await investigateToast.waitFor();
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed investigation toasts instead of leaving an inline alert");
+  assert.equal(await investigateToast.getByRole("button").count(), 0, "a failed investigation toast offers no action; the page’s Investigate button is the retry");
+  failInvestigate = false;
+  failSuggestions = 500;
+  const investigated = page.waitForResponse(response => response.url().endsWith(`${base}/investigate`) && response.status() === 200);
+  const firstSuggestions = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await investigated;
+  // Dismissal must land well before the toast's own 4-second timer would remove it.
+  await page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "The investigation could not start." }).waitFor({ state: "detached", timeout: 2000 });
+  await firstSuggestions;
+  await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
+  assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
+  failSuggestions = 0;
+  // A Start Thread whose outcome is not known says so in the suggestion, never in a toast; the next start clears it.
+  uncertainStart = true;
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  const startUncertain = detailPanel.locator('li .uncertain-line[role="alert"]').filter({ hasText: "The thread may have started." });
+  await startUncertain.waitFor();
+  await noToast(page, "a Start Thread whose outcome is not known shows inline, not in a toast");
+  uncertainStart = false;
+  // A failed Start Thread toasts; the next successful start dismisses that toast before its own timer would.
+  failStart = true;
+  await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  const startFailure = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "The thread could not start." });
+  await startFailure.waitFor();
+  assert.equal(await startUncertain.count(), 0, "the next Start Thread clears the line about the last one");
+  failStart = false;
+  const started = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions/suggestion-1/start`) && response.status() === 200);
+  await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  await started;
+  await startFailure.waitFor({ state: "detached", timeout: 2000 });
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
+
+  failSuggestions = 500;
+  await page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
+  await painted();
+  assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 1, "a failed poll keeps the retained suggestions");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed poll with retained suggestions shows nothing inline");
+  assert.equal(await toastWith(page, "Suggestions could not load.").count(), 0, "a failed poll never toasts");
+  failSuggestions = 403;
+  await detailPanel.getByRole("alert").filter({ hasText: "Signals access removed." }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 0, "lost access drops the retained suggestions");
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  failSuggestions = 0;
+  await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  workUnavailable = true;
 
   await tabs.getByRole("tab", { name: "Incidents" }).click();
   await page.getByRole("button", { name: "Open Queue errors" }).click();
@@ -207,6 +360,55 @@ try {
   assert.equal(releaseRead, true);
   await page.getByRole("button", { name: "Close incident", exact: true }).waitFor();
   assert.equal(await page.getByText("Recovery observed", { exact: true }).count(), 0);
+  await page.getByText("Release verification is temporarily unavailable.", { exact: true }).waitFor();
+  failWork = true;
+  const failedRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
+  await failedRetry;
+  await toastWith(page, "Linked work could not load.").waitFor();
+  await painted();
+  assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed timeline Retry keeps the timeline");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed timeline Retry with the timeline on screen toasts instead of an inline alert");
+  failWork = false;
+
+  await page.getByRole("button", { name: "Close incident", exact: true }).click();
+  const closureReason = page.getByRole("textbox", { name: "Closure reason" });
+  await closureReason.fill("Fixed by the cache release.");
+  refuseClose = true;
+  await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
+  const closeRefusal = detailPanel.getByRole("alert").filter({ hasText: "This incident changed. Reload it, then try again." });
+  await closeRefusal.waitFor();
+  assert.equal(await closureReason.getAttribute("aria-describedby"), await closeRefusal.getAttribute("id"), "a refused close stays at the form and describes the reason field");
+  assert.equal(await toastWith(page, "This incident changed.").count(), 0, "a refused close is not a toast");
+  refuseClose = false;
+  failReloads = true;
+  const failedReloads = [
+    response => new URL(response.url()).pathname === base,
+    response => response.url().endsWith(`${base}/issues/issue-1`),
+    response => response.url().endsWith(`${base}/incidents/incident-1/work`),
+  ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
+  await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
+  await Promise.all(failedReloads);
+  const closedReload = toastWith(page, "Incident closed, but the latest incident could not be loaded. Refresh to see it.");
+  await closedReload.waitFor();
+  assert.equal(await toastWith(page, "Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
+  assert.equal(await closedReload.getAttribute("data-type"), "warning", "a failed reload after a close warns rather than errors");
+  assert.match(await closedReload.locator("[data-description]").innerText(), /Incidents could not reload\./, "the reload warning keeps the server's reason");
+  await painted();
+  assert.equal(await detailPanel.getByText("Closed", { exact: true }).count(), 1, "a close whose reload failed still shows the incident closed");
+  assert.equal(await detailPanel.getByRole("button", { name: "Close incident", exact: true }).count(), 0, "a close whose reload failed does not offer Close incident again");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a reload after a close that fails with the incident on screen toasts instead of an inline alert");
+  assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed reload after a close keeps the timeline");
+  const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
+  await failedPersonRetry;
+  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
+  await retryFailure.waitFor();
+  await painted();
+  assert.equal(await retryFailure.getAttribute("data-type"), "error", "a failed Retry after a close errors");
+  assert.equal(await closedReload.count(), 1, "a failed Retry does not replace the warning from the close");
+  failReloads = false;
+  workUnavailable = false;
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   const inactiveReads = telemetryReads;
   await page.waitForTimeout(10500);
@@ -228,6 +430,9 @@ try {
   await page.getByText("Telemetry isn’t configured for this project.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Open POST /jobs" }).count(), 0, "changing projects discards retained telemetry");
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("project"), "44444444-4444-4444-8444-444444444444", "the old Signals route cannot undo project selection");
+  await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
+  await page.getByText("Other project alert", { exact: true }).waitFor();
+  assert.equal(await page.getByText("HTTP 503 on queue", { exact: true }).count(), 0, "Alerts follow the selected project");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

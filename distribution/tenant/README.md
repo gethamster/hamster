@@ -24,7 +24,8 @@ The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact packa
 and retain its generated revision and deployment ID before installing it.
 
 The sandbox-access image uses the repository root as its Docker context. Its
-recipe copies `packages/sandbox-access`, `packages/identity`, and the pure shared
+recipe copies `packages/sandbox-access`, `packages/identity`,
+`packages/github-authority`, and the pure shared
 profile crate under `apps/agent/extensions/sandbox-network-profile`; it does not
 build Studio or link the Adam SDK. Both consumers retain their existing lockfiles.
 
@@ -80,6 +81,15 @@ subject and audience, OAuth client ID, and private credential-file paths. File
 paths resolve beneath `/run/system-identity`. Init containers copy only each
 process's selected files into a memory volume with mode 0600; the runtime never
 receives Studio's provisioning or exchange credential.
+
+An agent process may reach its issuer through an in-cluster HTTPS listener instead
+of the public issuer address. Set `SYSTEM_ISSUER_TRANSPORT_ORIGIN` to an origin on a
+`.svc.cluster.local` Service name and `SYSTEM_ISSUER_TRANSPORT_CA_FILE` to the CA that
+signs its certificate, for example `/etc/platform/ca.crt` from `platform-ca`. The
+listener must send the identity routes to the issuer when the `Host` header is the
+public issuer host. This chart's `studio-edge` listener does not, so leave both unset
+here. Hosted tenants use `https://studio-internal.<namespace>.svc.cluster.local`;
+see [identity and transport](../../docs/identity-and-transport.md).
 
 The native owner-route configuration must agree with the package identity and
 Studio routes. `SYSTEM_SESSION_PRINCIPAL` identifies the actual Studio signer.

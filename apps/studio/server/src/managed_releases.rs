@@ -24,7 +24,7 @@ mod artifacts;
 mod build_secrets;
 pub(crate) mod client;
 mod mutations;
-mod source_credentials;
+pub(crate) mod source_credentials;
 #[cfg(test)]
 mod tests;
 
@@ -481,14 +481,21 @@ async fn load_github_commit(
     else {
         return Ok(None);
     };
-    let Some(installation) = sqlx::query_scalar::<_, i64>("SELECT installation_id FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
-        .bind(org).bind(project).bind(repository).fetch_optional(&state.pool).await? else { return Ok(None) };
-    let Some(app) = crate::github::GitHubApp::configured().ok() else {
-        return Ok(None);
+    // A repository waiting for its binder has no notes yet.
+    let grant =
+        match crate::github::authority::Grant::load(&state.pool, org, project, repository as u64)
+            .await
+        {
+            Ok(Some(grant)) => grant,
+            Ok(None) | Err(crate::error::AppError::BinderWaiting(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    let app = match crate::github::GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(crate::error::AppError::NotConfigured(_)) => return Ok(None),
+        Err(error) => return Err(error),
     };
-    let (message, files, author) = app
-        .commit_change(installation as u64, repository as u64, full_name, sha)
-        .await?;
+    let (message, files, author) = app.commit_change(&grant, full_name, sha).await?;
     let Some(title) = commit_subject(&message) else {
         return Ok(None);
     };
@@ -546,15 +553,25 @@ async fn load_notes(
             else {
                 return Ok(notes);
             };
-            let Some(installation) = sqlx::query_scalar::<_, i64>("SELECT installation_id FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
-                .bind(org).bind(project).bind(repository).fetch_optional(&state.pool).await? else { return Ok(notes) };
-            let Some(app) = crate::github::GitHubApp::configured().ok() else {
-                return Ok(notes);
-            };
-            for (sha, (message, author)) in app
-                .commit_subjects(installation as u64, repository as u64, full_name, branch)
-                .await?
+            // A repository waiting for its binder has no notes yet.
+            let grant = match crate::github::authority::Grant::load(
+                &state.pool,
+                org,
+                project,
+                repository as u64,
+            )
+            .await
             {
+                Ok(Some(grant)) => grant,
+                Ok(None) | Err(crate::error::AppError::BinderWaiting(_)) => return Ok(notes),
+                Err(error) => return Err(error),
+            };
+            let app = match crate::github::GitHubApp::configured().await {
+                Ok(app) => app,
+                Err(crate::error::AppError::NotConfigured(_)) => return Ok(notes),
+                Err(error) => return Err(error),
+            };
+            for (sha, (message, author)) in app.commit_subjects(&grant, full_name, branch).await? {
                 if let Some(title) = commit_subject(&message) {
                     notes.insert(
                         sha,

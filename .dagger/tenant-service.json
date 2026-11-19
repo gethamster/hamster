@@ -5,6 +5,7 @@
   "checks": {
     "test": "test-tenant-service"
   },
+  "source_argument": "source-identity",
   "variables_argument": "variables",
   "publication": {
     "function": "publish-tenant-service",

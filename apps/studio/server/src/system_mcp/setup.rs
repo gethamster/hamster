@@ -26,7 +26,7 @@ pub(super) async fn execute(
     match operation {
         GITHUB_CONNECT => {
             require_admin(state, grant).await?;
-            crate::github::begin_install(state, grant.actor_id, grant.org_id).await
+            crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
         }
         SUBSCRIPTION_START => {
             crate::providers::start_for_member(
@@ -48,6 +48,12 @@ pub(super) async fn execute(
         PROJECT_CREATE => {
             create_project(state, grant, args["body"].as_str().unwrap_or_default()).await
         }
+        op if super::models::OPERATIONS.contains(&op) => {
+            super::models::execute(state, grant, op, args).await
+        }
+        op if super::source_export::OPERATIONS.contains(&op) => {
+            super::source_export::execute(state, grant, op, args).await
+        }
         _ => Err(AppError::Invalid("Unsupported setup operation.".into())),
     }
 }
@@ -68,6 +74,10 @@ async fn require_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
         .await
 }
 
+/// `create source/project`: an organization admin creates a project, and this connection
+/// covers it at once (`agent_access::cover_created`). A project that already has the name is
+/// returned as it is: this connection covers it only if the person adds it in Studio, because
+/// an agent never widens its own connection to a project that already holds work.
 async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResult<Value> {
     let name = name.trim();
     if name.is_empty() || name.len() > 200 {
@@ -75,16 +85,17 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
             "Enter a project name of at most 200 characters.".into(),
         ));
     }
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE org_id=$1 AND name=$2 ORDER BY id LIMIT 1",
+    require_admin(state, grant).await?;
+    let existing: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,slug FROM projects WHERE org_id=$1 AND name=$2 ORDER BY id LIMIT 1",
     )
     .bind(grant.org_id)
     .bind(name)
     .fetch_optional(&state.pool)
     .await?;
-    let note = "This connection stays on its current project. A new agent connection is required to work in another project.";
-    if let Some(id) = existing {
-        return Ok(json!({"id": id, "name": name, "created": false, "note": note}));
+    if let Some((id, slug)) = existing {
+        let covered = crate::agent_access::covers(&state.pool, grant.id, id).await?;
+        return Ok(project_receipt(state, id, &slug, name, false, covered));
     }
     let mut tx = state.pool.begin().await?;
     let created = create_project_in_tx(
@@ -102,13 +113,47 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
         },
     )
     .await?;
+    let id: Uuid = serde_json::from_value(created["id"].clone())
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("created project has no id")))?;
+    let covered = crate::agent_access::cover_created(state, &mut tx, grant.id, id).await?;
+    let slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(json!({
-        "id": created["id"],
+    Ok(project_receipt(state, id, &slug, name, true, covered))
+}
+
+/// What `create source/project` returns: the project, whether this connection covers it, the
+/// prefix that reaches it, and otherwise the one Studio page where the person adds it.
+fn project_receipt(
+    state: &AppState,
+    id: Uuid,
+    slug: &str,
+    name: &str,
+    created: bool,
+    covered: bool,
+) -> Value {
+    let mut receipt = json!({
+        "id": id,
+        "slug": slug,
         "name": name,
-        "created": true,
-        "note": note,
-    }))
+        "created": created,
+        "covered": covered,
+    });
+    if covered {
+        receipt["path"] = json!(format!("projects/{slug}/"));
+        receipt["note"] = json!(format!(
+            "This connection covers the project. Put projects/{slug}/ before a path to act in it."
+        ));
+    } else {
+        let url = format!("{}/#settings/agents", state.config.origin());
+        receipt["addProjectUrl"] = json!(url);
+        receipt["note"] = json!(format!(
+            "This connection does not cover this project. Only the person can add it to this connection, in Supabuild with their own sign-in. Send them {url}, then read projects."
+        ));
+    }
+    receipt
 }
 
 /// One receiver URL: its subscription IDs, whether it is a Studio webhook, its secret and
@@ -119,16 +164,51 @@ type Receiver = (String, Vec<String>, bool, String, Option<String>);
 /// same retries as other events, and records each outcome as that webhook's latest delivery
 /// (`read webhook`), so the agent can tell the person without being told it is done.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
+    notify_in_organization(state, member, None, step, ok, detail, None).await;
+}
+
+pub(crate) async fn notify_github(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    ok: bool,
+    detail: &str,
+) {
+    notify_github_current(state, member, org, ok, detail, None).await;
+}
+
+pub(crate) async fn notify_github_current(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    ok: bool,
+    detail: &str,
+    current: Option<&crate::github::device::Notification>,
+) {
+    notify_in_organization(state, member, org, "github", ok, detail, current).await;
+}
+
+async fn notify_in_organization(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    step: &str,
+    ok: bool,
+    detail: &str,
+    current: Option<&crate::github::device::Notification>,
+) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
     let rows: Vec<(String, bool, String, String, Option<String>)> = match sqlx::query_as(
         "SELECT s.id, s.origin='studio', s.url, s.secret, s.auth_header \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
+         AND ($2::uuid IS NULL OR c.org_id=$2) \
          AND (s.origin='studio' OR s.event='setup.updated') \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)
+    .bind(org)
     .fetch_all(&state.pool)
     .await
     {
@@ -147,13 +227,16 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         }
     }
     let summary = summary(step, ok, detail);
+    #[cfg(not(test))]
     let sender = Sender::default();
+    #[cfg(test)]
+    let sender = Sender::for_config(&state.config);
     // Concurrently: a dead receiver's retries must not hold back a live one.
-    futures::future::join_all(
-        receivers
-            .into_iter()
-            .map(|receiver| deliver(state, &sender, receiver, step, ok, detail, &summary)),
-    )
+    futures::future::join_all(receivers.into_iter().map(|receiver| {
+        deliver(
+            state, &sender, receiver, step, ok, detail, &summary, current,
+        )
+    }))
     .await;
 }
 
@@ -165,6 +248,7 @@ async fn deliver(
     ok: bool,
     detail: &str,
     summary: &str,
+    current: Option<&crate::github::device::Notification>,
 ) {
     let Ok(secret) = Secret::parse(&secret) else {
         return;
@@ -190,10 +274,26 @@ async fn deliver(
     if let Some(value) = authorization.as_deref() {
         headers.push(("authorization", value));
     }
-    let error = match sender
-        .deliver(&url, &event, &secret, &headers, body.as_bytes())
+    let is_current = || async {
+        match current {
+            None => Ok(true),
+            Some(notification) => notification.is_current(&state.pool).await,
+        }
+    };
+    let Some(delivery) = sender
+        .deliver_if(
+            &url,
+            &event,
+            &secret,
+            &headers,
+            body.as_bytes(),
+            &is_current,
+        )
         .await
-    {
+    else {
+        return;
+    };
+    let error = match delivery {
         Delivery::Delivered => None,
         Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),

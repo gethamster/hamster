@@ -11,6 +11,9 @@ impl Engine<'_> {
         expected: Option<&str>,
     ) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        if !self.state.path("journal.json")?.exists() {
+            self.require_no_pending_resume()?;
+        }
         ensure!(
             !self.state.path("reader-journal.json")?.exists(),
             "finish pending reader installation before service retirement"
@@ -59,15 +62,33 @@ impl Engine<'_> {
         }
         let selection = self.initialise()?;
         let track = self.requested_track("")?;
-        let (entry, resolved) = self
-            .track_release(track, None)?
+        let (entry, verified) = self
+            .track_manifest(track, None)?
             .context("selected track unavailable")?;
-        self.check_track(&selection, track, &entry, &resolved, &BTreeMap::new())?;
+        self.check_track(
+            &selection,
+            track,
+            &entry,
+            &verified.release,
+            &BTreeMap::new(),
+        )?;
         let digest = entry.digest()?;
         ensure!(
             expected.is_none_or(|value| value == digest),
             "selected manifest differs from reviewed digest"
         );
+        let cleanup_held = if preview {
+            None
+        } else {
+            ensure!(
+                expected == Some(digest.as_str()),
+                "retirement requires reviewed manifest digest"
+            );
+            self.cleanup_candidates(&[&verified.release])
+                .err()
+                .map(|error| error.to_string())
+        };
+        let resolved = stage::materialize(self.source, &self.state, verified, &self.pem, None)?;
         let installed = self.host.installed()?;
         let planned = plan::build_with_retirement(
             &resolved.release,
@@ -96,12 +117,8 @@ impl Engine<'_> {
                 "controller_changed":old.artifacts.get("system-helper") != resolved.release.artifacts.get("system-helper")}),
             );
         }
-        ensure!(
-            expected == Some(digest.as_str()),
-            "retirement requires reviewed manifest digest"
-        );
         self.state.remove("held-release.json")?;
-        self.apply_resolved_policy(
+        let mut outcome = self.apply_resolved_policy(
             resolved,
             &Request::default(),
             selection,
@@ -110,6 +127,10 @@ impl Engine<'_> {
                 manifest_digest: digest,
                 retired_services: retired.clone(),
             }),
-        )
+        )?;
+        if outcome["cleanup_held"].is_null() {
+            outcome["cleanup_held"] = serde_json::to_value(cleanup_held)?;
+        }
+        Ok(outcome)
     }
 }

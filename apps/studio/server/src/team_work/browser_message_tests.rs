@@ -21,8 +21,9 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
     .await?)
 }
 
-async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    let state = AppState {
+/// Studio's state for a contract probe on `pool`, with no provider configured.
+pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -41,7 +42,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    };
+    })
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = contract_state(pool, url).await?;
     let (owner, executor, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     for (user, name) in [
@@ -63,7 +68,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    // An invited member may edit and execute; the commenter may only edit and comment.
+    // An invited member is a Contributor; the commenter holds the custom Editor role and may
+    // only edit and comment.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
     state
         .authz
         .grant_invited_member_in_tx(&mut tx, org, executor)
@@ -141,7 +148,28 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // A member who may only comment is refused and queues nothing.
     let refused = send(commenter, json!({"text":"Ship it as is."}), "steer-2").await;
-    assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+    let refused = refused.expect_err("a commenter cannot steer the delivery agent");
+    assert!(
+        matches!(
+            &refused,
+            AppError::ThreadMessagePermission {
+                permission: Some("execute"),
+                message_committed: false,
+            }
+        ),
+        "{refused:?}"
+    );
+    use axum::response::IntoResponse;
+    assert_eq!(refused.to_string(), AppError::Forbidden.to_string());
+    let response = refused.into_response();
+    let forbidden = AppError::Forbidden.into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), forbidden.status());
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), usize::MAX).await?,
+        axum::body::to_bytes(forbidden.into_body(), usize::MAX).await?,
+        "typed permission context must not change the public error body"
+    );
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
 
     // A discussion message still goes to Chief, which this fixture has not configured,
@@ -174,8 +202,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // Authority removed after the message was queued is checked again at delivery: the
     // message is withdrawn, and neither the queue nor the thread is blocked by it.
-    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Executor'")
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Contributor'")
         .bind(org).bind(executor).execute(pool).await?;
+    // The executor keeps read and edit, as the custom Editor role, but no longer executes.
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(executor).execute(pool).await?;
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(org)
         .execute(pool)
@@ -239,5 +270,539 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     let lapsed = send(owner, json!({"text":"Carry on."}), "steer-3").await;
     assert!(matches!(lapsed, Err(AppError::Conflict(_))), "{lapsed:?}");
+
+    // Chief uses the same queue and lifecycle guards, with conversation-scoped
+    // retry identity. It cannot impersonate another client or cross projects.
+    sqlx::query("UPDATE agent_connections SET revoked_at=NULL WHERE id=$1")
+        .bind(grant)
+        .execute(pool)
+        .await?;
+    let outside_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outside this project')")
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
+    let mut chief = crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
+    chief.conversation_id = Some(Uuid::new_v4());
+    chief.external_grant_id = Some(grant);
+    let scoped = AppState {
+        authz: Arc::new(state.authz.within_project(org, project, grant)),
+        ..state.clone()
+    };
+    let people =
+        crate::intelligence::guidance::execute(&scoped, &chief, "people.list", json!({})).await?;
+    let people = people["items"].as_array().unwrap();
+    assert!(people.iter().any(|person| person["id"] == json!(executor)));
+    assert!(
+        !people
+            .iter()
+            .any(|person| person["id"] == json!(outside_project))
+    );
+    let mut unscoped = chief.clone();
+    unscoped.project_id = None;
+    assert!(matches!(
+        crate::intelligence::guidance::execute(&scoped, &unscoped, "people.list", json!({})).await,
+        Err(AppError::Forbidden)
+    ));
+    let adjustment = json!({"threadId":thread,"operationId":"late-answer","message":"Ben answered: use thirty days instead of provisional seven."});
+    let receipt = message_native(&state, &chief, &adjustment).await?;
+    assert_eq!(receipt["threadId"], json!(thread));
+    assert_eq!(receipt["queued"], true);
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND origin_grant_id=$2",
+    )
+    .bind(thread)
+    .bind(grant)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(count, 1, "Chief retries enqueue exactly once");
+    let mut changed = adjustment.clone();
+    changed["message"] = json!("Different instruction");
+    assert!(matches!(
+        message_native(&state, &chief, &changed).await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut wrong = chief.clone();
+    wrong.project_id = Some(Uuid::new_v4());
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.actor_id = commenter;
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.conversation_id = Some(conversation);
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    // Each refused state says its real reason and names the call that helps.
+    for (lifecycle, reason, recovery) in [
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "stopped",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "failed",
+            "This thread has failed, so it takes no new messages.",
+            "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+        ),
+        // No delivery here is blocked or spent, so `team.retry` would take none; the
+        // project is not archived, so new work can start.
+        (
+            "blocked",
+            "This thread is blocked, so it takes no new messages.",
+            "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+    ] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(lifecycle)
+            .execute(pool)
+            .await?;
+        changed["operationId"] = json!(format!("after-{lifecycle}"));
+        match message_native(&state, &chief, &changed).await {
+            Err(error @ AppError::ConflictWithRecovery { .. }) => {
+                let AppError::ConflictWithRecovery {
+                    message,
+                    recovery: named,
+                } = &error
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    (message.as_str(), named.as_str()),
+                    (reason, recovery),
+                    "{lifecycle}"
+                );
+                assert!(!message.contains("has not finished"));
+                let response = axum::response::IntoResponse::into_response(error);
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            }
+            other => panic!("{lifecycle}: {other:?}"),
+        }
+    }
+    // An identical retry remains a receipt even when the original work has ended.
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    // Stopping has its own lifecycle route; an unanswered question is not a prerequisite.
+    let stop = json!({"threadId":thread,"operationId":"shelve-feature"});
+    assert!(matches!(
+        stop_native(&state, &chief, &stop).await,
+        Err(AppError::Conflict(_))
+    ));
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let delivery = ExecutionContext {
+        conversation_id: Some(conversation),
+        ..chief.clone()
+    };
+    // Useful judgment can remain open during delivery and after completion.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let judgment = json!({"operationId":"nonblocking-judgment","respondentId":owner,
+        "question":"Merge or replace? Proceeding with merge provisionally.","waitForAnswer":false});
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    let snapshot = status(&state, owner, org, thread).await?;
+    assert_eq!(snapshot["state"], "running");
+    assert_eq!(snapshot["questions"][0]["waitForAnswer"], false);
+    let judgment_id = snapshot["questions"][0]["id"].clone();
+    let mut changed_judgment = judgment;
+    changed_judgment["waitForAnswer"] = json!(true);
+    assert!(matches!(
+        native(&state, &delivery, "team.question", changed_judgment).await,
+        Err(AppError::Conflict(_))
+    ));
+    // Ended work refuses a progress report exactly as it refuses a new question, so a
+    // session that should not be running cannot change what a person reads.
+    let reported = json!({"progress":"The coding session finished. Running its checks."});
+    native(&state, &delivery, "team.progress", reported.clone()).await?;
+    let progress = || {
+        sqlx::query_scalar::<_, String>("SELECT progress FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    for lifecycle in ["failed", "completed", "stopped"] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(lifecycle)
+            .execute(pool)
+            .await?;
+        let question = json!({"operationId":format!("ended-{lifecycle}"),"respondentId":owner,
+            "question":"Still there?"});
+        let refusals = [
+            native(&state, &delivery, "team.question", question).await,
+            native(
+                &state,
+                &delivery,
+                "team.progress",
+                json!({"progress":"The coding session is working."}),
+            )
+            .await,
+        ];
+        for refused in refusals {
+            match refused {
+                Err(error @ AppError::Conflict(_)) => assert_eq!(
+                    axum::response::IntoResponse::into_response(error).status(),
+                    axum::http::StatusCode::CONFLICT,
+                    "{lifecycle}"
+                ),
+                other => panic!("{lifecycle}: {other:?}"),
+            }
+        }
+        assert_eq!(progress().await?, reported["progress"], "{lifecycle}");
+    }
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let late = json!({"threadId":thread,"questionId":judgment_id,"operationId":"late-judgment","answer":"Replace"});
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let answered = external(&state, &owner_grant, "team.answer", &late).await?;
+    assert_eq!(answered["state"], "completed");
+    assert_eq!(answered["questions"][0]["answer"], "Replace");
+    external(&state, &owner_grant, "team.answer", &late).await?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(
+        before, after,
+        "Late answer and retry do not reopen completed work"
+    );
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    for (operation, respondent, question) in [
+        ("product-question", owner, "CSV or JSON?"),
+        ("integration-question", commenter, "Which filename prefix?"),
+    ] {
+        let args = json!({"operationId":operation,"respondentId":respondent,"question":question});
+        native(&state, &delivery, "team.question", args.clone()).await?;
+        native(&state, &delivery, "team.question", args).await?;
+    }
+    let pending = read_pending_questions(&state, thread).await?;
+    let questions = pending["questions"].as_array().unwrap();
+    assert_eq!(
+        questions.len(),
+        2,
+        "Independent questions coexist without retry duplicates"
+    );
+    let first = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(owner))
+        .unwrap()["id"]
+        .clone();
+    let second = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(commenter))
+        .unwrap()["id"]
+        .clone();
+    let steer = json!({"threadId":thread,"operationId":"question-access-update","message":"The integration respondent can now read this thread. Keep both questions pending until their own answers arrive."});
+    message_native(&state, &chief, &steer).await?;
+    message_native(&state, &chief, &steer).await?;
+    assert_eq!(
+        read_pending_questions(&state, thread).await?,
+        pending,
+        "Authorized steering neither answers nor withdraws pending questions"
+    );
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let answer =
+        json!({"threadId":thread,"questionId":first,"operationId":"answer-product","answer":"CSV"});
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    assert!(matches!(external(&state, &owner_grant, "team.answer", &json!({"threadId":thread,"questionId":second,"operationId":"wrong-respondent","answer":"cart"})).await, Err(AppError::Forbidden)));
+    let pending = read_pending_questions(&state, thread).await?;
+    assert_eq!(pending["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pending["questions"][0]["id"], second,
+        "One answer leaves the other respondent's question pending"
+    );
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND question_id=$2",
+    )
+    .bind(thread)
+    .bind(first.as_str().unwrap().parse::<Uuid>()?)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(answers, 1, "Answer retry queues only one continuation");
+    for invalid in [
+        ExecutionContext {
+            project_id: Some(Uuid::new_v4()),
+            ..chief.clone()
+        },
+        ExecutionContext {
+            actor_id: commenter,
+            ..chief.clone()
+        },
+        ExecutionContext {
+            conversation_id: Some(conversation),
+            ..chief.clone()
+        },
+    ] {
+        assert!(matches!(
+            stop_native(&state, &invalid, &stop).await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let stopped = stop_native(&scoped, &chief, &stop).await?;
+    assert_eq!(stopped["state"], "stopped");
+    let withdrawn = stopped["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["id"] == second)
+        .unwrap();
+    assert_eq!(withdrawn["state"], "withdrawn");
+    assert!(withdrawn["answer"].is_null());
+    assert_eq!(
+        read_pending_questions(&state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        stop_native(&scoped, &chief, &stop).await?["progress"],
+        stopped["progress"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_refused_thread_message_names_only_a_call_that_works() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("team_refused_message", 8).await?;
+    let result = refusals(&schema.pool(), "test-only".into()).await;
+    schema.drop().await?;
+    result
+}
+
+/// A client's message to work that takes none: the refusal stores nothing and moves
+/// nothing, answers the same key alike, and its recovery names a retry only when
+/// `team.retry` takes one.
+async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = contract_state(pool, url).await?;
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+        .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
+        .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).execute(&mut *tx).await?;
+    let opening = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,attempts) VALUES($1,$2,'Use the shared Button.','delivered',1)")
+        .bind(opening).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let call = |operation: &'static str, args: Value| {
+        let (state, owner_grant) = (state.clone(), owner_grant.clone());
+        async move { external(&state, &owner_grant, operation, &args).await }
+    };
+    let message = |key: &'static str| {
+        call(
+            "team.message",
+            json!({"threadId":thread,"operationId":key,"message":"Make the button blue."}),
+        )
+    };
+    let retry = |delivery: Uuid, key: &'static str| {
+        call(
+            "team.retry",
+            json!({"threadId":thread,"deliveryId":delivery,"operationId":key}),
+        )
+    };
+    let lifecycle = |work: &'static str| async move {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(work)
+            .execute(pool)
+            .await
+    };
+    // The work's state, when it last moved, every delivery's state and the retries taken.
+    let snapshot = || async {
+        let work: (String, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT state,updated_at FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        let deliveries: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,state FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        )
+        .bind(thread)
+        .fetch_all(pool)
+        .await?;
+        let retries: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        anyhow::Ok((work, deliveries, retries))
+    };
+    let refused = |result: AppResult<Value>| match result {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => (message, recovery),
+        other => panic!("expected a refusal with its recovery: {other:?}"),
+    };
+
+    // Running work takes the message; then everything is delivered.
+    message("while-running").await?;
+    sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=1 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+
+    // Blocked work with no blocked or spent delivery, as a stall sweep or the session
+    // ceiling leaves it: the refusal names no retry, because `team.retry` takes none, and
+    // names new work instead.
+    lifecycle("blocked").await?;
+    let before = snapshot().await?;
+    let first = refused(message("while-blocked").await);
+    assert!(matches!(
+        retry(opening, "retry-nothing-blocked").await,
+        Err(AppError::Conflict(_))
+    ));
+    assert_eq!(
+        first.1,
+        "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
+        "{first:?}"
+    );
+    // The same key is refused alike, and a refusal stores and moves nothing.
+    assert_eq!(refused(message("while-blocked").await), first);
+    assert_eq!(snapshot().await?, before);
+
+    // With a delivery that spent its budget, or one blocked on its authority or session,
+    // the refusal names the retry and that retry is taken.
+    const BLOCKED_RETRY: &str = "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.";
+    for (delivery, failure, key, retry_key) in [
+        ("exhausted", None, "while-exhausted", "retry-exhausted"),
+        (
+            "blocked",
+            Some("authority_or_session"),
+            "while-authority-blocked",
+            "retry-authority",
+        ),
+    ] {
+        lifecycle("blocked").await?;
+        sqlx::query("UPDATE team_deliveries SET state=$2,failure_code=$3 WHERE id=$1")
+            .bind(opening)
+            .bind(delivery)
+            .bind(failure)
+            .execute(pool)
+            .await?;
+        let (_, recovery) = refused(message(key).await);
+        assert_eq!(recovery, BLOCKED_RETRY, "{delivery}");
+        retry(opening, retry_key).await?;
+    }
+
+    // Failed work names a retry of its latest delivery, and that retry is taken.
+    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    lifecycle("failed").await?;
+    let (_, recovery) = refused(message("after-failure").await);
+    assert_eq!(
+        recovery,
+        "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body."
+    );
+    let latest: Uuid = sqlx::query_scalar(
+        "SELECT id FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?;
+    retry(latest, "retry-failed").await?;
+
+    // After the work ended, a replay of the accepted key changes nothing.
+    lifecycle("completed").await?;
+    let before = snapshot().await?;
+    message("while-running").await?;
+    assert_eq!(snapshot().await?, before);
+
+    // A blocked thread in an archived project, where new work cannot start, never reaches
+    // that refusal: an archived project allows only reads. The owner's connection lives in
+    // another project and still covers this one.
+    let home = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home','home')")
+        .bind(home)
+        .bind(org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(home).bind(org).bind(owner).execute(pool).await?;
+    sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1")
+        .bind(grant)
+        .bind(home)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(grant)
+    .bind(org)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    lifecycle("blocked").await?;
+    let covering = agent_access::active_grant(&state, grant, project).await?;
+    let archived = external(
+        &state,
+        &covering,
+        "team.message",
+        &json!({"threadId":thread,"operationId":"while-archived","message":"Make the button blue."}),
+    )
+    .await;
+    assert!(matches!(archived, Err(AppError::Forbidden)), "{archived:?}");
     Ok(())
 }

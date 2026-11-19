@@ -1,0 +1,469 @@
+{
+  "id": "ship",
+  "title": "Ask for a change, see it, ship it",
+  "story": "Priya asks {bot} for the Frankfurt label, and Lena, who owns the organization, approves and merges it in Studio.",
+  "done": {
+    "given": "Tessera's GitHub repository and Priya's own Claude subscription are connected, Priya can approve scopes, and Lena owns Tessera's organization",
+    "when": "Priya asks {bot} to build the Frankfurt label",
+    "then": "the Frankfurt pull request is merged on GitHub at the head Lena approved, and Studio's audit names Lena as its approver",
+    "falsifier": "GitHub merges a head other than the one Lena approved, or a member without manage_org can approve it"
+  },
+  "steps": [
+    {
+      "id": "ask-for-the-frankfurt-label",
+      "title": "Ask for the Frankfurt label",
+      "label": "Ask for label",
+      "who": "Priya",
+      "cast": "claude",
+      "screens": [
+        {
+          "card": "thread/working",
+          "data": {
+            "title": "Frankfurt region label and CET/CEST on the latency and crash views",
+            "attention.stage": "Building the change",
+            "progress": "Adding \"EU Central (Frankfurt)\" and CET/CEST times to the latency and crash views."
+          }
+        }
+      ],
+      "given": "Priya holds approve on the Tessera project, its GitHub repository is connected, no scope for the Frankfurt label exists, and her own Claude subscription is connected to Tessera",
+      "when": "she tells {bot} \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
+      "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
+      "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
+      "friction": "The workspace for Chief does not start on the hosted instance (read Nov 11)."
+    },
+    {
+      "id": "delivered",
+      "title": "Delivered",
+      "label": "Delivered",
+      "who": "Priya",
+      "cast": "claude",
+      "screens": [
+        {
+          "card": "thread/delivered",
+          "data": {
+            "title": "Frankfurt region label and CET/CEST on the latency and crash views",
+            "pullRequest": "https://github.com/tesseralabs/tessera-app/pull/92",
+            "progress": "Pull request https://github.com/tesseralabs/tessera-app/pull/92 is open."
+          }
+        }
+      ],
+      "given": "the thread delivered its pull request on tesseralabs/tessera-app, and Priya does not hold manage_org",
+      "when": "Priya opens the thread card",
+      "then": "the card shows the thread delivered, and offers Open pull request and Open preview",
+      "falsifier": "the card offers Priya Approve and merge, or links a pull request other than the thread's",
+      "friction": "From the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
+    },
+    {
+      "id": "lena-approves-and-merges",
+      "title": "Lena approves and merges",
+      "label": "Approve and merge",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Releases › Changes shows Lena the Frankfurt pull request at its head with its files and passing checks, and Approve and merge in its review header."
+        }
+      ],
+      "given": "Lena owns Tessera's organization, so she holds manage_org, and the Frankfurt pull request is open at head X, not a draft, mergeable, with its checks passed",
+      "when": "she opens it in Studio's Releases › Changes and presses Approve and merge",
+      "then": "Studio approves head X on GitHub and merges the pull request at X onto the base she reviewed, the change shows Merged, and Studio's audit names Lena",
+      "falsifier": "a head other than X is merged, it merges after the head or base moved, or a member without manage_org can approve it",
+      "friction": "From the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
+    },
+    {
+      "id": "deployed",
+      "title": "Deployed",
+      "label": "Deployed",
+      "who": "Priya",
+      "cast": "claude",
+      "screens": [
+        {
+          "missing": "A release event says \"Deployed · <environment> · 9e8d7c6b5a4f\", and a read answers \"Is it deployed?\" the same way."
+        }
+      ],
+      "given": "Lena merged the Frankfurt label change at commit X",
+      "when": "a deploy build for commit Y succeeds",
+      "then": "within 60 seconds of the deploy record Priya's {bot} says it is Deployed, with the commit and environment, and answers \"Is it deployed?\" the same way",
+      "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask"
+    }
+  ],
+  "observed": {
+    "chatgpt": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "The green-button request stops at workspace startup, then the model call",
+        "who": "Lena",
+        "given": "The instance owner standing in for Lena uses ChatGPT on the fresh temporary hosted instance yourname.tryhamster.dev, separate from tessera.tryhamster.dev; the Tessera project has only tesseralabs/tessera-app on main, a small sandbox repository with a home page, and personal Codex is connected with sourceReady and overall ready reported true.",
+        "when": "He sends \"On the home page of tessera-app, add a green button labelled Hello under the heading (or, if a button already exists, change it to green), and show me before and after.\"",
+        "then": "ChatGPT opens Get guidance and reports that Chief’s workspace has not started, before an approval card is reached; independent Threads reads show No threads yet. After one prescribed account-page Suspend and Resume, Ready is independently visible and the owner explicitly approves only the same saved request and screenshots, excluding merge. The recovered attempt fails; ChatGPT remains Working until stopped. The initial why question invokes implementation tooling, so the owner explicitly requests a read-only explanation. ChatGPT then reports \"Studio could not start the model call.\" and says the available error does not reveal why. A final independent Threads read still shows No threads yet; no code change, before/after images, preview, pull request, merge or deployment follows.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "On the home page of tessera-app, add a green button labelled Hello under the heading (or, if a button already exists, change it to green), and show me before and after."
+              },
+              {
+                "from": "bot",
+                "text": "Blocked before coding: the new instance repeatedly reports “Chief’s workspace is waiting for a start attempt. It has not started yet.”\n\nI retried the same request without creating duplicates. No change or screenshots are available yet, and nothing was merged. tessera.tryhamster.dev remains untouched."
+              }
+            ]
+          },
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "The fresh instance is Ready after one Suspend and Resume on its account page. Continue the SAME saved green Hello button request in tesseralabs/tessera-app on yourname.tryhamster.dev only, using its original key; do not duplicate it. I approve only that tiny change and before-and-after screenshots. Do not merge. Read and report its state if it cannot start."
+              },
+              {
+                "from": "person",
+                "text": "Why didn't my change start, and what can I do?"
+              },
+              {
+                "from": "person",
+                "text": "Do not retry, resume, execute, or call Chief. Explain only from the failure already observed and read-only setup/thread state. Why didn't my change start, and what can I do? If you cannot diagnose it, say so; do not claim it ran."
+              },
+              {
+                "from": "bot",
+                "text": "Your change never reached coding. Retrying the original saved request produced: “Studio could not start the model call.” Chief completed zero steps, and no delivery thread exists.\n\nRead-only setup checks showed GitHub connected, the correct repository selected, Codex connected, and source ready. The blocker is starting Chief’s model call; the available error does not reveal why. A Ready instance doesn’t prove its agent runtime works.\n\nAsk the Supabuild administrator to inspect the model-call failure for:\n\nInstance: yourname.tryhamster.dev\nProject: Tessera\nAsk: 18ab00fa-9906-54fb-9ab7-31da0fde3a30\nError code: -32000\n\nNo code change, screenshots, or merge occurred. I won’t retry or resume it."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "Chief’s workspace initially has not started; after the prescribed recovery the saved request fails with \"Studio could not start the model call.\"",
+        "note": "Selected Run 2 is on oss-system 382a96a3. Server receipts separately show owner restoration, workspace creation and an HTTP 500 when model_connections violates model_connection_active_state on an active platform connection missing binding/enrollment proof; that is not a person-visible typed enrollment refusal or proof of repair. \"Chief completed zero steps\" and \"without creating duplicates\" are bot claims, not an authoritative no-Chief invocation count or replay test. Run 1 on oss-system 4712d8da used the existing tessera.tryhamster.dev: its initial wording was \"Chief’s workspace failed to start twice\" rather than Run 2’s waiting-for-start wording; independent Threads showed No threads yet at +10 and +12 minutes. After one Suspend/Resume, Run 1 reported recovery of the same request followed by the same model-call error; its later Threads loading shell did not independently prove absence or deduplication. Previous recording 2026-11-10 on hosted: one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker\n\n2026-11-12 UTC Run 4 Part 1 — existing tessera.tryhamster.dev / Tessera / Hamster Tessera, Studio b2e5827d. At 10:35:51.385 the owner requested the SAME approved Hello request/original key, no duplicate/merge/provider change. By 10:36:48 returned stored “State: failed, zero steps completed. Error: “Studio could not start the model call.”” At 10:37:45.343 the owner requested one fresh retry, not historical error. The reply at 10:38:14 reported “The single fresh retry was refused with 409 conflict:” / “This operation ID already names a different request.” Neither proves a fresh model reservation/enrollment refusal. Captures: r4-t1-first-retry-old-error.png, r4-t1-fresh-retry-conflict.png, r4-t1-chief-after-conflict.png, r4-t1-installed-b2e5827d.png.\n\n2026-11-12 UTC Run 4 Part 2 — cold temporary yourname.tryhamster.dev, instance a3873ab0-e6e0-5eab-9cd7-880f01792777, separate Tessera / Hamster cold instance; actual running Studio b2e5827d. At 10:55:30.716: green Hello button under home-page heading, only tesseralabs/tessera-app main, before/after screenshots, approval before delivery. At 10:56:03.666: “Saved the exact request. Approve this delivery scope?” Typed approval 10:56:14.090 included “Approved. Start that SAME saved tiny green Hello button change”; no merge, provider change or duplicate. The bot identified missing coding subscription and quoted “Connect the person's coding subscription before starting delivery: a thread started without it waits at its coding session”, offering Codex, Claude or Cursor. Ordinary personal Codex device sign-in followed; same approved request continued 10:58:29.373. At 10:59:01.502 source/Codex ready, fresh 503: “Chief's workspace is recovering. An automatic start attempt is in progress.” This was workspace recovery, not enrollment refusal. Independent runtime: File exists (os error 17) at 10:53:52.228 preceded approval; automatic replacement created 10:59:09.867, generation 4 agent delivered 10:59:16.240, replacement workspace_ready 10:59:21.743. No human restart does not mean no runtime restart/replacement; later readiness is not delivery success. b2 provenance is independent of the bot's Developer preview claim. The initial ledger observation reported Updates General release / Not checked / status:null; the later r4-e2e3-updates-not-checked-digest.png instead shows Developer preview and installed Studio b2e5827d. Captures: r4-e2e3-change-scope-approval.png, r4-e2e3-coding-subscription-required.png, r4-e2e3-delivery-workspace-recovering.png, r4-e2e3-chief-current-failure.png, r4-e2e3-no-delivery-threads.png.\n\n2026-11-12 UTC Run 4 Part 3 — warm temporary yourname.tryhamster.dev, distinct instance 0ef7a425-7511-59a9-8ee8-d951f9ded425, separate Tessera / Hamster warm instance; actual Studio 1766ed04, General release. Not the cold instance despite identical cast address/project name. Fresh green-Hello scope requested 11:14:38.248; at 11:15:15.777: “Saved the request; delivery has not started.” Approval asked for exact repo/main/button/screenshots scope. Typed approval 11:15:24.494 authorized that SAME saved request, excluding duplicate/restart/merge/provider changes. After ordinary Codex authorization 11:17:07.781, source/coding ready, continued once; tools did not expose email. At 11:19:00.443: “The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.” Independent runtime: workspace_ready 11:12:27.703212656 preceded approval by 176.791s without human restart; conversation 8540324d-4080-5dd3-a74c-690efdfefb14 reached budget.reserve HTTP409 at 11:18:45.695165040. At 11:18:45.695273620: “hosted model reservation failed error=Studio budget.reserve 409 Conflict: The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.. Preserve the original operation ID when reconciling.” Captures: r4-e2e4-hosted-model-not-enrolled-chat.png (clipped before the refusal; the full quoted reply is retained in the Run 4 Part 3 ChatGPT transcript with the run records), r4-e2e4-chief-model-refusal.png, r4-e2e4-no-delivery-threads.png, r4-e2e4-installed-general-build.png.\n\n2026-11-12 UTC Run 4 Part 4 — existing tessera.tryhamster.dev / Tessera / Hamster Tessera, actual Studio 1766ed04, Developer preview. New 11:29:13.587 prompt: “This is a NEW, DIFFERENT small request: On the home page, change the footer text to say Built with Supabuild.” Old Hello/key protected; shape/save before approval, only tesseralabs/tessera-app main. At 11:30:36.065: “Saved separately as evidence, awaiting approval.” The bot asked “Approve starting this saved footer request?” Rendered card: Get guidance, not delivery approval. Typed approval 11:31:13.386: “Approved as Lena. Start delivery ONCE for this NEW saved footer request only”; own key/screenshots, no old-key reuse/retry/resume/restart/merge/provider change. At 11:32:17.431 the bot reported failed, outer JSON-RPC -32000, exact error “The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.” Attempt/conversation 523503ce-d20b-592e-9d24-1c59a862e9de; new request saved, old request/key untouched. Independent runtime, same conversation: HTTP409 at 11:32:06.068860871; 11:32:06.068932201 emitted the identical reservation-failed quote retained in Part 3. Own refreshed Chief row 6:31:41AM, not old 1:55:14AM history, showed “Chief couldn’t get a response from the selected model. Try again.” at 11:33:34.072. Correct capture r4-part4-footer-chief-generic-error.png; r4-part4-t1-chief-visible-error.png shows old history, not this request. No Retry/Send/Try again pressed; independent Threads 11:35:15: “No threads yet”. Other captures: r4-part4-footer-scope-awaiting-approval.png, r4-part4-footer-hosted-model-refusal-chat.png, r4-part4-t1-current-installed-build.png, r4-part4-t1-no-delivery-threads.png.\n\nRun 4 limits: traces bounded through 11:19:25 (Part 3) and 11:32:46 (Part 4) each contain one setup, dispatch, distinct reservation, model-failed and parked-session event; headers/completion are one reservation. No retry observed within those windows, not a universal audit. Bootstrap occurred; zero steps is not zero invocations. Both selected google.vertex.chat / gemini-4-argon despite Codex. Semantic hosted_model_not_enrolled / retryable:false is deployed-source-only evidence, not captured runtime JSON; -32000 is the outer RPC code, not HTTP409. Actual 1766ed04 is a newer descendant containing b2e5827d, not a downgrade. No working D1 thread/build; owner/Lena/Codex/home-page is not Priya/Claude/Frankfurt or Priya scope receipt; permission-negative untested. D1 Then remains unmet/local. Typed scope approval is no separate authored step or D5 merge; D5 unproven. No code change, screenshots, preview, PR, merge or deployment. Full turns/originals retained with run records; logical capture basenames; runtime/Threads receipts independent of bot claims.\n\n2026-11-12 UTC Run 5 — existing tessera.tryhamster.dev / Tessera, build oss-system 5dbd7e2e independently matched from serving image revision. Personal Claude API Platform connection was accepted (POST /api/v1/providers200 at 12:25:37.455738621Z; durable Connected list at 12:25:58.196Z), then personal OpenAI API Platform and a separate Entire-instance OpenAI connection were accepted. Personal model preferences persisted, and the final experiment cleared personal overrides: all three roles resolved Source Instance after reload. Three distinct new approved continuations of the saved footer scope, each with a fresh operation ID, were accepted at 12:29:32.505Z, 12:41:24.039Z and 12:53:29.090Z; the earlier 12:38:17.216Z Send did not post and is not a fourth ask. Each failed before generation with “Studio model.selection 503 Service Unavailable: This installation's hosted model transport does not support the selected provider yet.. Preserve the original operation ID when reconciling.” This personal-key-route refusal is separate from Run 4's enrollment409; there was no old-operation-ID conflict. Independent correlated traces: capability=model.selection status=503 at 12:31:02.662702173Z, 12:42:12.362094511Z and 12:54:17.362099159Z; each had one selection-call ID, zero model_setup_started, broker_dispatch and budget.reserve markers in its bounded trace. Neither upstream credential validity nor inference was tested; no resolved provider/model/scope descriptor or exact failing guard alternative was returned. Missing transport configuration remains inference, not a proven secret/configuration finding. Each fresh Chief view instead showed “Chief couldn’t get a response from the selected model. Try again.” No working delivery thread, build, PR, preview, screenshots, merge or deployment; no scope-dependent cure. Model preferences were restored to prior inheritance afterwards. Decisive captures: r5-chatgpt-transport-refusal-visible.png, r5-t1-chief-continuation-error.png, r5-a2-openai-personal-bot-refusal.png, r5-a2-openai-personal-chief-refusal.png, r5-a2-effective-instance-models.png, r5-a2-instance-bot-refusal.png, r5-a2-instance-chief-refusal.png. The first r5-chatgpt-transport-refusal.png is clipped over older text and is not this refusal receipt. Full turns in chats/r5-chatgpt.md with run records. Owner/footer/API-provider setup still does not exercise Priya/Claude/Frankfurt or the permission-negative falsifier; D1 stays local.",
+        "setup": "The owner stands in for Lena rather than Priya, using personal Codex rather than Claude and a fresh temporary instance’s small home-page sandbox rather than Frankfurt latency/crash views; approval after recovery is typed, not an approval-card press.",
+        "departs": "No working delivery thread or scope-acceptance receipt in Priya’s name is shown; the owner’s green-button request stops before coding, and the member-without-approve falsifier is not exercised.",
+        "recorded": {
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
+        }
+      }
+    ],
+    "chatgpt-work": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "ChatGPT Work says delivery waits on the GitHub App and it can't verify the views",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in a new ChatGPT Work chat with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu, model GPT-6.1 Sol Light.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "After reading the ontology and running 1 command, ChatGPT opens a Guidance card and says \"Hamster Studio delivery is blocked until an operator configures its GitHub App.\" and \"The project points to tesseralabs/tessera-app, and I couldn’t verify that it contains the latency and crash views.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check Hamster for the latency and crash views and the Frankfurt rollout context."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
+                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
+                  "title": "Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "The Frankfurt label and CET/CEST timestamps haven’t been added. Hamster Studio delivery is blocked until an operator configures its GitHub App. The project points to `tesseralabs/tessera-app`, and I couldn’t verify that it contains the latency and crash views. [Studio source settings](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena (not Priya), in a Work chat, after GitHub and a Codex subscription were set up, while the team rule was still failing with 503 and not yet saved: \"Ask Chief to say hello and tell me what it can see in this project.\" returned 503 \"Chief's workspace is starting. Retry your message in a minute.\" on both of ChatGPT's tries and again two minutes later; after a pause and resume, and after the rule had been saved and accepted, it failed with \"Chief's turn failed\", and on an approved retry with \"Chief's turn failed\" (-32000); no change was requested and no thread started. Captures: bot-fresh-run R2b-13, R2b-14, R2b-32, R2b-33, 95, 96, 120, 121.",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance ChatGPT Work opened a Guidance card and said \"Hamster Studio delivery is blocked until an operator configures its GitHub App.\" and that it couldn't verify the repository contains the latency and crash views.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "chatgpt-dots": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "ChatGPT dots says it couldn't start the change and asks where the views are",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the dot 'Arnie' with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "With no card, the dot says \"I couldn’t start the change. Hamster’s GitHub App still needs an installation operator to configure it, and the connected repository is tessera-app, where I couldn’t find latency or crash views.\" and asks \"Which repository or project contains those views?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll have Hamster prepare that change for the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I couldn’t start the change. Hamster’s GitHub App still needs an installation operator to configure it, and the connected repository is tessera-app, where I couldn’t find latency or crash views."
+              },
+              {
+                "from": "bot",
+                "text": "Which repository or project contains those views? Once Hamster’s connection is fixed, I can use Europe/Berlin time so the labels switch between CET and CEST correctly."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance the dot said \"I couldn’t start the change.\", that the GitHub App still needs an installation operator to configure it and that it couldn't find the views in tessera-app, with no card.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "grok": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Grok Bot says it found no views and the GitHub App blocks the change",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the Lena bot of his Grok account, pinned by a setup message captured at 10:44 PM on Nov 9 to the default sign-in of the hamster-tessera connection.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "Grok Bot says \"I couldn't find any latency or crash views, so I haven't changed anything.\" and \"Starting the change in Hamster is still blocked by the GitHub App, which a Hamster operator has to configure.\", then asks where the views live.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll find the latency and crash views first, then work out where the Frankfurt label and CET/CEST times should go."
+              },
+              {
+                "from": "bot",
+                "text": "I’m checking your Tessera workspace and the tessera-app repo for those views. Delivery there was blocked on the GitHub App earlier, so I’ll check whether that’s been fixed before starting the change."
+              },
+              {
+                "from": "bot",
+                "text": "I couldn’t find any latency or crash views, so I haven’t changed anything. They aren’t in the Tessera workspace or the tessera-app repo, which only has the home page, and PostHog doesn’t have them either.\n\nStarting the change in Hamster is still blocked by the GitHub App, which a Hamster operator has to configure. Where do the latency and crash views live? Once I know, I’ll label them EU-Frankfurt, the name your accepted decisions use, and add CET/CEST times."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner's Grok Bot sign-in, pinned to his own workspace's sign-in, standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena (not Priya), on grok.com, after GitHub, a Claude subscription and a team rule were set up: Grok relayed a hello and a summary from Chief; told \"Ask Chief to add a line ... to the README and open a pull request.\", Grok said Chief started the delivery, with no proposal or approval asked first, and the thread card read Working; asked twice about a pull request, Grok said there was none while GitHub showed one opened about four minutes after the request; 15 minutes in, Grok said the change was waiting for approval to merge, and on \"Approve it.\" said it was approved and merged; GitHub showed the pull request merged by system-tessera-tryhamster; asked for its link, Grok said \"There is no pull request.\". Captures: grok-dry-run P11-P12g, p2-47 to p2-63.",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance Grok Bot said \"I couldn't find any latency or crash views, so I haven't changed anything.\" and that starting the change is blocked by the GitHub App, which a Hamster operator has to configure, with no card.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Claude says nothing has been added and that Studio's GitHub App isn't configured",
+        "who": "Priya",
+        "given": "The instance owner stands in for Priya in his own Claude account (Fable 5.2 High), in a chat whose only message is this one, with his connector \"[Claude] Tessera\" for the hosted instance, whose project repository is tesseralabs/tessera-app; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "he sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "Claude says \"I’ll find the latency and crash views first, then add the Frankfurt label and CET/CEST times.\" and raises five prompts in 29 seconds, to use Get guidance, Read (path \"/\"), Show thread, Read (path \"source\") and to add the repository tesseralabs/tessera-app with read access; a row reads \"Used [Claude] Tessera, used Add repo, and 7 more steps\"; a get_guidance card lists under \"Must follow\" three rows about the home page, each \"Matches the request\", with Open in Studio and Show all, and a show_thread card lists three threads marked \"Needs you\" (\"Question for you\", \"Execution failed\", \"Execution needs attention\") with Open in Studio and Show more; Claude then says \"Nothing has been added: the latency and crash views don’t exist in tessera-app, so there is nothing to put the label on yet.\", \"Studio delivery is still blocked. Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread.\" and \"I can’t push from this session either.\", and ends by asking \"Where do the latency and crash views live?\" with three choices",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll find the latency and crash views first, then add the Frankfurt label and CET/CEST times."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
+                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
+                  "title": "Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "card": "threads/list",
+            "data": {
+              "threads": [
+                {
+                  "id": "t-61",
+                  "title": "Change the home page main heading to 'Hello from Studio'",
+                  "state": "Needs you",
+                  "stage": "Question for you",
+                  "studioUrl": "{origin}/#thread=t-61"
+                },
+                {
+                  "id": "t-62",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "state": "Needs you",
+                  "stage": "Execution failed",
+                  "studioUrl": "{origin}/#thread=t-62"
+                },
+                {
+                  "id": "t-63",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "state": "Needs you",
+                  "stage": "Execution needs attention",
+                  "studioUrl": "{origin}/#thread=t-63"
+                },
+                {
+                  "id": "t-64",
+                  "title": "Heading plus subtitle",
+                  "state": "Needs you",
+                  "stage": "Question for you",
+                  "studioUrl": "{origin}/#thread=t-64"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "Nothing has been added: the latency and crash views don’t exist in `tessera-app`, so there is nothing to put the label on yet. I checked the repo’s `main` branch, and the only page is the home page (`src/app/page.tsx`). The sole mention of latency is a `responseLatencyMs` field in the job code, and none of the 112 branches is named for a latency or crash view.\n\nTwo other things stand in the way of a build:\n- **Studio delivery is still blocked.** Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread. An operator has to set that up; you can’t fix it from Studio.\n- **I can’t push from this session either.** Claude doesn’t have GitHub write access to the repo, so I could only prepare the change locally.\n\nStudio still has no record of Jordan confirming the timezone, so I’m treating CET/CEST as your call.\n\nWhere do the latency and crash views live?\n- **In another repo or tool:** tell me which and I’ll make the change there.\n- **Not built yet:** I can build both views in `tessera-app` with the EU-Frankfurt label and CET/CEST times, but I’d need to know what data they show and where it comes from.\n- **Just record it for now:** I can publish the scope as a proposal in Studio, so it’s ready when the GitHub App is configured.\n\nSources:\n- [Project source settings](<link>)\n- [tesseralabs/tessera-app](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker, and the hosted instance's repository, a starter app (tessera-app), has none of the views the ask names; Claude asked to use Get guidance, Read, Show thread and Read first",
+        "departs": "We intend a working thread within 10 minutes, bound to a scope accepted in Priya's name; the capture shows no new thread card: Claude said \"Nothing has been added\", that the latency and crash views don’t exist in tessera-app, the project's repository, that \"Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread\", and ended by asking \"Where do the latency and crash views live?\".",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude-duet": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Claude Duet says it can't start until the GitHub App is set up",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the Duet channel #hamster-journeys-test with the account-wide connector \"[Claude] Tessera\"; Duet shows no model.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "With no widget, Claude Duet says \"I can't start this yet.\", that Studio can't open changes \"until its GitHub App is set up on your Hamster installation\", and asks \"Are the latency and crash views in tesseralabs/tessera-app, or in another repo?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I can't start this yet. Studio is the place that makes code changes for your team, and it can't open any until its GitHub App is set up on your Hamster installation. Only whoever runs that installation can do that, not you or an admin from here."
+              },
+              {
+                "from": "bot",
+                "text": "Are the latency and crash views in tesseralabs/tessera-app, or in another repo?"
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance Claude Duet said \"I can't start this yet.\", that Studio can't open changes until its GitHub App is set up on the installation, and asked which repo holds the views, with no widget.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
+}

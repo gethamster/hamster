@@ -127,6 +127,23 @@ fn refuse(status: StatusCode) -> Response<Body> {
     response
 }
 
+/// This owner process: its component, source commit and instance.
+fn version() -> Response<Body> {
+    use system_service_lifecycle::version::Version;
+    static VERSION: std::sync::OnceLock<Version> = std::sync::OnceLock::new();
+    let version = VERSION.get_or_init(|| Version::of("thread-owner", option_env!("GIT_SHA")));
+    let mut response = Response::new(
+        Full::new(Bytes::from(serde_json::to_vec(version).unwrap_or_default()))
+            .map_err(|never| match never {})
+            .boxed(),
+    );
+    response.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 /// No live route for this environment yet, e.g. just after the owner restarted.
 /// Nothing was forwarded, so Studio may resend the same delivery.
 fn not_ready() -> Response<Body> {
@@ -184,6 +201,15 @@ async fn handle(
     http: &reqwest::Client,
     audience: &str,
 ) -> Response<Body> {
+    if request.method() == hyper::Method::GET {
+        // The owner's own answers, for a platform's probe and for a release that tells
+        // the owner it started from the one it replaces. They forward nothing.
+        match request.uri().path() {
+            "/healthz" => return refuse(StatusCode::NO_CONTENT),
+            "/version" => return version(),
+            _ => {}
+        }
+    }
     let Some((name, forwarded)) = split(request.uri().path()) else {
         return refuse(StatusCode::NOT_FOUND);
     };
@@ -193,21 +219,28 @@ async fn handle(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let authorized = request
+    let assertion = request
         .headers()
         .get("x-studio-assertion")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|token| {
-            system_identity::proof::verify::<serde_json::Value>(
-                token,
-                &route.verify_key,
-                &route.principal,
-                audience,
-                now,
-            )
-            .is_ok()
-        });
-    if !authorized {
+        .and_then(|value| value.to_str().ok());
+    let verified = assertion.map(|token| {
+        system_identity::proof::verify::<serde_json::Value>(
+            token,
+            &route.verify_key,
+            &route.principal,
+            audience,
+            now,
+        )
+    });
+    if !matches!(verified, Some(Ok(_))) {
+        // The key is this generation's. Studio signs for the binding it resolved, so a
+        // request it signed before this sandbox started its current generation in place
+        // lands here too: Studio resolves the route again before treating it as refused.
+        let reason = match verified {
+            None => "no assertion",
+            Some(_) => "the assertion does not verify for the serving generation",
+        };
+        eprintln!("minion owner: ingress refused a request for {name}: {reason}");
         return refuse(StatusCode::UNAUTHORIZED);
     }
     let mut target = format!("http://127.0.0.1:{}/{forwarded}", route.port);

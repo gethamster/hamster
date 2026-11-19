@@ -2,6 +2,8 @@
 //! team workspace that is requested, starting, lost or asleep cannot be routed to, but
 //! it must not hide them: the Chief page once showed no conversations and only "The team
 //! workspace is not active." while the workspace was being recovered.
+//! Saved delivery receipts also remain readable; a failed workspace cannot turn a
+//! previously uncertain delivery into a definitive no-delivery refusal.
 
 use super::fake_harness::Environment;
 use super::*;
@@ -96,19 +98,78 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             user_id: actor,
             session_id: Uuid::new_v4(),
         };
-        for phase in ["requested", "starting", "lost", "suspended"] {
-            sqlx::query("UPDATE team_workspaces SET phase=$2 WHERE project_id=$1")
+        let delivered_operation = Uuid::new_v4().to_string();
+        let uncertain_operation = Uuid::new_v4().to_string();
+        let saved_receipt = json!({"sessionId":"chief-session","deliveryId":delivered_operation});
+        for (operation, result) in [
+            (&delivered_operation, Ok(saved_receipt.clone())),
+            (&uncertain_operation, Err(AppError::Unavailable("Response lost.".into()))),
+        ] {
+            let operations::Reservation::Held(lease) = operations::begin(
+                &state, org, chief, actor, operation, "agent_message",
+                &json!({"text":"Already attempted","sourceKind":"human"}),
+            ).await? else {
+                panic!("new operation must reserve delivery");
+            };
+            operations::finish(&state, org, actor, operation, &lease, &result).await?;
+        }
+        assert!(matches!(
+            send(&state, Uuid::new_v4(), chief, &delivered_operation, "Already attempted").await,
+            Err(AppError::Forbidden)
+        ), "a saved receipt must not bypass conversation authorization");
+        // A lost workspace with no recorded failure is recovered automatically, so a read
+        // retries. One that parked with a failure class needs an operator.
+        for (phase, failure) in [
+            ("requested", None),
+            ("starting", None),
+            ("lost", None),
+            ("lost", Some("access_denied")),
+            ("suspended", None),
+        ] {
+            let parked = failure.is_some();
+            sqlx::query("UPDATE team_workspaces SET phase=$2,start_failure_class=$3 WHERE project_id=$1")
                 .bind(project)
                 .bind(phase)
+                .bind(failure)
                 .execute(&pool)
                 .await?;
+            let unavailable = load(&state, actor, chief, "read").await;
             assert!(
-                matches!(
-                    load(&state, actor, chief, "read").await,
-                    Err(AppError::Unavailable(_))
-                ),
+                if parked {
+                    matches!(unavailable, Err(AppError::WorkspaceStartFailed(_)))
+                } else {
+                    matches!(unavailable, Err(AppError::Unavailable(_)))
+                },
                 "{phase}: nothing routes to a workspace that is not serving"
             );
+            assert_eq!(
+                send(&state, actor, chief, &delivered_operation, "Already attempted").await?,
+                saved_receipt,
+                "{phase}: a committed receipt does not need a live workspace"
+            );
+            assert!(matches!(
+                send(&state, actor, chief, &delivered_operation, "Different request").await,
+                Err(AppError::Conflict(_))
+            ), "{phase}: receipt replay still checks the request hash");
+            assert!(matches!(
+                send_system(&state, actor, chief, &delivered_operation, "Already attempted").await,
+                Err(AppError::Conflict(_))
+            ), "{phase}: receipt replay still checks the source kind");
+            assert!(matches!(
+                send(&state, actor, chief, &uncertain_operation, "Already attempted").await,
+                Err(AppError::Unavailable(_))
+            ), "{phase}: an uncertain delivery cannot become a definitive refusal");
+            let (status, released): (String, bool) = sqlx::query_as(
+                "SELECT state,lease_until IS NULL FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3"
+            ).bind(org).bind(actor).bind(&uncertain_operation).fetch_one(&pool).await?;
+            assert_eq!(status, "unknown", "{phase}: preserve delivery uncertainty");
+            assert!(released, "{phase}: route refusal releases the operation lease");
+            if parked {
+                assert!(matches!(
+                    send(&state, actor, chief, &Uuid::new_v4().to_string(), "New message").await,
+                    Err(AppError::WorkspaceStartFailed(_))
+                ), "a never-dispatched message can still report a definitive workspace failure");
+            }
             let Json(listed) = list(
                 State(state.clone()),
                 user,

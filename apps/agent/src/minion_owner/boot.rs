@@ -66,6 +66,9 @@ impl Binding {
     pub fn sandbox_id(&self) -> &str {
         &self.sandbox_id
     }
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
     /// The thread a minion binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
@@ -248,6 +251,13 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
 
 /// The member's non-secret Codex account. OpenShell does not project custom
 /// provider profile config into the sandbox, so Studio sends it with activation.
+/// The boot `coding.json`, when this Studio's activation says whether it offers the
+/// built-in coding session.
+fn hosted_coding(activation: &Value) -> Option<Vec<u8>> {
+    let offered = activation["hostedCoding"].as_bool()?;
+    serde_json::to_vec(&serde_json::json!({"hostedCoding": offered})).ok()
+}
+
 fn codex_account_environment(activation: &Value) -> String {
     match activation["codexAccountId"].as_str() {
         Some(account) if crate::provider_environment::valid_account(account) => {
@@ -388,8 +398,35 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect::<String>();
-    if crate::model_broker::owner_config()?.is_some() {
+    if std::env::var_os("SYSTEM_AGENT_OPENSHELL_VERTEX_PROVIDER").is_some() {
+        let execution = ExecutionConfig::from_env()?;
+        for (name, value) in [
+            ("SYSTEM_AGENT_PROFILE", "studio"),
+            ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+            ("SYSTEM_AGENT_MODEL_ID", execution.model_id.as_str()),
+            ("SYSTEM_AGENT_NATIVE_BUDGETS", "0"),
+        ] {
+            environment.push_str(&format!("{name}={}\n", shell_quote(value)));
+        }
+        for name in ["GOOGLE_CLOUD_PROJECT", "VERTEX_AI_REGION"] {
+            if let Ok(value) = std::env::var(name) {
+                environment.push_str(&format!("{name}={}\n", shell_quote(&value)));
+            }
+        }
+    } else if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
+    }
+    // Only the installation operator admits reviewed prior builds. Project variables
+    // cannot set ADAM_* values, and an omitted list keeps Adam's current-build default.
+    if let Some(deployments) = std::env::var_os(adam::serve::COMPATIBLE_DEPLOYMENTS_ENV) {
+        let deployments = deployments
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("ADAM_COMPATIBLE_DEPLOYMENTS_JSON must be UTF-8"))?;
+        environment.push_str(&format!(
+            "{}={}\n",
+            adam::serve::COMPATIBLE_DEPLOYMENTS_ENV,
+            shell_quote(&deployments)
+        ));
     }
     environment.push_str(&codex_account_environment(activation));
     environment.push_str(&project_environment(activation)?);
@@ -417,6 +454,14 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         private_file(&files.path("session.json"), &serde_json::to_vec(&scope)?)?;
         names.push("session.json");
     }
+    // Whether the built-in coding session may start, for a coding call that comes before
+    // the first provider refresh publishes it.
+    if binding.thread_id().is_some()
+        && let Some(coding) = hosted_coding(activation)
+    {
+        private_file(&files.path("coding.json"), &coding)?;
+        names.push("coding.json");
+    }
     private_file(
         &files.path("ready"),
         binding.generation.to_string().as_bytes(),
@@ -426,19 +471,64 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     Ok(files)
 }
 
-/// Digest of the organization execution grant a generation boots with. The agent
-/// accepts only conversations stamped with this grant's application revision.
-pub fn execution_sha256(root: &std::path::Path) -> anyhow::Result<String> {
-    use sha2::Digest;
-    let bytes = std::fs::read(root.join("execution.json")).context("execution.json")?;
-    Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
+/// The organization execution grant as a generation boots with it. The agent accepts
+/// only conversations stamped with the application revision of the grant it booted with.
+pub struct Grant {
+    /// SHA-256 of the whole grant.
+    pub sha256: String,
+    /// SHA-256 of the grant without its application revisions and runtime URLs: the
+    /// organizations and their tenants, projects and applications. The runtime URL is
+    /// the host Agent's address. No sandbox uses it, and a Standalone install moves the
+    /// Agent to another port with every Agent revision.
+    pub scope_sha256: String,
+    /// The application revision, when every organization's grant names the same one.
+    pub revision: Option<String>,
 }
 
-/// A serving workspace whose generation booted with another (or an unrecorded)
-/// execution grant refuses every new conversation Studio stamps with the current
-/// grant, so it must boot its next generation.
-pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
-    booted != Some(current)
+impl Grant {
+    pub fn read(root: &std::path::Path) -> anyhow::Result<Self> {
+        use sha2::Digest;
+        type Grants = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>>;
+        let digest = |bytes: &[u8]| format!("{:x}", sha2::Sha256::digest(bytes));
+        let bytes = std::fs::read(root.join("execution.json")).context("execution.json")?;
+        let sha256 = digest(&bytes);
+        // A grant of another shape has no revision to set apart: any change replaces it.
+        let Ok(mut grants) = serde_json::from_slice::<Grants>(&bytes) else {
+            return Ok(Self {
+                scope_sha256: sha256.clone(),
+                sha256,
+                revision: None,
+            });
+        };
+        let mut revisions: Vec<Option<Value>> = grants
+            .values_mut()
+            .map(|grant| {
+                grant.remove("runtimeUrl");
+                grant.remove("revision")
+            })
+            .collect();
+        revisions.dedup();
+        let revision = match revisions.as_slice() {
+            [Some(Value::String(revision))] if !revision.is_empty() => Some(revision.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            sha256,
+            scope_sha256: digest(&serde_json::to_vec(&grants)?),
+            revision,
+        })
+    }
+
+    /// True when a serving workspace needs a new generation to work under this grant.
+    /// `booted` is the grant its generation booted with. `booted_scope` is given only
+    /// while System signs for the application revision that generation booted with:
+    /// then a grant that differs only in its revisions and runtime URLs keeps the
+    /// generation, which a release would otherwise end in the middle of a turn. Any
+    /// other change, or a generation System signs another revision for, boots the next
+    /// generation.
+    pub fn replaces(&self, booted: Option<&str>, booted_scope: Option<&str>) -> bool {
+        booted != Some(self.sha256.as_str()) && booted_scope != Some(self.scope_sha256.as_str())
+    }
 }
 
 /// How long a booted generation's agent has to answer its health route.
@@ -473,13 +563,25 @@ fn jittered(pause: Duration, unit: f64) -> Duration {
 /// as the owner reports a generation ready. `Duration::ZERO` probes once.
 pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Result<()> {
     let mut pauses = probe_pauses(within);
+    let started = std::time::Instant::now();
+    let mut probes = 0u32;
     loop {
         let probe = http
             .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
             .timeout(Duration::from_secs(2))
             .send()
             .await;
+        probes += 1;
         if probe.is_ok_and(|response| response.status().is_success()) {
+            tracing::info!(
+                target: "step_timing",
+                flow = "boot",
+                step = "agent_health",
+                port,
+                probes,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "step timing"
+            );
             return Ok(());
         }
         let Some(pause) = pauses.next() else { break };
@@ -487,6 +589,41 @@ pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Res
     }
     bail!("agent on port {port} did not become ready")
 }
+
+/// How often the owner asks a sandbox whether the agent of a waiting generation stopped.
+/// A healthy agent serves in about 16 s, so this adds one or two commands to a start.
+pub const STOP_CHECK: Duration = Duration::from_secs(10);
+
+/// Prints what `apps/agent/sandbox/entry.sh` recorded when the agent of generation `$1`
+/// stopped. Prints nothing while that agent runs, or before the entry took that boot.
+pub const STOPPED_SCRIPT: &str = r#"current=/sandbox/.system-minion/current
+[ "$(cat "$current/ready" 2>/dev/null)" = "$1" ] || exit 0
+cat "$current/stopped" 2>/dev/null || true"#;
+
+/// The agent of a waiting generation stopped before it served. Holds what the entry
+/// recorded: the exit status, then the agent's startup error when it wrote one.
+#[derive(Debug)]
+pub struct AgentStopped(String);
+
+impl AgentStopped {
+    pub fn from_report(report: &str) -> Self {
+        let cause = report
+            .lines()
+            .map(|line| line.trim().replace(char::is_control, " "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(": ");
+        Self(cause)
+    }
+}
+
+impl std::fmt::Display for AgentStopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the agent stopped before it served: {}", self.0)
+    }
+}
+
+impl std::error::Error for AgentStopped {}
 
 #[cfg(test)]
 mod tests {
@@ -541,6 +678,19 @@ mod tests {
         ] {
             assert_eq!(super::codex_account_environment(&invalid), "");
         }
+    }
+
+    #[test]
+    fn the_hosted_coding_flag_boots_only_when_studio_sends_it() {
+        assert_eq!(
+            super::hosted_coding(&serde_json::json!({"hostedCoding": true})).unwrap(),
+            br#"{"hostedCoding":true}"#
+        );
+        assert_eq!(
+            super::hosted_coding(&serde_json::json!({"hostedCoding": false})).unwrap(),
+            br#"{"hostedCoding":false}"#
+        );
+        assert!(super::hosted_coding(&serde_json::json!({})).is_none());
     }
 
     #[test]
@@ -644,22 +794,55 @@ mod tests {
     #[test]
     fn a_workspace_boots_again_when_its_execution_grant_changes() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("execution.json"),
-            br#"{"org":{"revision":"a"}}"#,
-        )
-        .unwrap();
-        let booted = super::execution_sha256(root.path()).unwrap();
-        assert!(!super::grant_changed(Some(&booted), &booted));
-        std::fs::write(
-            root.path().join("execution.json"),
-            br#"{"org":{"revision":"b"}}"#,
-        )
-        .unwrap();
-        let current = super::execution_sha256(root.path()).unwrap();
-        assert!(super::grant_changed(Some(&booted), &current));
-        // A generation booted before grants were recorded is refreshed once.
-        assert!(super::grant_changed(None, &current));
+        let write = |grant: serde_json::Value| {
+            std::fs::write(root.path().join("execution.json"), grant.to_string()).unwrap();
+            super::Grant::read(root.path()).unwrap()
+        };
+        let grant = |url: &str, revision: &str| {
+            serde_json::json!({"org": {"tenantId": "t", "projectId": "p", "runtimeUrl": url,
+                "applicationId": "system-agent", "revision": revision}})
+        };
+        let booted = write(grant("http://127.0.0.1:1/", "source:a"));
+        assert_eq!(booted.revision.as_deref(), Some("source:a"));
+        let (full, scope) = (
+            Some(booted.sha256.as_str()),
+            Some(booted.scope_sha256.as_str()),
+        );
+        assert!(!booted.replaces(full, None));
+        // A release changes the revision, and on a Standalone install the host Agent's
+        // port with it: a generation System signs for stays.
+        let released = write(grant("http://127.0.0.1:1/", "source:b"));
+        assert!(!released.replaces(full, scope));
+        assert!(!write(grant("http://127.0.0.1:2/", "source:b")).replaces(full, scope));
+        // A generation System does not sign the booted revision for boots again, as
+        // does one booted before grants were recorded.
+        assert!(released.replaces(full, None));
+        assert!(released.replaces(None, None));
+        // Any other field still needs a new generation.
+        let mut others = vec![serde_json::json!({"org": booted_grant(), "second": booted_grant()})];
+        for (field, value) in [
+            ("tenantId", "other"),
+            ("projectId", "other"),
+            ("applicationId", "other"),
+        ] {
+            let mut other = serde_json::json!({"org": booted_grant()});
+            other["org"][field] = value.into();
+            others.push(other);
+        }
+        for other in others {
+            assert!(write(other.clone()).replaces(full, scope), "{other}");
+        }
+        // Organizations on different revisions name no single revision to record.
+        let mut mixed = serde_json::json!({"org": booted_grant(), "second": booted_grant()});
+        mixed["second"]["revision"] = "source:b".into();
+        assert_eq!(write(mixed).revision, None);
+        assert_eq!(write(serde_json::json!({})).revision, None);
+        assert_eq!(write(serde_json::json!({"current": true})).revision, None);
+    }
+    fn booted_grant() -> serde_json::Value {
+        serde_json::json!({"tenantId": "t", "projectId": "p",
+            "runtimeUrl": "http://127.0.0.1:1/", "applicationId": "system-agent",
+            "revision": "source:a"})
     }
     use super::*;
     use serde_json::json;

@@ -139,6 +139,8 @@ impl FixtureConfig {
             image_read: None,
             owner_installation_providers: Default::default(),
             owner_image_repository: None,
+            tenant_issuer_transport_origin_template: None,
+            tenant_issuer_transport_namespaces: None,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
@@ -154,6 +156,8 @@ impl FixtureConfig {
             admin_client_cert_file: self.operator_certificate_file.clone(),
             admin_client_key_file: self.operator_key_file.clone(),
             authorization_recheck_seconds: 1,
+            github_app: None,
+            github: None,
         };
         if let (Some(endpoint), Some(image)) = (
             &self.standard_gateway_endpoint,
@@ -214,6 +218,9 @@ async fn serve_real_gateway() -> Result<()> {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
+        device_flows: Default::default(),
+        drain: Default::default(),
     };
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),

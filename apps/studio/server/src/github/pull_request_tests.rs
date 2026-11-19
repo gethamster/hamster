@@ -77,17 +77,7 @@ async fn screenshots_are_stored_under_a_ref_and_shown_in_the_pull_request() {
         .route("/{*path}", any(reply))
         .with_state(calls.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let app = GitHubApp {
-        app_id: 1,
-        slug: "fixture".into(),
-        client_id: String::new(),
-        client_secret: String::new(),
-        private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
-        api: format!("http://{address}"),
-        web: "https://github.com".into(),
-        callback: None,
-        http: reqwest::Client::new(),
-    };
+    let app = GitHubApp::fixture(&format!("http://{address}"));
     let reference = "refs/system/screenshots/thread";
     let files: [(&str, &[u8]); 2] = [("before.png", b"one"), ("after.png", b"two")];
     let commit = app

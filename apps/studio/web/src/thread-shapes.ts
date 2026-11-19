@@ -4,6 +4,7 @@
 // detail, which adds a live refresh of the thread's execution. List rows read summaries only, so
 // a row looks the same whether or not its thread is open.
 import type { MessageAttachment } from "./components/MessageAttachments";
+import type { ThreadActivity } from "./thread-activity.mjs";
 import type { UndeliveredMessage } from "./api";
 import type { StartImage } from "./start-image.mjs";
 import type { ThreadPreview } from "./preview-line.mjs";
@@ -21,6 +22,8 @@ export interface ThreadMessage {
   author: string;
   text: string;
   at: string;
+  /** The operation ID of the command that stored it: how a sender knows its own message. */
+  operationId?: string;
   sourceId?: string;
   destinationId?: string;
   deliveryId?: string;
@@ -112,7 +115,7 @@ interface ThreadFields {
 /** A thread as the list gives it. `stage` and `state` come from its stored execution status, its
  * open execution questions for the viewer and its team work. */
 export interface ThreadSummary extends ThreadFields {
-  teamWork: { attention: TeamWorkAttention };
+  teamWork: { attention: TeamWorkAttention; activity?: ThreadActivity };
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
   discussions: DiscussionSummary[];
@@ -181,9 +184,24 @@ export interface ThreadLifecycle {
 /** A thread's team-work status (`team_work.rs::status_with`), as a thread's detail gives it. */
 export interface TeamWorkStatus {
   attention: TeamWorkAttention;
+  activity?: ThreadActivity;
   state: string | null;
   progress: string | null;
   sourceChanges?: { id: string; repository: string; state: string }[];
+  /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
+  pullRequest?: string | null;
+  /** The thread's Delivery results, oldest first (`team_work/completion.rs` `results`): each
+   * cites its validation runs and, from level 8 of studio-agent-api, what the status card shows. */
+  results?: {
+    validationRuns?: { command: string[]; exitCode: number | null }[];
+    delivered?: {
+      title: string | null;
+      details?: string | null;
+      repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[];
+    };
+  }[];
+  /** What the thread's hosted model calls and sandbox time add to the bill (`team_work/spend.rs`); absent with neither. */
+  spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 
   workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];

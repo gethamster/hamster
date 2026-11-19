@@ -109,10 +109,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             ..organization_context.clone()
         },
         ExecutionContext {
-            policy_revision: organization_context.policy_revision + 1,
-            ..organization_context.clone()
-        },
-        ExecutionContext {
             external_grant_id: Some(Uuid::new_v4()),
             ..organization_context.clone()
         },
@@ -128,6 +124,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Err(AppError::Forbidden)
         ));
     }
+    // A changed access policy is a retryable conflict, not a refusal.
+    let stale_revision = ExecutionContext {
+        policy_revision: organization_context.policy_revision + 1,
+        ..organization_context.clone()
+    };
+    assert!(matches!(
+        crate::intelligence::execute(
+            &state,
+            &stale_revision,
+            "knowledge.search",
+            json!({"query":"deployment verification"})
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
     let unit_args = json!({"operationId":Uuid::new_v4(),"name":"Research"});
     let unit = execute(
         &state,
@@ -264,7 +275,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .any(|role| role["name"] == "Organization administrator")
+            .any(|role| role["name"] == "Admin" && role["tier"] == 3)
     );
     let ctx = context(&state, owner, org).await?;
     let listed = execute(
@@ -321,7 +332,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(execute(&state,&foreign,"organization.update_project",json!({"operationId":Uuid::new_v4(),"id":project_id,"name":"Cross org","expectedVersion":2})).await.is_err());
     // A member's ordinary org read access cannot make private context publishable.
     let mut tx = pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(Uuid::new_v4()).bind(org).bind(member).execute(&mut *tx).await?;
     let private = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id,private) VALUES($1,$2,$2,'thread',$3,true)")

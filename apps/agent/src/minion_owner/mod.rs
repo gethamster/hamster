@@ -11,14 +11,18 @@ mod cleanup;
 mod config;
 #[cfg(test)]
 mod deletion_tests;
+mod delivery;
+mod drain;
 #[cfg(test)]
 mod exec_status_tests;
+mod identity_wait;
 mod ingress;
 mod model_relay;
 mod placement;
 mod preparation;
 mod presence;
 mod promotion;
+mod promotion_transfer;
 mod providers;
 mod readiness;
 #[cfg(test)]
@@ -27,9 +31,11 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod state;
+mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod workspace_image;
 mod workspace_lifecycle;
 
 use anyhow::{Context, Result, bail};
@@ -45,11 +51,17 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
-const ENTRY: &str = "/usr/local/bin/system-minion-entry";
-
 pub fn main(arguments: &[String]) -> i32 {
+    log_warnings();
     let outcome = Config::parse(arguments).and_then(|config| {
-        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
+        let runtime = tokio::runtime::Runtime::new()?;
+        let outcome = runtime.block_on(async {
+            let stop = drain::stop_requests();
+            Owner::new(config).await?.serve(stop).await
+        });
+        // The exit must not wait for a background task that never ends.
+        runtime.shutdown_background();
+        outcome
     });
     match outcome {
         Ok(()) => 0,
@@ -58,6 +70,21 @@ pub fn main(arguments: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Sends the owner's `tracing` events to standard error, warnings and errors unless
+/// `RUST_LOG` says otherwise. Standard output stays the JSON event journal. Without a
+/// subscriber every warning in this process was dropped: the relays' failures (which
+/// hop, how long) never reached the service log.
+fn log_warnings() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(format!("warn,{}=info", step_timing::TARGET)));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init();
 }
 
 struct Owner {
@@ -70,6 +97,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// The model relay workers with a hosted call in hand, which a stop waits for.
+    drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
     model_broker: bool,
@@ -80,6 +109,17 @@ struct Owner {
     released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
+    /// Checks in a row that found each environment's generation not serving; they
+    /// lengthen the wait before the next one (`recheck_pause`).
+    idle_checks: HashMap<String, (i64, u32)>,
+    /// The generation each environment's last check found serving. A provider
+    /// revision Studio reports unapplied for that generation is refreshed at once,
+    /// not at the next check (`Owner::converge`).
+    served: HashMap<String, i64>,
+    /// Paces provider refreshes that keep failing, per environment.
+    provider_refreshes: providers::RefreshPacing,
+    /// Provider installation waits must not hold up another project's startup.
+    provider_updates: HashMap<String, providers::Pending>,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -112,15 +152,50 @@ struct Owner {
     /// readiness wait runs off the convergence loop, so one environment that never
     /// serves does not delay every other thread and workspace behind it.
     booting: HashMap<String, Booting>,
+    /// Generations System holds as starting whose boot the gateway or Access declined
+    /// part-way, by record key. The next pass boots the same generation again
+    /// (`Owner::resume_refused_boot`).
+    refused_boots: HashMap<String, RefusedBoot>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    /// A transfer keeps its source authoritative while other environments converge.
+    promotions: HashMap<String, promotion_transfer::Pending>,
+    /// Targets a copy failed in, noted by the transfer tasks themselves.
+    failed_copies: promotion_transfer::FailedCopies,
+    replaced_stops: HashMap<String, cleanup::RetainedStops>,
+    retained_cleanup: Option<cleanup::RetainedStops>,
+    retained_checks: HashMap<String, Instant>,
+    /// The workspace the owner last ended for its image, and when
+    /// (`workspace_image.rs`).
+    image_replacement: Option<(String, Instant)>,
+    next_retained_cleanup: Instant,
+    /// Failed start publications reconcile on every desired-state poll, even when
+    /// provider work is backed off or parked.
+    workspace_start_status: HashMap<String, Value>,
+    /// Journaled cleanup RPCs may wait on a driver without stalling other environments.
+    deletions: HashMap<String, cleanup::Pending>,
 }
 
 /// Readiness publication runs independently; local accounting and cleanup stay on
 /// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
+        for pending in self.provider_updates.values() {
+            pending.task.abort();
+        }
+        for pending in self.deletions.values() {
+            pending.task.abort();
+        }
+        for pending in self.promotions.values() {
+            pending.task.abort();
+        }
         for pending in self.workspace_steps.values() {
+            pending.task.abort();
+        }
+        if let Some(pending) = &self.retained_cleanup {
+            pending.task.abort();
+        }
+        for pending in self.replaced_stops.values() {
             pending.task.abort();
         }
         for booting in self.booting.values() {
@@ -143,6 +218,21 @@ impl Booting {
         }
         self.probe.abort();
     }
+}
+
+/// An activated generation whose boot the gateway or Access declined before its last
+/// file was placed (see `backoff::refused_by_caller`), or whose call Access answered
+/// 401 because the owner's token was not accepted. The refusal says nothing about
+/// the sandbox, whose launcher still waits for this boot, so the owner places the same
+/// boot again instead of spending a generation and a sandbox restart on it. The
+/// activation holds the generation's key and stays in memory only: an owner that
+/// restarts reports the generation unbooted as before.
+struct RefusedBoot {
+    binding: boot::Binding,
+    activation: Value,
+    ready: Ready,
+    /// When the boot was first declined; resuming is bounded by STARTUP_WINDOW.
+    since: Instant,
 }
 
 /// What reports a booted generation ready once its agent answers.
@@ -242,7 +332,7 @@ enum InPlace {
 impl InPlace {
     /// `losses` are those `Owner::counted_losses` counted against this sandbox. A running
     /// sandbox's entry already consumed a boot (see
-    /// `apps/studio/server/examples/thread-minion/entry.sh`), so starting it changes
+    /// `apps/agent/sandbox/entry.sh`), so starting it changes
     /// nothing; it reboots instead.
     fn after(losses: u32, running: bool) -> Self {
         match losses {
@@ -271,10 +361,32 @@ const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
 const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
-// access rate limit (120/min per tenant) caps this near 30 environments.
+// owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// How long Studio must have seen a team workspace quiet before the owner moves it to
+/// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
+/// refreshes activity with each callback; this outlasts a long model step between them.
+const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+/// The longest a serving team workspace stays on an agent that is no longer the
+/// installed one when it is never quiet: the limit a workspace behind the installed
+/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
+/// use lags a release. Ending it then interrupts the turn in progress.
+const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The wait before a generation that is not serving is checked again, by the
+/// checks in a row that found it so: RECHECK_INTERVAL twice, then doubling up to
+/// CHECK_INTERVAL. Every check is one access lookup against the owner's limit
+/// (600 a minute for all its environments), whatever it answers. A
+/// generation that serves within seconds is seen as soon as before; ten that stay
+/// down, or whose lookups Access refuses, cost 2 lookups a minute each, not 12,
+/// which alone spent the limit.
+fn recheck_pause(idle_checks: u32) -> Duration {
+    RECHECK_INTERVAL
+        .saturating_mul(1 << idle_checks.saturating_sub(2).min(8))
+        .min(CHECK_INTERVAL)
+}
 
 /// What System wants for one environment (ADR 0010).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,13 +511,29 @@ impl Owner {
         placement: Arc<dyn Placement>,
         routes: route::Routes,
     ) -> Result<Self> {
+        let store = Store::open(&config.root)?;
+        let failed_copies = promotion_transfer::FailedCopies::new(&config.root);
+        failed_copies.prune(
+            &store
+                .records
+                .values()
+                .filter_map(|record| record.promotion.as_ref())
+                .filter_map(|intent| {
+                    intent
+                        .target_id
+                        .as_ref()
+                        .map(|id| promotion_transfer::FailedCopies::name(&intent.target_name, id))
+                })
+                .collect(),
+        );
         Ok(Self {
             model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
                 config.system_url.clone(),
                 config.vault_dir.clone(),
             )?),
-            store: Store::open(&config.root)?,
+            store,
+            failed_copies,
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
@@ -416,15 +544,29 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            drain: drain::Drain::default(),
             routes,
             next_check: HashMap::new(),
+            idle_checks: HashMap::new(),
+            served: HashMap::new(),
+            provider_refreshes: providers::RefreshPacing::default(),
+            provider_updates: HashMap::new(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
+            refused_boots: HashMap::new(),
             workspace_steps: HashMap::new(),
+            promotions: HashMap::new(),
+            replaced_stops: HashMap::new(),
+            retained_cleanup: None,
+            retained_checks: HashMap::new(),
+            image_replacement: None,
+            next_retained_cleanup: Instant::now(),
+            workspace_start_status: HashMap::new(),
+            deletions: HashMap::new(),
             config,
         })
     }
@@ -454,13 +596,52 @@ impl Owner {
         .await
     }
 
+    /// Runs the owner until `stop` resolves (the platform's stop request, see
+    /// `drain::stop_requests`). A stop request ends nothing at once: convergence,
+    /// tunnels and callbacks keep running while the model relay workers finish the
+    /// hosted calls they have in hand and the boots in progress end, for at most
+    /// `drain::BOUND`; no generation starts meanwhile. Exiting then ends what is
+    /// left, as any exit does.
+    async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
+        let drain = self.drain.clone();
+        let stopped = async {
+            stop.await;
+            let started = Instant::now();
+            tracing::warn!(
+                bound_seconds = drain::BOUND.as_secs(),
+                "stop requested: waiting for hosted model calls and boots in progress"
+            );
+            (drain.finish(drain::BOUND).await, started.elapsed())
+        };
+        let (unfinished, waited) = tokio::select! {
+            result = self.converge_forever() => return result,
+            stopped = stopped => stopped,
+        };
+        self.store.record(json!({"event": "stopped",
+            "unfinishedModelCalls": unfinished.model_calls,
+            "unfinishedBoots": unfinished.boots, "waitedMs": waited.as_millis() as u64}));
+        Ok(())
+    }
+
+    /// The convergence loop alone, without the stop handling of [`Self::serve`].
+    #[cfg(test)]
     async fn run(mut self) -> Result<()> {
-        // Convergence must not start while the issuer is starting.
+        self.converge_forever().await
+    }
+
+    async fn converge_forever(&mut self) -> Result<()> {
+        // Convergence must not start while the issuer is starting, or while nothing
+        // serves it at its address (a tenant whose route is not published).
+        let mut wait = identity_wait::IdentityWait::new(Instant::now());
         while let Err(error) = self.config.identity.access_token().await {
-            self.store
-                .record(json!({"event": "restore_identity_pending",
-                "error": error.to_string()}));
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = Instant::now();
+            if let Some(event) = wait.failed(&error.to_string(), now) {
+                self.store.record(event);
+            }
+            tokio::time::sleep(wait.retry_after(now)).await;
+        }
+        if let Some(event) = wait.ready(Instant::now()) {
+            self.store.record(event);
         }
         let mut next_provider_migration = Instant::now();
         loop {
@@ -479,6 +660,28 @@ impl Owner {
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
+                    self.provider_updates.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
+                    self.promotions.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
                     self.workspace_steps.retain(|_, pending| {
                         !pending.task.is_finished()
                             || environments.iter().any(|env| {
@@ -494,8 +697,26 @@ impl Owner {
                             .to_owned();
                         let state = format!("{}:{}", env["phase"], env["generation"]);
                         let workspace_key = workspace_key(&subject);
-                        let pending = env["kind"] == "workspace"
-                            && self.workspace_steps.contains_key(&workspace_key);
+                        if env["kind"] == "workspace" {
+                            self.publish_workspace_start_status(&env).await;
+                            self.reconcile_replaced_workspace_compute(&env).await;
+                        }
+                        let key = if env["kind"] == "workspace" {
+                            &workspace_key
+                        } else {
+                            &subject
+                        };
+                        let pending = self.promotions.contains_key(key)
+                            || self.deletions.contains_key(key)
+                            || (env["kind"] == "workspace"
+                                && self.workspace_steps.contains_key(key));
+                        // Studio reports the time of the person's last retry or message
+                        // while the environment is lost; an older Studio reports none.
+                        self.backoff.observe(
+                            &subject,
+                            env["resumeRequestedAt"].as_str().unwrap_or_default(),
+                        );
+                        self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -505,17 +726,59 @@ impl Owner {
                         if self.awaiting_boot(&env, &subject) {
                             continue;
                         }
-                        let result = self.converge(&env).await;
-                        if env["kind"] != "workspace"
-                            || !self.workspace_steps.contains_key(&workspace_key)
+                        if env["kind"] == "workspace"
+                            && !pending
+                            && env["want"] == "run"
+                            && matches!(
+                                env["phase"].as_str(),
+                                Some("requested" | "lost" | "suspended")
+                            )
                         {
-                            self.settled(
-                                &subject,
-                                &env["want"],
-                                &env["phase"],
-                                &env["generation"],
-                                result,
+                            self.workspace_start_status.insert(
+                                subject.clone(),
+                                json!({
+                                    "action":"workspace_start_status", "projectId":subject,
+                                    "generation":env["generation"], "phase":env["phase"],
+                                    "status":"starting"
+                                }),
                             );
+                            self.publish_workspace_start_status(&env).await;
+                        }
+                        let result = self.converge(&env).await;
+                        if !self.promotions.contains_key(key)
+                            && !self.deletions.contains_key(key)
+                            && (env["kind"] != "workspace"
+                                || (!self.workspace_steps.contains_key(key)
+                                    && !self.replaced_stops.contains_key(key)))
+                        {
+                            let (phase, generation) = if env["kind"] == "workspace" {
+                                self.workspace_start_fence(
+                                    &subject,
+                                    &env["phase"],
+                                    &env["generation"],
+                                )
+                            } else {
+                                (env["phase"].clone(), env["generation"].clone())
+                            };
+                            let failure =
+                                self.settled(&subject, &env["want"], &phase, &generation, result);
+                            if env["kind"] == "workspace"
+                                && env["want"] == "run"
+                                && matches!(
+                                    env["phase"].as_str(),
+                                    Some("requested" | "starting" | "lost" | "suspended")
+                                )
+                                && let Some((class, retry_at)) = failure
+                            {
+                                self.queue_workspace_start_failure(
+                                    &subject,
+                                    &phase,
+                                    &generation,
+                                    class,
+                                    retry_at,
+                                );
+                                self.publish_workspace_start_status(&env).await;
+                            }
                         }
                     }
                 }
@@ -530,8 +793,8 @@ impl Owner {
         }
     }
 
-    /// Records one convergence outcome for the subject's retry pacing. A permanent
-    /// failure parks the subject until its phase or generation changes.
+    /// Records one convergence outcome and returns only failures to report to Studio.
+    /// A permanent failure parks the subject until its phase or generation changes.
     fn settled(
         &mut self,
         subject: &str,
@@ -539,24 +802,118 @@ impl Owner {
         phase: &Value,
         generation: &Value,
         result: Result<()>,
-    ) {
-        match result {
-            Ok(()) => self.backoff.succeeded(subject),
-            Err(error) => {
-                let permanent = backoff::permanent(&error);
-                let retry = if permanent {
-                    self.backoff.park(subject, &format!("{phase}:{generation}"));
-                    Duration::ZERO
-                } else {
-                    self.backoff.failed(subject, Instant::now())
-                };
-                // The desired state is unchanged; the next attempt retries.
-                self.store.record(json!({"event": "failed",
-                    "want": want, "phase": phase, "subject": subject,
-                    "retryAfterMs": retry.as_millis() as u64,
-                    "permanent": permanent,
-                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+    ) -> Option<(&'static str, Option<String>)> {
+        let Err(error) = result else {
+            self.backoff.succeeded(subject);
+            return None;
+        };
+
+        let mut permanent = backoff::permanent(&error);
+        let retry_delay = if permanent {
+            None
+        } else {
+            backoff::waiting(&error)
+        };
+        let retry = if permanent {
+            self.backoff.park(subject, &format!("{phase}:{generation}"));
+            Duration::ZERO
+        } else if let Some(delay) = retry_delay {
+            self.backoff.wait(subject, Instant::now(), delay)
+        } else {
+            let delay = self.backoff.failed(subject, Instant::now());
+            if self.backoff.exhausted(subject) {
+                self.backoff.park(subject, &format!("{phase}:{generation}"));
+                permanent = true;
+                Duration::ZERO
+            } else {
+                delay
             }
+        };
+        let (event, reason) = backoff::journal_outcome(&error);
+        self.store.record(json!({"event": event,
+            "want": want, "phase": phase, "subject": subject,
+            "retryAfterMs": retry.as_millis() as u64,
+            "permanent": permanent, "parked": permanent,
+            "error": reason.chars().take(300).collect::<String>()}));
+        if backoff::awaiting_capacity(&error) {
+            return None;
+        }
+        let retry_at = (!permanent).then(|| {
+            (chrono::Utc::now()
+                + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
+            .to_rfc3339()
+        });
+        Some((backoff::failure_class(&error), retry_at))
+    }
+
+    fn workspace_start_fence(
+        &self,
+        project: &str,
+        phase: &Value,
+        generation: &Value,
+    ) -> (Value, Value) {
+        self.workspace_start_status
+            .get(project)
+            .filter(|pending| pending["generation"].as_i64() > generation.as_i64())
+            .map(|pending| (pending["phase"].clone(), pending["generation"].clone()))
+            .unwrap_or_else(|| (phase.clone(), generation.clone()))
+    }
+
+    fn queue_workspace_start_failure(
+        &mut self,
+        project: &str,
+        phase: &Value,
+        generation: &Value,
+        class: &str,
+        retry_at: Option<String>,
+    ) {
+        let (phase, generation) = self.workspace_start_fence(project, phase, generation);
+        self.workspace_start_status.insert(
+            project.to_owned(),
+            json!({
+                "action":"workspace_start_status", "projectId":project,
+                "generation":generation, "phase":phase, "status":"failed",
+                "failureClass":class, "nextAttemptAt":retry_at,
+            }),
+        );
+    }
+
+    async fn publish_workspace_start_status(&mut self, env: &Value) {
+        let Some(project) = env["projectId"].as_str() else {
+            return;
+        };
+        let Some(mut body) = self.workspace_start_status.get(project).cloned() else {
+            return;
+        };
+        // A readiness loss fences the boot before this poll observes it.
+        if body["phase"] == "starting"
+            && env["phase"] == "lost"
+            && body["generation"] == env["generation"]
+        {
+            body["phase"] = env["phase"].clone();
+            self.workspace_start_status
+                .insert(project.to_owned(), body.clone());
+        }
+        // Activation can advance the generation during the current convergence.
+        // Wait for the next desired-state observation before publishing its fence.
+        if body["generation"].as_i64() > env["generation"].as_i64() {
+            return;
+        }
+        if body["generation"] != env["generation"]
+            || body["phase"] != env["phase"]
+            || env["want"] != "run"
+        {
+            self.workspace_start_status.remove(project);
+            return;
+        }
+        match self.api(body).await {
+            Ok(_) => {
+                self.workspace_start_status.remove(project);
+            }
+            Err(error) => self
+                .store
+                .record(json!({"event":"workspace_start_status_pending",
+                "projectId":project, "error":format!("{error:#}")})),
         }
     }
 
@@ -584,14 +941,22 @@ impl Owner {
     }
 
     /// Waits for a booted generation's agent off the convergence loop.
-    fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
-        self.await_ready_after(key, port, ready, Duration::ZERO);
+    fn await_ready(&mut self, key: &str, port: u16, ready: Ready, hold: Option<drain::BootHold>) {
+        self.await_ready_after(key, port, ready, Duration::ZERO, hold);
     }
 
     /// Waits for a booted generation's agent, starting after `delay`. A probe that
     /// fails while the gateway or Access declines the tunnel's connections is marked
-    /// as that refusal, so it never counts against the sandbox.
-    fn await_ready_after(&mut self, key: &str, port: u16, ready: Ready, delay: Duration) {
+    /// as that refusal, so it never counts against the sandbox. `hold` keeps a stop
+    /// of the owner waiting until the probe task ends.
+    fn await_ready_after(
+        &mut self,
+        key: &str,
+        port: u16,
+        ready: Ready,
+        delay: Duration,
+        hold: Option<drain::BootHold>,
+    ) {
         if let Some(previous) = self.booting.remove(key) {
             previous.cancel();
         }
@@ -611,16 +976,26 @@ impl Owner {
         let http = self.http.clone();
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
+            // Released when the wait ends, the publication included, or is aborted.
+            let _hold = hold;
             tokio::time::sleep(delay).await;
-            boot::healthy(&http, port, boot::READY_WITHIN)
-                .await
-                .map_err(|error| {
-                    if refused.get() {
-                        error.context(crate::openshell::rpc::CallerRefused)
-                    } else {
-                        error
-                    }
-                })?;
+            // An agent that stopped never serves: end the wait with its cause (13 Nov
+            // 2026: an agent that exited 16 s into its start was waited on for 148 s).
+            let answered = tokio::select! {
+                answered = boot::healthy(&http, port, boot::READY_WITHIN) => answered,
+                report = publication.stopped() => {
+                    return Err(boot::AgentStopped::from_report(&report).into());
+                }
+            };
+            answered.map_err(|error| {
+                if refused.get() {
+                    error.context(crate::openshell::rpc::CallerRefused)
+                } else {
+                    error.context(tonic::Status::deadline_exceeded(
+                        "agent readiness wait elapsed",
+                    ))
+                }
+            })?;
             Ok(publication.run().await)
         });
         self.booting.insert(
@@ -649,13 +1024,20 @@ impl Owner {
             let generation = json!(ready.generation());
             let readiness = match probe.await {
                 Ok(Ok(outcome)) => self.settle_publication(&ready, outcome).await,
-                Ok(Err(error)) if backoff::refused_by_caller(&error) => Readiness::Again(error),
+                Ok(Err(error))
+                    if backoff::refused_by_caller(&error) || backoff::permanent(&error) =>
+                {
+                    Readiness::Again(error)
+                }
                 Ok(Err(error)) => {
                     // A refused boot never arms a wait, so it never reaches this count.
                     match self.store.get(&key).cloned() {
                         Ok(record) => {
-                            let reason = "the agent did not answer within the readiness wait";
-                            self.lose(&key, &record, ready.generation(), reason, Loss::Counted)
+                            let reason = error.downcast_ref::<boot::AgentStopped>().map_or_else(
+                                || "the agent did not answer within the readiness wait".to_owned(),
+                                ToString::to_string,
+                            );
+                            self.lose(&key, &record, ready.generation(), &reason, Loss::Counted)
                                 .await;
                         }
                         Err(missing) => self.store.record(json!({"event": "loss_unrecorded",
@@ -669,17 +1051,33 @@ impl Owner {
                 Readiness::Settled(result) => (result, false),
                 Readiness::Again(error) => (Err(error), true),
             };
-            self.settled(
+            let failure = self.settled(
                 &subject,
                 &json!("run"),
                 &json!("starting"),
                 &generation,
                 result,
             );
-            if again && let Ok(record) = self.store.get(&key) {
+            if matches!(ready, Ready::Workspace { .. })
+                && let Some((class, retry_at)) = failure
+            {
+                self.queue_workspace_start_failure(
+                    &subject,
+                    &json!("starting"),
+                    &generation,
+                    class,
+                    retry_at,
+                );
+            }
+            if again
+                && !self
+                    .backoff
+                    .parked(&subject, &format!("{}:{}", json!("starting"), generation))
+                && let Ok(record) = self.store.get(&key)
+            {
                 let delay = self.backoff.retry_in(&subject, Instant::now());
                 let port = record.port;
-                self.await_ready_after(&key, port, ready, delay);
+                self.await_ready_after(&key, port, ready, delay, None);
             }
         }
     }
@@ -798,6 +1196,27 @@ impl Owner {
         }
     }
 
+    /// System's authority is the source for records that predate placement authority.
+    fn adopt_environment_authority(&mut self, env: &Value, key: &str) -> Result<()> {
+        if self
+            .store
+            .records
+            .get(key)
+            .is_some_and(|record| record.authority.is_none())
+        {
+            let authority = if env["kind"] == "workspace" {
+                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
+            } else {
+                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
+            };
+            self.store.update(key, |record| Record {
+                authority: Some(authority),
+                ..record
+            })?;
+        }
+        Ok(())
+    }
+
     /// Moves one environment toward System's desired state (ADR 0010). A phase
     /// that needs a new generation acts at once; a serving one is checked against
     /// the provider on its schedule, and a loss is reported for System to fence.
@@ -808,32 +1227,57 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if self.settle_promotion(env, &key).await? {
+            return Ok(());
+        }
+        if !workspace
+            && self.replaced_stops.contains_key(&key)
+            && let Err(error) = self.stop_replaced_workspace_compute(&key).await
+        {
+            self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
+        }
+        if workspace
+            && let Some(record) = self.store.records.get(&key)
+            && record.sandbox_id.as_deref().is_some_and(|id| {
+                record
+                    .replaced
+                    .iter()
+                    .any(|old| old["sandboxId"].as_str() == Some(id))
+            })
+        {
+            bail!("retained predecessor is still the current workspace");
+        }
+        if self.settle_provider_refresh(env, &key).await? {
+            return Ok(());
+        }
+        self.adopt_environment_authority(env, &key)?;
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
         }
-        // System's authority is the source: a record written before placement
-        // authority, or by another owner, adopts it.
-        if let Some(record) = self.store.records.get(&key).cloned()
-            && record.authority.is_none()
-        {
-            let authority = if workspace {
-                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
-            } else {
-                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
-            };
-            self.store.update(&key, |r| Record {
-                authority: Some(authority),
-                ..r
-            })?;
+        self.reconcile_prior_cleanup(&key).await?;
+        // A declined boot is resumed only while System still holds it as starting.
+        if env["phase"] != "starting" || want(env)? != Want::Run {
+            self.refused_boots.remove(&key);
         }
-        match (want(env)?, workspace, text(env, "phase")?) {
+        let (want, phase) = (want(env)?, text(env, "phase")?);
+        // Every arm below that starts a generation, thread or workspace.
+        if want == Want::Run
+            && matches!(phase, "requested" | "suspended" | "lost")
+            && self.defer_start(&key, env)
+        {
+            return Ok(());
+        }
+        match (want, workspace, phase) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, "starting") if !self.booting.contains_key(&key) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                self.report_unbooted(&key, generation).await
+                match self.resume_refused_boot(&key, generation).await {
+                    Some(resumed) => resumed,
+                    None => self.report_unbooted(&key, generation).await,
+                }
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
@@ -846,22 +1290,39 @@ impl Owner {
                 {
                     return Ok(());
                 }
-                let revision = env["providerRevision"].as_i64().map(|revision| {
-                    (
-                        generation,
-                        revision,
-                        thread_providers(None, vec![], None, env),
-                    )
-                });
+                if self.upgrade_quiet_workspace(&key, env, generation).await {
+                    return Ok(());
+                }
+                let revision = providers::revision(env);
                 let providers_changed = providers::bindings_changed(env)
                     || revision.as_ref().is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(revision)
                     });
-                if self.check(&key, generation).await && providers_changed {
-                    self.refresh_provider_bindings(env).await?;
-                    if let Some(revision) = revision {
-                        self.checked_provider_bindings.insert(key, revision);
-                    }
+                // The desired provider state a failing refresh is paced on.
+                let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                let checked = self
+                    .check(
+                        &key,
+                        generation,
+                        env["quietSeconds"].as_i64(),
+                        env["applicationRevision"].as_str(),
+                    )
+                    .await;
+                // A revision Studio reports unapplied, such as a first checkout's
+                // repository access, which the agent waits on. When this generation
+                // served at its last check, it needs no new check: refresh it now. It
+                // costs no access lookup until it changes, as a refresh that this
+                // owner finished is not repeated and a failing one is paced.
+                let unapplied = providers::bindings_changed(env)
+                    && self.served.get(&key) == Some(&generation)
+                    && revision.as_ref().is_some_and(|revision| {
+                        self.checked_provider_bindings.get(&key) != Some(revision)
+                    });
+                if (checked || unapplied)
+                    && providers_changed
+                    && self.provider_refreshes.due(&key, &desired, Instant::now())
+                {
+                    self.begin_provider_refresh(env, &key, revision, desired)?;
                 }
                 Ok(())
             }
@@ -872,10 +1333,12 @@ impl Owner {
             (Want::Stop, false, _) => {
                 self.release_stopped_providers(env, &key).await?;
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
             (Want::Stop, true, _) | (Want::Retire, true, _) => {
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
         }
@@ -920,6 +1383,37 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
+            // A sandbox with no loss counted against it, a first launch or a suspended
+            // thread's wake, is waited for as a workspace's launch is (`resume_launch`),
+            // until its window closes. Restarting it instead deleted it while it provisioned
+            // (Test Instance 2, 14 Nov 2026: eight sandboxes in 85 s while the scheduler made
+            // room for the first), and a wake lost the files `recover` keeps.
+            let launching = match presence {
+                Presence::Starting(_) => Some(false),
+                Presence::Unschedulable => Some(true),
+                _ => None,
+            }
+            .filter(|_| self.losses(thread) == 0);
+            if let Some(unschedulable) = launching {
+                let (_, expired, _) = self.not_serving_window(thread, unschedulable);
+                if !expired {
+                    let authority = self.authority(thread)?;
+                    self.resume_launch(thread, &authority, &prior.name, &sandbox, unschedulable)
+                        .await?;
+                    self.close_windows(thread);
+                    self.unforward(thread).await;
+                    self.store
+                        .record(json!({"event": "launch_resumed", "threadId": thread,
+                        "sandboxId": sandbox, "generation": generation}));
+                    return self.start_thread(thread, &sandbox, generation).await;
+                }
+            }
+            // The paths below take the sandbox over: a window a launch's wait left
+            // open must not shorten the startup window of the boot they begin. An
+            // unanswered lookup takes nothing over and keeps the window.
+            if !matches!(presence, Presence::Unknown(_)) {
+                self.close_windows(thread);
+            }
             match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
@@ -1114,12 +1608,37 @@ impl Owner {
             sandbox_id: Some(found.id.clone()),
             ..r
         })?;
+        // A new sandbox: no window of an earlier one bounds its wait.
+        self.close_windows(thread);
         self.store.record(
             json!({"event": "thread_launch_reconciled", "threadId": thread,
             "sandboxName": record.name, "sandboxId": found.id,
             "phase": format!("{:?}", found.phase)}),
         );
         Ok(())
+    }
+
+    /// Resumes the wait for a sandbox this owner launched that has not served yet,
+    /// keeping its name and disk: one that waits for a node is looked at again
+    /// (`backoff::no_capacity`), one a node took is waited on until it is ready. A
+    /// provisioning sandbox refuses a stop, and a replacement only queues behind it
+    /// for the same node.
+    async fn resume_launch(
+        &mut self,
+        key: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        unschedulable: bool,
+    ) -> Result<()> {
+        if unschedulable {
+            self.store.update(key, |r| Record {
+                sandbox_id: Some(id.to_owned()),
+                ..r
+            })?;
+            return Err(backoff::no_capacity("OpenShell placement returned"));
+        }
+        self.placement.start(authority, name, id).await
     }
 
     /// Every provider a thread or workspace environment keeps attached. Creation,
@@ -1185,7 +1704,7 @@ impl Owner {
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
         let template = placement::THREAD_TEMPLATE.to_owned();
-        let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
+        let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
@@ -1225,6 +1744,7 @@ impl Owner {
     }
 
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
         self.forward(thread).await?;
@@ -1258,20 +1778,105 @@ impl Owner {
             binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
-        self.boot(thread, &binding, &activation).await?;
-        self.start_relay(thread, &binding.binding_id, generation)?;
-        self.await_ready(
-            thread,
-            record.port,
-            Ready::Thread {
-                thread: thread.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
+        let ready = Ready::Thread {
+            thread: thread.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(thread, binding, activation, ready, Instant::now(), hold)
+            .await
+    }
+
+    /// Places an activated generation's boot and waits for its agent off the loop,
+    /// holding a stop of the owner until that wait ends (`hold`). A boot the gateway
+    /// or Access declined is kept for `resume_refused_boot`, without the hold.
+    async fn boot_and_await(
+        &mut self,
+        key: &str,
+        binding: boot::Binding,
+        activation: Value,
+        ready: Ready,
+        since: Instant,
+        hold: drain::BootHold,
+    ) -> Result<()> {
+        if let Err(error) = self.boot(key, &binding, &activation).await {
+            // Neither answer is about the sandbox. Studio answers 401 for any token it
+            // cannot verify, as while its issuer is unreachable; each placement call
+            // presents the owner's current token, so an expired one is replaced.
+            if backoff::refused_by_caller(&error)
+                || crate::openshell::rpc::identity_not_accepted(&error)
+            {
+                self.refused_boots.insert(
+                    key.to_owned(),
+                    RefusedBoot {
+                        binding,
+                        activation,
+                        ready,
+                        since,
+                    },
+                );
+            }
+            return Err(error);
+        }
+        // The boot read the grant again. If it changed since this generation was
+        // activated, System recorded a revision this generation did not boot with: it
+        // must not be kept for it. A boot placed again reads the grant again too.
+        let record = self.store.get(key)?.clone();
+        if record.execution_revision.is_some()
+            && Some(boot::Grant::read(&self.config.root)?.sha256.as_str())
+                != record.execution_sha256.as_deref()
+        {
+            self.store.update(key, |r| Record {
+                execution_revision: None,
+                ..r
+            })?;
+        }
+        self.start_relay(key, &binding.binding_id, ready.generation())?;
+        self.await_ready(key, record.port, ready, Some(hold));
         Ok(())
+    }
+
+    /// Places again the boot of a starting generation that the gateway or Access
+    /// declined, within STARTUP_WINDOW of the first refusal. `None` when this process
+    /// holds no such boot for exactly this generation, sandbox and binding.
+    ///
+    /// Placing a boot twice is safe. Every file is written whole under its name, the
+    /// ready marker last; a launcher that already consumed the boot runs this
+    /// generation's agent, and readiness is published only for the binding the agent
+    /// serves (`readiness::Publication`).
+    async fn resume_refused_boot(&mut self, key: &str, generation: i64) -> Option<Result<()>> {
+        let refused = self.refused_boots.remove(key)?;
+        let (sandbox, binding) = refused.ready.booted();
+        let current = self.store.records.get(key).is_some_and(|record| {
+            record.generation == Some(generation)
+                && refused.ready.generation() == generation
+                && record.sandbox_id.as_deref() == Some(sandbox)
+                && record.binding_id.as_deref() == Some(binding)
+        });
+        if !current || refused.since.elapsed() >= STARTUP_WINDOW {
+            return None;
+        }
+        self.store
+            .record(json!({"event": "boot_resumed", "subject": key, "generation": generation}));
+        let RefusedBoot {
+            binding,
+            activation,
+            ready,
+            since,
+        } = refused;
+        Some(
+            self.boot_and_await(
+                key,
+                binding,
+                activation,
+                ready,
+                since,
+                self.drain.hold_boot(),
+            )
+            .await,
+        )
     }
 
     async fn stop(&mut self, work: &Value) -> Result<()> {
@@ -1286,17 +1891,26 @@ impl Owner {
             )
             .await?;
         }
+        let mut steps = step_timing::Steps::new("stop", thread);
+        self.discard_thread_promotion(thread, &record).await?;
         self.unforward(thread).await;
+        steps.mark("discard_promotion_and_unforward");
         let stopped = self
             .placement
             .stop(&self.authority(thread)?, &record.name, &sandbox)
             .await?;
+        steps.mark("placement_stop");
+        anyhow::ensure!(
+            stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
+            "thread sandbox stop is not confirmed"
+        );
         let receipt = self
             .api(
                 json!({"action": "stopped", "threadId": thread, "generation": generation,
                 "sandboxId": sandbox}),
             )
             .await?;
+        steps.mark("api_stopped_with_draft_checkpoint");
         self.store.record(
             json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
             "generation": generation, "phase": format!("{:?}", stopped.phase),
@@ -1309,6 +1923,7 @@ impl Owner {
     async fn retire(&mut self, work: &Value) -> Result<()> {
         let thread = text(work, "threadId")?;
         if let Some(record) = self.store.records.get(thread).cloned() {
+            self.discard_thread_promotion(thread, &record).await?;
             self.unforward(thread).await;
             if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
                 self.placement
@@ -1341,6 +1956,7 @@ impl Owner {
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
+        let mut steps = step_timing::Steps::new("boot", key);
         let files = boot::prepare(&self.config, binding, activation)?;
         {
             use std::io::Write;
@@ -1354,6 +1970,35 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
+        steps.mark("prepare_files");
+        // Every start runs the installed release's agent: place it (or confirm the one
+        // already there) before any boot file, so the delivered entry consumes this boot.
+        let delivered = delivery::deliver(
+            self.placement.as_ref(),
+            self.config.sandbox_agent.as_ref(),
+            &authority,
+            name,
+            id,
+        )
+        .await?
+        .then(|| {
+            self.config
+                .sandbox_agent
+                .as_ref()
+                .map(|agent| agent.digest.clone())
+        })
+        .flatten();
+        steps.mark("deliver_agent");
+        if let Some(digest) = &delivered {
+            self.store
+                .record(json!({"event": "agent_delivered", "subject": key,
+                "sandboxId": id, "generation": binding.generation(), "agentDigest": digest}));
+        }
+        self.store.update(key, |r| Record {
+            agent_digest: delivered,
+            agent_behind_since: None,
+            ..r
+        })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
         // entry consumes a boot once they agree, and discards one that already agrees
         // when it starts, an earlier generation's upload no entry consumed.
@@ -1363,6 +2008,7 @@ impl Owner {
             self.placement
                 .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
+            steps.mark(&format!("upload_{file}"));
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
         if let Some(thread) = binding.thread_id()
@@ -1371,16 +2017,19 @@ impl Owner {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("code_checkpoint");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("previews");
         // A thread minion starts with the published knowledge tree at its delegation's bound
         // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
             let bundle = self
                 .api(json!({"action": "thread_knowledge", "threadId": thread}))
                 .await?;
+            steps.mark("knowledge_fetch");
             if boot::write_knowledge(&files, &bundle)? {
                 self.placement
                     .upload_tree(
@@ -1393,10 +2042,12 @@ impl Owner {
                     .await?;
             }
         }
+        steps.mark("knowledge_upload");
         if let Some(thread) = binding.thread_id() {
             self.place_preparations(thread, &authority, name, id, &files)
                 .await;
         }
+        steps.mark("preparations");
         self.placement
             .upload(
                 &authority,
@@ -1406,6 +2057,7 @@ impl Owner {
                 &format!("{BOOT}/{ready}"),
             )
             .await?;
+        steps.mark("upload_ready");
         Ok(())
     }
 
@@ -1508,6 +2160,9 @@ impl Owner {
             return self.promote(work).await;
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
+        // A workspace that starts a generation behind the installed image is replaced
+        // at this start (`workspace_image.rs`).
+        let behind = self.workspace_image_behind(&key);
         let prior = self.store.records.get(&key).cloned();
         let mut allow_wake = true;
         let mut running = false;
@@ -1515,10 +2170,17 @@ impl Owner {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
             } else {
-                self.presence(record).await
+                let lookup = self
+                    .placement
+                    .sandbox(&self.authority(&key)?, &record.name)
+                    .await?;
+                presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
             match presence {
+                Presence::Unschedulable => {
+                    return Err(backoff::no_capacity("OpenShell placement returned"));
+                }
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
@@ -1533,14 +2195,25 @@ impl Owner {
                 _ => {}
             }
         }
+        // A sandbox this owner created and never booted (its record has no
+        // generation) still waits for its first boot, for example after it waited
+        // for a node. Boot it as it is: a reboot would spend a stop and a start,
+        // more than a minute, on a sandbox that has run nothing.
+        if running
+            && !behind
+            && let Some(record) = prior.as_ref().filter(|r| r.generation.is_none())
+            && let Some(sandbox) = record.sandbox_id.clone()
+        {
+            let project = text(work, "projectId")?.to_owned();
+            return self.boot_workspace(&project, &sandbox, generation).await;
+        }
         if allow_wake
+            && behind
             && let Some(revision) = self.config.workspace_image_revision.clone()
-            && let Some(record) = prior.as_ref().filter(|record| {
-                record.sandbox_id.is_some()
-                    && record.workspace_image_revision.as_ref() != Some(&revision)
-            })
+            && let Some(record) = prior.as_ref()
         {
             let target_name = cleanup::next_name(&record.name, generation)?;
+            let create = self.promotion_create(record, work, true, &target_name, true)?;
             self.store.update(&key, |r| Record {
                 promotion: Some(state::Promotion {
                     target_name,
@@ -1548,20 +2221,13 @@ impl Owner {
                     generation,
                     requests: vec![],
                     workspace_image_revision: Some(revision),
+                    create: Some(create),
                 }),
                 ..r
             })?;
             return self.promote(work).await;
         }
-        if allow_wake
-            && prior
-                .as_ref()
-                .filter(|record| {
-                    self.config.workspace_image_revision.is_none()
-                        || record.workspace_image_revision == self.config.workspace_image_revision
-                })
-                .is_some_and(|p| p.sandbox_id.is_some())
-        {
+        if allow_wake && !behind && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
@@ -1580,10 +2246,13 @@ impl Owner {
     }
 
     /// After an in-place start or reboot of a workspace failed: replace it only when
-    /// the provider confirms its sandbox is gone, failed or stuck starting, as a thread
-    /// does. Any other answer, or none (as when the gateway refused the start), retries
-    /// in place.
+    /// the provider confirms its sandbox is gone or failed. A still-starting sandbox
+    /// may have an admitted driver operation whose effects are not settled; retain
+    /// its runtime state and reconcile that operation instead of replacing it.
     async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
+        if backoff::permanent(&error) || backoff::refused_by_caller(&error) {
+            return Err(error);
+        }
         let record = self.store.get(key)?.clone();
         let presence = self.presence(&record).await;
         self.store.record(
@@ -1592,10 +2261,7 @@ impl Owner {
             "error": format!("{error:#}").chars().take(200).collect::<String>()}),
         );
         match presence {
-            Presence::Missing(_)
-            | Presence::Failed(_)
-            | Presence::Starting(_)
-            | Presence::Unschedulable => Ok(()),
+            Presence::Missing(_) | Presence::Failed(_) | Presence::Unschedulable => Ok(()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -1635,9 +2301,106 @@ impl Owner {
         self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
-    fn booted_under_other_grant(&self, record: &Record) -> bool {
-        boot::execution_sha256(&self.config.root)
-            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
+    /// A running team workspace moves to a newly installed agent once Studio has seen
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
+    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
+    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// follows keeps its files, starts the installed agent and takes the current
+    /// execution grant. Threads keep their agent until their next start: they are
+    /// short and stop when settled. A generation with no recorded agent digest runs an
+    /// image that carries its own agent, which only a new image replaces.
+    /// True when the generation was ended.
+    async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
+        // A workspace behind the installed image gets the installed agent with its
+        // replacement, which the owner starts for one workspace at a time.
+        if self.workspace_image_behind(key) {
+            return false;
+        }
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return false;
+        };
+        let installed = self
+            .config
+            .sandbox_agent
+            .as_ref()
+            .map(|agent| &agent.digest);
+        if record.kind.as_deref() != Some("workspace")
+            || env["phase"] != "active"
+            || record.generation != Some(generation)
+        {
+            return false;
+        }
+        if record.agent_digest.is_none()
+            || installed.is_none()
+            || record.agent_digest.as_ref() == installed
+        {
+            // A generation on the installed agent starts no clock.
+            if record.agent_behind_since.is_some() {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: None,
+                    ..record
+                });
+            }
+            return false;
+        }
+        let now = workspace_image::now();
+        let since = match record.agent_behind_since {
+            Some(since) => since,
+            None => {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: Some(now),
+                    ..record
+                });
+                now
+            }
+        };
+        let behind = now.saturating_sub(since);
+        let quiet = env["quietSeconds"]
+            .as_i64()
+            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
+        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
+            return false;
+        }
+        self.store
+            .record(json!({"event": "agent_upgrade", "subject": key,
+            "generation": generation, "from": record.agent_digest, "to": installed,
+            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+        let reason = if quiet {
+            "installed agent changed while the workspace was quiet"
+        } else {
+            "installed agent changed and the workspace was not quiet for 24 hours"
+        };
+        self.lose(key, &record, generation, reason, Loss::Uncounted)
+            .await;
+        true
+    }
+
+    /// True when a serving workspace's generation cannot work under the current
+    /// execution grant. `signed` is the application revision System signs for this
+    /// generation (`applicationRevision` in its desired state): while it is the one the
+    /// generation booted with, a changed revision or host Agent address does not end
+    /// the generation.
+    fn booted_under_other_grant(&self, record: &Record, signed: Option<&str>) -> bool {
+        let scope = record
+            .execution_scope_sha256
+            .as_deref()
+            .filter(|_| signed.is_some() && signed == record.execution_revision.as_deref());
+        boot::Grant::read(&self.config.root)
+            .is_ok_and(|current| current.replaces(record.execution_sha256.as_deref(), scope))
+    }
+
+    /// Whether this owner is stopping and so defers, and records, the start of `env`'s next
+    /// generation, which the exit could cut: the next owner starts it from System's unchanged
+    /// phase. `converge` asks before placing anything; `advance_workspace_step` asks after a
+    /// placement step, so there only the boot is deferred.
+    fn defer_start(&self, key: &str, env: &Value) -> bool {
+        if !self.drain.is_stopping() {
+            return false;
+        }
+        self.store
+            .record(json!({"event": "start_deferred", "subject": key,
+            "phase": env["phase"], "generation": env["generation"]}));
+        true
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
@@ -1717,6 +2480,11 @@ impl Owner {
             ..record
         };
         self.store.put(&key, record.clone())?;
+        // The predecessor is already revoked and journaled. Preserve its disk,
+        // but release its compute before asking the provider for another slot.
+        if !self.stop_replaced_workspace_compute(&key).await? {
+            return Ok(());
+        }
         let providers: Vec<String> = self
             .installation_model_provider(work)
             .into_iter()
@@ -1726,33 +2494,34 @@ impl Owner {
         // journaled, unrecorded allocation is reconciled; any other name collision
         // still fails explicitly in `create`.
         let launched = if uncertain {
-            let lookup = self
-                .placement
-                .sandbox(&authority, &record.name)
-                .await
-                .map_err(|error| format!("{error:#}"));
-            match presence::classify(None, lookup.clone()) {
+            let lookup = self.placement.sandbox(&authority, &record.name).await?;
+            match presence::classify(None, Ok(lookup.clone())) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
                 Presence::Deleting | Presence::Failed(_) => {
-                    let found = lookup
-                        .map_err(anyhow::Error::msg)?
-                        .context("cleanup sandbox vanished")?;
+                    let found = lookup.context("cleanup sandbox vanished")?;
                     self.store.update(&key, |r| Record {
                         sandbox_id: Some(found.id.clone()),
                         ..r
                     })?;
                     self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
                         .await?;
-                    bail!("earlier allocation deleted; retrying a fresh physical name");
+                    return Err(backoff::Waiting {
+                        delay: Duration::ZERO,
+                        state: "earlier allocation deleted; retrying a fresh physical name",
+                    }
+                    .into());
                 }
                 _ => {
-                    let found = lookup
-                        .map_err(anyhow::Error::msg)?
-                        .context("reconciled sandbox vanished")?;
-                    self.placement
-                        .start(&authority, &record.name, &found.id)
-                        .await?;
+                    let found = lookup.context("reconciled sandbox vanished")?;
+                    self.resume_launch(
+                        &key,
+                        &authority,
+                        &record.name,
+                        &found.id,
+                        found.unschedulable,
+                    )
+                    .await?;
                     self.store
                         .record(json!({"event": "workspace_launch_reconciled",
                         "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
@@ -1767,8 +2536,7 @@ impl Owner {
             None => {
                 let command = promotion::command(
                     &record.name,
-                    authority.runtime,
-                    &[ENTRY, "/usr/local/bin/system-agent"],
+                    &delivery::command(delivery::Role::Workspace),
                 )?;
                 let command = command.iter().map(String::as_str).collect::<Vec<_>>();
                 let created = self
@@ -1801,6 +2569,10 @@ impl Owner {
 
     /// Replaced workspace environments are deleted once a successor serves.
     async fn delete_replaced(&mut self, key: &str) {
+        if self.config.retain_replaced_workspaces {
+            // Retained disks are stopped through the paced background cleanup.
+            return;
+        }
         let Ok(record) = self.store.get(key).cloned() else {
             return;
         };
@@ -1811,15 +2583,6 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
-            if self.config.retain_replaced_workspaces {
-                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
-                    && self.placement.stop(authority, &old.name, id).await.is_ok()
-                {
-                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
-                }
-                kept.push(value);
-                continue;
-            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -1852,51 +2615,68 @@ impl Owner {
         sandbox: &str,
         generation: i64,
     ) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let key = workspace_key(project);
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
         self.forward(&key).await?;
+        let grant = boot::Grant::read(&self.config.root);
+        let revision = grant
+            .as_ref()
+            .ok()
+            .and_then(|grant| grant.revision.as_deref());
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
+                "routeUrl": route::url(&self.config.ingress_url, &record.name),
+                "applicationRevision": revision}))
             .await?;
+        self.workspace_start_status.insert(
+            project.to_owned(),
+            json!({
+                "action":"workspace_start_status", "projectId":project,
+                "phase":"starting", "generation":generation, "status":"starting",
+            }),
+        );
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
         // System now holds this generation as starting. Record it before booting so a
         // failed boot is reconciled, and reported lost, as this generation rather than
         // the superseded one System would reject as stale.
-        let execution = boot::execution_sha256(&self.config.root)?;
+        let grant = grant?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
-            execution_sha256: Some(execution),
+            execution_sha256: Some(grant.sha256.clone()),
+            execution_scope_sha256: Some(grant.scope_sha256),
+            execution_revision: grant.revision,
             ..r
         })?;
-        self.boot(&key, &binding, &activation).await?;
-        self.start_relay(&key, &binding.binding_id, generation)?;
-        self.await_ready(
-            &key,
-            record.port,
-            Ready::Workspace {
-                project: project.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
-        Ok(())
+        let ready = Ready::Workspace {
+            project: project.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(&key, binding, activation, ready, Instant::now(), hold)
+            .await
     }
 
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
-    /// it serves, every RECHECK_INTERVAL while it does not. The first check after
+    /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64) -> bool {
+    async fn check(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         if self
             .next_check
             .get(key)
@@ -1904,11 +2684,21 @@ impl Owner {
         {
             return false;
         }
-        let serving = self.observe(key, generation).await;
+        let serving = self
+            .observe(key, generation, quiet_seconds, signed_revision)
+            .await;
         let wait = if serving {
+            self.idle_checks.remove(key);
+            self.served.insert(key.to_owned(), generation);
             CHECK_INTERVAL
         } else {
-            RECHECK_INTERVAL
+            self.served.remove(key);
+            let idle = self.idle_checks.entry(key.to_owned()).or_default();
+            *idle = match *idle {
+                (counted, checks) if counted == generation => (generation, checks + 1),
+                _ => (generation, 1),
+            };
+            recheck_pause(idle.1)
         };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
@@ -1933,7 +2723,15 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    async fn observe(&mut self, key: &str, generation: i64) -> bool {
+    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `signed_revision` is the application revision Studio signs for its generation.
+    async fn observe(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
@@ -1941,16 +2739,6 @@ impl Owner {
                 .await;
             return false;
         };
-        // A replaced image cannot become current by waiting for its old sandbox.
-        if record.kind.as_deref() == Some("workspace")
-            && self.config.workspace_image_revision.is_some()
-            && record.workspace_image_revision != self.config.workspace_image_revision
-        {
-            let reason = "workspace image revision changed";
-            self.lose(key, &record, generation, reason, Loss::Uncounted)
-                .await;
-            return false;
-        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the windows. The
         // startup window opens once a node takes the sandbox.
@@ -2001,6 +2789,14 @@ impl Owner {
                 false
             }
             Presence::Ready => {
+                // A workspace behind the installed image keeps serving until it is
+                // quiet and no other is being replaced (`workspace_image.rs`).
+                if self
+                    .replace_workspace_image(key, generation, quiet_seconds)
+                    .await
+                {
+                    return false;
+                }
                 // Open tunnels are kept: a check must not interrupt live traffic.
                 if !self.tunnels.contains_key(key)
                     && let Err(error) = self.forward(key).await
@@ -2016,9 +2812,11 @@ impl Owner {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
                 }
-                // A changed execution grant needs a new workspace generation.
+                // A changed execution grant needs a new workspace generation, unless
+                // only its revision and the host Agent's address changed and System
+                // signs for the booted revision.
                 if record.kind.as_deref() == Some("workspace")
-                    && self.booted_under_other_grant(&record)
+                    && self.booted_under_other_grant(&record, signed_revision)
                 {
                     let reason = "organization execution grant changed";
                     self.lose(key, &record, generation, reason, Loss::Uncounted)
@@ -2032,6 +2830,8 @@ impl Owner {
                 {
                     self.starting_since.remove(key);
                     self.counted_losses.remove(key);
+                    self.backoff
+                        .recovered(key.strip_prefix("workspace:").unwrap_or(key));
                     return true;
                 }
                 // A probe the gateway or Access declined learned nothing: keep the window.
@@ -2059,6 +2859,25 @@ impl Owner {
         state: &str,
         unschedulable: bool,
     ) {
+        let (opened, expired, name) = self.not_serving_window(key, unschedulable);
+        // Journal the window once; rechecks every five seconds add nothing.
+        if opened {
+            self.store
+                .record(json!({"event": "not_serving", "subject": key,
+                "generation": generation, "state": state}));
+        }
+        if expired {
+            let reason = format!("{state} beyond the {name} window");
+            self.lose(key, record, generation, &reason, Loss::Counted)
+                .await;
+        }
+    }
+
+    /// The not-serving window of `key`'s sandbox, opened now when none is open:
+    /// CAPACITY_WINDOW while it waits for a node, STARTUP_WINDOW once a node took it.
+    /// Returns whether it opened now, whether it expired, and its name. An expired
+    /// window closes, so the next one starts afresh.
+    fn not_serving_window(&mut self, key: &str, unschedulable: bool) -> (bool, bool, &'static str) {
         let (since, window, name) = if unschedulable {
             (&mut self.unschedulable_since, CAPACITY_WINDOW, "capacity")
         } else {
@@ -2073,17 +2892,13 @@ impl Owner {
         if expired {
             since.remove(key);
         }
-        // Journal the window once; rechecks every five seconds add nothing.
-        if opened {
-            self.store
-                .record(json!({"event": "not_serving", "subject": key,
-                "generation": generation, "state": state}));
-        }
-        if expired {
-            let reason = format!("{state} beyond the {name} window");
-            self.lose(key, record, generation, &reason, Loss::Counted)
-                .await;
-        }
+        (opened, expired, name)
+    }
+
+    /// Closes both not-serving windows of `key`: its sandbox is new, or serves.
+    fn close_windows(&mut self, key: &str) {
+        self.starting_since.remove(key);
+        self.unschedulable_since.remove(key);
     }
 
     /// A command the owner runs in a sandbox failed. It gets STARTUP_WINDOW to recover,
@@ -2146,8 +2961,33 @@ impl Owner {
             self.counted_losses
                 .insert(key.to_owned(), (sandbox.clone(), losses + 1));
         }
+        // A lost sandbox no longer serves, so a pending provider revision waits for
+        // the next check instead of refreshing it at once.
+        self.served.remove(key);
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
+        // Each counted loss delays the next boot, and too many with no healthy
+        // answer between them stop it: a boot that is reported lost minutes later
+        // otherwise restarts at once, for as long as the cause lasts.
+        let subject = key.strip_prefix("workspace:").unwrap_or(key);
+        let mut reason = reason.to_owned();
+        let mut parked = false;
+        if loss == Loss::Counted {
+            let (streak, delay) = self.backoff.lost(subject, Instant::now());
+            if streak >= backoff::MAX_LOSSES {
+                self.backoff
+                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
+                parked = true;
+                // Studio parses this fixed prefix; `loss_reason` cuts only the cause.
+                reason =
+                    format!("restarts stopped after {streak} failed tries; last cause: {reason}");
+            }
+            self.store
+                .record(json!({"event": "loss_backoff", "subject": key,
+                "generation": generation, "losses": streak, "parked": parked,
+                "retryAfterMs": delay.as_millis() as u64}));
+        }
+        let reason = &loss_reason(&reason);
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
                 "workspace_lost",
@@ -2161,6 +3001,17 @@ impl Owner {
             ),
         };
         let outcome = match self.api(body).await {
+            Ok(_) if parked && key.starts_with("workspace:") => {
+                // One clear answer for the person's next start request.
+                self.queue_workspace_start_failure(
+                    subject,
+                    &json!("lost"),
+                    &json!(generation),
+                    "startup_failed",
+                    None,
+                );
+                event
+            }
             Ok(_) => event,
             Err(error) if format!("{error:#}").contains("409") => "loss_refused",
             Err(_) => "loss_report_pending",
@@ -2173,7 +3024,8 @@ impl Owner {
     /// A starting generation with no boot in progress is never reported ready: its
     /// boot failed after activation, or the owner process running it stopped. An
     /// agent may still answer, so it is reported lost instead, and recovery boots the
-    /// next generation (rebooting a running sandbox first).
+    /// next generation (rebooting a running sandbox first). A boot the gateway or
+    /// Access declined is not such a generation: `resume_refused_boot` places it again.
     async fn report_unbooted(&mut self, key: &str, generation: i64) -> Result<()> {
         let record = self.store.records.get(key).cloned().unwrap_or_default();
         // A transient `ready` report failure or an owner restart mid-boot also lands
@@ -2263,6 +3115,8 @@ impl Owner {
             self.config.system_url.clone(),
             self.config.identity.clone(),
             self.ingress.clone(),
+            self.placement.clone(),
+            self.drain.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
         Ok(())
@@ -2272,6 +3126,7 @@ impl Owner {
         if let Some(booting) = self.booting.remove(key) {
             booting.cancel();
         }
+        self.refused_boots.remove(key);
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
@@ -2282,6 +3137,30 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use super::{CHECK_INTERVAL, RECHECK_INTERVAL, recheck_pause};
+
+    #[test]
+    fn a_generation_that_stays_down_is_checked_less_often_up_to_the_serving_check() {
+        assert_eq!(recheck_pause(1), RECHECK_INTERVAL);
+        assert_eq!(recheck_pause(2), RECHECK_INTERVAL);
+        assert_eq!(recheck_pause(3), RECHECK_INTERVAL * 2);
+        assert_eq!(recheck_pause(4), RECHECK_INTERVAL * 4);
+        for idle_checks in [5, 6, 60, u32::MAX] {
+            assert_eq!(recheck_pause(idle_checks), CHECK_INTERVAL);
+        }
+        // Three minutes down: 36 lookups before.
+        let mut elapsed = std::time::Duration::ZERO;
+        let mut checks = 0;
+        while elapsed < std::time::Duration::from_secs(180) {
+            checks += 1;
+            elapsed += recheck_pause(checks);
+        }
+        assert_eq!(checks, 9);
     }
 }
 
@@ -2313,4 +3192,25 @@ mod thread_provider_tests {
             ["vertex-local", "openrouter-0123456789ab"]
         );
     }
+}
+
+/// Studio records at most this many bytes of a loss reason, and refuses a longer one
+/// (`team_work.rs` `text(input, "reason", 200)`). A refused report leaves the loss
+/// unrecorded, and the next report fails the same way.
+const LOSS_REASON_BYTES: usize = 200;
+
+/// A loss reason Studio accepts: the cause it names first, its tail cut at a character
+/// boundary and ended with "…" to fit LOSS_REASON_BYTES. NUL, which Studio refuses, is
+/// replaced.
+fn loss_reason(reason: &str) -> String {
+    let reason = reason.replace('\0', " ");
+    if reason.len() <= LOSS_REASON_BYTES {
+        return reason;
+    }
+    const MORE: &str = "…";
+    let mut end = LOSS_REASON_BYTES - MORE.len();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MORE}", &reason[..end])
 }

@@ -156,6 +156,66 @@ async fn serve(statuses: Vec<u16>) -> (String, Receiver) {
     (format!("http://{address}/hook"), receiver)
 }
 
+#[tokio::test]
+async fn currency_read_errors_retry_without_sending_until_verified() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for fail_at in [0, 1] {
+        let (url, receiver) = serve(vec![]).await;
+        let checks = AtomicUsize::new(0);
+        let current = || async {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            if check == fail_at {
+                assert!(receiver.seen.lock().unwrap().is_empty());
+                Err(crate::error::AppError::Unavailable(
+                    "currency storage unavailable".into(),
+                ))
+            } else {
+                Ok(true)
+            }
+        };
+        let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([4u8; 32]))).unwrap();
+        assert_eq!(
+            Sender::loopback()
+                .deliver_if(&url, "currency_retry", &secret, &[], b"{}", &current)
+                .await,
+            Some(Delivery::Delivered),
+        );
+        assert_eq!(checks.load(Ordering::SeqCst), fail_at + 3);
+        assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn exhausted_currency_read_errors_record_failure_without_sending() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for fail_before_post in [false, true] {
+        let (url, receiver) = serve(vec![]).await;
+        let checks = AtomicUsize::new(0);
+        let current = || async {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            if fail_before_post && check.is_multiple_of(2) {
+                Ok(true)
+            } else {
+                Err(crate::error::AppError::Unavailable(
+                    "currency storage unavailable".into(),
+                ))
+            }
+        };
+        let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([4u8; 32]))).unwrap();
+        assert_eq!(
+            Sender::loopback()
+                .deliver_if(&url, "currency_exhausted", &secret, &[], b"{}", &current)
+                .await,
+            Some(Delivery::Failed(Failure::Refused)),
+        );
+        assert_eq!(
+            checks.load(Ordering::SeqCst),
+            if fail_before_post { 8 } else { 4 }
+        );
+        assert!(receiver.seen.lock().unwrap().is_empty());
+    }
+}
+
 /// A 2xx answer whose body stalls past the request timeout is a timeout, not a bad answer.
 #[tokio::test]
 async fn a_stalled_2xx_body_is_a_timeout() {
@@ -233,6 +293,32 @@ async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
     assert_eq!(receiver.seen.lock().unwrap().len(), 1);
 }
 
+/// A receiver that is not a Claude routine gets the exact bytes, signed as sent.
+#[tokio::test]
+async fn a_receiver_gets_the_exact_body_bytes() {
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([3u8; 32]))).unwrap();
+    let (url, receiver) = serve(vec![]).await;
+    let body = b"{ \"eventId\" : \"evt_1\",\n\"data\":{\"text\":\"t\"} }";
+    assert_eq!(
+        Sender::loopback()
+            .deliver(&url, "evt_1", &secret, &[], body)
+            .await,
+        Delivery::Delivered
+    );
+    let seen = receiver.seen.lock().unwrap().clone();
+    let (headers, received) = &seen[0];
+    assert_eq!(received, body);
+    let timestamp: i64 = headers["webhook-timestamp"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        headers["webhook-signature"].to_str().unwrap(),
+        secret.sign("evt_1", timestamp, body)
+    );
+}
+
 #[tokio::test]
 async fn redirects_are_not_followed() {
     let app = Router::new().route(
@@ -253,4 +339,63 @@ async fn redirects_are_not_followed() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("307"), "{error}");
+}
+
+#[tokio::test]
+async fn local_development_allows_only_explicit_loopback_http() {
+    let bind = "127.0.0.1:28800".parse().unwrap();
+    let local = Sender::development(true, bind, "http://localhost:28765");
+    let (callback, receiver) = serve(vec![200]).await;
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([9u8; 32]))).unwrap();
+    let delivered = local
+        .post(&callback, "local-dev-event", &secret, &[], b"{}")
+        .await
+        .unwrap();
+    assert!(matches!(delivered, Outcome::Delivered(_)));
+    assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+
+    for url in [
+        "http://localhost:39996/hook",
+        "http://127.0.0.1:39996/hook",
+        "http://[::1]:39996/hook",
+    ] {
+        let parsed = local.check_url(url).unwrap();
+        assert!(local.pinned(&parsed).await.is_ok(), "{url}");
+    }
+    for url in [
+        "http://example.com/hook",
+        "http://10.1.2.3/hook",
+        "https://169.254.169.254/hook",
+        "https://10.1.2.3/hook",
+    ] {
+        let accepted = match local.check_url(url) {
+            Ok(parsed) => local.pinned(&parsed).await.is_ok(),
+            Err(_) => false,
+        };
+        assert!(!accepted, "{url}");
+    }
+    assert!(
+        local
+            .vet(
+                "mixed",
+                &["127.0.0.1".parse().unwrap(), "10.0.0.1".parse().unwrap()]
+            )
+            .is_err()
+    );
+    for sender in [
+        Sender::development(false, bind, "http://localhost:28765"),
+        Sender::development(
+            true,
+            "0.0.0.0:28800".parse().unwrap(),
+            "http://localhost:28765",
+        ),
+        Sender::development(true, bind, "https://studio.example.com"),
+    ] {
+        assert!(sender.check_url("http://127.0.0.1/hook").is_err());
+        assert!(
+            sender
+                .vet("localhost", &["127.0.0.1".parse().unwrap()])
+                .is_err()
+        );
+    }
 }

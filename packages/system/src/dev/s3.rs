@@ -68,12 +68,18 @@ fn send(
     Ok((response.status().as_u16(), response.text()?))
 }
 
+/// Create `bucket` when it does not exist yet.
+pub fn ensure_bucket(endpoint: &str, secrets: &Secrets, bucket: &str) -> Result<()> {
+    let (status, body) = send(endpoint, secrets, "PUT", &format!("/{bucket}"), "", "")?;
+    if status != 200 && !body.contains("BucketAlreadyOwnedByYou") {
+        bail!("creating the bucket {bucket} returned {status}");
+    }
+    Ok(())
+}
+
 pub fn ensure_versioned_bucket(endpoint: &str, secrets: &Secrets) -> Result<()> {
     let path = format!("/{}", secrets.bucket);
-    let (status, body) = send(endpoint, secrets, "PUT", &path, "", "")?;
-    if status != 200 && !body.contains("BucketAlreadyOwnedByYou") {
-        bail!("creating the knowledge bucket returned {status}");
-    }
+    ensure_bucket(endpoint, secrets, &secrets.bucket)?;
     let (status, _) = send(endpoint, secrets, "PUT", &path, "versioning=", VERSIONING)?;
     if status != 200 {
         bail!("enabling bucket versioning returned {status}");

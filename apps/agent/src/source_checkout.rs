@@ -139,6 +139,68 @@ fn local_git(directory: &Path) -> Command {
     command
 }
 
+/// Confirm that Source has the current branch's commit before reporting delivery.
+pub(crate) async fn ensure_published(workspace: &Path) -> Result<()> {
+    for directory in crate::validation::revisions(workspace).keys() {
+        let directory = Path::new(directory);
+        // The prepared local application deliberately has no Source remote.
+        if directory.starts_with(ROOT) {
+            ensure_repository_published(directory).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Like [`ensure_published`], for a workspace where every repository of the project was
+/// checked out: a checkout the work never touched has nothing to publish.
+///
+/// Local stack, 12 November 2026: a project had two repositories and the change was in
+/// one. Completion asked for a published thread branch in the other, so the coding session
+/// pushed an empty one.
+pub(crate) async fn ensure_changes_published(workspace: &Path) -> Result<()> {
+    for directory in crate::validation::revisions(workspace).keys() {
+        let directory = Path::new(directory);
+        if directory.starts_with(ROOT) && !untouched(directory).await {
+            ensure_repository_published(directory).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the checkout has no commit beyond the branch it cloned and no local change.
+async fn untouched(directory: &Path) -> bool {
+    let ahead =
+        git(local_git(directory).args(["rev-list", "--count", "refs/remotes/origin/HEAD..HEAD"]))
+            .await;
+    let changed = git(local_git(directory).args(["status", "--porcelain"])).await;
+    matches!((ahead.as_deref(), changed.as_deref()), (Ok("0"), Ok("")))
+}
+
+/// Whether the checkout has `commit`, on any branch it fetched.
+pub(crate) async fn has_commit(directory: &Path, commit: &str) -> bool {
+    git(local_git(directory).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]))
+        .await
+        .is_ok()
+}
+
+async fn ensure_repository_published(directory: &Path) -> Result<()> {
+    let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
+        .await
+        .context("Completion requires a pushed branch, not a detached checkout")?;
+    let commit = git(local_git(directory).args(["rev-parse", "HEAD"])).await?;
+    let remote = git(local_git(directory).args(["ls-remote", "--refs", "origin", &branch]))
+        .await
+        .context("Cannot verify the delivered branch on Source; preserve the work and report the blocked push")?;
+    ensure!(
+        remote
+            .lines()
+            .any(|line| line.split_once('\t') == Some((commit.as_str(), branch.as_str()))),
+        "The current commit in {} is not published on origin's {branch}; push it before completing delivery",
+        directory.display()
+    );
+    Ok(())
+}
+
 async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) -> Result<PathBuf> {
     let (remote, key) = input.repository.transport()?;
     ensure!(
@@ -257,20 +319,57 @@ async fn configure_checkout(directory: &Path, remote: &str, key: &str, base: &st
     Ok(())
 }
 
+/// How long a checkout waits for the owner to attach repository access.
+const PREPARATION_WAIT: Duration = Duration::from_secs(180);
+
+/// One checkout at a time per sandbox. Each Our Git checkout prepares a provider
+/// profile and polls until the owner attaches it, all through the sandbox's few
+/// relay workers; parallel checkouts saturate them and later calls time out.
+static CHECKOUTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A relay or proxy that gave up before Studio answered (502-504). Checkout is
+/// idempotent, so the same request is retried instead of failing the tool call.
+pub(crate) fn transient(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|error| matches!(error.status.as_u16(), 502..=504))
+}
+
 pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
     let binding = minion::binding()?.context("This tool requires a Thread sandbox")?;
     let thread = binding.thread_id.context("Missing Thread ID")?;
     let args = serde_json::to_value(input)?;
-    // The existing owner reconciles provider attachment and publishes its receipt.
-    for _ in 0..30 {
-        let result = client.execute("team.source.checkout", args.clone()).await?;
-        if result["pending"] == true {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
+    let _serial = CHECKOUTS.lock().await;
+    let result = prepared(|| client.execute("team.source.checkout", args.clone())).await?;
+    let input: Checkout = serde_json::from_value(result)?;
+    let path = checkout(&input, thread, Path::new(ROOT), false).await?;
+    Ok(json!({"path":path,"repository":input.repository.full_name}))
+}
+
+/// Ask for the checkout until Studio stops answering `pending`. The existing owner
+/// reconciles provider attachment and publishes its receipt: it applies it on its next
+/// check (up to 30 s), then syncs OpenShell providers; with several sandboxes booting
+/// this took 90-130 s in production (2026-11-16).
+async fn prepared<F>(mut ask: impl FnMut() -> F) -> Result<Value>
+where
+    F: std::future::Future<Output = Result<Value>>,
+{
+    let mut transient_retries = 0;
+    let deadline = tokio::time::Instant::now() + PREPARATION_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        let result = match ask().await {
+            Ok(result) => result,
+            Err(error) if transient(&error) && transient_retries < 5 => {
+                transient_retries += 1;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if result["pending"] != true {
+            return Ok(result);
         }
-        let input: Checkout = serde_json::from_value(result)?;
-        let path = checkout(&input, thread, Path::new(ROOT), false).await?;
-        return Ok(json!({"path":path,"repository":input.repository.full_name}));
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     bail!("Repository access is still being prepared. Retry this checkout.")
 }
@@ -438,9 +537,53 @@ pub fn restore(args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_relay_timeouts_are_retried() {
+        let error = |status: u16| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "team.source.checkout".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+                code: None,
+                retryable: None,
+            }
+            .into()
+        };
+        for status in [502, 503, 504] {
+            assert!(super::transient(&error(status)), "{status}");
+        }
+        for status in [400, 403, 404, 409, 500] {
+            assert!(!super::transient(&error(status)), "{status}");
+        }
+        assert!(!super::transient(&anyhow::anyhow!("network")));
+    }
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_checkout_waits_out_a_slow_provider_attach() {
+        // Production attach took 90-130 s; the old 30 polls gave up at about 30 s.
+        let start = tokio::time::Instant::now();
+        let ready = super::prepared(|| async move {
+            Ok(if start.elapsed() < Duration::from_secs(120) {
+                json!({"pending": true})
+            } else {
+                json!({"ready": true})
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(ready, json!({"ready": true}));
+
+        let start = tokio::time::Instant::now();
+        let error = super::prepared(|| async { Ok(json!({"pending": true})) })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("still being prepared"));
+        assert!(start.elapsed() >= super::PREPARATION_WAIT);
+    }
 
     #[test]
     fn github_credential_requires_one_exact_https_repository_path() -> Result<()> {
@@ -559,6 +702,51 @@ mod tests {
             .arg(&repository))
         .await?;
         git(local_git(&repository).arg("update-server-info")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn completion_requires_the_current_commit_on_the_remote_branch() -> Result<()> {
+        let host = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        bare(host.path(), "published").await?;
+        let remote = host.path().join("git/team/published.git");
+        git(Command::new("git")
+            .arg("clone")
+            .arg(&remote)
+            .arg(work.path()))
+        .await?;
+        ensure_repository_published(work.path()).await?;
+        // A fresh checkout has nothing of its own to publish; a local edit or a commit has.
+        assert!(untouched(work.path()).await);
+        std::fs::write(work.path().join("draft.txt"), "not committed")?;
+        assert!(!untouched(work.path()).await);
+        std::fs::remove_file(work.path().join("draft.txt"))?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Unpublished change",
+        ]))
+        .await?;
+        assert!(!untouched(work.path()).await);
+        assert!(
+            ensure_repository_published(work.path())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not published")
+        );
+        git(local_git(work.path()).args(["push", "origin", "HEAD"])).await?;
+        ensure_repository_published(work.path()).await?;
+        git(local_git(work.path()).args(["switch", "-c", "unpublished-branch"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
+        git(local_git(work.path()).args(["checkout", "--detach"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
         Ok(())
     }
 

@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "adam"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -56,7 +56,7 @@ dependencies = [
 [[package]]
 name = "adam-build"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "adam-catalog"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "serde",
  "toml",
@@ -76,7 +76,7 @@ dependencies = [
 [[package]]
 name = "adam-channel"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -94,6 +94,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "url",
  "uuid",
@@ -102,7 +103,7 @@ dependencies = [
 [[package]]
 name = "adam-channel-auth"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-protocol",
@@ -127,12 +128,13 @@ dependencies = [
 [[package]]
 name = "adam-channel-eve"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
  "adam-definitions",
  "adam-protocol",
+ "adam-workflow",
  "async-stream",
  "bytes",
  "futures",
@@ -153,7 +155,7 @@ dependencies = [
 [[package]]
 name = "adam-channel-mcp"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -178,7 +180,7 @@ dependencies = [
 [[package]]
 name = "adam-compiler"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -196,7 +198,7 @@ dependencies = [
 [[package]]
 name = "adam-connections"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-context",
@@ -211,6 +213,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "indexmap",
+ "opentelemetry",
  "parking_lot",
  "rand 0.8.8",
  "regex",
@@ -231,7 +234,7 @@ dependencies = [
 [[package]]
 name = "adam-context"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-compiler",
  "adam-definitions",
@@ -254,7 +257,7 @@ dependencies = [
 [[package]]
 name = "adam-definitions"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-protocol",
  "base64 0.22.1",
@@ -270,7 +273,7 @@ dependencies = [
 [[package]]
 name = "adam-discover"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -287,7 +290,7 @@ dependencies = [
 [[package]]
 name = "adam-extension"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -308,7 +311,7 @@ dependencies = [
 [[package]]
 name = "adam-harness"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -341,7 +344,7 @@ dependencies = [
 [[package]]
 name = "adam-host"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -379,7 +382,7 @@ dependencies = [
 [[package]]
 name = "adam-instrumentation"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -398,7 +401,7 @@ dependencies = [
 [[package]]
 name = "adam-instrumentation-runtime"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-context",
@@ -428,7 +431,7 @@ dependencies = [
 [[package]]
 name = "adam-macros"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -438,7 +441,7 @@ dependencies = [
 [[package]]
 name = "adam-memory"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -461,7 +464,7 @@ dependencies = [
 [[package]]
 name = "adam-model"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -489,7 +492,7 @@ dependencies = [
 [[package]]
 name = "adam-oauth"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-catalog",
  "adam-context",
@@ -517,13 +520,14 @@ dependencies = [
 [[package]]
 name = "adam-protocol"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
  "futures-core",
  "hmac 0.12.1",
+ "if-addrs",
  "ipnet",
  "percent-encoding",
  "rand 0.9.5",
@@ -537,7 +541,7 @@ dependencies = [
 [[package]]
 name = "adam-registry"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "async-trait",
  "cap-std",
@@ -557,7 +561,7 @@ dependencies = [
 [[package]]
 name = "adam-runtime"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -591,7 +595,7 @@ dependencies = [
 [[package]]
 name = "adam-sandbox"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -620,7 +624,7 @@ dependencies = [
 [[package]]
 name = "adam-sandbox-docker"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -645,7 +649,7 @@ dependencies = [
 [[package]]
 name = "adam-sandbox-egress"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -658,6 +662,7 @@ dependencies = [
  "hyper-util",
  "parking_lot",
  "rcgen",
+ "regex",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
@@ -674,7 +679,7 @@ dependencies = [
 [[package]]
 name = "adam-sandbox-process"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -697,7 +702,7 @@ dependencies = [
 [[package]]
 name = "adam-self-modification"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-catalog",
  "adam-context",
@@ -729,7 +734,7 @@ dependencies = [
 [[package]]
 name = "adam-session"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -766,7 +771,7 @@ dependencies = [
 [[package]]
 name = "adam-subagents"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -800,7 +805,7 @@ dependencies = [
 [[package]]
 name = "adam-tasks"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-protocol",
  "hex",
@@ -813,7 +818,7 @@ dependencies = [
 [[package]]
 name = "adam-tools"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -844,7 +849,7 @@ dependencies = [
 [[package]]
 name = "adam-tracing"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -873,7 +878,7 @@ dependencies = [
 [[package]]
 name = "adam-workflow"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-protocol",
  "bytes",
@@ -882,6 +887,7 @@ dependencies = [
  "hex",
  "indexmap",
  "parking_lot",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -894,7 +900,7 @@ dependencies = [
 [[package]]
 name = "adam-workflow-program"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=88701b31a6ca2dc7a8078cbf2b3558d459552ab9#88701b31a6ca2dc7a8078cbf2b3558d459552ab9"
+source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -2821,6 +2827,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5559,8 +5575,11 @@ dependencies = [
  "libc",
  "mailparse",
  "native-tls",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "prost",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "schemars",
  "serde",
@@ -5571,6 +5590,7 @@ dependencies = [
  "system-model-federation",
  "system-sandbox-network-profile",
  "system-sandbox-placement-policy",
+ "system-service-lifecycle",
  "system-shared",
  "tempfile",
  "tokio",
@@ -5580,6 +5600,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "wiremock",
@@ -5623,6 +5644,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "url",
 ]
 
@@ -5659,6 +5681,19 @@ dependencies = [
  "prost",
  "serde",
  "serde_yaml",
+]
+
+[[package]]
+name = "system-service-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

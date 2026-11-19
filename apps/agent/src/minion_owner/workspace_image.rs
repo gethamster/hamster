@@ -1,0 +1,262 @@
+//! When a team workspace moves to the installed team-workspace image.
+//!
+//! A workspace is replaced (its files copied into a new sandbox, `promotion.rs`) only
+//! when its **workspace image revision** changes. The revision is declared, not
+//! measured: an image digest changes on every rebuild (the release build labels each
+//! image with its commit), whether or not anything a workspace uses changed.
+//!
+//! A team workspace takes four things from its image:
+//! - the sandbox contract (`sandboxes/environments/contract`): what the image offers
+//!   the delivered agent, with the launcher at `/usr/local/bin/system-agent`;
+//! - `kata-workspace`, which copies a workspace between sandboxes;
+//! - the operating system base and `rg`;
+//! - on the Kata runtime, the guest layer of `oss-openshell-kata`.
+//!
+//! It takes no toolchains (those are in the thread image) and no agent (the owner
+//! delivers the installed release's agent at every start, `delivery.rs`).
+//!
+//! The revision has two parts:
+//! - the sandbox contract the installed agent needs. A release that changes it
+//!   changes the revision by itself;
+//! - [`WORKSPACE_IMAGE_REVISION`]. Raise it in the change that must reach running
+//!   workspaces: a new operating system base, a fixed `kata-workspace` or Kata guest
+//!   layer. This is how a security fix in the image reaches workspaces.
+//!
+//! A workspace with another revision is behind. The owner never ends all of them at a
+//! release:
+//! - a serving workspace is replaced once Studio has seen it quiet for
+//!   [`QUIET`], or after [`LIMIT`] behind if it is never quiet;
+//! - the owner ends one workspace at a time for its image, so a copy that fails holds
+//!   back the others, which keep serving;
+//! - a workspace that starts a generation for another reason (it was lost) is replaced
+//!   at that start; a stopped workspace wakes in place and is replaced when next quiet.
+//!
+//! A record from an owner that tracked image digests, or none, is taken to be at the
+//! installed revision: the first owner with this rule replaces nothing.
+use super::{Loss, Owner, Record, delivery::SandboxAgent};
+use serde_json::json;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The part of the workspace image revision that is not the sandbox contract.
+/// `tests::revision_names_the_pinned_base` fails when the pinned inputs below change
+/// without a decision about this number.
+pub const WORKSPACE_IMAGE_REVISION: u32 = 1;
+
+/// The pinned image inputs [`WORKSPACE_IMAGE_REVISION`] was last decided for, as
+/// `sandboxes/environments/Dockerfile` names them.
+#[cfg(test)]
+const PINNED: [&str; 2] = [
+    "FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os",
+    "ADD https://github.com/gethamster/oss-openshell-kata.git#4399b31a01457811076ae8fa5021945bb3c3be64 /src",
+];
+
+/// How long Studio must have seen a workspace quiet before its image is replaced: the
+/// signal a new agent waits for (`AGENT_UPGRADE_QUIET`).
+const QUIET: Duration = super::AGENT_UPGRADE_QUIET;
+/// The longest a serving workspace stays behind when it is never quiet.
+const LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long an ended workspace may take to record its replacement before the owner
+/// stops holding the others back for it.
+const BEGIN: Duration = Duration::from_secs(300);
+
+/// The revision the installed release wants every team workspace at.
+pub fn installed(agent: Option<&SandboxAgent>) -> String {
+    let contract = agent.map_or_else(|| "none".to_owned(), |agent| agent.contract.to_string());
+    format!("contract-{contract}/workspace-{WORKSPACE_IMAGE_REVISION}")
+}
+
+/// A record written before revisions were declared: an image digest, or nothing.
+fn undeclared(revision: Option<&str>) -> bool {
+    revision.is_none_or(|revision| revision.starts_with("sha256:"))
+}
+
+/// Whether a workspace that is behind is replaced now.
+fn due(quiet_seconds: Option<i64>, behind_seconds: u64) -> bool {
+    quiet_seconds.is_some_and(|quiet| quiet >= QUIET.as_secs() as i64)
+        || behind_seconds >= LIMIT.as_secs()
+}
+
+pub(super) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+impl Owner {
+    /// Whether a workspace's recorded revision is not the installed one. A record with
+    /// no declared revision is first taken to be at the installed one.
+    pub(super) fn workspace_image_behind(&mut self, key: &str) -> bool {
+        let Some(installed) = self.config.workspace_image_revision.clone() else {
+            return false;
+        };
+        let Some(record) = self.store.records.get(key) else {
+            return false;
+        };
+        if !key.starts_with("workspace:") || record.sandbox_id.is_none() {
+            return false;
+        }
+        let recorded = record.workspace_image_revision.clone();
+        if !undeclared(recorded.as_deref()) {
+            return recorded.as_ref() != Some(&installed);
+        }
+        let adopted = self.store.update(key, |record| Record {
+            workspace_image_revision: Some(installed.clone()),
+            ..record
+        });
+        match adopted {
+            Ok(_) => self.store.record(
+                json!({"event": "workspace_image_revision_adopted", "subject": key,
+                "from": recorded, "revision": installed}),
+            ),
+            Err(error) => self.store.record(
+                json!({"event": "workspace_image_revision_unsaved", "subject": key,
+                "error": format!("{error:#}")}),
+            ),
+        }
+        false
+    }
+
+    /// Ends a serving workspace whose image is behind, when that is due and no other
+    /// workspace is being replaced for its image. Recovery then copies it into a
+    /// sandbox from the installed image. True when the generation was ended.
+    pub(super) async fn replace_workspace_image(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+    ) -> bool {
+        if !self.workspace_image_behind(key) {
+            // An installed revision that returned to the recorded one starts no clock.
+            if self
+                .store
+                .records
+                .get(key)
+                .is_some_and(|record| record.image_behind_since.is_some())
+            {
+                let _ = self.store.update(key, |record| Record {
+                    image_behind_since: None,
+                    ..record
+                });
+            }
+            return false;
+        }
+        // A generation that is still booting is not serving yet; it is checked again.
+        if self.booting.contains_key(key) {
+            return false;
+        }
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return false;
+        };
+        let since = match record.image_behind_since {
+            Some(since) => since,
+            None => {
+                let since = now();
+                let saved = self.store.update(key, |record| Record {
+                    image_behind_since: Some(since),
+                    ..record
+                });
+                if saved.is_ok() {
+                    self.store
+                        .record(json!({"event": "workspace_image_behind", "subject": key,
+                        "generation": generation, "from": record.workspace_image_revision,
+                        "to": self.config.workspace_image_revision}));
+                }
+                since
+            }
+        };
+        if !due(quiet_seconds, now().saturating_sub(since)) || self.replacing_another(key) {
+            return false;
+        }
+        // A source that cannot export its files keeps serving; the check repeats.
+        if let Err(error) = self.preflight_workspace(&record).await {
+            self.store
+                .record(json!({"event": "workspace_transfer_preflight_failed",
+                "subject": key, "error": format!("{error:#}")}));
+            return false;
+        }
+        self.image_replacement = Some((key.to_owned(), Instant::now()));
+        let reason = "workspace image revision changed";
+        self.lose(key, &record, generation, reason, Loss::Uncounted)
+            .await;
+        true
+    }
+
+    /// Whether another workspace is being replaced for its image: its copy is
+    /// recorded, or the owner ended it within [`BEGIN`] and its copy is not recorded yet.
+    fn replacing_another(&self, key: &str) -> bool {
+        let installed = self.config.workspace_image_revision.as_ref();
+        let recorded = self.store.records.iter().any(|(other, record)| {
+            other != key
+                && record
+                    .promotion
+                    .as_ref()
+                    .is_some_and(|intent| intent.workspace_image_revision.is_some())
+        });
+        let begun = self.image_replacement.as_ref().is_some_and(|(other, at)| {
+            other != key
+                && at.elapsed() < BEGIN
+                && self
+                    .store
+                    .records
+                    .get(other)
+                    .is_some_and(|record| record.workspace_image_revision.as_ref() != installed)
+        });
+        recorded || begun
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revision_names_the_contract_and_the_declared_number() {
+        let agent = SandboxAgent::fixture(&"a".repeat(64));
+        assert_eq!(
+            installed(Some(&agent)),
+            format!("contract-1/workspace-{WORKSPACE_IMAGE_REVISION}")
+        );
+        assert_eq!(
+            installed(None),
+            format!("contract-none/workspace-{WORKSPACE_IMAGE_REVISION}")
+        );
+    }
+
+    #[test]
+    fn only_digests_and_missing_revisions_are_undeclared() {
+        assert!(undeclared(None));
+        assert!(undeclared(Some(&format!("sha256:{}", "a".repeat(64)))));
+        assert!(!undeclared(Some(&installed(None))));
+    }
+
+    #[test]
+    fn a_behind_workspace_is_due_when_quiet_or_after_the_limit() {
+        assert!(!due(None, 0));
+        assert!(!due(Some(299), LIMIT.as_secs() - 1));
+        assert!(due(Some(300), 0));
+        assert!(due(None, LIMIT.as_secs()));
+        assert!(due(Some(0), LIMIT.as_secs()));
+    }
+
+    /// The operating system base and the workspace helper are pinned in the image
+    /// recipe. A change to either is a change a running workspace may need.
+    #[test]
+    fn revision_names_the_pinned_base() {
+        let recipe = format!(
+            "{}/../../sandboxes/environments/Dockerfile",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        // A build that carries only the agent's sources has no recipe to compare.
+        let Ok(recipe) = std::fs::read_to_string(recipe) else {
+            return;
+        };
+        for line in PINNED {
+            assert!(
+                recipe.lines().any(|found| found.trim() == line),
+                "sandboxes/environments/Dockerfile no longer has `{line}`. Update PINNED in \
+                 workspace_image.rs. If running team workspaces must receive the change, \
+                 also raise WORKSPACE_IMAGE_REVISION."
+            );
+        }
+    }
+}

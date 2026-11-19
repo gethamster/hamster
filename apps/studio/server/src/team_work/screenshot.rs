@@ -1,10 +1,11 @@
 //! The thread's walkthrough: the captioned PNGs a Delivery thread's agent chose to show its change.
 //!
-//! The agent sends one item with `team.screenshot` (`thread_screenshot`): its place (`index`,
-//! 0 to 7), a plain-text `caption`, and `side` when it is half of a Before / After pair. Studio
-//! stores the bytes in knowledge object storage and keeps one `thread.screenshot` audit event
-//! per item, like `thread.start_image`; a later item at the same index of the same sandbox
-//! generation replaces it (a retake). A member who can read the thread fetches
+//! `delivery_run` sends one item with `team.delivery_screenshot` (`save`). An item has its
+//! place (`index`, 0 to 7), a plain-text `caption`, and `side` when it is half of a Before /
+//! After pair. Studio stores the bytes in knowledge object storage and keeps one
+//! `thread.screenshot` audit event per item, like `thread.start_image`; a later item at the
+//! same index of the same sandbox generation replaces it (a retake). A member who can read the
+//! thread fetches
 //! `/api/v1/threads/{id}/screenshots/{screenshot}`, and an assistant reading a delivered thread
 //! gets the newest generation's images, each with its caption (`walkthrough`).
 use super::*;
@@ -40,7 +41,7 @@ pub(crate) fn path(thread: Uuid, id: Uuid) -> String {
     format!("/api/v1/threads/{thread}/screenshots/{id}")
 }
 
-/// Validated `team.screenshot` arguments.
+/// Validated `team.delivery_screenshot` arguments.
 struct Shot<'a> {
     index: u64,
     caption: &'a str,
@@ -51,22 +52,11 @@ struct Shot<'a> {
 
 fn arguments(args: &Value) -> AppResult<Shot<'_>> {
     let operation = text(args, "operationId", 128)?;
-    // An agent from before walkthrough items sends `{label}` instead of an item: thread images
-    // roll out separately from Studio, so those agents still run. Its label becomes the item
-    // migration 0111 made of the same label: before at index 0, after at index 1.
-    if let Some(label) = args.get("label") {
-        let (index, caption, side) = match label.as_str() {
-            Some("before") => (0, "The base commit", "before"),
-            Some("after") => (1, "The final commit", "after"),
-            _ => return Err(AppError::Invalid("Set label to before or after.".into())),
-        };
-        return Ok(Shot {
-            index,
-            caption,
-            side: Some(side),
-            operation,
-            png: png(args)?,
-        });
+    // An agent from before walkthrough items sent `{label}` with a tool Studio no longer offers.
+    if args.get("label").is_some() {
+        return Err(AppError::Invalid(
+            "Send an item with index, kind and caption; this operation takes no label.".into(),
+        ));
     }
     let index = args["index"]
         .as_u64()
@@ -153,8 +143,8 @@ fn replay(
     Ok(found)
 }
 
-/// `team.screenshot`: stores one item of the current generation's walkthrough, replacing any
-/// earlier one at its index.
+/// `team.delivery_screenshot`: stores one item of the current generation's walkthrough,
+/// replacing any earlier one at its index.
 pub(super) async fn save(
     state: &AppState,
     context: &ExecutionContext,
@@ -442,35 +432,18 @@ mod tests {
             with("caption", json!("two\nlines")),
             with("data", json!("not base64")),
             with("operationId", json!("")),
-            json!({"operationId":"s","label":"before","data":""}),
-            json!({"operationId":"s","label":"during",
-                "data":base64::engine::general_purpose::STANDARD.encode(PNG)}),
         ] {
             assert!(arguments(&bad).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn an_agent_from_before_walkthrough_items_still_sends_its_label() {
-        // The shape of #804's `thread_screenshot`, which agents on older thread images send.
-        for (label, index, caption) in [
-            ("before", 0, "The base commit"),
-            ("after", 1, "The final commit"),
-        ] {
-            let args = json!({"operationId":"shot-1","label":label,
-                "data":base64::engine::general_purpose::STANDARD.encode(PNG)});
-            let shot = arguments(&args).unwrap();
-            assert_eq!(
-                (
-                    shot.index,
-                    shot.caption,
-                    shot.side,
-                    shot.operation,
-                    shot.png.as_slice()
-                ),
-                (index, caption, Some(label), "shot-1", PNG)
-            );
-        }
+    fn the_delivery_operation_takes_only_the_item_shape() {
+        // The label of #804's `thread_screenshot`, even beside a whole item.
+        let mut label = shot(1, PNG);
+        label["label"] = json!("after");
+        assert!(matches!(arguments(&label), Err(AppError::Invalid(message))
+                if message == "Send an item with index, kind and caption; this operation takes no label."),);
     }
 
     #[test]

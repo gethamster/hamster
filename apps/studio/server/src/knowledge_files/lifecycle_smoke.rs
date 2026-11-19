@@ -137,10 +137,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, member, "Editor")
-        .await?;
+    // Member B holds the custom Editor role: it publishes proposals but cannot decide.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).execute(&mut *tx).await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "claude-code"), (member, "codex")] {
         let id = Uuid::new_v4();
@@ -472,6 +472,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         ctx.project_id = Some(project);
         conversations.push(ctx);
     }
+    native_decision(&w, &conversations[0], &conversations[2]).await?;
     let draft = |ctx: &crate::intelligence::ExecutionContext, args: Value| {
         let state = w.state.clone();
         let ctx = ctx.clone();
@@ -565,6 +566,66 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
     );
+    Ok(())
+}
+
+async fn native_decision(
+    w: &World,
+    owner: &crate::intelligence::ExecutionContext,
+    member: &crate::intelligence::ExecutionContext,
+) -> anyhow::Result<()> {
+    let old = Uuid::new_v4();
+    let replacement = Uuid::new_v4();
+    w.publish(&w.a, "native-old", vec![json!({"id":old,"path":"decisions/native-old.md","content":okf("decision","Old native standard","  status: proposed\n","Original integration.")})]).await?;
+    w.decide("native-old-accept", old, w.head().await?, "accept")
+        .await?;
+    w.publish(&w.a, "native-new", vec![json!({"id":replacement,"path":"decisions/native-new.md","content":okf("decision","New native standard",&format!("  status: proposed\n  supersedes: {old}\n"),"The member explicitly chose this replacement.")})]).await?;
+    let revision = w.head().await?;
+    let args = json!({"operationId":"native-standard","id":replacement,"revision":revision,"action":"accept","rationale":"Member explicitly selected the replacement in this conversation."});
+    assert!(matches!(
+        execute_native(&w.state, member, "knowledge.decide", &args).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut stale_context = owner.clone();
+    stale_context.policy_revision -= 1;
+    assert!(matches!(
+        execute_native(&w.state, &stale_context, "knowledge.decide", &args).await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut no_conversation = owner.clone();
+    no_conversation.conversation_id = None;
+    assert!(matches!(
+        execute_native(&w.state, &no_conversation, "knowledge.decide", &args).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut invalid_grant = owner.clone();
+    invalid_grant.external_grant_id = Some(Uuid::new_v4());
+    assert!(
+        execute_native(&w.state, &invalid_grant, "knowledge.decide", &args)
+            .await
+            .is_err()
+    );
+    let mut outsider = owner.clone();
+    outsider.audience.push(Uuid::new_v4());
+    assert!(
+        execute_native(&w.state, &outsider, "knowledge.decide", &args)
+            .await
+            .is_err()
+    );
+    let accepted = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
+    assert_eq!(accepted["action"], "accept");
+    assert_eq!(accepted["reviewedRevision"], json!(revision));
+    assert_eq!(accepted["superseded"], json!([old]));
+    let replay = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
+    assert_eq!(replay["revision"], accepted["revision"]);
+    assert_eq!(replay["replayed"], true);
+    let mut stale = args.clone();
+    stale["operationId"] = json!("native-stale");
+    stale["action"] = json!("reject");
+    assert!(matches!(
+        execute_native(&w.state, owner, "knowledge.decide", &stale).await,
+        Err(AppError::Conflict(_))
+    ));
     Ok(())
 }
 
@@ -1090,6 +1151,36 @@ async fn linked_document_permissions(
     audience.audience = vec![w.owner, w.b.actor_id];
     let shared = execute_native(&w.state, &audience, "knowledge.get", &json!({"id":secret})).await;
     assert!(matches!(shared, Err(AppError::NotFound)), "{shared:?}");
+    let revision = w.head().await?;
+    for kind in ["document_revisions", "document_revision"] {
+        let history = crate::intelligence::workspace::execute(
+            &w.state,
+            &audience,
+            "workspace.context",
+            json!({"kind":kind,"id":public,"revision":revision}),
+        )
+        .await?;
+        if kind == "document_revisions" {
+            assert!(!history.as_array().unwrap().is_empty());
+            assert_eq!(history[0]["id"], history[0]["revision"]);
+        } else {
+            assert!(
+                history["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("publicneedle")
+            );
+            assert_eq!(history["documentId"], json!(public));
+        }
+        let private = crate::intelligence::workspace::execute(
+            &w.state,
+            &audience,
+            "workspace.context",
+            json!({"kind":kind,"id":secret,"revision":revision}),
+        )
+        .await;
+        assert!(matches!(private, Err(AppError::NotFound)), "{private:?}");
+    }
     let restored = execute_native(
         &w.state,
         member_context,
@@ -1105,7 +1196,7 @@ async fn linked_document_permissions(
     let mut tx = w.state.pool.begin().await?;
     w.state
         .authz
-        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id, "Reviewer")
+        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id)
         .await?;
     tx.commit().await?;
     let mut tx = w.state.pool.begin().await?;

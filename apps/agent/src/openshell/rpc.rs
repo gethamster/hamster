@@ -55,6 +55,57 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
     }
 }
 
+/// Whether Access refused the call because the tenant's calls for this minute are
+/// spent (429). The refusal spends nothing and ends when the minute does.
+/// [`status_error`] keeps the HTTP status only in its explanation.
+pub(crate) fn rate_limited(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CallerRefused>().is_some()
+        && error
+            .chain()
+            .any(|cause| cause.to_string().contains("HTTP 429 "))
+}
+
+/// Whether Access itself refused the call with a 4xx answer: its rate limit (429),
+/// a denied authorization (403), or a request it does not accept. The same call
+/// gets the same answer a moment later, and all but the 429 spend the caller's
+/// access limit, so such a read is not replayed.
+fn refused_by_request(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::PermissionDenied
+        || (status.code() == tonic::Code::Internal
+            && http_refusal(status).is_some_and(|http| http.is_client_error()))
+}
+
+/// Whether Access itself answered that it could not complete the call: a 502 or 503
+/// with Access's own error body, as when Studio gives no authorization decision or the
+/// gateway does not answer the sandbox identity lookup. Asking again within a second
+/// meets the same condition, spends the tenant's access limit and makes Access ask
+/// Studio again, so such a read is not replayed. A failure without Access's answer (a
+/// reset connection, or a proxy in front of Access) is still replayed.
+fn unavailable_at_access(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::Internal
+        && http_refusal(status).is_some_and(|http| {
+            http == http::StatusCode::BAD_GATEWAY || http == http::StatusCode::SERVICE_UNAVAILABLE
+        })
+        && status
+            .message()
+            .split_once(": ")
+            .is_some_and(|(_, body)| body.starts_with(r#"{"error":{"code":""#))
+}
+
+/// Whether Access answered 401: it, or Studio when Access asked it, did not accept the
+/// caller's token. That says nothing about the sandbox, and the caller presents its
+/// current token with the next call. The gateway's own `Unauthenticated` is a different
+/// answer: it can mean the sandbox's supervisor lost its session.
+/// [`status_error`] keeps the HTTP status only in its explanation.
+pub(crate) fn identity_not_accepted(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|status| status.code() == tonic::Code::Internal)
+        && error
+            .chain()
+            .any(|cause| cause.to_string().contains("HTTP 401 "))
+}
+
 /// A refused call as one error shape: `describe`'s explanation after `context`, marked
 /// [`CallerRefused`] when the refusal is the caller side's, over a source status with the
 /// same code so callers can still read it. The source drops the message, metadata and
@@ -88,10 +139,8 @@ type AccessChannel = tower::util::AndThen<
 
 /// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
 /// would decode that body as a frame and report only "invalid compression flag: 123",
-/// so the refusal becomes the same `Internal` status carrying the HTTP status and the
-/// start of its body, bounded to `MAX_DETAIL` characters like `describe`. Access error
-/// bodies carry no secrets (its `ApiError` is a fixed code, never provider details or
-/// tokens), so they may reach logs. An empty body keeps tonic's HTTP status mapping.
+/// so the refusal carries its HTTP status and bounded safe explanation. Preserve
+/// permission denial as a typed status so lifecycle retries can park it.
 fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
     Box::pin(async move {
         let grpc = response
@@ -103,6 +152,9 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             return Ok(response);
         }
         let (parts, mut body) = response.into_parts();
+        if parts.status == http::StatusCode::FORBIDDEN {
+            return Ok(tonic::Status::permission_denied("sandbox access denied").into_http());
+        }
         let mut detail = Vec::new();
         let mut unreadable = false;
         // A UTF-8 character is at most four bytes, so this many keep `MAX_DETAIL` whole
@@ -143,7 +195,10 @@ pub struct Rpc {
     pub context: Context,
     pub sandbox_id: Option<String>,
     pub runtime: Option<super::runtime::Runtime>,
+    endpoint: Endpoint,
     channel: AccessChannel,
+    /// The same connection without `surface_http_errors`, for Access's plain HTTP routes.
+    plain: Channel,
     identity: system_identity::ServiceClient,
 }
 impl Rpc {
@@ -161,15 +216,18 @@ impl Rpc {
             .connect()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
+        let plain = channel.clone();
         let channel = tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
-        let identity = system_identity::ServiceClient::load(&config.identity_file)?;
+        let identity = crate::integration_config::load_service_identity(&config.identity_file)?;
         Ok(Self {
             runtime: Some(config.runtime),
             identity,
             config,
             context,
             sandbox_id: None,
+            endpoint,
             channel,
+            plain,
         })
     }
     pub fn scope(&self) -> Option<wire::Workspace> {
@@ -178,6 +236,10 @@ impl Rpc {
         })
     }
     async fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
+        let token = self.identity.bearer().await?;
+        self.request_as(value, operation, &token)
+    }
+    fn request_as<T>(&self, value: T, operation: &str, token: &str) -> Result<Request<T>> {
         let mut request = Request::new(value);
         if let Some(runtime) = self.runtime {
             request
@@ -185,10 +247,7 @@ impl Rpc {
                 .insert("x-openshell-runtime", runtime.as_str().parse()?);
         }
         for (name, value) in [
-            (
-                "authorization",
-                format!("Bearer {}", self.identity.bearer().await?),
-            ),
+            ("authorization", format!("Bearer {token}")),
             ("x-studio-actor-id", self.context.actor_id.clone()),
             (
                 "x-studio-organization-id",
@@ -285,7 +344,8 @@ impl Rpc {
                 ) && matches!(
                     status.code(),
                     tonic::Code::Unavailable | tonic::Code::Internal | tonic::Code::Unknown
-                )
+                ) && !refused_by_request(status)
+                    && !unavailable_at_access(status)
             });
             if retry && attempt < 2 {
                 tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
@@ -349,7 +409,17 @@ impl Rpc {
         use futures::StreamExt;
         let stream = initial.chain(stdin).chain(interactive);
         let request = self.request(stream, &operation).await?;
-        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+        // Bulk exports can pause while their destination acknowledges a block.
+        // Give each exec its own receive window so those acknowledgements and
+        // unrelated transfers remain readable while a source is backpressured.
+        let channel = self
+            .endpoint
+            .connect()
+            .await
+            .map_err(|_| unreachable_access())?;
+        let channel: AccessChannel =
+            tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
+        let mut client = Grpc::new(channel).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
             Duration::from_secs(30),
@@ -383,14 +453,15 @@ impl Rpc {
                 }),
             })),
         };
-        let frames = futures::stream::once(async move { initial }).chain(input.map(|bytes| {
-            wire::ForwardFrame {
-                payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
-            }
-        }));
-        let request = self
-            .request(frames, &uuid::Uuid::new_v4().to_string())
-            .await?;
+        // Sandbox access rechecks an open stream with the stream's token and ends the
+        // stream when that token expires. So a stream opens with a token that has most
+        // of its lifetime left, not the cached one a request may use until its last 15
+        // seconds, and presents a newer one in time when sandbox access takes renewals.
+        let token = self.identity.stream_token().await?;
+        let (renew, renewals) = tokio::sync::mpsc::channel(1);
+        let frames = futures::stream::once(async move { initial })
+            .chain(super::stream_renewal::frames(input, renewals));
+        let request = self.request_as(frames, &uuid::Uuid::new_v4().to_string(), token.expose())?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
@@ -404,6 +475,16 @@ impl Rpc {
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell preview connection timed out"))?
         .map_err(|status| status_error("OpenShell preview returned", &status))?;
+        // An older sandbox access offers no renewal and would end the stream on the
+        // frame. Dropping `renew` there leaves the stream with its opening token, which
+        // lasts 240 seconds or more.
+        if super::stream_renewal::offered(response.metadata()) {
+            tokio::spawn(super::stream_renewal::keep_current(
+                self.identity.clone(),
+                token,
+                renew,
+            ));
+        }
         Ok(Box::pin(
             response
                 .into_inner()
@@ -417,6 +498,40 @@ impl Rpc {
                     }
                 }),
         ))
+    }
+    /// Holds `POST /v1/owner/model-calls` open on Access while one hosted model call is
+    /// in progress, so a stop of Access waits for the call (`system_sandbox_access::drain`).
+    /// Dropping the returned hold closes the request.
+    /// - `Ok(None)`: Access gave neither a hold nor a refusal (an Access without the
+    ///   route answers 404). The call goes ahead without a hold.
+    /// - `Err`: Access is stopping (503), or did not answer in 5 seconds. A response
+    ///   could not reach the sandbox through it, so the call must not be sent.
+    pub async fn hold_model_call(&self) -> Result<Option<Box<dyn Send>>> {
+        let token = self.identity.bearer().await?;
+        let mut authorization = http::HeaderValue::try_from(format!("Bearer {token}"))?;
+        authorization.set_sensitive(true);
+        let request = http::Request::post("/v1/owner/model-calls")
+            .header(http::header::AUTHORIZATION, authorization)
+            .body(Body::empty())?;
+        let mut channel = self.plain.clone();
+        let response = tokio::time::timeout(Duration::from_secs(5), async {
+            tower::ServiceExt::ready(&mut channel).await?;
+            tower::Service::call(&mut channel, request).await
+        })
+        .await
+        .map_err(|_| unreachable_access())?
+        .map_err(|_| unreachable_access())?;
+        match response.status() {
+            // The open response body is the hold.
+            http::StatusCode::OK => Ok(Some(Box::new(response.into_body()))),
+            http::StatusCode::SERVICE_UNAVAILABLE => {
+                Err(anyhow::Error::new(CallerRefused).context("OpenShell access is stopping"))
+            }
+            status => {
+                tracing::warn!(%status, "sandbox access gave no hold for a hosted model call");
+                Ok(None)
+            }
+        }
     }
     pub fn verify(
         &self,
@@ -540,6 +655,109 @@ mod http_error_tests {
     }
 
     #[tokio::test]
+    async fn a_read_access_refused_is_not_replayed_but_a_failing_proxy_is() {
+        for (http, code) in [
+            (http::StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            (http::StatusCode::FORBIDDEN, "authorization_denied"),
+            (http::StatusCode::BAD_REQUEST, "invalid_message"),
+        ] {
+            let body: &'static [u8] = Box::leak(
+                format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#)
+                    .into_bytes()
+                    .into_boxed_slice(),
+            );
+            assert!(refused_by_request(&call(http, body).await), "{http}");
+        }
+        assert!(refused_by_request(&tonic::Status::permission_denied(
+            "placement refused"
+        )));
+        let unavailable = call(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            br#"{"error":{"code":"upstream_unavailable","message":"upstream_unavailable"}}"#,
+        )
+        .await;
+        assert!(!refused_by_request(&unavailable));
+        assert!(!refused_by_request(&tonic::Status::internal(
+            "stream reset"
+        )));
+        assert!(!refused_by_request(&tonic::Status::unavailable("down")));
+    }
+
+    #[tokio::test]
+    async fn a_read_access_answered_unavailable_is_not_replayed_but_a_failing_proxy_is() {
+        // Access's own 502 and 503: a replay spends the tenant's limit and asks Studio
+        // again for the same answer.
+        for (http, code) in [
+            (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "authorization_unavailable",
+            ),
+            (http::StatusCode::BAD_GATEWAY, "gateway_unavailable"),
+            (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "upstream_unavailable",
+            ),
+        ] {
+            let body: &'static [u8] = Box::leak(
+                format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#)
+                    .into_bytes()
+                    .into_boxed_slice(),
+            );
+            let status = call(http, body).await;
+            assert!(unavailable_at_access(&status), "{code}");
+            assert!(
+                refused_by_caller(&status),
+                "{code} says nothing about the sandbox"
+            );
+        }
+        // A proxy in front of Access, a timeout and a broken connection carry no answer
+        // of Access's own.
+        let proxy = call(
+            http::StatusCode::BAD_GATEWAY,
+            b"<html><h1>502 Bad Gateway</h1></html>",
+        )
+        .await;
+        assert!(!unavailable_at_access(&proxy));
+        let timeout = call(
+            http::StatusCode::GATEWAY_TIMEOUT,
+            br#"{"error":{"code":"upstream_timeout","message":"upstream_timeout"}}"#,
+        )
+        .await;
+        assert!(!unavailable_at_access(&timeout));
+        assert!(!unavailable_at_access(&tonic::Status::internal(
+            "stream reset"
+        )));
+        assert!(!unavailable_at_access(&tonic::Status::unavailable("down")));
+    }
+
+    #[tokio::test]
+    async fn only_a_401_from_access_reads_as_an_identity_that_was_not_accepted() {
+        let refused = call(
+            http::StatusCode::UNAUTHORIZED,
+            br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+        )
+        .await;
+        let error = status_error("OpenShell execution returned", &refused);
+        assert!(identity_not_accepted(&error), "{error:#}");
+        assert!(error.downcast_ref::<CallerRefused>().is_none());
+        // The gateway's own answer can be about the sandbox's supervisor session.
+        let gateway = status_error(
+            "OpenShell execution returned",
+            &tonic::Status::unauthenticated("supervisor token rejected"),
+        );
+        assert!(!identity_not_accepted(&gateway));
+        let denied = status_error(
+            "OpenShell execution returned",
+            &call(
+                http::StatusCode::FORBIDDEN,
+                br#"{"error":{"code":"authorization_denied","message":"authorization_denied"}}"#,
+            )
+            .await,
+        );
+        assert!(!identity_not_accepted(&denied));
+    }
+
+    #[tokio::test]
     async fn an_access_refusal_reports_its_http_status_and_reason() {
         let status = call(
             http::StatusCode::CONFLICT,
@@ -580,6 +798,31 @@ mod http_error_tests {
     async fn an_empty_http_error_keeps_the_http_status_mapping() {
         let status = call(http::StatusCode::SERVICE_UNAVAILABLE, b"").await;
         assert_eq!(status.code(), tonic::Code::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn only_a_spent_minute_is_waited_out() {
+        for (http, body, expected) in [
+            (
+                http::StatusCode::TOO_MANY_REQUESTS,
+                &br#"{"error":"rate_limited"}"#[..],
+                true,
+            ),
+            (http::StatusCode::BAD_GATEWAY, &b"upstream"[..], false),
+            (
+                http::StatusCode::FORBIDDEN,
+                &br#"{"error":"authorization_denied"}"#[..],
+                false,
+            ),
+        ] {
+            let status = call(http, body).await;
+            let error = status_error("OpenShell access returned", &status);
+            assert_eq!(rate_limited(&error), expected, "{http}");
+        }
+        assert!(!rate_limited(&status_error(
+            "OpenShell access returned",
+            &tonic::Status::resource_exhausted("sandbox limit reached"),
+        )));
     }
 
     #[tokio::test]
@@ -633,5 +876,105 @@ mod http_error_tests {
                     .starts_with("OpenShell execution returned ")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod model_call_hold_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Open(Arc<AtomicUsize>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An Access that answers the hold route with `status`. A 200 keeps its body open,
+    /// as Access does, and `open` counts the holds whose request is still open.
+    async fn access(status: http::StatusCode) -> (Rpc, Arc<AtomicUsize>, impl Drop) {
+        let open = Arc::new(AtomicUsize::new(0));
+        let route = {
+            let open = open.clone();
+            move |headers: http::HeaderMap| {
+                let open = open.clone();
+                async move {
+                    assert!(headers.contains_key(http::header::AUTHORIZATION));
+                    if status != http::StatusCode::OK {
+                        return status.into_response();
+                    }
+                    open.fetch_add(1, Ordering::SeqCst);
+                    let held = futures::stream::unfold(Open(open), |open| async move {
+                        futures::future::pending::<()>().await;
+                        Some((Ok::<_, std::io::Error>(bytes::Bytes::new()), open))
+                    });
+                    axum::body::Body::from_stream(held).into_response()
+                }
+            }
+        };
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().route("/v1/owner/model-calls", axum::routing::post(route));
+        let serve = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let config =
+            Config::transport(endpoint, "local".into(), identity.path.clone(), None).unwrap();
+        let context = Context {
+            actor_id: String::new(),
+            organization_id: String::new(),
+            conversation_id: String::new(),
+            project_id: String::new(),
+            external_grant_id: None,
+        };
+        let rpc = Rpc::connect(Arc::new(config), context).await.unwrap();
+        struct Fixture {
+            serve: tokio::task::JoinHandle<()>,
+            _identity: system_identity::test_util::IdentityFixture,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                self.serve.abort();
+            }
+        }
+        let fixture = Fixture {
+            serve,
+            _identity: identity,
+        };
+        (rpc, open, fixture)
+    }
+
+    /// The hold is one open request on the owner's own connection to Access. Access
+    /// counts the call in progress until the owner drops the hold.
+    #[tokio::test]
+    async fn a_hold_is_open_at_access_until_it_is_dropped() {
+        let (rpc, open, _fixture) = access(http::StatusCode::OK).await;
+        let held = rpc.hold_model_call().await.unwrap().expect("a hold");
+        assert_eq!(open.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(open.load(Ordering::SeqCst), 1, "held while the call runs");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while open.load(Ordering::SeqCst) != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("dropping the hold closes its request at Access");
+    }
+
+    /// A stopping Access (503) could not carry the response, so the call is not sent.
+    /// An Access without the route (404) changes nothing: the call goes ahead unheld.
+    #[tokio::test]
+    async fn a_stopping_access_refuses_and_an_access_without_the_route_is_ignored() {
+        let (rpc, _, _fixture) = access(http::StatusCode::SERVICE_UNAVAILABLE).await;
+        let refused = rpc.hold_model_call().await.err().expect("refused");
+        assert!(
+            refused.downcast_ref::<CallerRefused>().is_some(),
+            "{refused:#}"
+        );
+        let (rpc, _, _fixture) = access(http::StatusCode::NOT_FOUND).await;
+        assert!(rpc.hold_model_call().await.unwrap().is_none());
     }
 }

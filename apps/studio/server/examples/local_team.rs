@@ -118,9 +118,8 @@ async fn main() -> anyhow::Result<()> {
             .bind(teammate)
             .execute(&mut *tx)
             .await?;
-        let role = Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Demo contributor',ARRAY['read','comment','edit','execute','create'])").bind(role).bind(org).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$3,'user',$4,$5,'allow',false)").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).bind(role).execute(&mut *tx).await?;
+        // The teammate is a Contributor on the knowledge project only, as an Admin sets it.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',false,'role' FROM authz_roles WHERE org_id=$2 AND tier=2").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).execute(&mut *tx).await?;
         let mut clients = Vec::new();
         for (label, scope) in [
             ("client-a", project),
@@ -148,8 +147,8 @@ async fn main() -> anyhow::Result<()> {
         )?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    refresh_local_git_address(&pool, &root).await?;
     seed_logins(&pool, &root).await?;
-    seed_vertex_connection(&pool, &saved_path).await?;
     // `cargo dev` opts in so a developer's retained grants outlive a restart;
     // qualification candidates keep the original fixed expiry.
     if std::env::var("SYSTEM_TEAM_RENEW_GRANTS").as_deref() == Ok("1") {
@@ -203,64 +202,84 @@ async fn main() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
-    studio::github::require()?;
+    studio::github::start(state.config.origin())?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
+    // As `studio serve`: finish the GitHub device codes members approve.
+    tokio::spawn(studio::github::run_device_codes(state.clone()));
     // As `studio serve`: project snapshot rebuild triggers.
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
+    // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
+    // branches current with their base branch.
+    tokio::spawn(studio::source::run(state.clone()));
+    // As `studio serve`: organizations created before migration 0156 get the access tier roles.
+    tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
     tokio::spawn(studio::auth::email_verification::heal_at_startup(
         state.clone(),
     ));
+    // As `studio serve`: Studio starts Our Git itself when the stack asks for it.
+    let our_git_child = studio::our_git_child::start()?;
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
-    axum::serve(listener, studio::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    // Provider writes call back into Studio for authorization, so poll the import
+    // alongside the HTTP server after binding its listener.
+    let import = async {
+        // Explicit operator opt-in only: never discover or copy a personal sign-in
+        // merely because this local fixture is starting.
+        if let Some(path) = std::env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {
+            let receipt = root.join("codex-import-operation.json");
+            let operation: Uuid = if receipt.exists() {
+                serde_json::from_slice(&std::fs::read(&receipt)?)?
+            } else {
+                let operation = Uuid::new_v4();
+                std::fs::write(&receipt, serde_json::to_vec(&operation)?)?;
+                std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(0o600))?;
+                operation
+            };
+            let actor: Uuid = sqlx::query_scalar(
+                "SELECT id FROM users WHERE google_subject='smoke:team-founder' AND active",
+            )
+            .fetch_one(&pool)
+            .await?;
+            studio::providers::import_local_codex(
+                &state,
+                actor,
+                std::path::Path::new(&path),
+                operation,
+            )
+            .await?;
+            println!("Local coding connection imported for the fixture founder.");
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    let server = async {
+        axum::serve(listener, studio::router(state.clone()))
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    };
+    // `cargo dev` stops the fixture with a terminate signal. Return at once, without
+    // waiting for open connections, so that the Our Git it started is stopped too.
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        result = async { tokio::try_join!(server, import) } => {
+            result?;
+        }
+        _ = terminate.recv() => {}
+    }
+    if let Some(child) = our_git_child {
+        child.abort();
+    }
     worker.abort();
     dreaming.abort();
     workspace_sweep.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.
-    Ok(())
-}
-
-/// With native Vertex configured, the organization gets the default Vertex connection an
-/// administrator would otherwise add on the Models page, authorized by the founder. Without
-/// it Studio cannot give a Chief conversation a bounded Vertex budget. A changed binding
-/// (another Google Cloud project) revokes the old default and adds a new one.
-async fn seed_vertex_connection(pool: &PgPool, clients: &std::path::Path) -> anyhow::Result<()> {
-    let Some(config) = studio_core::model_access_vertex_config::from_env()? else {
-        return Ok(());
-    };
-    let provider = studio_core::model_access_vertex_config::PROVIDER;
-    let binding = config.binding.value()?;
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(clients)?)?;
-    let org: Uuid = saved["organization"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing fixture organization"))?
-        .parse()?;
-    let mut tx = pool.begin().await?;
-    let current: Option<serde_json::Value> = sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE org_id=$1 AND provider=$2 AND tenant_id=$3 AND is_default AND state='active' FOR UPDATE")
-        .bind(org).bind(provider).bind(&config.admission.tenant).fetch_optional(&mut *tx).await?.flatten();
-    if current.as_ref() == Some(&binding) {
-        return Ok(());
-    }
-    let founder: Uuid =
-        sqlx::query_scalar("SELECT id FROM users WHERE google_subject='smoke:team-founder'")
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,updated_at=now() WHERE org_id=$1 AND provider=$2 AND is_default")
-        .bind(org).bind(provider).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,$4,'platform','Local Vertex','active',$5,$6,true)")
-        .bind(Uuid::new_v4()).bind(org).bind(&config.admission.tenant).bind(provider).bind(&binding).bind(founder)
-        .execute(&mut *tx).await?;
-    tx.commit().await?;
-    println!("Seeded the default Vertex model connection.");
     Ok(())
 }
 
@@ -349,5 +368,63 @@ fn write_private(path: &std::path::Path, value: &serde_json::Value) -> anyhow::R
         .mode(0o600)
         .open(path)?
         .write_all(&serde_json::to_vec_pretty(value)?)?;
+    Ok(())
+}
+
+/// The bundled Git service retains its repositories when the developer changes networks.
+/// Rebind only connections to its previously recorded address, never external providers.
+async fn refresh_local_git_address(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()> {
+    if std::env::var("SYSTEM_TEAM_MANAGED_OUR_GIT").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let current = std::env::var("STUDIO_OUR_GIT_URL")?;
+    let addresses = std::env::var("STUDIO_OUR_GIT_ALLOWED_IPS")?;
+    let path = root.join("our-git-origin.json");
+    if path.exists() {
+        let previous: String = serde_json::from_slice(&std::fs::read(&path)?)?;
+        if previous != current {
+            let mut tx = pool.begin().await?;
+            let changed = sqlx::query(
+                "UPDATE provider_connections c SET
+                   public_config=jsonb_set(jsonb_set(c.public_config,'{remote}',
+                     to_jsonb($2::text || r.full_name || '.git')),'{allowedIps}',to_jsonb($3::text)),
+                   revision=c.revision+1,updated_at=now()
+                 FROM our_git_repositories r
+                 WHERE r.id=c.id AND c.library_id='our-git' AND c.method='token'
+                   AND c.state='active' AND c.public_config->>'remote'=$1::text || r.full_name || '.git'",
+            )
+            .bind(&previous)
+            .bind(&current)
+            .bind(&addresses)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            // Recorded checkouts pin both identity and endpoint. Move their address only
+            // when the same project still owns the same active bundled repository.
+            sqlx::query(
+                "UPDATE thread_source_bindings b SET repositories=(
+                   SELECT jsonb_agg(CASE WHEN EXISTS(
+                     SELECT 1 FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id
+                     WHERE r.project_id=b.project_id AND r.id::text=item->>'repositoryId'
+                       AND c.library_id='our-git' AND c.state='active'
+                       AND item->>'provider'='our_git'
+                       AND item->>'fullName'=r.full_name
+                       AND item->>'remote'=$1::text || r.full_name || '.git'
+                       AND c.public_config->>'remote'=$2::text || r.full_name || '.git'
+                   ) THEN jsonb_set(item,'{remote}',to_jsonb($2::text || (item->>'fullName') || '.git'))
+                     ELSE item END ORDER BY ordinal)
+                   FROM jsonb_array_elements(b.repositories) WITH ORDINALITY AS entries(item,ordinal))
+                 WHERE jsonb_array_length(b.repositories)>0",
+            )
+            .bind(&previous)
+            .bind(&current)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            println!("Refreshed {changed} retained local Git connections after an address change.");
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&current)?)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(())
 }

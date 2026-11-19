@@ -1,12 +1,23 @@
 use anyhow::bail;
 use std::{path::PathBuf, time::Duration};
 use system_sandbox_preview::{App, config::Config, control_router, public_router};
+use system_service_lifecycle::{
+    listener,
+    shutdown::{self, Shutdown},
+    version,
+};
+use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+        )
+        .with(platform_telemetry::ErrorLayer)
         .init();
+    platform_telemetry::start("sandbox-preview");
     // The JSON file serves hosted cohorts and standalone installs; a tenant
     // namespace's own preview reads the runtime env it shares with the agent.
     let config = match std::env::var_os("SANDBOX_PREVIEW_CONFIG") {
@@ -35,8 +46,9 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("SANDBOX_PREVIEW_PUBLIC_BIND").unwrap_or_else(|_| "127.0.0.1:8081".into());
     config.validate_listeners(&control_bind, &public_bind)?;
     let app = App::new(config, web);
-    let control = tokio::net::TcpListener::bind(control_bind).await?;
-    let public = tokio::net::TcpListener::bind(public_bind).await?;
+    // A release starts the next instance on these ports before it stops this one.
+    let control = listener::bind_shared(resolve(&control_bind).await?)?;
+    let public = listener::bind_shared(resolve(&public_bind).await?)?;
     let maintenance = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -45,18 +57,39 @@ async fn main() -> anyhow::Result<()> {
             maintenance.reap();
         }
     });
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let signal = shutdown.clone();
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        signal.cancel();
-    });
-    let control_shutdown = shutdown.clone();
-    tokio::try_join!(
-        axum::serve(control, control_router(app.clone()))
-            .with_graceful_shutdown(async move { control_shutdown.cancelled().await }),
-        axum::serve(public, public_router(app))
-            .with_graceful_shutdown(async move { shutdown.cancelled().await })
-    )?;
+    // SIGTERM is how systemd and Kubernetes stop the service: open previews finish
+    // their requests, inside the grace period. Where the platform still sends this
+    // instance connections after the SIGTERM (a Kubernetes rolling update),
+    // `SYSTEM_SHUTDOWN_HANDOVER_SECONDS` keeps both listeners serving for that long
+    // first.
+    let shutdown = Shutdown::on_signal()?;
+    let control_router = control_router(app.clone()).merge(version::route(version::Version::of(
+        "sandbox-preview",
+        option_env!("GIT_SHA"),
+    )));
+    let serving = async {
+        tokio::try_join!(
+            axum::serve(control, control_router)
+                .with_graceful_shutdown(shutdown.requested())
+                .into_future(),
+            axum::serve(public, public_router(app))
+                .with_graceful_shutdown(shutdown.requested())
+                .into_future()
+        )
+    };
+    match shutdown.bound(shutdown::grace(), serving).await {
+        Some(served) => {
+            served?;
+        }
+        None => tracing::warn!("Previews were still open when the shutdown grace ended"),
+    }
     Ok(())
+}
+
+/// The socket address `bind` names (`host:port`).
+async fn resolve(bind: &str) -> anyhow::Result<std::net::SocketAddr> {
+    tokio::net::lookup_host(bind)
+        .await?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("preview listener address did not resolve"))
 }

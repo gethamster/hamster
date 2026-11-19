@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -12,19 +14,24 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
 const forbidden = { error: 'You do not have access to this action.' };
 const admin = {
-  units: [], projects: [], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
+  units: [], projects: [{ id: 'project-1', name: 'Foundry' }], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
   roles: [{ id: 'role-1', name: 'Organization administrator', actions: ['manage_org'], builtin: true }],
   resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }, { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1' }],
 };
 let overview = route => reply(route, forbidden, 403);
 let access = route => reply(route, forbidden, 403);
+let accessOptions = route => reply(route, { project: admin.projects[0], members: admin.members, groups: admin.groups, roles: [{ ...admin.roles[0], canGrant: false }] });
 await page.route('**/auth/session', route => reply(route, {
-  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf', organizations: [{ id: 'org-1', name: 'Acme' }], projects: [],
+  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf',
+  organizations: [{ id: 'org-1', name: 'Acme', canManageOrganization: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Foundry', canManageAccess: true }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1', route => overview(route));
 await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => access(route));
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
+const unreachable = "Studio can't reach the server right now.";
 
 try {
   await open('roles');
@@ -44,8 +51,162 @@ try {
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
   assert.equal(await tryAgain().count(), 0, 'A permission error on the project cannot be retried');
 
+  const catalog = {
+    ...admin,
+    members: [
+      { id: 'member-1', name: 'Project member', active: true, kind: 'human' },
+      { id: 'guest-1', name: 'Active guest', active: true, kind: 'guest' },
+      { id: 'member-2', name: 'Inactive member', active: false, kind: 'human' },
+    ],
+    roles: [
+      { ...admin.roles[0], canGrant: false },
+      { id: 'mixed-admin', name: 'Custom organization manager', actions: ['read', 'manage_org'], builtin: false, canGrant: false },
+      { id: 'reader', name: 'Reader', actions: ['read'], builtin: true, canGrant: true },
+      { id: 'content-steward', name: 'Content steward', actions: ['read', 'edit', 'manage_access'], builtin: false, canGrant: true },
+      { id: 'owner', name: 'Owner:project-1', actions: ['read'], builtin: true, canGrant: false },
+    ],
+  };
+  overview = route => reply(route, catalog);
+  accessOptions = route => {
+    assert.equal(route.request().method(), 'GET');
+    return reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+  };
+  access = route => reply(route, {
+    resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
+    grants: [], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true,
+  });
+  await open('access');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Change inheritance', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add access', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
+  await page.getByRole('combobox', { name: 'Role', exact: true }).click();
+  await page.getByRole('option', { name: 'Reader', exact: true }).waitFor();
+  await page.getByRole('option', { name: 'Content steward', exact: true }).waitFor();
+
+  const screenshots = process.env.SETTINGS_ACCESS_REACH_SCREENSHOTS;
+  const captureSelectorScreenshots = async selector => {
+    if (!screenshots) return;
+    await mkdir(screenshots, { recursive: true });
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(async mode => {
+        const { setAppearance } = await import('/src/appearance.mjs');
+        setAppearance(mode, window, document);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, mode);
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/project-access-${selector}-selector-${mode}.png` });
+    }
+    await page.evaluate(async () => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance('light', window, document);
+    });
+  };
+  await captureSelectorScreenshots('role');
+  assert.equal(await page.getByRole('option', { name: 'Organization administrator', exact: true }).count(), 0, 'Organization administration cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Custom organization manager', exact: true }).count(), 0, 'Mixed custom roles containing manage_org cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Owner:project-1', exact: true }).count(), 0, 'Owner roles are not assignable');
+
+  await page.getByRole('option', { name: 'Reader', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true, 'A role without an eligible selected subject cannot be saved');
+  await page.getByRole('combobox', { name: 'Person', exact: true }).click();
+  await page.getByRole('option', { name: 'Project member', exact: true }).waitFor();
+  await captureSelectorScreenshots('person');
+  assert.equal(await page.getByRole('option', { name: 'Active guest', exact: true }).count(), 0, 'Guests cannot be granted project access');
+  assert.equal(await page.getByRole('option', { name: 'Inactive member', exact: true }).count(), 0, 'Inactive members cannot be granted project access');
+  await page.keyboard.press('Escape');
+  // A grantable role alone is not sufficient when no eligible subject exists.
+  catalog.members = catalog.members.filter(member => member.kind === 'guest' || !member.active);
+  await open('access');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).count(), 0);
+
+  // A first access load that fails shows the reason in place with Try again.
+  const projectAccess = {
+    resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
+    grants: [], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true,
+  };
+  let accessRead = route => reply(route, { error: unreachable }, 503);
+  let accessWrite = route => reply(route, {});
+  access = route => route.request().method() === 'GET' ? accessRead(route) : accessWrite(route);
+  await open('access');
+  await page.getByRole('alert').getByText(unreachable).waitFor();
+  assert.equal(await toastWith(page, unreachable).count(), 0, 'A first-load failure stays in place, not in a toast');
+  accessRead = route => reply(route, projectAccess);
+  await tryAgain().click();
+  const changeInheritance = page.getByRole('button', { name: 'Change inheritance', exact: true });
+  await changeInheritance.waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0, 'A good retry clears the load failure');
+
+  // A failed button change (no form) toasts and leaves no inline alert.
+  const conflict = 'Inheritance cannot change while the project is being moved.';
+  accessWrite = route => reply(route, { error: conflict }, 409);
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await toastWith(page, conflict).waitFor();
+  assert.equal(await page.getByRole('alert').filter({ hasText: conflict }).count(), 0, 'A failed change is not repeated inline');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+
+  // A reload that fails after a saved change warns and keeps the access on screen.
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, { error: unreachable }, 503);
+    return reply(route, {});
+  };
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  const accessReload = toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.');
+  await accessReload.waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).count(), 0, 'The saved change still closes its form');
+  assert.deepEqual([await page.getByText(unreachable).count(), await accessReload.locator('[data-description]').getByText(unreachable).count()], [1, 1],
+    'The reload failure is the saved-change warning only, with the server’s sentence as its description');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  assert.equal(await page.getByText('Inherits access from its parent', { exact: true }).count(), 1, 'The last loaded access stays on screen');
+
+  // A page reload that fails after a saved change warns that the change saved, and the change still closes its form.
+  const pageReloadFailure = 'Project access options are temporarily unavailable.';
+  accessRead = route => reply(route, projectAccess);
+  accessWrite = route => {
+    accessOptions = innerRoute => reply(innerRoute, { error: pageReloadFailure }, 500);
+    return reply(route, {});
+  };
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  const organizationReload = toastWith(page, 'Changes saved, but the latest organization settings could not be loaded. Refresh the page.');
+  await organizationReload.waitFor();
+  assert.equal(await toastWith(page, 'The change could not be saved').count(), 0, 'A failed reload is not reported as a failed save');
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).waitFor({ state: 'detached' }); // the saved change still closes its form
+  assert.deepEqual([await page.getByText(pageReloadFailure).count(), await organizationReload.locator('[data-description]').getByText(pageReloadFailure).count()], [1, 1],
+    'The page reload failure is the saved-change warning only, with the server’s sentence as its description');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+
+  // When both the page reload and the access reload fail after one change, one warning shows.
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, { error: unreachable }, 503);
+    return reply(route, {});
+  };
+  const accessReloaded = page.waitForResponse(response => response.url().endsWith('/resources/project-1/access') && response.request().method() === 'GET');
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await accessReloaded;
+  await toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.').waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await toastWith(page, 'Changes saved, but').count(), 1, 'One change shows one reload warning');
+  accessRead = route => reply(route, projectAccess);
+
+  // Removing your own access: the reload after the change is refused, and the refusal replaces the access.
+  accessOptions = route => reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, forbidden, 403);
+    return reply(route, {});
+  };
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await page.getByRole('alert').getByText(forbidden.error).waitFor();
+  assert.equal(await toastWith(page, forbidden.error).count(), 0, 'A refused reload is not toasted');
+  assert.equal(await changeInheritance.count(), 0, 'The refusal replaces the access');
+  assert.equal(await tryAgain().count(), 0, 'A refusal cannot be retried');
+
   assert.deepEqual(errors, []);
-  console.log('organization admin retry checks passed');
+  console.log('organization admin retry and project role/person selector checks passed');
 } finally {
   await browser.close();
   await server.close();

@@ -1,7 +1,7 @@
 //! Small bounded admission guard before provider calls and authentication database work.
 use axum::{
     Json,
-    extract::{ConnectInfo, Request},
+    extract::Request,
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -10,7 +10,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -32,8 +31,16 @@ const REGISTRATION: Budget = Budget {
     client: 10,
     global: 60,
 };
-// Repository traffic is independent of interactive sign-in. All edge requests
-// arrive over loopback, so use the presented credential as the per-client key.
+/// Fetching an agent's client metadata document is an outbound request anyone can cause by
+/// opening an authorization URL, so it is bounded for each document host and for everyone.
+const DOCUMENT_FETCH: Budget = Budget {
+    client: 10,
+    global: 60,
+};
+// Repository traffic is independent of interactive sign-in. Clients behind one
+// address (an office, or every client behind a proxy Studio does not run) share
+// it, so the presented credential is the per-client key; without one, the client
+// address is.
 const GIT: Budget = Budget {
     client: 1200,
     global: 12000,
@@ -62,6 +69,7 @@ struct Limits {
 static AUTHENTICATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static REGISTRATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static GIT_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static DOCUMENT_FETCH_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 fn admit(limits: &OnceLock<Mutex<Limits>>, budget: &Budget, key: String) -> bool {
     let now = Instant::now();
     let limits = limits.get_or_init(|| {
@@ -116,6 +124,14 @@ pub(crate) async fn registration(request: Request, next: Next) -> Response {
     )
     .await
 }
+/// Whether Studio may fetch one more client metadata document from `host` now.
+pub(crate) fn admit_document_fetch(host: &str) -> bool {
+    admit(
+        &DOCUMENT_FETCH_LIMITS,
+        &DOCUMENT_FETCH,
+        format!("host:{host}"),
+    )
+}
 pub(super) async fn git(request: Request, next: Next) -> Response {
     limit(
         request,
@@ -149,8 +165,8 @@ async fn limit(
             "credential:{}",
             hex::encode(Sha256::digest(value.as_bytes()))
         )
-    } else if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
-        format!("socket:{}", peer.ip())
+    } else if let Some(client) = studio_core::http::client_address(&request) {
+        format!("client:{client}")
     } else if let Some(cookie) = request.headers().get(header::COOKIE) {
         // A fallback for in-process routers; the global cap prevents arbitrary-cookie churn.
         if cookie.as_bytes().len() > 8192 {
@@ -177,3 +193,7 @@ async fn limit(
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

@@ -1,0 +1,358 @@
+{
+  "entryName": "How it works",
+  "title": "How it works",
+  "subtitle": "From a first prompt to a merged change.",
+  "actors": [
+    {
+      "id": "you",
+      "label": "You"
+    },
+    {
+      "id": "bot",
+      "label": "Your bot"
+    },
+    {
+      "id": "system",
+      "label": "The system"
+    },
+    {
+      "id": "teammate",
+      "label": "A teammate"
+    },
+    {
+      "id": "teammate-bot",
+      "label": "A teammate's bot"
+    }
+  ],
+  "strips": [
+    {
+      "id": "B",
+      "part": "getting-in",
+      "boxes": [
+        {
+          "id": "B1",
+          "label": "Copy the setup prompt, paste it into your bot",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "paste-it-into-bot"
+          }
+        },
+        {
+          "id": "B2",
+          "label": "Create account, verify email, sign in",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "B3",
+          "label": "Approve your bot’s account access",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "approve-bot"
+          }
+        },
+        {
+          "id": "B5",
+          "label": "Name your team; confirm address, size and price",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "B4",
+          "label": "Add a card or a code for credit",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-a-card-for-the-15-credit"
+          }
+        },
+        {
+          "id": "B11",
+          "label": "Your instance is created",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "tesseras-instance-is-ready"
+          }
+        },
+        {
+          "id": "B6",
+          "label": "Create your first project, connect your bot",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "B8",
+          "label": "Install the GitHub App, enter its code",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-tesseras-github-repository"
+          }
+        },
+        {
+          "id": "B9",
+          "label": "Your bot saves the chosen repositories",
+          "actor": "bot",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "B10",
+          "label": "Connect your coding subscription",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-lenas-own-claude-subscription"
+          }
+        },
+        {
+          "id": "B12",
+          "label": "Turn on updates in this chat",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "turn-on-updates-in-this-chat"
+          }
+        },
+        {
+          "id": "B7",
+          "label": "Save and accept a team rule",
+          "actor": "you",
+          "optional": true,
+          "breakBefore": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-tesseras-first-rule"
+          }
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "part": "request-to-merged-change",
+      "boxes": [
+        {
+          "id": "D1",
+          "label": "Ask your bot for a change",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "6-ship.json",
+            "step": "ask-for-the-frankfurt-label"
+          }
+        },
+        {
+          "id": "D3",
+          "label": "The change is built and checked",
+          "actor": "system",
+          "built": true,
+          "proof": "local"
+        },
+        {
+          "id": "D8",
+          "label": "A pull request is opened",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "D4",
+          "label": "Web changes get a preview",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "D5",
+          "label": "Approve and merge",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "6-ship.json",
+            "step": "lena-approves-and-merges"
+          }
+        },
+        {
+          "id": "D7",
+          "label": "Deployment reported back",
+          "actor": "system",
+          "outsidePath": true,
+          "built": false,
+          "proof": null,
+          "link": {
+            "file": "6-ship.json",
+            "step": "deployed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "part": "bringing-the-team-in",
+      "optional": true,
+      "boxes": [
+        {
+          "id": "C1",
+          "label": "Ask your bot to invite teammates",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "13-invite.json",
+            "step": "invite-marcus-and-priya"
+          }
+        },
+        {
+          "id": "C4",
+          "label": "Teammate opens the invitation, signs up and accepts",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local"
+        },
+        {
+          "id": "C5",
+          "label": "Acceptance gives instance access",
+          "actor": "system",
+          "built": true,
+          "proof": "local"
+        },
+        {
+          "id": "C6",
+          "label": "Teammate connects their bot",
+          "actor": "teammate",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcus-connects-bot"
+          }
+        },
+        {
+          "id": "C7",
+          "label": "Their bot answers with the team’s rules",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcuss-bot-already-knows-the-rules"
+          }
+        }
+      ]
+    },
+    {
+      "id": "E",
+      "part": "ask-and-decide",
+      "optional": true,
+      "boxes": [
+        {
+          "id": "E1",
+          "label": "Ask a teammate a question",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "ask-marcus-about-resolve-week"
+          }
+        },
+        {
+          "id": "E2",
+          "label": "Question reaches teammate’s bot",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "marcuss-bot-hears-only-his-question"
+          }
+        },
+        {
+          "id": "E3",
+          "label": "Teammate answers",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "marcus-answers-as-himself"
+          }
+        },
+        {
+          "id": "E4",
+          "label": "Your request continues with the answer",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "lenas-same-ask-carries-on-with-his-answer"
+          }
+        },
+        {
+          "id": "E7",
+          "label": "Propose a decision for a teammate",
+          "actor": "you",
+          "breakBefore": true,
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "4-decide.json",
+            "step": "jordan-proposes-the-frankfurt-hold"
+          }
+        },
+        {
+          "id": "E8",
+          "label": "Your teammate reviews and accepts it",
+          "actor": "teammate",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "4-decide.json",
+            "step": "marcus-accepts-it-on-the-card"
+          }
+        },
+        {
+          "id": "E9",
+          "label": "A teammate’s bot finds the accepted decision",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "4-decide.json",
+            "step": "anyone-can-find-what-was-decided"
+          }
+        }
+      ]
+    }
+  ],
+  "catchesTitle": "Where it catches",
+  "catches": [
+    "Joining gives access, not permission to approve code.",
+    "A merge is not a deployment."
+  ]
+}

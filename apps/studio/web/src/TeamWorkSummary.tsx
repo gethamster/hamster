@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { repositoryLabel } from './repository-label.mjs';
+import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
-import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { navigateReleases } from "./release-changes";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
-import type { AcceptedKnowledge, KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
+import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
@@ -16,67 +16,55 @@ type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
 const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 
-/** A stored projection only: rendering this panel never asks Chief to reason. */
-export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [], members = [], command }: {
+/**
+ * A stored projection only: rendering this panel never asks Chief to reason. The work's status line
+ * lives above the thread composer and its stop on the composer or in the thread header menu.
+ */
+export function TeamWorkSummary({ work, projectId, proposals = [], members = [], actions }: {
   projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
-  command: ThreadCommand;
-  decisions?: AcceptedKnowledge[];
   members?: { id: string; name: string }[];
+  actions: TeamWorkActions;
 }) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  const [confirmingStop, setConfirmingStop] = useState(false);
-  async function decide(proposal: KnowledgeProposal, action: "accept" | "reject") {
-    setPending(true); setError("");
-    try {
-      await command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action });
-    } catch (error) { setError(error instanceof Error ? error.message : "The decision could not be recorded."); }
-    finally { setPending(false); }
-  }
-  async function stop() {
-    setPending(true); setError("");
-    try {
-      await command("stop");
-      setConfirmingStop(false);
-    } catch (error) { setError(error instanceof Error ? error.message : "The work could not be stopped."); }
-    finally { setPending(false); }
-  }
-  const stoppable = canStop(work);
+  const { pending, decide } = actions;
   const notice = workRecoveryNotice(work);
   const workspace = workspaceLine(work);
   const summary = workSummaryText(work);
-  if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
+  const sourceChanges = projectId && work?.sourceChanges?.length ? work.sourceChanges : [];
+  const pullRequest = threadPullRequest(work);
+  const detail = work?.state ? summary.detail : null;
+  const waiting = work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) ? work.attention.waitingFor.message : null;
+  const exhausted = pausedDeliveries(work);
+  const questions = work?.questions ?? [];
+  const spend = spendLine(work);
+  if (!work?.state && !notice && proposals.length === 0) return null;
+  if (!notice && !workspace && !spend && !sourceChanges.length && !pullRequest && !detail && !waiting && !work?.scopeBinding
+    && !exhausted.length && !questions.length && !proposals.length) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
       {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
       {workspace && <p>{workspace}</p>}
-      {projectId && work?.sourceChanges?.length ? <EvidenceDisclosure label="Source changes">
-        {work.sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
+      {spend && <p>{spend}</p>}
+      {projectId && sourceChanges.length ? <EvidenceDisclosure label="Source changes">
+        {sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{repositoryLabel(change.repository)}</Button></p>)}
       </EvidenceDisclosure> : null}
-      {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
-      {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
-      {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
-      {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
-      {stoppable && (confirmingStop
-        ? <p>Stopping ends this work for good: its environment is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.{" "}
-          <Button variant="destructive" disabled={pending} onClick={() => void stop()}>Stop work</Button>{" "}
-          <Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(false)}>Keep working</Button></p>
-        : <p><Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(true)}>Stop work…</Button></p>)}
+      {pullRequest && <p><Button variant="link" size="sm" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>{pullRequest.label}</Button></p>}
+      {detail && <MarkdownView compact content={detail} />}
+      {waiting && <p>{waiting}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}
         {work.scopeBinding.method.map(d => <p key={d.path}>Method: {displayTitle(d)}</p>)}
       </EvidenceDisclosure>}
-      {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
+      {exhausted.map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
       {/* Stopped and failed work refuse an answer (failed work until a retry), so their open question waits for nobody (`team_work/attention.rs` `derive`). */}
-      {work?.questions.map(question => <div key={question.id} className="grid gap-1">
+      {questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
         {question.answer
           ? <MarkdownView compact content={`${memberName(members, question.answeredBy)} answered: ${question.answer}`} />
-          : work.state !== "stopped" && work.state !== "failed" && <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
+          : work?.state !== "stopped" && work?.state !== "failed" && <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
       </div>)}
       {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
         <p>Path: {proposal.file.path}</p>
@@ -88,15 +76,6 @@ export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [
             <Button variant="outline" disabled={pending} onClick={() => void decide(proposal, "reject")}>Reject</Button></p>
           : <p>Knowledge changed since this proposal was published; review the current revision in Knowledge.</p>}
       </EvidenceDisclosure>)}
-      {error && <p role="alert">{error}</p>}
-      {decisions.length > 0 && <EvidenceDisclosure label={`Accepted guidance (${decisions.length})`}>
-        {decisions.map(decision => <dl key={decision.fileId}>
-          <dt>Record</dt><dd>{displayTitle(decision)}</dd>
-          <dt>Path</dt><dd>{decision.path}</dd>
-          {decision.appliesTo?.length ? <><dt>Applies to</dt><dd>{decision.appliesTo.join(", ")}</dd></> : null}
-          <dt>At revision</dt><dd>{decision.revision}</dd>
-        </dl>)}
-      </EvidenceDisclosure>}
     </div>
   </section>;
 }

@@ -36,6 +36,158 @@ async fn enqueue(
     .await
 }
 
+// Pause after selection but before lease acquisition, allowing another worker's
+// uncertain outcome to replace the selected pending state.
+async fn admission_lease_preserves_concurrent_uncertainty(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    let pool = &state.pool;
+    sqlx::query("CREATE FUNCTION pause_first_admission() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.operation_id='first' THEN PERFORM pg_advisory_xact_lock(71402913); END IF; RETURN NEW; END $$")
+        .execute(pool).await?;
+    sqlx::query("CREATE TRIGGER pause_first_admission BEFORE INSERT ON backend_operations FOR EACH ROW EXECUTE FUNCTION pause_first_admission()")
+        .execute(pool).await?;
+    let mut barrier = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(71402913)")
+        .execute(&mut *barrier)
+        .await?;
+    let worker = state.clone();
+    let dispatch = tokio::spawn(async move { admission::dispatch_one(&worker).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=71402913 AND NOT granted)")
+                .fetch_one(pool).await?;
+            if waiting {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await??;
+    sqlx::query("UPDATE backend_operations SET state='unknown',lease_until=NULL WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).execute(pool).await?;
+    barrier.commit().await?;
+    assert!(!dispatch.await??);
+    sqlx::query("DROP TRIGGER pause_first_admission ON backend_operations")
+        .execute(pool)
+        .await?;
+    sqlx::query("DROP FUNCTION pause_first_admission()")
+        .execute(pool)
+        .await?;
+    let row = sqlx::query("SELECT state,result FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).fetch_one(pool).await?;
+    assert_eq!(row.get::<String, _>("state"), "unknown");
+    assert_eq!(
+        row.get::<Value, _>("result")["code"],
+        "workspace_start_failed"
+    );
+    // Restore the never-sent fixture for the remaining readiness assertions.
+    sqlx::query("UPDATE backend_operations SET state='pending',result=NULL WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).execute(pool).await?;
+    Ok(())
+}
+
+async fn operation_state(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+    operation: &str,
+) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT state FROM backend_operations WHERE actor_id=$1 AND operation_id=$2")
+        .bind(actor)
+        .bind(operation)
+        .fetch_one(pool)
+        .await
+}
+
+/// Makes a delivery old enough that its session has had time to receive it.
+async fn age(pool: &sqlx::PgPool, actor: Uuid, operation: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE backend_operations SET updated_at=now()-interval '5 minutes' WHERE actor_id=$1 AND operation_id=$2")
+        .bind(actor).bind(operation).execute(pool).await?;
+    Ok(())
+}
+
+/// What an opened conversation shows for one of the person's undelivered messages.
+async fn shown(state: &AppState, actor: Uuid, chief: Uuid, operation: &str) -> AppResult<Value> {
+    let snapshot = history_with(state, actor, chief, Freshness::Required, None).await?;
+    Ok(snapshot["pendingMessages"]
+        .as_array()
+        .and_then(|pending| pending.iter().find(|item| item["operationId"] == operation))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+// A session can accept a message and never run it (its run belongs to a build no worker
+// claims, or its sandbox went away). Opening the conversation sends that message again,
+// once, unless a later message of the person has arrived since.
+async fn unreceived_messages_recover(
+    state: &AppState,
+    harness: &Harness,
+    user: CurrentUser,
+    chief: Uuid,
+) -> anyhow::Result<()> {
+    let (pool, actor) = (&state.pool, user.user_id);
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "lost", "Where is my answer?").await?;
+    assert!(admission::dispatch_one(state).await?);
+    let delivered = harness.messages.lock().unwrap().len();
+    // A fresh delivery can still be on its way to the session.
+    assert_eq!(
+        shown(state, actor, chief, "lost").await?["state"],
+        "complete"
+    );
+    age(pool, actor, "lost").await?;
+    harness.end_sessions();
+    assert_eq!(
+        shown(state, actor, chief, "lost").await?["state"],
+        "pending"
+    );
+    assert!(admission::dispatch_one(state).await?);
+    let sent = harness.messages.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        delivered + 1,
+        "the lost message reaches a new session"
+    );
+    assert_eq!(sent[delivered]["deliveryId"], format!("{actor}:lost"));
+    assert_eq!(shown(state, actor, chief, "lost").await?, Value::Null);
+
+    // Studio sends an unreceived message again once, not every time the conversation opens.
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "twice", "Lost two times").await?;
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "twice").await?;
+    assert_eq!(
+        shown(state, actor, chief, "twice").await?["state"],
+        "pending"
+    );
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "twice").await?;
+    assert_eq!(
+        shown(state, actor, chief, "twice").await?["state"],
+        "complete"
+    );
+    assert!(!admission::dispatch_one(state).await?);
+
+    // The person sent a later message that arrived: the lost one is not answered out of order.
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "gone", "Asked before").await?;
+    assert!(admission::dispatch_one(state).await?);
+    enqueue(state, user, chief, "after", "Asked again").await?;
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "gone").await?;
+    let gone = shown(state, actor, chief, "gone").await?;
+    assert_eq!(gone["state"], "rejected");
+    assert_eq!(
+        gone["result"]["error"],
+        "Chief did not receive this message. Send it again."
+    );
+    assert_eq!(operation_state(pool, actor, "after").await?, "complete");
+    assert!(!admission::dispatch_one(state).await?);
+    assert_eq!(harness.messages.lock().unwrap().len(), delivered + 2);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
 async fn postgres_browser_chief_admission_survives_readiness_restart_and_retries()
@@ -113,6 +265,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ChiefScope::Personal,
     )
     .await?;
+    // Retrying conversation creation must reach admission while its workspace starts.
+    let creation_operation: String =
+        sqlx::query_scalar("SELECT creation_operation FROM agent_conversations WHERE id=$1")
+            .bind(chief)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        create_chief(
+            &state,
+            actor,
+            &Create {
+                org_id: org,
+                thread_id: None,
+                project_id: Some(project),
+                operation_id: creation_operation,
+                scope: Some(ChiefScope::Personal),
+            },
+            ChiefScope::Personal,
+        )
+        .await?,
+        chief
+    );
     // A runtime send holds the same shared organization guard during I/O.
     // It must not block independent browser admission.
     let mut in_flight = pool.begin().await?;
@@ -131,6 +305,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         admission_ms < 100.0,
         "starting-workspace admission took {admission_ms:.2} ms"
     );
+    let waiting_stream = stream(
+        State(state.clone()),
+        user,
+        Path(chief),
+        Query(StreamQuery::default()),
+    )
+    .await?;
+    assert_eq!(waiting_stream.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body(waiting_stream).await["code"], "workspace_starting");
     enqueue(&state, user, chief, "second", "Repeated text").await?;
     // A retry of the first message must not put it behind the second.
     enqueue(&state, user, chief, "first", "Repeated text").await?;
@@ -144,10 +327,79 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(snapshot["pendingMessages"][1]["operationId"], "second");
     assert!(harness.created.lock().unwrap().is_empty());
     assert!(!admission::dispatch_one(&state).await?);
+    let starting_state: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).fetch_one(&pool).await?;
+    assert_eq!(
+        starting_state, "pending",
+        "a route refusal did not send input"
+    );
     assert!(
         harness.created.lock().unwrap().is_empty(),
         "starting workspace received no runtime I/O"
     );
+    // A failed workspace start does not reject input Studio has already saved.
+    sqlx::query("UPDATE team_workspaces SET phase='requested',start_failure_class='capacity',start_retry_at=NULL WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    admission_lease_preserves_concurrent_uncertainty(&state, org, actor).await?;
+    assert!(!admission::dispatch_one(&state).await?);
+    let failed = tokio::time::timeout(
+        Duration::from_secs(2),
+        admission::observe(
+            State(state.clone()),
+            user,
+            Path((chief, "first".into())),
+            Query(serde_json::from_value(json!({"wait":true}))?),
+        ),
+    )
+    .await??
+    .0;
+    assert_eq!(failed["state"], "pending");
+    assert_eq!(failed["result"]["code"], "workspace_start_failed");
+    assert!(
+        failed["result"]["error"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    let snapshot = history_with(&state, actor, chief, Freshness::BestEffort, None).await?;
+    assert_eq!(snapshot["pendingMessages"][0]["text"], "Repeated text");
+    let second_failure = admission::observe(
+        State(state.clone()),
+        user,
+        Path((chief, "second".into())),
+        Query(admission::ObserveQuery::default()),
+    )
+    .await?
+    .0;
+    assert_eq!(second_failure["state"], "pending");
+    assert_eq!(second_failure["result"], failed["result"]);
+    // An earlier uncertain send must not become a claim that nothing was delivered.
+    sqlx::query("UPDATE backend_operations SET state='unknown' WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).execute(&pool).await?;
+    assert!(!admission::dispatch_one(&state).await?);
+    let uncertain = admission::observe(
+        State(state.clone()),
+        user,
+        Path((chief, "first".into())),
+        Query(admission::ObserveQuery::default()),
+    )
+    .await?
+    .0;
+    assert_eq!(uncertain["state"], "unknown");
+    assert_eq!(uncertain["result"]["code"], "workspace_start_failed");
+    sqlx::query("UPDATE backend_operations SET state='pending' WHERE org_id=$1 AND actor_id=$2 AND operation_id='first'")
+        .bind(org).bind(actor).execute(&pool).await?;
+    assert_eq!(snapshot["pendingMessages"][0]["result"], failed["result"]);
+    let replay = body(enqueue(&state, user, chief, "first", "Repeated text").await?).await;
+    assert_eq!(replay["state"], "pending");
+    assert_eq!(replay["result"], failed["result"]);
+    assert!(harness.created.lock().unwrap().is_empty());
+    assert!(harness.messages.lock().unwrap().is_empty());
+    sqlx::query("UPDATE team_workspaces SET start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
     // A fresh AppState can resume the durable rows after the web request is gone.
     let restarted = AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -262,11 +514,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(lost_acceptance["state"], "complete");
     assert_eq!(lost_acceptance["deliveryId"], replay["deliveryId"]);
     assert!(lost_acceptance["result"]["agentSessionId"].is_string());
+    // A workspace can retain its session while its new route is still starting.
+    // Keep the accepted input pending until the session can be checked, then
+    // deliver exactly once to that same session with the original identity.
     let prior_session = loaded.session.clone().unwrap();
-    unsafe {
-        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"third-revision"}}).to_string());
-    }
-    *harness.required_revision.lock().unwrap() = Some("third-revision".into());
+    let prior_generation = transcripts::active(&pool, chief).await?.unwrap().number;
+    let retained_binding = Uuid::new_v4();
     sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE project_id=$1")
         .bind(project)
         .execute(&pool)
@@ -275,7 +528,90 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(project)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'replacement','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'retained','test',$3)")
+        .bind(retained_binding).bind(project).bind(format!("{runtime}/sandboxes/test/"))
+        .execute(&pool).await?;
+    enqueue(&restarted, user, chief, "retained", "Tell me more").await?;
+    for status in [
+        StatusCode::BAD_GATEWAY,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::GATEWAY_TIMEOUT,
+    ] {
+        *harness.stream_status.lock().unwrap() = Some(status);
+        assert!(!admission::dispatch_one(&restarted).await?);
+        let error = match load(&restarted, actor, chief, "read").await {
+            Err(error) => error,
+            Ok(_) => anyhow::bail!("unavailable retained session was routed"),
+        };
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let response = body(response).await;
+        assert_eq!(response["code"], "agent_session_starting");
+        assert_eq!(response["retryable"], true);
+        let observed = admission::observe(
+            State(restarted.clone()),
+            user,
+            Path((chief, "retained".into())),
+            Query(admission::ObserveQuery::default()),
+        )
+        .await?
+        .0;
+        assert_eq!(
+            observed["state"], "pending",
+            "probe status {status}: {observed}"
+        );
+        let session = transcripts::active(&pool, chief).await?.unwrap();
+        assert_eq!(session.session, prior_session);
+        assert_eq!(session.number, prior_generation);
+        assert_eq!(session.route_binding, Some(binding));
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    }
+    *harness.stream_status.lock().unwrap() = None;
+    assert!(admission::dispatch_one(&restarted).await?);
+    let retained = transcripts::active(&pool, chief).await?.unwrap();
+    assert_eq!(retained.session, prior_session);
+    assert_eq!(retained.number, prior_generation);
+    assert_eq!(retained.route_binding, Some(retained_binding));
+    assert_eq!(harness.messages.lock().unwrap().len(), 3);
+    assert_eq!(
+        harness.messages.lock().unwrap().last().unwrap()["deliveryId"],
+        format!("{actor}:retained")
+    );
+
+    // A changed execution grant retires the old session even when its files
+    // survived the workspace restart. The real stream checks that grant before
+    // looking up the session, so probing with the old revision would return 403.
+    assert!(
+        harness
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&prior_session)
+    );
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"third-revision"}}).to_string());
+    }
+    *harness.required_revision.lock().unwrap() = Some("third-revision".into());
+    sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_workspaces SET generation=3 WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,3,'replacement','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    let active_old = load(&restarted, actor, chief, "read").await?;
+    assert_eq!(active_old.session.as_deref(), Some(prior_session.as_str()));
+    // A history read may already have retired this generation after observing
+    // the replacement. It must not revive that run with the obsolete grant.
+    transcripts::end(&pool, chief, &prior_session, transcripts::SANDBOX_REPLACED).await?;
+    assert!(
+        load(&restarted, actor, chief, "read")
+            .await?
+            .session
+            .is_none()
+    );
     enqueue(
         &restarted,
         user,
@@ -295,6 +631,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         harness.messages.lock().unwrap().last().unwrap()["deliveryId"],
         format!("{actor}:replacement")
+    );
+    assert!(
+        harness.messages.lock().unwrap().last().unwrap()["context"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part
+                .as_str()
+                .is_some_and(|text| text.contains("Repeated text"))),
+        "the new session receives the stored prior conversation"
     );
     // Unnegotiated browser requests retain the synchronous receipt contract.
     let sync = message(
@@ -355,6 +701,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::ACCEPTED
     );
     assert!(admission::dispatch_one(&restarted).await?);
+    unreceived_messages_recover(&restarted, &harness, user, chief).await?;
     // Conversely, accepting a duplicate cannot relabel an active direct lease.
     let direct_payload = json!({"text":"Direct dispatch in flight","sourceKind":"human"});
     let operations::Reservation::Held(direct_lease) = operations::begin(
@@ -422,7 +769,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(!admission::dispatch_one(&restarted).await?);
     let row: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='revoked'").bind(org).bind(actor).fetch_one(&pool).await?;
     assert_eq!(row, "rejected");
-    assert_eq!(harness.messages.lock().unwrap().len(), 6);
+    assert_eq!(harness.messages.lock().unwrap().len(), 9);
     assert!(matches!(
         admission::observe(
             State(restarted),

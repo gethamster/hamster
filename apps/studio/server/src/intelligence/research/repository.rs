@@ -87,6 +87,7 @@ pub(super) fn read_or_search(
     value: &str,
     search: bool,
     limit: usize,
+    window: (usize, usize),
 ) -> AppResult<Value> {
     let dir = open_root(root, files)?;
     if !search {
@@ -95,7 +96,7 @@ pub(super) fn read_or_search(
             return Err(AppError::Forbidden);
         }
         let (content, version) = read(&dir, value)?;
-        return Ok(json!({"path":value,"content":content,"version":version}));
+        return Ok(read_result(value, &content, &version, window));
     }
     let mut results = vec![];
     let mut bytes = 0usize;
@@ -159,21 +160,21 @@ mod tests {
         let path = root.path().to_str().unwrap();
         let files = vec!["code.rs".into()];
         assert!(
-            read_or_search(path, &files, "code.rs", false, 10).unwrap()["version"]
+            read_or_search(path, &files, "code.rs", false, 10, (1, 200)).unwrap()["version"]
                 .as_str()
                 .unwrap()
                 .starts_with("sha256:")
         );
         assert_eq!(
-            read_or_search(path, &files, "needle", true, 10).unwrap()["results"][0]["line"],
+            read_or_search(path, &files, "needle", true, 10, (1, 200)).unwrap()["results"][0]["line"],
             1
         );
         for file in ["binary.rs", "large.rs"] {
-            assert!(read_or_search(path, &[file.into()], file, false, 10).is_err());
+            assert!(read_or_search(path, &[file.into()], file, false, 10, (1, 200)).is_err());
         }
-        assert!(read_or_search(path, &files, "link.rs", false, 10).is_err());
-        assert!(read_or_search(path, &["link.rs".into()], "link.rs", false, 10).is_err());
+        assert!(read_or_search(path, &files, "link.rs", false, 10, (1, 200)).is_err());
+        assert!(read_or_search(path, &["link.rs".into()], "link.rs", false, 10, (1, 200)).is_err());
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(read_or_search(path, &files, "code.rs", false, 10).is_err());
+        assert!(read_or_search(path, &files, "code.rs", false, 10, (1, 200)).is_err());
     }
 }

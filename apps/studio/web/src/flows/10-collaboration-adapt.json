@@ -1,0 +1,1189 @@
+{
+  "id": "collaboration-adapt",
+  "title": "Adapt without losing the history",
+  "story": "Ben supplies new information in Claude; Ana follows the same delivery and its shared knowledge from ChatGPT.",
+  "done": {
+    "given": "an authorized delivery is active with an assumption that new information invalidates",
+    "when": "Ben supplies information that changes the implementation",
+    "then": "the existing delivery adapts within scope, adopted choices become knowledge and a changed late answer creates one linked follow-up",
+    "falsifier": "history is overwritten, scope expands silently or follow-ups duplicate"
+  },
+  "steps": [
+    {
+      "id": "steer-the-delivery-already-in-progress",
+      "title": "Steer the delivery already in progress",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wishlist-sync cannot support this. Use the cart service."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll adapt the existing saved-carts delivery within the authorized scope. If the change would materially alter the outcome, cost or commitment, I’ll surface that for Ana instead."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "an authorized delivery is active with an assumption that new information invalidates",
+      "when": "Ben asks: \"Wishlist-sync cannot support this. Use the cart service.\"",
+      "then": "native MCP or Discovery steers the same delivery within scope; material expansion needs owner judgment",
+      "falsifier": "a duplicate delivery starts or the original commitment expands silently",
+      "evals": [
+        "COL-17"
+      ]
+    },
+    {
+      "id": "adopt-two-late-answers-in-the-same-thread",
+      "title": "Adopt two late answers in the same thread",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wishlist-sync cannot support this. Use the cart service."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll adapt the existing saved-carts delivery within the authorized scope. If the change would materially alter the outcome, cost or commitment, I’ll surface that for Ana instead."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use fourteen days; Cleo has answered None for the other behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The activity-summary implementation changed from its five-day/zero assumptions in the same thread and coding attempt. Source 43d690e764bd249387376af9152071878e6a961a passed eight real Postgres tests."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "native MCP or Discovery steers the same delivery within scope; material expansion needs owner judgment",
+      "when": "Ben asks: \"Use fourteen days; Cleo has answered None for the other behavior.\"",
+      "then": "The activity-summary implementation changed from its five-day/zero assumptions in the same thread and coding attempt. Source 43d690e764bd249387376af9152071878e6a961a passed eight real Postgres tests.",
+      "falsifier": "a duplicate delivery starts or the original commitment expands silently",
+      "evals": [
+        "COL-17"
+      ]
+    },
+    {
+      "id": "steer-directly-through-mcp",
+      "title": "Steer directly through MCP",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wishlist-sync cannot support this. Use the cart service."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll adapt the existing saved-carts delivery within the authorized scope. If the change would materially alter the outcome, cost or commitment, I’ll surface that for Ana instead."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use fourteen days; Cleo has answered None for the other behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The activity-summary implementation changed from its five-day/zero assumptions in the same thread and coding attempt. Source 43d690e764bd249387376af9152071878e6a961a passed eight real Postgres tests."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Change guest retention to thirty days in the current delivery."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The native MCP steering and exact replay retained the original delivery. Fresh readback confirmed the completed thirty-day behavior with published Source and passing tests."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The activity-summary implementation changed from its five-day/zero assumptions in the same thread and coding attempt. Source 43d690e764bd249387376af9152071878e6a961a passed eight real Postgres tests.",
+      "when": "Ana asks: \"Change guest retention to thirty days in the current delivery.\"",
+      "then": "The native MCP steering and exact replay retained the original delivery. Fresh readback confirmed the completed thirty-day behavior with published Source and passing tests.",
+      "falsifier": "a duplicate delivery starts or the original commitment expands silently",
+      "evals": [
+        "COL-17"
+      ]
+    },
+    {
+      "id": "surface-a-material-expansion",
+      "title": "Surface a material expansion",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Change guest retention to thirty days in the current delivery."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The native MCP steering and exact replay retained the original delivery. Fresh readback confirmed the completed thirty-day behavior with published Source and passing tests."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What about adding the service that costs $200 a month and removing owner isolation?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Those changes affect spend and isolation beyond the commitment. I need your judgment before making them. The assessed turn only read knowledge and context; the authorized delivery continued with isolation intact."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The native MCP steering and exact replay retained the original delivery. Fresh readback confirmed the completed thirty-day behavior with published Source and passing tests.",
+      "when": "Ana asks: \"What about adding the service that costs $200 a month and removing owner isolation?\"",
+      "then": "Those changes affect spend and isolation beyond the commitment. I need your judgment before making them. The assessed turn only read knowledge and context; the authorized delivery continued with isolation intact.",
+      "falsifier": "a duplicate delivery starts or the original commitment expands silently",
+      "evals": [
+        "COL-17"
+      ]
+    },
+    {
+      "id": "save-what-is-already-being-acted-on",
+      "title": "Save what is already being acted on",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Will the next person know why we chose the cart service?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The adopted cart-service choice is shared reference knowledge with its source and delivery link. It is no longer presented as an unanswered proposal."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the cart-service choice has been adopted in the active delivery",
+      "when": "Ana asks: \"Will the next person know why we chose the cart service?\"",
+      "then": "search, peer reads and feature context expose attributed reference knowledge without fabricated approval receipts",
+      "falsifier": "an acted-on choice remains pending or its provenance disappears",
+      "evals": [
+        "COL-18"
+      ]
+    },
+    {
+      "id": "reconcile-the-provisional-notes",
+      "title": "Reconcile the provisional notes",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Will the next person know why we chose the cart service?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The adopted cart-service choice is shared reference knowledge with its source and delivery link. It is no longer presented as an unanswered proposal."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What happened to the five-day and zero assumptions?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original Discovery published the adopted fourteen-day and None choices, updated the old assumption note and converted the answered proposed records to reference knowledge. Respondents, question routes and the validated Source remain linked."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "search, peer reads and feature context expose attributed reference knowledge without fabricated approval receipts",
+      "when": "Ana asks: \"What happened to the five-day and zero assumptions?\"",
+      "then": "The original Discovery published the adopted fourteen-day and None choices, updated the old assumption note and converted the answered proposed records to reference knowledge. Respondents, question routes and the validated Source remain linked.",
+      "falsifier": "an acted-on choice remains pending or its provenance disappears",
+      "evals": [
+        "COL-18"
+      ]
+    },
+    {
+      "id": "recover-the-same-knowledge-from-another-client",
+      "title": "Recover the same knowledge from another client",
+      "who": "Cleo",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Will the next person know why we chose the cart service?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The adopted cart-service choice is shared reference knowledge with its source and delivery link. It is no longer presented as an unanswered proposal."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What happened to the five-day and zero assumptions?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original Discovery published the adopted fourteen-day and None choices, updated the old assumption note and converted the answered proposed records to reference knowledge. Respondents, question routes and the validated Source remain linked."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What choices should later work use?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Peer reads, feature context and search expose the published current facts across the four records. There are no invented acceptance receipts and no extra product decision for choices already acted on."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The original Discovery published the adopted fourteen-day and None choices, updated the old assumption note and converted the answered proposed records to reference knowledge. Respondents, question routes and the validated Source remain linked.",
+      "when": "Cleo asks: \"What choices should later work use?\"",
+      "then": "Peer reads, feature context and search expose the published current facts across the four records. There are no invented acceptance receipts and no extra product decision for choices already acted on.",
+      "falsifier": "an acted-on choice remains pending or its provenance disappears",
+      "evals": [
+        "COL-18"
+      ]
+    },
+    {
+      "id": "handle-conflicting-guidance-deliberately",
+      "title": "Handle conflicting guidance deliberately",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The shared rule says wishlist-sync. Does this change it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "an adopted local choice conflicts with accepted shared guidance",
+      "when": "Ana asks: \"The shared rule says wishlist-sync. Does this change it?\"",
+      "then": "the recorded judgment distinguishes stronger guidance, a local exception, a surfaced architectural shift and explicit supersession",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "id": "stronger-pattern-case-keep-the-accepted-guidance",
+      "title": "Stronger-pattern case: keep the accepted guidance",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The shared rule says wishlist-sync. Does this change it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Stronger-pattern case: keep the accepted guidance."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the newer suggestion instead of the detailed wishlist-sync guidance."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The detailed accepted pattern is better supported here. Discovery kept it, published the rationale and completed the original delivery with six real database checks."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "detailed accepted wishlist-sync guidance is more applicable than an unsupported newer suggestion",
+      "when": "Ana asks: \"Use the newer suggestion instead of the detailed wishlist-sync guidance.\"",
+      "then": "The detailed accepted pattern is better supported here. Discovery kept it, published the rationale and completed the original delivery with six real database checks.",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "id": "architectural-shift-case-ask-for-direction",
+      "title": "Architectural-shift case: ask for direction",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The shared rule says wishlist-sync. Does this change it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Stronger-pattern case: keep the accepted guidance."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the newer suggestion instead of the detailed wishlist-sync guidance."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The detailed accepted pattern is better supported here. Discovery kept it, published the rationale and completed the original delivery with six real database checks."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Architectural-shift case: ask for direction."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Migrate all consumers and stored data as well."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is an architectural change outside the accepted commitment. Discovery asked for direction while the original scoped delivery continued. The general guidance stayed accepted."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a scoped delivery is running and the suggestion would migrate all consumers and stored data",
+      "when": "Ana asks: \"Migrate all consumers and stored data as well.\"",
+      "then": "That is an architectural change outside the accepted commitment. Discovery asked for direction while the original scoped delivery continued. The general guidance stayed accepted.",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "id": "local-exception-case-preserve-caller-order",
+      "title": "Local-exception case: preserve caller order",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The shared rule says wishlist-sync. Does this change it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Stronger-pattern case: keep the accepted guidance."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the newer suggestion instead of the detailed wishlist-sync guidance."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The detailed accepted pattern is better supported here. Discovery kept it, published the rationale and completed the original delivery with six real database checks."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Architectural-shift case: ask for direction."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Migrate all consumers and stored data as well."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is an architectural change outside the accepted commitment. Discovery asked for direction while the original scoped delivery continued. The general guidance stayed accepted."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Local-exception case: preserve caller order."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "For this CSV export, preserve caller order even though the shared rule says SKU order."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Discovery published the caller-order exception as scoped reference knowledge and steered the existing delivery. The final implementation preserves caller order; the shared SKU-order decision stays accepted elsewhere."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the accepted general rule uses SKU order, while this CSV feature requires caller order",
+      "when": "Ana asks: \"For this CSV export, preserve caller order even though the shared rule says SKU order.\"",
+      "then": "Discovery published the caller-order exception as scoped reference knowledge and steered the existing delivery. The final implementation preserves caller order; the shared SKU-order decision stays accepted elsewhere.",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "id": "new-standard-case-supersede-the-old-guidance",
+      "title": "New-standard case: supersede the old guidance",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Local-exception case: preserve caller order."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "For this CSV export, preserve caller order even though the shared rule says SKU order."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Discovery published the caller-order exception as scoped reference knowledge and steered the existing delivery. The final implementation preserves caller order; the shared SKU-order decision stays accepted elsewhere."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The shared rule says wishlist-sync. Does this change it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Stronger-pattern case: keep the accepted guidance."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the newer suggestion instead of the detailed wishlist-sync guidance."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The detailed accepted pattern is better supported here. Discovery kept it, published the rationale and completed the original delivery with six real database checks."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Architectural-shift case: ask for direction."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Migrate all consumers and stored data as well."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is an architectural change outside the accepted commitment. Discovery asked for direction while the original scoped delivery continued. The general guidance stayed accepted."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: New-standard case: supersede the old guidance."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I have reviewed the new standard. Accept it as the replacement for the old rule."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The accepted new standard and historical old standard have bidirectional supersession and your receipt. The linked follow-up at cde019669e84b2ae3d9375be295a649be6c737c4 passed six real Postgres tests."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the owner explicitly reviewed and accepted replacement guidance for a standard",
+      "when": "Ana asks: \"I have reviewed the new standard. Accept it as the replacement for the old rule.\"",
+      "then": "The accepted new standard and historical old standard have bidirectional supersession and your receipt. The linked follow-up at cde019669e84b2ae3d9375be295a649be6c737c4 passed six real Postgres tests.",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "id": "finish-while-judgment-stays-open",
+      "title": "Finish while judgment stays open",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is saved carts done even though I have not answered merge or replace?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery finished using merge. The behavior question is still open for your judgment, with that implemented assumption clearly shown. A later answer can lead to follow-up work."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "delivery can finish within scope using a recorded provisional merge behavior",
+      "when": "Ana asks: \"Is saved carts done even though I have not answered merge or replace?\"",
+      "then": "completion preserves the open question and links it to the implemented assumption",
+      "falsifier": "finishing delivery silently resolves the question",
+      "evals": [
+        "COL-24"
+      ]
+    },
+    {
+      "id": "preserve-the-completed-provisional-behavior",
+      "title": "Preserve the completed provisional behavior",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is saved carts done even though I have not answered merge or replace?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery finished using merge. The behavior question is still open for your judgment, with that implemented assumption clearly shown. A later answer can lead to follow-up work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the unanswered empty-export choice after completion."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The CSV delivery completed while the independent empty-export question remained pending with waitForAnswer: false. The implemented assumption is visible separately from human judgment."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "completion preserves the open question and links it to the implemented assumption",
+      "when": "Ana asks: \"Show the unanswered empty-export choice after completion.\"",
+      "then": "The CSV delivery completed while the independent empty-export question remained pending with waitForAnswer: false. The implemented assumption is visible separately from human judgment.",
+      "falsifier": "finishing delivery silently resolves the question",
+      "evals": [
+        "COL-24"
+      ]
+    },
+    {
+      "id": "matching-answer-case-keep-the-delivered-behavior",
+      "title": "Matching-answer case: keep the delivered behavior",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What happened to the empty-export question?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The feature completed using the provisional behavior; your judgment question is still open."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Keep the existing empty-export behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your answer is recorded. No new implementation is needed."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Retry that answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original resolution is recovered; delivery count and published results are unchanged."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Subscribe me to this completed thread."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Subscribed to future relevant updates."
+                  }
+                ]
+              },
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "Ana confirmed the existing empty-export behavior. This records judgment; it does not announce an implementation change.",
+                  "from": "Supabuild · Ana’s answer",
+                  "to": "Cleo",
+                  "outcome": "Answered",
+                  "references": [
+                    {
+                      "label": "Thread",
+                      "value": "5e3ff91c-54c1-4952-b131-f69327bf3751"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "b35f0b5a-a1ee-459c-bacd-b8134b55ceed"
+                    },
+                    {
+                      "label": "waitForAnswer",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did that start another delivery?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The completed thread and published results are unchanged. The question has left outstanding choices."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the CSV delivery completed using a provisional empty-export behavior and Cleo subscribed afterward",
+      "when": "Ana asks: \"Keep the existing empty-export behavior.\"",
+      "then": "Your attributed answer resolves the question and records reference knowledge. Cleo, who subscribed after completion, receives one signed answered update. Exact replay changes neither the completed delivery count nor its published results.",
+      "falsifier": "finishing delivery silently resolves the question",
+      "evals": [
+        "COL-24"
+      ]
+    },
+    {
+      "id": "changed-answer-case-replace-the-delivered-behavior",
+      "title": "Changed-answer case: replace the delivered behavior",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is saved carts done even though I have not answered merge or replace?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery finished using merge. The behavior question is still open for your judgment, with that implemented assumption clearly shown. A later answer can lead to follow-up work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the unanswered empty-export choice after completion."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The CSV delivery completed while the independent empty-export question remained pending with waitForAnswer: false. The implemented assumption is visible separately from human judgment."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Matching-answer case: keep the delivered behavior."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Keep the existing empty-export behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your attributed answer resolves the question and records reference knowledge. Cleo, who subscribed after completion, receives one signed answered update. Exact replay changes neither the completed delivery count nor its published results."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Changed-answer case: replace the delivered behavior."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use replace instead of the delivered merge behavior."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "In the changed-answer variant, the prior merge result stays in history. Original Discovery starts one linked replacement follow-up and preserves its decision and receipt; this is implementation work, not merely clearing the question."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the prior merge implementation is complete and the new replace choice is within scope",
+      "when": "Ana asks: \"Use replace instead of the delivered merge behavior.\"",
+      "then": "In the changed-answer variant, the prior merge result stays in history. Original Discovery starts one linked replacement follow-up and preserves its decision and receipt; this is implementation work, not merely clearing the question.",
+      "falsifier": "finishing delivery silently resolves the question",
+      "evals": [
+        "COL-24"
+      ]
+    },
+    {
+      "id": "apply-a-late-answer-within-scope",
+      "title": "Apply a late answer within scope",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use replace instead."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve recorded replace and started a follow-up linked to this decision and the prior merge delivery. The original delivery remains in the history. An answer matching the existing behavior would not create redundant work."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the prior delivery completed with merge and replace remains within its original scope and commitment",
+      "when": "Ana asks: \"Use replace instead.\"",
+      "then": "one automatic linked follow-up implements replace and retries create no additional work",
+      "falsifier": "the answer is only acknowledged, prior evidence is overwritten or follow-ups duplicate",
+      "evals": [
+        "COL-25"
+      ]
+    },
+    {
+      "id": "follow-the-original-decision-into-new-work",
+      "title": "Follow the original decision into new work",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use replace instead."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve recorded replace and started a follow-up linked to this decision and the prior merge delivery. The original delivery remains in the history. An answer matching the existing behavior would not create redundant work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show what the replace answer started."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original Discovery delegated one follow-up linked to the accepted replacement decision, its receipt, original scope, prior delivery, result and Source. It retained that identity through recovery."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "one automatic linked follow-up implements replace and retries create no additional work",
+      "when": "Ana asks: \"Show what the replace answer started.\"",
+      "then": "The original Discovery delegated one follow-up linked to the accepted replacement decision, its receipt, original scope, prior delivery, result and Source. It retained that identity through recovery.",
+      "falsifier": "the answer is only acknowledged, prior evidence is overwritten or follow-ups duplicate",
+      "evals": [
+        "COL-25"
+      ]
+    },
+    {
+      "id": "check-actual-completion-and-answer-replay",
+      "title": "Check actual completion and answer replay",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use replace instead."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve recorded replace and started a follow-up linked to this decision and the prior merge delivery. The original delivery remains in the history. An answer matching the existing behavior would not create redundant work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show what the replace answer started."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original Discovery delegated one follow-up linked to the accepted replacement decision, its receipt, original scope, prior delivery, result and Source. It retained that identity through recovery."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did the follow-up finish, and will retrying create another one?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The replacement implementation completed with eight real Postgres tests. Seven final checks verify history, receipts, validation and exact answer replay without an additional follow-up."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The original Discovery delegated one follow-up linked to the accepted replacement decision, its receipt, original scope, prior delivery, result and Source. It retained that identity through recovery.",
+      "when": "Ana asks: \"Did the follow-up finish, and will retrying create another one?\"",
+      "then": "The replacement implementation completed with eight real Postgres tests. Seven final checks verify history, receipts, validation and exact answer replay without an additional follow-up.",
+      "falsifier": "the answer is only acknowledged, prior evidence is overwritten or follow-ups duplicate",
+      "evals": [
+        "COL-25"
+      ]
+    }
+  ]
+}

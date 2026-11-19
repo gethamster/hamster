@@ -52,34 +52,66 @@ pub(crate) fn relay(
         let mut usage = Usage::default();
         // Set once the provider's own failure event has reached the client.
         let mut reported = false;
+        let mut failure_code = "incomplete_stream";
+        let started = std::time::Instant::now();
+        // Which side ended the stream, for the log line below. The stored outcome
+        // `cancelled` covers both a client that went away and the broker's own watchdog.
+        const CLIENT: &str = "the client closed the response";
+        const WATCHDOG: &str = "the broker stopped it: deadline or authorization";
+        let mut ended_by = "the provider";
         let outcome = loop {
-            let chunk = tokio::select! { biased; _=send.closed()=>break Outcome::Cancelled, _=cancel.cancelled()=>break Outcome::Cancelled,chunk=upstream.next()=>chunk, };
+            let chunk = tokio::select! { biased; _=send.closed()=>{ended_by=CLIENT;break Outcome::Cancelled}, _=cancel.cancelled()=>{ended_by=WATCHDOG;break Outcome::Cancelled},chunk=upstream.next()=>chunk, };
             let Some(chunk) = chunk else {
                 break if usage.receipt().is_some() {
                     Outcome::Completed
                 } else {
+                    ended_by = "the provider ended the body with no usage receipt";
                     Outcome::Unknown
                 };
             };
             let Ok(chunk) = chunk else {
+                ended_by = "the connection to the provider failed";
                 break Outcome::Unknown;
             };
             bytes = bytes.saturating_add(chunk.len() as u64);
-            if bytes > lease.max_output_bytes || usage.push(&chunk, &lease.provider).is_err() {
+            if bytes > lease.max_output_bytes {
+                failure_code = "output_budget_exceeded";
+                ended_by = "the broker stopped it: output byte reservation exceeded";
+                break Outcome::Failed;
+            }
+            if usage.push(&chunk, &lease.provider).is_err() {
+                failure_code = "stream_decode";
+                ended_by = "the broker stopped it: it could not read a provider event";
                 break Outcome::Failed;
             }
             timing.chunk(usage.first_content);
             let downstream_started = std::time::Instant::now();
-            if tokio::select! {biased;_=cancel.cancelled()=>true,result=send.send(Ok(chunk))=>result.is_err(),}
-            {
+            let stopped = tokio::select! {biased;_=cancel.cancelled()=>Some(WATCHDOG),result=send.send(Ok(chunk))=>result.is_err().then_some(CLIENT),};
+            if let Some(side) = stopped {
+                ended_by = side;
                 break Outcome::Cancelled;
             }
             timing.downstream(downstream_started.elapsed());
             if usage.failed {
                 reported = true;
+                failure_code = "provider_error";
+                ended_by = "the provider reported an error";
                 break Outcome::Failed;
             }
         };
+        if !matches!(outcome, Outcome::Completed) {
+            // The client only sees a body that broke off, and Studio stores the outcome
+            // without the side that caused it.
+            tracing::warn!(
+                call_id = %lease.call_id,
+                provider = %lease.provider,
+                ended_by,
+                output_bytes = bytes,
+                max_output_bytes = lease.max_output_bytes,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "hosted model stream ended early"
+            );
+        }
         cancel.cancel();
         watchdog.abort();
         // Close upstream before settlement: an accounting outage cannot extend execution.
@@ -91,10 +123,12 @@ pub(crate) fn relay(
         if !matches!(outcome, Outcome::Completed) && !reported {
             let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
         }
+        let timed_out =
+            matches!(outcome, Outcome::Cancelled) && proxy::now_ms() >= lease.deadline_unix_ms;
         timing.finish(
             match outcome {
                 Outcome::Completed => "completed",
-                Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => "timed_out",
+                Outcome::Cancelled if timed_out => "timed_out",
                 Outcome::Cancelled => "cancelled",
                 Outcome::Failed => "failed",
                 Outcome::Unknown => "unknown",
@@ -102,8 +136,21 @@ pub(crate) fn relay(
             bytes,
             usage.receipt(),
         );
+        timing.usage_detail(
+            usage.cache_read,
+            usage.cache_write,
+            usage.reasoning,
+            usage.cost,
+        );
+        match outcome {
+            Outcome::Failed => timing.failure("failed", failure_code),
+            Outcome::Unknown => timing.failure("unknown", "incomplete_stream"),
+            Outcome::Cancelled if timed_out => timing.failure("timed_out", "timeout"),
+            _ => {}
+        }
+        let error_code = timing.error_code();
         drop(timing);
-        complete(&tenant, &lease, outcome, bytes, usage.receipt()).await;
+        complete(&tenant, &lease, outcome, bytes, usage.receipt(), error_code).await;
     });
     async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
 }
@@ -113,6 +160,7 @@ pub(crate) async fn complete(
     outcome: Outcome,
     bytes: u64,
     usage: Option<(u64, u64)>,
+    error_code: Option<&'static str>,
 ) {
     if let Some(usage) = usage
         && platform_funded(tenant, lease)
@@ -128,20 +176,12 @@ pub(crate) async fn complete(
         input_tokens: usage.map(|u| u.0),
         output_tokens: usage.map(|u| u.1),
     };
-    if tenant
-        .authority
-        .post::<_, Value>("/internal/models/complete", &receipt)
-        .await
-        .is_err()
-    {
-        // Studio retains the conservative reservation. Never fabricate success or refund.
-        tracing::warn!(call_id=%lease.call_id,"Model accounting needs reconciliation");
-    }
+    crate::completions::settle(tenant, &receipt, error_code).await;
 }
 
 pub(crate) fn platform_funded(tenant: &Tenant, lease: &Lease) -> bool {
     !lease.selected_provider
-        && tenant.connections.iter().any(|c| {
+        && tenant.binding.connections.iter().any(|c| {
             c.id == lease.connection_id
                 && c.revision == lease.connection_revision
                 && c.platform_funded
@@ -158,6 +198,10 @@ pub(crate) struct Usage {
     pub first_content: bool,
     input: Option<u64>,
     output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    reasoning: Option<u64>,
+    cost: Option<f64>,
 }
 impl Usage {
     pub fn receipt(&self) -> Option<(u64, u64)> {
@@ -199,6 +243,10 @@ impl Usage {
                     if let Some(usage) = value.get("usage") {
                         self.input = usage["prompt_tokens"].as_u64();
                         self.output = usage["completion_tokens"].as_u64();
+                        self.cache_read = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+                        self.reasoning =
+                            usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+                        self.cost = usage["cost"].as_f64();
                     }
                 }
                 self.first_content |= match value["type"].as_str() {
@@ -243,6 +291,8 @@ impl Usage {
                             n.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))
                         });
                         let thoughts = count("thoughtsTokenCount").unwrap_or(0);
+                        self.cache_read = count("cachedContentTokenCount");
+                        self.reasoning = count("thoughtsTokenCount");
                         // Google leaves out `candidatesTokenCount` when it generated nothing
                         // (a blocked prompt). Its own total then proves the count is zero;
                         // without that proof there is no receipt.
@@ -282,10 +332,18 @@ impl Usage {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.input = value["response"]["usage"]["input_tokens"].as_u64();
                         self.output = value["response"]["usage"]["output_tokens"].as_u64();
+                        self.cache_read =
+                            value["response"]["usage"]["input_tokens_details"]["cached_tokens"]
+                                .as_u64();
+                        self.reasoning =
+                            value["response"]["usage"]["output_tokens_details"]["reasoning_tokens"]
+                                .as_u64();
                         self.terminal = true;
                     }
                     ("anthropic.messages", Some("message_start")) => {
                         let usage = &value["message"]["usage"];
+                        self.cache_read = usage["cache_read_input_tokens"].as_u64();
+                        self.cache_write = usage["cache_creation_input_tokens"].as_u64();
                         self.input = usage["input_tokens"]
                             .as_u64()
                             .and_then(|n| {

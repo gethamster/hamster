@@ -21,6 +21,7 @@ pub struct Subscription {
     /// Sent as the `Authorization` header (Studio-configured webhooks only).
     pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 pub struct New<'a> {
@@ -70,9 +71,29 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
         .fetch_one(&mut *tx).await?;
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
+        start_from_waiting_messages(&mut tx, new.id).await?;
     }
     tx.commit().await?;
     Ok(true)
+}
+
+/// A new `message.updated` subscription starts at the member's oldest message still waiting
+/// for them, so a message sent before the webhook existed still reaches it. The sweep skips
+/// older messages that no longer wait. Other events are untouched.
+async fn start_from_waiting_messages(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    subscription: &str,
+) -> AppResult<()> {
+    sqlx::query("UPDATE mcp_event_subscriptions s SET observed_through=least(s.observed_through,( \
+        SELECT min(t.created_at) FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id \
+        JOIN agent_connections c ON c.id=s.grant_id \
+        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending')) \
+        WHERE s.id=$1 AND s.event=$2")
+        .bind(subscription)
+        .bind(super::MESSAGE_UPDATED)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Record the states a new subscription starts from.
@@ -102,6 +123,39 @@ async fn record_seen(
         .bind(resources)
         .bind(keys)
         .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// The state key that marks a project a `decision.requested` subscription has started from,
+/// recorded under the project's own ID: its proposals already waiting were recorded without
+/// delivery. The home project needs none; it is started from when the subscription is made.
+pub const SEEDED: &str = r#"{"seeded":true}"#;
+
+/// Which of `projects` the subscription has not started from yet.
+pub async fn unseeded(
+    pool: &PgPool,
+    subscription: &str,
+    projects: &[Uuid],
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT p.id FROM unnest($2::uuid[]) AS p(id) WHERE NOT EXISTS(SELECT 1 FROM mcp_event_observations o WHERE o.subscription_id=$1 AND o.resource_id=p.id)")
+        .bind(subscription)
+        .bind(projects)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Record states without delivery, keeping any already recorded.
+pub async fn record(pool: &PgPool, subscription: &str, keys: &[(Uuid, String)]) -> AppResult<()> {
+    let (resources, keys): (Vec<Uuid>, Vec<&str>) = keys
+        .iter()
+        .map(|(resource, key)| (*resource, key.as_str()))
+        .unzip();
+    sqlx::query("INSERT INTO mcp_event_observations(subscription_id,resource_id,state_key) SELECT $1,r,k FROM unnest($2::uuid[],$3::text[]) AS s(r,k) ON CONFLICT(subscription_id,resource_id) DO NOTHING")
+        .bind(subscription)
+        .bind(resources)
+        .bind(keys)
+        .execute(pool)
         .await?;
     Ok(())
 }
@@ -185,8 +239,9 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .bind(minutes(super::ROTATION))
         .execute(pool)
         .await?;
+    add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -201,9 +256,39 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             previous_secret: row.get("previous_secret"),
             auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
+            created_at: row.get("created_at"),
         })
         .collect();
     Ok((now, subscriptions))
+}
+
+/// Teammates' messages always reach a Studio-configured webhook. One saved before
+/// `message.updated` existed gets its subscription here, under the webhook's URL, header and
+/// secret, and starts from the member's oldest waiting message.
+async fn add_message_events(pool: &PgPool) -> AppResult<()> {
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header FROM mcp_event_subscriptions s \
+        WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
+        AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
+        ORDER BY s.grant_id,s.id")
+        .bind(super::MESSAGE_UPDATED)
+        .bind(PER_GRANT)
+        .fetch_all(pool)
+        .await?;
+    let origin = serde_json::json!({"origin": "studio"});
+    for row in missing {
+        let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
+        let id = super::subscription_id(grant_id, &url, super::MESSAGE_UPDATED, &origin);
+        let mut tx = pool.begin().await?;
+        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now()) ON CONFLICT(id) DO NOTHING")
+            .bind(&id).bind(grant_id).bind(super::MESSAGE_UPDATED).bind(&url)
+            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header"))
+            .execute(&mut *tx).await?;
+        if added.rows_affected() == 1 {
+            start_from_waiting_messages(&mut tx, &id).await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
 }
 
 /// One Studio-configured webhook: the same URL, header and secret for each chosen event.
@@ -259,6 +344,7 @@ pub async fn replace_studio(
             if *event == super::DECISION_REQUESTED {
                 record_seen(&mut tx, &id, webhook.seen).await?;
             }
+            start_from_waiting_messages(&mut tx, &id).await?;
         }
     }
     tx.commit().await?;
@@ -373,54 +459,68 @@ pub async fn observations(pool: &PgPool, subscription: &str) -> AppResult<Vec<(U
 /// Most changed resources one subscription examines per sweep.
 pub const CHANGED_LIMIT: usize = 200;
 
-/// MCP invocations of this grant's member in its project whose transcript grew since `since`,
-/// oldest change first, with the time of their newest copied event. Also a teammate's private
-/// Chief conversation that routed a question to this member: its read shows them only that
-/// question, and nothing once no live route names them.
+/// One changed resource: its project, its id and when it changed.
+pub type Changed = (Uuid, Uuid, DateTime<Utc>);
+
+/// MCP invocations of this grant's member in `projects` whose transcript grew since `since`,
+/// oldest change first across those projects, with the time of their newest copied event. Also
+/// a teammate's private Chief conversation that routed a question to this member: its read
+/// shows them only that question, and nothing once no live route names them.
 pub async fn changed_invocations(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
-) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
+) -> AppResult<Vec<Changed>> {
     // An ask changes when an event is copied, a message is delivered or its session ends,
     // and once more when its silence reaches `LOST_AFTER` and `read discovery/<invocationId>`
     // reports it lost, measured as that read measures it. The newest event and session are
     // primary-key probes; deliveries use the creator's (org_id, actor_id) key prefix.
     let lost = i32::try_from(crate::integrations::external_agents::LOST_AFTER.num_minutes())
         .unwrap_or(i32::MAX);
-    Ok(sqlx::query_as("SELECT c.id,changed.at FROM agent_conversations c \
+    Ok(sqlx::query_as("SELECT c.project_id,c.id,changed.at FROM agent_conversations c \
         CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
             (SELECT s.ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended) f \
-        CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
-        WHERE c.org_id=$2 AND c.project_id=$3 AND ((c.creator_id=$1 AND c.creation_operation LIKE 'mcp-invocation-%') OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
+        CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,(SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
+        WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND c.creation_operation LIKE 'mcp-invocation-%') OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
+        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in the grant's project whose stored team-work state, or whose Our Git
-/// submission (submitted, approved, merged or held), changed since `since`, oldest change first.
+/// Delivery threads in `projects` whose stored team-work state, or whose Our Git submission
+/// (submitted, approved, merged or held), changed since `since`, oldest change first across
+/// those projects.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
-) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT thread_id,max(updated_at) AS updated_at FROM (SELECT thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY thread_id ORDER BY max(updated_at) LIMIT $5")
-        .bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
+) -> AppResult<Vec<Changed>> {
+    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT w.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=ANY($2) AND s.project_id=w.project_id AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
+        .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
 }
 
-/// When knowledge in the grant's project last moved after `since`: a publication (a new,
-/// changed or removed proposal) or a decision. `None` when it did not. Whether a file is
-/// proposed lives in the file, not in a column, so a project that moved is listed again
-/// rather than scanned here.
+/// Each of `projects` whose knowledge moved after `since`, with when it last did: a
+/// publication (a new, changed or removed proposal) or a decision. Whether a file is proposed
+/// lives in the file, not in a column, so a project that moved is listed again rather than
+/// scanned here.
 pub async fn knowledge_moved(
     pool: &PgPool,
-    grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
     since: DateTime<Utc>,
-) -> AppResult<Option<DateTime<Utc>>> {
-    Ok(sqlx::query_scalar("SELECT GREATEST((SELECT max(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND created_at>$2),(SELECT max(accepted_at) FROM knowledge_file_acceptances WHERE project_id=$1 AND accepted_at>$2))")
-        .bind(grant.project_id).bind(since)
-        .fetch_one(pool).await?)
+) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT p.id,m.at FROM unnest($1::uuid[]) AS p(id) CROSS JOIN LATERAL (SELECT GREATEST((SELECT max(created_at) FROM knowledge_file_publications WHERE project_id=p.id AND created_at>$2),(SELECT max(accepted_at) FROM knowledge_file_acceptances WHERE project_id=p.id AND accepted_at>$2)) AS at) m WHERE m.at IS NOT NULL ORDER BY p.id")
+        .bind(projects).bind(since)
+        .fetch_all(pool).await?)
+}
+
+/// The project in the organization a subscription's `project` argument names, by ID or slug.
+/// It checks no coverage: `events/unsubscribe` only derives the subscription's ID from it.
+pub async fn project_named(pool: &PgPool, org: Uuid, reference: &str) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND (id::text=lower($2) OR slug=$2) ORDER BY id::text<>lower($2) LIMIT 1")
+        .bind(org).bind(reference)
+        .fetch_optional(pool).await?)
 }

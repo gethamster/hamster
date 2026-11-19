@@ -36,22 +36,118 @@ checkpoints and calls `team.suspend` once, at the end of its turn. System record
 that ask and moves it to `suspend_requested` once no preview of the thread has been
 used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
 then withdraws it. System also asks for a generation a preview woke with no message
-to run, and requests suspension of any thread whose runtime never asks, 70 minutes
-after its last message, completion and preview use or 60 minutes into a preview's
-hold, and only 70 minutes after its generation's last code checkpoint (a running
-coding session takes one about once a minute), even mid-turn; its stop then waits
-for that turn. System observes the
-finished turn from Adam history (no inference); the
-owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
-holds every message from `suspend_requested` until then. Each wake activates the
-next System generation; System refuses stale or concurrent activations, and the
-owner holds an exclusive lock on its runtime so a second owner cannot start.
+to run, and requests suspension of any thread whose runtime never asks, including
+failed or blocked threads that saved no draft, 70 minutes after its last message,
+completion and preview use or 60 minutes into a preview's hold. It also waits
+70 minutes after the generation's last change of checkpointed code. A live coding
+process reports about once a minute through the existing supervisor watcher,
+independently of checkpoint capture. Each report gives the size of the session's
+output, except for Cursor, which prints only at the end of its turn; each Cursor
+report counts as progress. So a hung Cursor session still holds its thread's slot
+until it exits, a member stops the thread, or the thread is archived. A coding run's protection is a lease that only progress renews for 70
+minutes: a new turn or state, output that grew, or a checkpoint of changed code.
+A report of a live process whose output did not grow, or a re-commit of unchanged
+code, says that the process is alive. It does not renew the lease. A live run that
+shows no progress for that long can be stopped; its files are kept and a retry
+wakes it.
+A missing terminal callback cannot block suspension forever. Failed terminal
+reports are retried, including attempts already ended when the watcher starts.
+System observes the finished turn from Adam history before allowing the stop;
+validation within that turn must finish too. A thread whose history cannot be
+read is not stopped. A thread whose turn is still running is not stopped while
+it shows signs of work; a working turn is never stopped.
+A hung turn does not hold a thread, except a hung Cursor session: each of its
+reports counts as progress, so neither the stall recovery below nor the idle
+backstop above can fire while it is alive. A thread is silent when it shows no sign of
+work for 45 minutes: no copied history event, no change of saved code and no coding
+progress since the generation started. While a coding session of the generation
+runs, history events do not count: the minion only waits on the session, so
+the session's progress decides. When work is running and its thread is silent,
+System records the generation lost. The owner then restarts the same sandbox with
+the installed agent and its files, and the thread continues from the recovery
+notice. After three such restarts in six hours System blocks the work for its
+owner and restarts nothing more. When work is not running and its thread is
+silent, a stop no longer waits for the turn: the sandbox stops with its files,
+and the next message wakes a new generation.
+A preview in use holds its running unit for at most 60 minutes.
+The owner acknowledges, stops exactly that sandbox and records `stopped` after
+checking the adapter's sandbox identity and stopped result. The adapter can
+also report an absent sandbox as stopped; this is not exclusively a directly
+observed provider phase. Admission holds every message from `suspend_requested`
+until then. A retained stop preserves the disk, including uncommitted files;
+without a saved checkpoint it does not protect against later provider disk loss.
+Failed and blocked threads keep their disk; a completed thread without a kept
+preview is retired as before.
+Each wake activates the next System generation on the retained sandbox, without
+restoring an older checkpoint over its files. System refuses stale or concurrent
+activations, and the owner holds an exclusive lock on its runtime so a second
+owner cannot start. A failed thread remains failed until retry; suspension alone
+never retries it. A blocked thread stays blocked across a recovery: its
+continuation waits for the retry that unblocks it, and a thread no retry can
+continue gets none. Only a delivery that spent its retry budget is sent again by
+the recovery itself. Already queued deliveries and `team.retry` wake the thread
+without Chief execution, though a new composer reply to blocked work can still
+require Chief routing.
 
-After each provider start the owner uploads the generation's boot: `binding.json`
-first, the ready marker (the generation) last. The sandbox entry
-(`thread-minion/entry.sh`) consumes a boot once the two agree. A boot that already
-agrees when the entry starts is an earlier generation's upload that no entry
-consumed, so the entry discards it; an upload still in progress is kept. The
+After each provider start the owner first delivers the installed release's agent
+(`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
+system, toolchains and dependency caches and declare an image contract in
+`/usr/local/share/system-sandbox/contract`. The sandbox command waits for the owner
+to place the agent bundle the release packaged beside the owner
+(`<package>/sandbox/agent.tar.gz`, built by `apps/agent/scripts/sandbox_bundle.py`)
+in `/sandbox/.system-agent`, read-only, verifies every file against the bundle
+digest and the contract, and runs the delivered entry (`apps/agent/sandbox/entry.sh`).
+When the Agent build was given an `oss-verdict` artifact input, the bundle also holds
+that executable at `/sandbox/.system-agent/bin/oss-verdict`. It is not on the
+validation `PATH`, so a scope names it by that full path.
+The bundle stays in `/sandbox` across restarts and is uploaded again only when the
+installed digest differs. A restarted or replacement sandbox therefore always runs the
+agent installed now, and a new or woken thread starts with it at once. A running thread
+keeps the agent it started with until its next start: threads are short and stop when
+settled. The always-on team workspace moves to a newly installed agent once Studio has
+seen it quiet for five minutes (`quietSeconds`, the signal idle stopping uses): the owner
+ends that generation and reboots the same sandbox in place, keeping its files and Chief's
+sessions, so no Chief turn is interrupted. Activity is a message, a workspace callback, or
+events that a session produced (Studio copies them every two seconds). Reading is not
+activity: neither Studio's transcript copy itself nor a browser that keeps a conversation
+open. A turn counts as quiet only when it produces no event and makes no callback for five
+minutes, for example one command that runs that long. A workspace that is never quiet
+moves after 24 hours on an agent that is no longer the installed one, the limit a
+workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
+the delivered agent as its child, so the policies' binary rules still name that path.
+During an update, a thread on the earlier agent sends no periodic live reports,
+so only its checkpoints renew the lease between coding operations; a thread
+without a repository has no checkpoints.
+
+A release also changes the application revision in the organization execution grant
+(`execution.json`). The agent in a generation accepts only conversations signed for the
+revision it booted with, so the owner reports that revision when it activates a workspace
+generation (`applicationRevision` in `workspace_activate`). Studio records it on the
+generation's binding, signs for it while that binding is active, and returns it in the
+workspace's desired state. While Studio returns the revision a generation booted with,
+the owner keeps that generation serving when only the revision changes, or the revision
+and the host Agent's address (`runtimeUrl`, which no sandbox uses and a Standalone install
+moves with each Agent revision); it takes the current grant with its next generation,
+usually the agent upgrade above. The conversations of such a workspace take the
+organization's current owner (`runtime_url` and revision) within five minutes and keep
+their sessions, so they hold no retained Agent (`current_owner.rs`). A change to an
+organization, tenant, project or application, or a generation Studio signs no such revision for (an owner or a Studio from
+before this report), still ends the generation at once with "organization execution
+grant changed".
+
+A new team-workspace image alone replaces no workspace: its digest changes on every
+build. A workspace is copied into a sandbox from the installed image only when the
+workspace image revision changes (`apps/agent/src/minion_owner/workspace_image.rs`): the
+sandbox contract the installed agent needs, or the declared `WORKSPACE_IMAGE_REVISION`,
+which a change that running workspaces must receive raises. The owner then ends one
+workspace at a time, each once it has been quiet for five minutes, or after 24 hours if
+it is never quiet. A workspace recorded with an image digest, or with no revision, is
+taken to be at the installed revision.
+
+Then the owner uploads the generation's boot: `binding.json` first, the ready marker
+(the generation) last. The entry consumes a boot once the two agree. A boot already
+in `boot/` when the sandbox starts is an earlier generation's upload that no entry
+consumed, so it is discarded before delivery; an upload still in progress is kept. The
 agent's `/internal/minion/health` route reports the binding it loaded. The owner
 reports a generation ready only when the binding the entry moved into
 `current/binding.json` is the generation's own; otherwise it clears the unconsumed
@@ -81,7 +177,7 @@ access. Each call carries the owner's token and the Studio context of the thread
 actor); access admits only the operator-pinned image and policy pairs and asks
 Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from the
 `thread-minion` and `team-workspace` templates access enrolled; both images are built
-by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
+by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads: completed ones once their previews go
@@ -91,13 +187,16 @@ bounds thread sandboxes, Studio hands the owner no start beyond that budget
 needing a kept slot first retires the completed thread kept longest.
 
 A member who may execute a thread stops its work for good with Studio's `stop`
-command or System MCP `delete threads/<threadId>` (`team.stop`). The work becomes
+command or System MCP `update threads/<threadId>/cancellation` (`team.stop`). The work becomes
 `stopped`, its unsent deliveries are withdrawn (`failure_code='stopped'`), its coding
 sessions are interrupted and its bindings revoked, so the runtime's callbacks are
 refused at once; the owner then retires the environment, and an activation for a
 stopped thread is refused. Delivered messages and the thread's history stay. Without
 it, a thread no agent completes is recovered and re-dispatched for as long as its
-sandbox keeps being lost.
+sandbox keeps being lost. When Studio records the merge of a thread's change while the
+thread still works (`team_work::end_merged_in_tx`), that work ends in the same way, with
+no member's `execute` check, its deliveries withdrawn as `failure_code='change_merged'`,
+and the thread reads Merged.
 
 The runtime directory holds `execution.json`, the owner's records
 (`owner-state.json`) and its credential-free journal (`owner-journal.jsonl`).
@@ -193,6 +292,17 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 
 ## Code checkpoints
 
+A follow-up delivery can explicitly call `restore_code_checkpoint` with a retained
+checkpoint ID after checking out its repositories. Studio reauthorizes every
+`team.code_checkpoint.read` request against the source thread, the destination's
+readers, the same project, and current repository access. Repository paths must
+match the destination's recorded checkouts. The agent verifies each part and the
+complete archive, refuses restoration while a coding session runs, and uses the
+same pristine-clone/absent-app safeguards as boot-time restoration. Inspect each
+repository's restore report: `kept_existing` means existing work was preserved,
+not that the checkpoint replaced it. Restoration does not publish, merge, accept
+guidance, or complete delivery; validate and publish through the normal tools.
+
 A thread's code survives the loss of its sandbox. After every
 `coding_session` call (at most once a minute while a session is still
 writing, always once it settles) and before suspension, the minion captures
@@ -231,11 +341,23 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. The thread's progress line and `team.get`'s `recovery` (its window,
-checkpoint, `replaces` and `filesLost`) report the same fold. A
+worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces` and
+`filesLost`) reports the same fold, and so does the thread's progress line unless
+the work has failed or stays blocked. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.
+A person's `team.retry`, `team.answer`, `team.message` or composer message, Chief's
+`team.message`, a member opening or pointing at a preview, and the delivery agent's
+`team.source.list` and `team.source.checkout` each hold the organization's authorization
+row, which every agent send also takes, so after taking it the request waits at most 5
+seconds for any thread row.
+`team.source.list` asks GitHub whether the thread's starter can push to each GitHub
+repository it lists only after it releases those rows, so a slow GitHub never holds them.
+When a dispatch holds the thread's environment or delivery longer (it holds both while it
+sends), the request is refused as busy (503) with nothing kept, and the same call with the
+same key can be made again; the preview's open page waits through it. A retry of failed
+work restarts the sandbox only in a retry that is taken.
 
 A dispatch that sends a continuation to a session that has failed blocks it
 (`authority_or_session`), so failed work can end with continuations the agent never
@@ -249,12 +371,24 @@ the same recovery, so a later replacement supersedes the copy like any unsent on
 
 ## Team workspace
 
-Studio requests one Chief workspace for every project (at startup and every ten
-seconds for projects created since), and the owner places it. The privileged
-lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
-and `conversations.message`; Chief delegates delivery with `create_thread`.
-A workspace whose agent stops serving is recorded `workspace_lost` and booted in
-place as its next generation; drafts restore from checkpoints after replacement.
+Studio requests one Chief workspace for each ordinary project at startup and every
+ten seconds for projects created since; the owner places it. Installation telemetry
+has no automatic Studio project or Chief workspace. The privileged lifecycle action
+`workspace_ensure {projectId}` requests an ordinary project workspace immediately.
+Members talk to Chief with `conversations.create` and `conversations.message`;
+Chief delegates delivery with `create_thread`. A workspace whose agent stops serving
+is recorded `workspace_lost` and booted in place as its next generation; drafts
+restore from checkpoints after replacement.
+
+When idle sleep is configured, Studio copies bounded transcripts before stopping
+compute. A silent running turn protects its workspace for at most 30 minutes from
+its recorded start. Completed turns and older stuck turns may sleep once the
+configured quiet period has elapsed.
+
+Connected-agent follow-ups request compute before checking fresh invocation
+status. Scheduled memory work retries an expected startup wait every 15 seconds
+with the same run, conversation and operation, retaining its evidence claim
+without charging an attempt. The existing ten-minute run lease bounds this wait.
 
 ## Not covered here
 
@@ -269,4 +403,6 @@ The Discovery workspace and delivery thread images use the same `system-agent`
 executable. Its prepared binding selects the corresponding isolated authored
 role: `workspace` uses Discovery and `thread` uses Delivery. For offline
 compilation or inspection, set `SYSTEM_AGENT_ROLE=delivery`; runtime selection
-rejects a role that conflicts with the prepared binding.
+rejects a role that conflicts with the prepared binding. In Settings → Models, the
+Discovery row sets the workspace's model and the Delivery row the thread's; each
+falls back to the Default row.

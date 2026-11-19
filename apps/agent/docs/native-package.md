@@ -42,8 +42,9 @@ real model execution, or tool-signature replay; qualify those against the exact
 published Adam dependency and assembled application before activation.
 
 Studio's OpenShell deployment uses `--sandbox-backend openshell
---execution-profile studio --model-provider vertex`, which freezes
-`gemini-4-argon` and the native Google Vertex transport. Runtime startup requires
+--execution-profile studio --model-provider vertex`, which defaults to
+`gemini-4-hydrogen` and the native Google Vertex transport. An explicit
+`--model-id` also accepts `gemini-4-carbon` and `gemini-4-argon`. Runtime startup requires
 `SYSTEM_AGENT_NATIVE_BUDGETS=1` and the public operator settings
 `SYSTEM_AGENT_VERTEX_PROJECT`, `SYSTEM_AGENT_VERTEX_LOCATION`, and
 `SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. The operator supplies the project and
@@ -65,7 +66,12 @@ tokens remain in the native agent process outside sandbox guests.
 `--profile dev --allow-dirty` is available for local package qualification; these
 flags do not make a development package release evidence. Sources changing during
 the build cause packaging to fail. `--target-dir` selects a build cache; no
-arbitrary prebuilt executable can be supplied.
+arbitrary prebuilt executable can be supplied. `--stage-dir` keeps the staged
+source at a stable path between builds and rewrites only files whose content
+changed, so Cargo does not recompile crates whose sources did not change. The executable records
+the stage path, so use one stage directory per execution configuration and per
+target directory, as `scripts/managed-agent.py` does. Without it, each build
+stages into a new temporary directory.
 
 Local Rust dependencies must be inside the authored snapshot. The shared sandbox
 network profile crate lives under `extensions/sandbox-network-profile`, so it is
@@ -140,6 +146,34 @@ settings. Bundled SDK sandbox cache writes therefore stay in the private runtime
 application even when the operator starts the launcher from the install directory. It rejects command
 arguments that replace the root or select development deployment ownership.
 
+A sealed package is the one case in which the launcher does not read every package
+file again. The release image build writes the SHA-256 of `manifest.json` to
+`<package>.seal` beside the package directory (`/opt/system-native.seal`) and fails
+if the launcher would not accept it. The launcher accepts the seal when all of this
+is true: the seal names the package's manifest; root owns the seal, the package
+directory, the manifest and every listed file and directory; no group or other user
+may write them; the launcher does not run as root; and the package is on a file
+system mounted read-only, as in a container with a read-only root. The agent then
+cannot have changed the package, and the launcher takes the file hashes from the
+manifest. Every other check runs unchanged, a file the manifest does not list is
+still read and refused, and the private application snapshot under `STATE_DIR` is
+read in full at every launch. Reason: reading the 150 MB package took most of the
+start on an instance with a tenth of a CPU, and the agent does not serve while it
+starts.
+
+What a sealed launch no longer finds: a change that root, or a damaged disk, made to
+the executable, the sandbox archive or the manifest schema after the image was built.
+A package without an accepted seal is read in full as before: an archive unpacked on
+a host, a container whose root file system is writable, and the images built from
+`discovery/`.
+
+The launcher is the first process of a container, which gets no default action for
+SIGTERM. From the first lines of a launch it records a stop request and exits with
+status 143 at its next step, never while it installs the application snapshot. A
+request that arrives while the Python interpreter itself starts is still lost, and so
+is one that arrives after the launcher has handed over to the executable and before
+the server handles signals.
+
 `ADAM_DB` defaults to `STATE_DIR/native-adam.db`, keeping the workflow database
 separate from the immutable package and stable across deployments. An explicit
 absolute external database path is supported. Each deployment gets a separate
@@ -147,6 +181,13 @@ OAuth vault and sandbox namespace. The launcher neither migrates previous OAuth
 state nor admits prior native runs automatically. Only an operator-reviewed
 `ADAM_COMPATIBLE_DEPLOYMENTS_JSON` supplied through private configuration admits
 exact prior deployment IDs under Adam's existing contract.
+
+The sandbox lifecycle owner forwards this same optional installation setting into
+workspace and thread boot environments. `cargo dev` passes an explicitly configured
+value to that owner; omission retains current-build-only ownership. Review the
+prior build's workflow code and persisted step contract before admitting its exact
+ID. Retaining a workspace database alone does not authorize the new binary to
+resume its old runs. Project variables cannot override this installation setting.
 
 A package metadata correction must not create a new workflow owner or discard an
 installed vault. If an earlier candidate used the compiled manifest hash to label

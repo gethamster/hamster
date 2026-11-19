@@ -1,8 +1,9 @@
-//! Installation-wide metrics with fixed dimensions. Customer telemetry stays in its local pipeline.
+//! Installation telemetry aggregated durably across every Studio replica.
 use anyhow::Result;
-use chrono::{DateTime, SecondsFormat, Utc};
+#[cfg(test)]
+use chrono::SecondsFormat;
+use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
-use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use std::{
     collections::BTreeMap,
@@ -10,29 +11,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod capture;
+mod errors;
+mod persistence;
 mod settings;
+use capture::{Dimension, Window};
+pub use errors::ErrorLayer;
 use settings::{Preference, Settings};
-const BOUNDS_MS: [u128; 6] = [10, 50, 100, 500, 1_000, 5_000];
 const RETRY_DELAY: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Dimension {
-    component: &'static str,
-    operation: &'static str,
-    outcome: &'static str,
-    error_code: &'static str,
+/// Reads Studio's source revision now, so error telemetry names the executable that is
+/// running even if its installation root is replaced later. Call once at startup.
+pub fn resolve_source_revision() {
+    capture::source_revision();
 }
 
-#[derive(Default)]
-struct Counts {
-    count: u64,
-    latency: Option<[u64; 7]>,
-}
-
-struct Window {
-    release: String,
-    track: String,
-    rows: BTreeMap<Dimension, Counts>,
+/// The source revision this Studio was built from, as resolved at startup.
+pub(crate) fn source_revision() -> Option<String> {
+    capture::source_revision()
 }
 
 #[derive(Default)]
@@ -54,6 +50,7 @@ impl Capture {
             release: release.clone(),
             track: track.clone(),
             rows: BTreeMap::new(),
+            errors: BTreeMap::new(),
         }))
     }
 }
@@ -64,122 +61,180 @@ static CAPTURE: Mutex<Capture> = Mutex::new(Capture {
     sealed_before: None,
 });
 
-fn record(dimension: Dimension, duration: Option<Duration>) {
-    let start = minute();
-    let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
-    let Some(window) = capture.window(start) else {
-        return;
-    };
-    let counts = window.rows.entry(dimension).or_default();
-    counts.count = counts.count.saturating_add(1);
-    if let Some(duration) = duration {
-        let bucket = BOUNDS_MS.partition_point(|bound| duration.as_micros() > bound * 1_000);
-        let buckets = counts.latency.get_or_insert([0; 7]);
-        buckets[bucket] = buckets[bucket].saturating_add(1);
-    }
-}
-
-pub(crate) fn request(status: StatusCode, duration: Duration) {
-    let (outcome, error_code) = match status {
-        StatusCode::INTERNAL_SERVER_ERROR => ("platform_error", "internal"),
-        // An upstream service may cause a gateway or availability error. Only
-        // classify a platform failure when the response identifies it.
-        _ if status.is_server_error() => ("unknown", ""),
-        _ if status.is_client_error() => ("rejected", ""),
-        _ => ("success", ""),
-    };
+pub(crate) fn record_operation(
+    component: &str,
+    operation: &str,
+    outcome: &str,
+    error_code: &str,
+    duration: Duration,
+) {
     record(
         Dimension {
-            component: "studio",
-            operation: "http_request",
-            outcome,
-            error_code,
+            component: capture::identifier(component, 64),
+            operation: capture::identifier(operation, 128),
+            outcome: capture::identifier(outcome, 128),
+            error_code: capture::identifier(error_code, 128),
         },
         Some(duration),
     );
 }
 
-pub(crate) fn inference(outcome: &str) {
-    let outcome = match outcome {
-        "completed" => "success",
-        "cancelled" => "cancelled",
-        // Settlement can report the same failure for a platform rejection or a provider fault.
-        "failed" | "unknown" => "unknown",
-        _ => return,
-    };
-    record(
-        Dimension {
-            component: "inference",
-            operation: "model_call",
-            outcome,
-            error_code: "",
-        },
-        None,
+fn record(dimension: Dimension, duration: Option<Duration>) {
+    if let Some(window) = CAPTURE
+        .lock()
+        .expect("platform telemetry capture lock")
+        .window(minute())
+    {
+        window.operation(dimension, duration);
+    }
+}
+
+pub(crate) fn record_error(
+    component: &str,
+    operation: &str,
+    error_code: &str,
+    error_type: &str,
+    message: &str,
+    trace_id: Option<&str>,
+) {
+    record_error_details(
+        component, operation, error_code, error_type, message, trace_id, None, None,
     );
 }
 
+pub(crate) fn sanitize_error(message: &str, limit: usize) -> String {
+    capture::sanitized(message, limit)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_error_details(
+    component: &str,
+    operation: &str,
+    error_code: &str,
+    error_type: &str,
+    message: &str,
+    trace_id: Option<&str>,
+    stacktrace: Option<&str>,
+    source_revision: Option<&str>,
+) {
+    let mut error = capture::error_record(
+        component, operation, error_code, error_type, message, trace_id,
+    );
+    error.stacktrace = stacktrace
+        .map(|value| sanitize_error(value, 8192))
+        .filter(|value| !value.is_empty());
+    if let Some(revision) = source_revision {
+        error.source_revision = Some(capture::identifier(revision, 128));
+    }
+    let start = minute_at(error.first_seen);
+    if let Some(window) = CAPTURE
+        .lock()
+        .expect("platform telemetry capture lock")
+        .window(start)
+    {
+        window.error(error);
+    }
+}
+
+pub(crate) fn result<T>(
+    component: &str,
+    operation: &str,
+    duration: Duration,
+    result: &crate::error::AppResult<T>,
+) {
+    use crate::error::AppError;
+    let (outcome, code) = match result {
+        Ok(_) => ("success", ""),
+        Err(
+            AppError::Unauthorized
+            | AppError::Forbidden
+            | AppError::ThreadMessagePermission { .. }
+            | AppError::ReauthenticationRequired
+            | AppError::InvitationOtherAccount,
+        ) => ("rejected", "authorization"),
+        Err(
+            AppError::Invalid(_)
+            | AppError::SourceGitHubReach(_)
+            | AppError::ResetCodeDead
+            | AppError::InvitationLinkDead,
+        ) => ("rejected", "invalid_arguments"),
+        Err(
+            AppError::Conflict(_)
+            | AppError::ConflictWithRecovery { .. }
+            | AppError::ExistingAccount
+            | AppError::BinderWaiting(_)
+            | AppError::MustLinkGitHub
+            | AppError::LoginExpired,
+        ) => ("rejected", "conflict"),
+        Err(AppError::TooMany(_)) => ("rejected", "rate_limited"),
+        Err(AppError::NotFound | AppError::AgentSessionEnded | AppError::AnswerSessionEnded) => {
+            ("rejected", "not_found")
+        }
+        Err(AppError::Database(_)) => ("platform_error", "database"),
+        Err(
+            AppError::Unavailable(_) | AppError::AgentSessionStarting | AppError::AgentUnreachable,
+        ) => ("platform_error", "unavailable"),
+        Err(_) => ("platform_error", "internal"),
+    };
+    record_operation(component, operation, outcome, code, duration);
+    let inherited = crate::system_mcp::telemetry::current_context();
+    let trace = inherited
+        .as_ref()
+        .map(|context| context.0.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    if let Err(error) = result {
+        record_error(
+            component,
+            operation,
+            code,
+            "operation.failed",
+            &error.to_string(),
+            Some(&trace),
+        );
+    }
+    let end = Utc::now().timestamp_nanos_opt().unwrap_or_default().max(0) as u128;
+    let span = uuid::Uuid::new_v4().simple().to_string();
+    let parent = inherited.map(|context| context.1);
+    let body = serde_json::json!({"resourceSpans":[{"resource":{"attributes":[
+        {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[{
+        "traceId":trace,"spanId":&span[..16],"parentSpanId":parent,"name":operation,"startTimeUnixNano":end.saturating_sub(duration.as_nanos()).to_string(),"endTimeUnixNano":end.to_string(),
+        "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],"status":{"code":if result.is_ok(){1}else{2}}}]}]}]});
+    crate::telemetry_http::export_system(body);
+}
+
+pub(crate) fn request(status: StatusCode, duration: Duration) {
+    let (outcome, code) = match status {
+        StatusCode::INTERNAL_SERVER_ERROR => ("platform_error", "internal"),
+        _ if status.is_server_error() => ("platform_error", "unavailable"),
+        _ if status.is_client_error() => ("rejected", ""),
+        _ => ("success", ""),
+    };
+    record_operation("studio", "http_request", outcome, code, duration);
+}
+
 pub(crate) fn sandbox(started: bool) {
-    let (outcome, error_code) = if started {
+    let (outcome, code) = if started {
         ("success", "")
     } else {
         ("platform_error", "start_failed")
     };
     record(
         Dimension {
-            component: "sandbox",
-            operation: "start",
-            outcome,
-            error_code,
+            component: "sandbox".into(),
+            operation: "start".into(),
+            outcome: outcome.into(),
+            error_code: code.into(),
         },
         None,
     );
 }
 
-#[derive(Serialize)]
-struct Row {
-    component: &'static str,
-    operation: &'static str,
-    outcome: &'static str,
-    error_code: &'static str,
-    count: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    latency_ms_buckets: Option<[u64; 7]>,
-}
-
-#[derive(Serialize)]
-struct Summary {
-    schema_version: u8,
-    window_start: String,
-    release: String,
-    track: String,
-    rows: Vec<Row>,
-}
-
-impl Window {
-    fn summary(&self, start: DateTime<Utc>) -> Summary {
-        Summary {
-            schema_version: 1,
-            window_start: start.to_rfc3339_opts(SecondsFormat::Secs, true),
-            release: self.release.clone(),
-            track: self.track.clone(),
-            rows: self
-                .rows
-                .iter()
-                .map(|(dimension, counts)| Row {
-                    component: dimension.component,
-                    operation: dimension.operation,
-                    outcome: dimension.outcome,
-                    error_code: dimension.error_code,
-                    count: counts.count,
-                    latency_ms_buckets: counts.latency,
-                })
-                .collect(),
-        }
-    }
-}
-
 fn minute() -> DateTime<Utc> {
-    let seconds = Utc::now().timestamp();
+    minute_at(Utc::now())
+}
+
+fn minute_at(at: DateTime<Utc>) -> DateTime<Utc> {
+    let seconds = at.timestamp();
     DateTime::from_timestamp(seconds - seconds.rem_euclid(60), 0).expect("current UTC minute")
 }
 
@@ -191,6 +246,18 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
             return None;
         }
     };
+    let preference = match settings.preference() {
+        Ok(preference) => preference,
+        Err(_) => {
+            tracing::warn!("Platform telemetry preference is unavailable");
+            return None;
+        }
+    };
+    if preference.enabled {
+        let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
+        capture.release = Some(configured_release());
+        capture.window(minute());
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -198,7 +265,11 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         .build()
         .ok()?;
     Some(tokio::spawn(async move {
-        let mut last_preference = None;
+        let mut last_preference = if preference.enabled {
+            Some(preference)
+        } else {
+            None
+        };
         loop {
             if run(&pool, &settings, &client, &mut last_preference)
                 .await
@@ -206,13 +277,15 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
             {
                 tracing::warn!("Platform telemetry is waiting to resume");
             }
-            CAPTURE
-                .lock()
-                .expect("platform telemetry capture lock")
-                .release = None;
             tokio::time::sleep(RETRY_DELAY).await;
         }
     }))
+}
+
+/// Persist this process's final contribution before graceful service shutdown.
+pub async fn flush(pool: &PgPool) -> Result<()> {
+    let mut connection = pool.acquire().await?;
+    persistence::flush(&mut connection).await
 }
 
 async fn run(
@@ -223,15 +296,16 @@ async fn run(
 ) -> Result<()> {
     let mut connection = pool.acquire().await?;
     connection.close_on_drop();
-    // During a rolling update, the old Studio retains ownership of this installation's windows.
-    let owner: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('studio.platform-telemetry', 0))",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if !owner {
-        return Ok(());
+    if let Some(modified) = last_preference
+        .as_ref()
+        .and_then(|preference| preference.modified)
+    {
+        sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start < $1")
+            .bind(DateTime::<Utc>::from(modified))
+            .execute(&mut *connection)
+            .await?;
     }
+    refresh_release().await;
     let mut enrolled = false;
     let mut retry = Instant::now();
     loop {
@@ -256,55 +330,93 @@ async fn run(
             .filter(|preference| preference.enabled)
         {
             close_windows(&mut connection).await?;
-            if Instant::now() >= retry
-                && !send(&mut connection, settings, client, preference, &mut enrolled).await?
-            {
-                retry = Instant::now() + RETRY_DELAY;
+            if Instant::now() >= retry {
+                retry = Instant::now()
+                    + match send(&mut connection, settings, client, preference, &mut enrolled)
+                        .await?
+                    {
+                        Sent::Delivered => Duration::ZERO,
+                        Sent::NothingDue => until_next_minute(Utc::now().timestamp()),
+                        Sent::Refused => RETRY_DELAY,
+                    };
             }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
-async fn close_windows(connection: &mut PgConnection) -> Result<()> {
-    let now = minute();
-    let closed = {
-        let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
-        if capture.sealed_before == Some(now) && capture.release.is_some() {
-            return Ok(());
-        }
-        capture.sealed_before = Some(now);
-        capture
-            .windows
-            .range(..now)
-            .map(|(&start, window)| Ok((start, serde_json::to_value(window.summary(start))?)))
-            .collect::<Result<Vec<_>>>()?
-    };
-    for (start, summary) in closed {
-        sqlx::query("INSERT INTO platform_telemetry_windows (window_start, summary) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(start).bind(summary).execute(&mut *connection).await?;
-        CAPTURE
-            .lock()
-            .expect("platform telemetry capture lock")
-            .windows
-            .remove(&start);
-    }
-    sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours' OR window_start >= $1")
-        .bind(now).execute(connection).await?;
+fn configured_release() -> (String, String) {
+    (
+        std::env::var("SYSTEM_PLATFORM_TELEMETRY_RELEASE").unwrap_or_else(|_| "unknown".into()),
+        std::env::var("SYSTEM_PLATFORM_TELEMETRY_TRACK").unwrap_or_else(|_| "unknown".into()),
+    )
+}
+
+async fn refresh_release() {
     let release = if let Ok(snapshot) = crate::system_updates::installed_features().await
         && let (Some(release), Some(track)) = (snapshot.manifest_digest, snapshot.track)
     {
         (release, track.as_str().to_owned())
     } else {
-        (
-            std::env::var("SYSTEM_PLATFORM_TELEMETRY_RELEASE").unwrap_or_else(|_| "unknown".into()),
-            "unknown".into(),
-        )
+        configured_release()
     };
     let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
+    // Before the first installed snapshot is available, startup observations use
+    // the configured artifact identity and are retained when it is resolved.
+    if capture
+        .release
+        .as_ref()
+        .is_some_and(|(_, track)| track == "unknown")
+    {
+        for window in capture.windows.values_mut() {
+            window.release = release.0.clone();
+            window.track = release.1.clone();
+        }
+    }
     capture.release = Some(release);
-    capture.window(now);
+}
+
+async fn close_windows(connection: &mut PgConnection) -> Result<()> {
+    let now = minute();
+    let needs_release = {
+        let capture = CAPTURE.lock().expect("platform telemetry capture lock");
+        capture.release.is_none() || !capture.windows.contains_key(&now)
+    };
+    if needs_release {
+        refresh_release().await;
+        CAPTURE
+            .lock()
+            .expect("platform telemetry capture lock")
+            .window(now);
+    }
+    persistence::flush(connection).await?;
+    // A window passes the retention limit only when a minute starts.
+    if needs_release {
+        sqlx::query(
+            "DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours'",
+        )
+        .bind(now)
+        .execute(connection)
+        .await?;
+    }
     Ok(())
+}
+
+/// What one attempt to deliver a completed window did.
+enum Sent {
+    /// A window was delivered, or another replica is delivering: look again at once.
+    Delivered,
+    /// No completed window waits. One completes only when a minute ends, so the
+    /// search, which reads every retained window, need not run before then. Run each
+    /// second, it was the largest load on an idle instance's database.
+    NothingDue,
+    /// The collector or the settings refused: wait `RETRY_DELAY`.
+    Refused,
+}
+
+/// From `now` (Unix seconds) to the start of the next minute, when a window can complete.
+fn until_next_minute(now: i64) -> Duration {
+    Duration::from_secs(60 - now.rem_euclid(60) as u64)
 }
 
 async fn send(
@@ -313,14 +425,30 @@ async fn send(
     client: &Client,
     preference: &Preference,
     enrolled: &mut bool,
-) -> Result<bool> {
-    let Some((start, summary)) = sqlx::query_as::<_, (DateTime<Utc>, serde_json::Value)>("SELECT window_start, summary FROM platform_telemetry_windows ORDER BY window_start LIMIT 1")
-        .fetch_optional(&mut *connection).await? else { return Ok(true) };
+) -> Result<Sent> {
+    use sqlx::Acquire;
+    persistence::prepare(connection).await?;
+    let mut transaction = connection.begin().await?;
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.platform-telemetry',0))",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !owner {
+        return Ok(Sent::Delivered);
+    }
+    let Some((start, stored)) = sqlx::query_as::<_, (DateTime<Utc>, serde_json::Value)>(
+        "SELECT window_start,summary FROM platform_telemetry_windows WHERE window_start < date_trunc('minute',now()) AND NOT summary ? 'sources' AND NOT summary @> '{\"delivered\":true}'::jsonb ORDER BY window_start LIMIT 1 FOR UPDATE"
+    ).fetch_optional(&mut *transaction).await? else { return Ok(Sent::NothingDue) };
+    let Some(summary) = persistence::seal(&stored)? else {
+        return Ok(Sent::Refused);
+    };
+    let envelope = stored.get("sources").is_some() || stored.get("sealed").is_some();
     if &settings.preference()? != preference {
-        return Ok(false);
+        return Ok(Sent::Refused);
     }
     let Some(key) = settings.key()? else {
-        return Ok(false);
+        return Ok(Sent::Refused);
     };
     if settings.managed_key.is_none() && !*enrolled {
         let response = client
@@ -329,12 +457,12 @@ async fn send(
             .send()
             .await;
         if !response.is_ok_and(|response| response.status().is_success()) {
-            return Ok(false);
+            return Ok(Sent::Refused);
         }
         *enrolled = true;
     }
     if &settings.preference()? != preference {
-        return Ok(false);
+        return Ok(Sent::Refused);
     }
     let Ok(response) = client
         .post(format!("{}/v1/metrics", settings.origin))
@@ -343,7 +471,7 @@ async fn send(
         .send()
         .await
     else {
-        return Ok(false);
+        return Ok(Sent::Refused);
     };
     match response.status() {
         status if status.is_success() => {}
@@ -351,19 +479,31 @@ async fn send(
         | StatusCode::UNPROCESSABLE_ENTITY
         | StatusCode::CONFLICT
         | StatusCode::GONE => {
-            tracing::warn!("Platform telemetry rejected a completed window");
+            tracing::warn!(
+                "Platform telemetry rejected a completed window; retained for reconciliation"
+            );
+            return Ok(Sent::Refused);
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             *enrolled = false;
-            return Ok(false);
+            return Ok(Sent::Refused);
         }
-        _ => return Ok(false),
+        _ => return Ok(Sent::Refused),
     }
-    sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start = $1")
-        .bind(start)
-        .execute(connection)
-        .await?;
-    Ok(true)
+    if envelope {
+        sqlx::query("UPDATE platform_telemetry_windows SET summary=$2 WHERE window_start=$1")
+            .bind(start)
+            .bind(serde_json::json!({"sealed": summary, "delivered": true}))
+            .execute(&mut *transaction)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start=$1")
+            .bind(start)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(Sent::Delivered)
 }
 
 #[cfg(test)]

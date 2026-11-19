@@ -19,7 +19,8 @@ pub(crate) use inputs::reduce_inputs;
 #[cfg(test)]
 pub(crate) use inputs::runtime_limit_smoke;
 pub(crate) use inputs::{
-    RoutedAnswer, channel_reply, channel_requests, eve_delivery, routed_replies, routed_requests,
+    RoutedAnswer, channel_reply, channel_requests, eve_delivery, routed_outcomes, routed_replies,
+    routed_requests, stored_channel_requests, stored_routed_requests,
 };
 pub(crate) use runtime_limits::canonical as canonical_session_limit;
 use serde::Deserialize;
@@ -62,6 +63,7 @@ async fn presentation(
             return Err(AppError::Forbidden);
         }
         context.conversation_id = Some(id);
+        context.project_id = context.project_id.or(conversation.project);
         inputs::native_inputs(&state, user.user_id, &conversation).await?
     } else {
         vec![]

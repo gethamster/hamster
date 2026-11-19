@@ -33,9 +33,11 @@ pub(crate) async fn scoped(
         .transpose()
         .map_err(|_| AppError::Forbidden)?;
     if let Some(g) = external {
-        let grant = crate::agent_access::active_grant(&state, g).await?;
+        let grant = crate::agent_access::conversation_grant(&state, g, org, conversation).await?;
         if grant.org_id != org || grant.actor_id != actor {
-            return Err(AppError::Forbidden);
+            return Err(crate::model_access::denied(
+                "scope: grant org or actor differs",
+            ));
         }
         state.authz = std::sync::Arc::new(state.authz.within_project(org, grant.project_id, g));
     }
@@ -50,8 +52,7 @@ pub(crate) async fn scoped(
         parent_call_id: scope["parentCallId"].as_str().map(str::to_owned),
         specialist: scope["specialist"].as_str().map(str::to_owned),
     };
-    let context =
-        super::native_context(&state, &claims, claims.specialist.is_some(), false).await?;
+    let context = super::native_context(&state, &claims, false, None).await?;
     if let Some(binding) = scope.get("sandboxBindingId") {
         let binding: Uuid = binding
             .as_str()
@@ -64,13 +65,19 @@ pub(crate) async fn scoped(
                     && binding.actor == actor
                     && binding.org == org
                     && external == Some(binding.grant) => {}
-            Ok(_) => return Err(AppError::Forbidden),
+            Ok(_) => {
+                return Err(crate::model_access::denied(
+                    "scope: thread binding differs from conversation, actor, org or grant",
+                ));
+            }
             Err(AppError::Unauthorized) => {
                 let (binding, _) = crate::team_work::workspace::active(&state, binding).await?;
                 if binding.org != org
                     || !crate::team_work::workspace::admits(&state, &binding, conversation).await?
                 {
-                    return Err(AppError::Forbidden);
+                    return Err(crate::model_access::denied(
+                        "scope: workspace binding does not admit conversation",
+                    ));
                 }
             }
             Err(error) => return Err(error),

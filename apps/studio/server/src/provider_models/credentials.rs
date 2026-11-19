@@ -8,9 +8,21 @@ pub(crate) async fn for_call(state: &AppState, row: &PgRow) -> AppResult<Zeroizi
         .await
         .map_err(|_| unavailable())?
 }
+/// The credential authority a test's claims export from, in place of the operator's.
+#[cfg(test)]
+pub(super) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
+    std::sync::Mutex::new(None);
+
 async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String>> {
+    #[cfg(test)]
+    {
+        let source = TEST_SOURCE.lock().unwrap().clone();
+        if let Some(source) = source {
+            return from_source(state, row, &*source, 300).await;
+        }
+    }
     let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?;
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
     let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;
     let config: Config = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
     let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
@@ -23,7 +35,7 @@ async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String
     .await
 }
 fn unavailable() -> AppError {
-    AppError::Unavailable("Selected model credentials are unavailable.".into())
+    AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into())
 }
 
 pub(super) async fn from_source(
@@ -34,9 +46,9 @@ pub(super) async fn from_source(
 ) -> AppResult<Zeroizing<String>> {
     let scope: Value = row.get("scope");
     let check = async || {
-        let (scoped, context) = crate::intelligence::budgets::scoped(state, &scope).await?;
+        let (_, context) = crate::intelligence::budgets::scoped(state, &scope).await?;
         let mut conn = state.pool.acquire().await?;
-        selection::authorize_call(&scoped, &context, &mut conn, row).await
+        selection::authorize_call(&mut conn, &context, row).await
     };
     check().await?;
     let key = match row.get::<String, _>("provider").as_str() {
@@ -72,8 +84,8 @@ pub(super) async fn from_source(
     };
     let value = tokio::time::timeout(std::time::Duration::from_secs(2), result)
         .await
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?;
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
     // A revoked connection or changed choice during refresh must not leave this host.
     check().await?;
     Ok(value)

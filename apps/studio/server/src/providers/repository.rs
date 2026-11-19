@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn projection(row: &PgRow, can_manage: bool) -> Value {
-    json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
+    json!({"capability":match row.get::<String,_>("library_id").as_str(){"tailcat"=>"network","dagger"=>"build","our-git"=>"source",_=>"inference"},"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
 }
 pub(super) async fn can_manage(
     state: &AppState,
@@ -49,7 +49,9 @@ pub(crate) async fn authorize_credential(
     }
     match row.get::<String, _>("scope").as_str() {
         "personal" if row.get::<Option<Uuid>, _>("owner_user_id") == Some(actor) => Ok(()),
-        "instance" if current_instance_admin(pool, actor).await? => Ok(()),
+        "instance" if crate::auth::identity::installation_administrator(pool, actor).await? => {
+            Ok(())
+        }
         "organization" => {
             let authz = crate::authz::Authorization::new(pool.clone()).await?;
             let mut tx = pool.begin().await?;
@@ -69,7 +71,7 @@ pub(crate) async fn authorize_credential(
 }
 /// Connections a thread sandbox receives, for the organization `sandbox.org` and the actor
 /// `sandbox.actor` its query provides (`ONE_SANDBOX` for `$2` and `$3`).
-const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id<>'our-git' AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
+const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id NOT IN ('our-git','tailcat','dagger') AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
 /// The one sandbox of `$2` (organization) and `$3` (actor), for `SANDBOX_CONNECTIONS`.
 const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
 
@@ -96,14 +98,26 @@ pub(crate) async fn selected(
     org: Uuid,
     actor: Option<Uuid>,
 ) -> AppResult<std::collections::BTreeMap<String, String>> {
+    if tenant().is_err() {
+        return Ok(Default::default());
+    }
+    selected_on(&mut *pool.acquire().await?, org, actor).await
+}
+
+/// [`selected`], read through `conn` alone, for a caller that holds a transaction.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    actor: Option<Uuid>,
+) -> AppResult<std::collections::BTreeMap<String, String>> {
     let Ok(tenant) = tenant() else {
         return Ok(Default::default());
     };
     if let Some(actor) = actor {
-        import_legacy(pool, actor).await?;
+        import_legacy_on(&mut *conn, actor).await?;
     }
     let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
-        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+        .bind(tenant).bind(org).bind(actor).fetch_all(&mut *conn).await?;
     let mut by_slot = std::collections::BTreeMap::new();
     for row in rows {
         by_slot.insert(
@@ -112,6 +126,41 @@ pub(crate) async fn selected(
         );
     }
     Ok(by_slot)
+}
+
+/// The personal connections a thread sandbox of `org` and `actor` selects, as
+/// `(connection, library, method, public configuration)`. Uses the same rule as
+/// [`selected`]. Only the owner of a personal connection may act on its profile.
+pub(super) async fn selected_personal(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<(Uuid, String, String, system_provider_library::Configuration)>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(Vec::new());
+    };
+    let rows = sqlx::query(&format!(
+        "SELECT id,library_id,method,public_config FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND scope='personal' ORDER BY id"
+    ))
+    .bind(tenant)
+    .bind(org)
+    .bind(Some(actor))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let sqlx::types::Json(public) = row.get::<sqlx::types::Json<
+                system_provider_library::Configuration,
+            >, _>("public_config");
+            (
+                row.get("id"),
+                row.get("library_id"),
+                row.get("method"),
+                public,
+            )
+        })
+        .collect())
 }
 
 /// The non-secret Codex account of the connection a thread sandbox selects for

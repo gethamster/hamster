@@ -915,3 +915,311 @@ fn explicit_retirement_removes_owned_unit_and_activates_controller_without_servi
     }));
     Ok(())
 }
+
+#[test]
+fn reliable_native_transition_uses_each_catalog_order_with_interleaved_retirement() -> Result<()> {
+    for next_selected_order in [["walgit", "agent"], ["agent", "walgit"]] {
+        let _backend = mock::Guard::new();
+        let (_temp, path, config) = host_fixture()?;
+        lifecycle::bootstrap(&path)?;
+        let previous: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+        let mut next = previous.clone();
+        next["profile"]["services"]
+            .as_object_mut()
+            .unwrap()
+            .remove("admission");
+        let mut order = next["order"].as_array().unwrap().clone();
+        order.retain(|name| name != "admission" && name != "walgit" && name != "agent");
+        order.extend(next_selected_order.iter().map(|name| json!(name)));
+        next["order"] = json!(order);
+        let candidate = config.release_dir.join("next.json");
+        config::private_json(&candidate, &next)?;
+        let retired = std::collections::BTreeSet::from(["admission".to_owned()]);
+        let selected = ["agent".to_owned(), "walgit".to_owned()];
+        let before = mock::commands().len();
+        lifecycle::transition_catalog(&path, &candidate, &selected, &previous, &retired, false)?;
+        let calls = mock::commands();
+        let events = calls[before..]
+            .iter()
+            .filter(|call| matches!(call[0].as_str(), "stop" | "start" | "disable"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut expected = vec![
+            vec!["stop".to_owned(), "system-native-agent.service".to_owned()],
+            vec![
+                "stop".to_owned(),
+                "system-native-admission.service".to_owned(),
+            ],
+            vec![
+                "disable".to_owned(),
+                "system-native-admission.service".to_owned(),
+            ],
+            vec!["stop".to_owned(), "system-native-walgit.service".to_owned()],
+        ];
+        expected.extend(
+            next_selected_order
+                .iter()
+                .map(|name| vec!["start".to_owned(), format!("system-native-{name}.service")]),
+        );
+        assert_eq!(events, expected);
+        assert!(
+            !config
+                .state_dir
+                .parent()
+                .unwrap()
+                .join("units/system-native-admission.service")
+                .exists()
+        );
+
+        mock::inactive("system-native-admission.service");
+        let before = mock::commands().len();
+        lifecycle::transition_catalog(
+            &path,
+            &config.catalog_path,
+            &["admission".into(), "agent".into(), "walgit".into()],
+            &next,
+            &Default::default(),
+            false,
+        )?;
+        let calls = mock::commands();
+        let events = calls[before..]
+            .iter()
+            .filter(|call| matches!(call[0].as_str(), "stop" | "start"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut expected = next_selected_order
+            .iter()
+            .rev()
+            .map(|name| vec!["stop".to_owned(), format!("system-native-{name}.service")])
+            .collect::<Vec<_>>();
+        expected.extend(
+            ["walgit", "admission", "agent"]
+                .iter()
+                .map(|name| vec!["start".to_owned(), format!("system-native-{name}.service")]),
+        );
+        assert_eq!(events, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn reliable_native_transition_empty_selection_only_retires_removed_services() -> Result<()> {
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    lifecycle::bootstrap(&path)?;
+    let previous: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    let mut next = previous.clone();
+    next["profile"]["services"]
+        .as_object_mut()
+        .unwrap()
+        .remove("admission");
+    next["order"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "admission");
+    let candidate = config.release_dir.join("next.json");
+    config::private_json(&candidate, &next)?;
+    let before = mock::commands().len();
+    lifecycle::transition_catalog(
+        &path,
+        &candidate,
+        &[],
+        &previous,
+        &std::collections::BTreeSet::from(["admission".to_owned()]),
+        false,
+    )?;
+    let calls = mock::commands();
+    let events = calls[before..]
+        .iter()
+        .filter(|call| matches!(call[0].as_str(), "stop" | "start" | "disable"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        vec![
+            vec![
+                "stop".to_owned(),
+                "system-native-admission.service".to_owned()
+            ],
+            vec![
+                "disable".to_owned(),
+                "system-native-admission.service".to_owned()
+            ],
+        ]
+    );
+    let before = mock::commands().len();
+    lifecycle::transition_catalog(&path, &candidate, &[], &next, &Default::default(), false)?;
+    let calls = mock::commands();
+    assert!(
+        calls[before..]
+            .iter()
+            .all(|call| { !matches!(call[0].as_str(), "stop" | "start" | "disable") })
+    );
+    Ok(())
+}
+
+#[test]
+fn reliable_native_resume_intent_excludes_os_maintenance() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir()?;
+    let mut config = config();
+    config.state_dir = temp.path().canonicalize()?;
+    let updates = config.state_dir.join("updates");
+    fs::create_dir(&updates)?;
+    let intent = updates.join("resume-pending.json");
+    for contents in [
+        "{\"schema_version\":1,\"operation_id\":\"replacement\",\"generation\":2}",
+        "invalid",
+    ] {
+        fs::write(&intent, contents)?;
+        assert!(
+            maintenance::maintain(
+                &config,
+                || 3,
+                |_| panic!("OS mutation during pending resume"),
+                || true
+            )
+            .is_err()
+        );
+    }
+    fs::remove_file(&intent)?;
+    symlink(updates.join("missing"), &intent)?;
+    assert!(
+        maintenance::maintain(
+            &config,
+            || 3,
+            |_| panic!("OS mutation with dangling intent"),
+            || true
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+fn added_replay_catalogs(
+    config: &Config,
+    selected_order: [&str; 2],
+) -> Result<(Value, Value, PathBuf, PathBuf)> {
+    let mut prior: Value = serde_json::from_slice(&fs::read(&config.catalog_path)?)?;
+    let order = prior["order"].as_array_mut().unwrap();
+    order.retain(|name| name != "walgit");
+    order.push(json!("walgit"));
+    let mut next = prior.clone();
+    let mut added = next["profile"]["services"]["walgit"].clone();
+    added["stateDirectories"] = json!(["data/replay-added"]);
+    next["profile"]["services"]["replay-added"] = added;
+    let order = next["order"].as_array_mut().unwrap();
+    order.retain(|name| name != "walgit");
+    order.extend(selected_order.iter().map(|name| json!(name)));
+    let prior_path = config.release_dir.join("replay-prior.json");
+    let next_path = config.release_dir.join("replay-next.json");
+    config::private_json(&prior_path, &prior)?;
+    config::private_json(&next_path, &next)?;
+    Ok((prior, next, prior_path, next_path))
+}
+
+fn replay_added_service(selected_order: [&str; 2], reverse_restore: bool) -> Result<()> {
+    use crate::host_update::{Host, NativeHost};
+
+    let _backend = mock::Guard::new();
+    let (_temp, path, config) = host_fixture()?;
+    let (prior, next, prior_path, next_path) = added_replay_catalogs(&config, selected_order)?;
+    config::private_json(
+        &config.catalog_path,
+        if reverse_restore { &next } else { &prior },
+    )?;
+    lifecycle::bootstrap(&path)?;
+    let host = NativeHost { config_path: path };
+    if reverse_restore {
+        host.transition(
+            &prior_path,
+            &["walgit".into()],
+            &next,
+            &std::collections::BTreeSet::from(["replay-added".into()]),
+            false,
+        )?;
+    }
+    let added_unit = config
+        .state_dir
+        .parent()
+        .unwrap()
+        .join("units/system-native-replay-added.service");
+    assert!(!added_unit.exists());
+    assert_eq!(host.installed()?["order"], prior["order"]);
+    let selected = ["replay-added".to_owned(), "walgit".to_owned()];
+    let before = mock::commands().len();
+    mock::inactive("system-native-replay-added.service");
+    mock::interrupt_after_start("system-native-replay-added.service");
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.transition(&next_path, &selected, &prior, &Default::default(), false)
+        }))
+        .is_err()
+    );
+    assert!(added_unit.is_file());
+    assert_eq!(host.installed()?["order"], next["order"]);
+    let calls = mock::commands();
+    let interrupted = calls[before..]
+        .iter()
+        .filter(|call| matches!(call[0].as_str(), "stop" | "start"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut expected = vec![vec![
+        "stop".to_owned(),
+        "system-native-walgit.service".to_owned(),
+    ]];
+    for name in selected_order {
+        expected.push(vec![
+            "start".to_owned(),
+            format!("system-native-{name}.service"),
+        ]);
+        if name == "replay-added" {
+            break;
+        }
+    }
+    assert_eq!(interrupted, expected);
+
+    let before = mock::commands().len();
+    host.transition(&next_path, &selected, &prior, &Default::default(), false)?;
+    let calls = mock::commands();
+    let replayed = calls[before..]
+        .iter()
+        .filter(|call| matches!(call[0].as_str(), "stop" | "start"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut expected = selected_order
+        .iter()
+        .rev()
+        .map(|name| vec!["stop".to_owned(), format!("system-native-{name}.service")])
+        .collect::<Vec<_>>();
+    expected.extend(
+        selected_order
+            .iter()
+            .map(|name| vec!["start".to_owned(), format!("system-native-{name}.service")]),
+    );
+    assert_eq!(replayed, expected, "reverse restore: {reverse_restore}");
+    Ok(())
+}
+
+#[test]
+fn reliable_native_transition_replay_added_after_dependency() -> Result<()> {
+    replay_added_service(["walgit", "replay-added"], false)
+}
+
+#[test]
+fn reliable_native_transition_replay_added_before_dependency() -> Result<()> {
+    replay_added_service(["replay-added", "walgit"], false)
+}
+
+#[test]
+fn reliable_native_transition_replay_reverse_restore_added_after_dependency() -> Result<()> {
+    replay_added_service(["walgit", "replay-added"], true)
+}
+
+#[test]
+fn reliable_native_transition_replay_reverse_restore_added_before_dependency() -> Result<()> {
+    replay_added_service(["replay-added", "walgit"], true)
+}
+
+mod replay_ownership;
+mod replay_retirement;

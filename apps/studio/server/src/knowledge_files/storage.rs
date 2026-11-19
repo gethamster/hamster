@@ -90,7 +90,7 @@ impl Storage {
             .put(&Path::from(key), bytes.into())
             .await
             .map_err(|_| {
-                AppError::Unavailable("Knowledge upload failed; retry the same operation.".into())
+                AppError::Unavailable("Studio could not save the knowledge file. Try again.".into())
             })?;
         let version = result
             .version
@@ -113,7 +113,11 @@ impl Storage {
         self.store
             .delete(&Path::from(reference.key.as_str()))
             .await
-            .map_err(|_| AppError::Unavailable("Object deletion failed.".into()))
+            .map_err(|_| {
+                AppError::Unavailable(
+                    "Studio could not delete the knowledge file. Try again.".into(),
+                )
+            })
     }
     pub async fn read(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         if reference.store != self.identity {
@@ -134,13 +138,12 @@ impl Storage {
             .map_err(|_| {
                 AppError::Unavailable("Published knowledge version is unavailable.".into())
             })?;
-        let bytes = result
-            .bytes()
-            .await
-            .map_err(|_| AppError::Unavailable("Knowledge read failed.".into()))?;
+        let bytes = result.bytes().await.map_err(|_| {
+            AppError::Unavailable("Studio could not read published knowledge. Try again.".into())
+        })?;
         if digest(&bytes) != reference.sha256 {
             return Err(AppError::Unavailable(
-                "Knowledge content digest mismatch.".into(),
+                "Published knowledge changed unexpectedly. Reload the page and try again.".into(),
             ));
         }
         Ok(bytes.to_vec())

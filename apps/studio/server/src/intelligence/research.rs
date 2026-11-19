@@ -122,6 +122,40 @@ fn argument<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
         .filter(|s| !s.is_empty() && s.len() <= max)
         .ok_or_else(|| AppError::Invalid(format!("Invalid research {key}.")))
 }
+/// Lines a read returns when the caller names no count, and the most one read returns.
+/// A read stays in the agent's context for every later model call, so the agent reads the
+/// part it needs (a search result's line, a function) and asks for the next part if it needs more.
+const READ_DEFAULT_LINES: usize = 200;
+const READ_MAX_LINES: usize = 500;
+
+/// The 1-based first line and line count of a read. Values out of range are brought into range.
+fn read_window(args: &Value) -> (usize, usize) {
+    let number = |key: &str| args[key].as_u64().map(|n| n.min(u32::MAX as u64) as usize);
+    (
+        number("startLine").unwrap_or(1).max(1),
+        number("lineCount")
+            .unwrap_or(READ_DEFAULT_LINES)
+            .clamp(1, READ_MAX_LINES),
+    )
+}
+
+/// The requested lines of a file, with what the agent needs to read the rest: where the
+/// part starts and ends, how long the file is, and whether lines follow. `version` is the
+/// digest of the whole file, so a citation names the same file whichever part was read.
+fn read_result(path: &str, content: &str, version: &str, (start, count): (usize, usize)) -> Value {
+    let total = content.lines().count();
+    let lines: Vec<&str> = content.lines().skip(start - 1).take(count).collect();
+    let end = start - 1 + lines.len();
+    json!({
+        "path": path,
+        "content": lines.join("\n"),
+        "startLine": start,
+        "endLine": end,
+        "totalLines": total,
+        "truncated": end < total,
+        "version": version,
+    })
+}
 fn version(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
@@ -199,8 +233,9 @@ pub async fn execute(
                 })
                 .transpose()?
                 .unwrap_or(10) as usize;
+            let window = read_window(&args);
             tokio::task::spawn_blocking(move || {
-                repository::read_or_search(&root, &files, &value, search, limit)
+                repository::read_or_search(&root, &files, &value, search, limit, window)
             })
             .await
             .map_err(|_| unavailable())??
@@ -220,6 +255,43 @@ pub async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_read_returns_the_requested_lines_and_where_the_rest_is() {
+        let file: String = (1..=450).map(|n| format!("line {n}\n")).collect();
+        let first = read_result("a.rs", &file, "sha256:v", read_window(&json!({})));
+        assert_eq!(first["startLine"], 1);
+        assert_eq!(first["endLine"], READ_DEFAULT_LINES);
+        assert_eq!(first["totalLines"], 450);
+        assert_eq!(first["truncated"], true);
+        assert!(first["content"].as_str().unwrap().ends_with("line 200"));
+        let part = read_result(
+            "a.rs",
+            &file,
+            "sha256:v",
+            read_window(&json!({"startLine": 440, "lineCount": 50})),
+        );
+        assert_eq!(part["content"].as_str().unwrap().lines().count(), 11);
+        assert_eq!(
+            (&part["startLine"], &part["endLine"]),
+            (&json!(440), &json!(450))
+        );
+        assert_eq!(part["truncated"], false);
+        assert_eq!(part["version"], "sha256:v");
+        // Out-of-range values are brought into range, never refused.
+        assert_eq!(
+            read_window(&json!({"startLine": 0, "lineCount": 9_000})),
+            (1, READ_MAX_LINES)
+        );
+        let past = read_result(
+            "a.rs",
+            &file,
+            "sha256:v",
+            read_window(&json!({"startLine": 900})),
+        );
+        assert_eq!(past["content"], "");
+        assert_eq!(past["totalLines"], 450);
+        assert_eq!(past["truncated"], false);
+    }
     #[test]
     fn configured_sources_bind_content_to_existing_acl_resources() {
         let org = Uuid::new_v4();

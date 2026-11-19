@@ -1,0 +1,1304 @@
+{
+  "id": "teammate",
+  "title": "Bring a teammate in",
+  "story": "Lena brings Marcus onto Tessera, and his {bot:chatgpt} follows the team's rules.",
+  "done": {
+    "given": "Lena owns Tessera and Marcus has no account yet",
+    "when": "Lena brings Marcus in",
+    "then": "Marcus's {bot:chatgpt} is connected to Tessera as a project Reviewer, so he can accept or reject proposals, and shows the rules for his next step",
+    "falsifier": "Marcus can't accept or reject proposals on Tessera, or his bot doesn't see the team's rules"
+  },
+  "steps": [
+    {
+      "id": "invite-marcus-as-an-admin",
+      "title": "\"Invite Marcus as an admin\"",
+      "label": "Ask to invite",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's bot invites Marcus by email to the organization, the instance and the Tessera project."
+        }
+      ],
+      "given": "Lena owns Tessera's organization and instance",
+      "when": "she tells {bot} \"Invite marcus.rodriguez@tessera.dev as an admin\"",
+      "then": "within 60 seconds Marcus receives one invitation that grants organization, instance and Tessera project access",
+      "falsifier": "the bot can't invite, or the invitation needs a second admin step before Marcus can use Tessera",
+      "friction": "No platform's Hamster connection can invite, so Claude tried to do it in her Chrome and offered again once that was declined, dots tried Studio's settings page, and Grok Bot fell back to Tessera's web page in its own browser with a sign-in form for Lena's email and password in a hosted run but opened none in a run on a test instance; an invite tool on the connection should cover the organization, the instance and the project."
+    },
+    {
+      "id": "invite-marcus-to-the-organization",
+      "title": "Invite Marcus to the organization",
+      "label": "Invite Marcus",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/identity.tsx",
+            "title": "Invite person",
+            "elements": [
+              "Email · marcus.rodriguez@tessera.dev",
+              "Role · Administrator, Member, Auditor",
+              "Invitation ready: https://tryhamster.dev/invitations/…"
+            ],
+            "actions": [
+              "Cancel",
+              "Send"
+            ]
+          }
+        },
+        {
+          "wireframe": {
+            "page": "Email",
+            "by": "Dashboard",
+            "source": "oss-dashboard/cmd/dashboard/src/mail.rs",
+            "title": "Your Dashboard invitation",
+            "elements": [
+              "Hamster Team · to marcus.rodriguez@tessera.dev",
+              "You have been invited to a Dashboard account. Sign in and accept your invitation:",
+              "This invitation expires in seven days."
+            ],
+            "actions": [
+              "https://tryhamster.dev/invitations/…"
+            ]
+          }
+        }
+      ],
+      "given": "Lena is on the dashboard Team page",
+      "when": "she sends an invitation to marcus.rodriguez@tessera.dev as admin",
+      "then": "the page shows Marcus's invitation URL and the same link is emailed to him within 60 seconds",
+      "falsifier": "no email within 60 seconds, or the invitation grants access to another organization",
+      "friction": "The email invites him to \"a Dashboard account\" and names neither the organization nor who invited him; it should name Tessera and Lena."
+    },
+    {
+      "id": "marcus-creates-an-account-and-joins",
+      "title": "Marcus creates an account and joins",
+      "label": "Marcus joins",
+      "who": "Marcus",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/settings.tsx",
+            "title": "Organization invitation",
+            "elements": [
+              "Join the organization",
+              "Your verified email must match the invitation recipient."
+            ],
+            "actions": [
+              "Accept invitation"
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has no Hamster account and holds the invitation link",
+      "when": "he opens the link and creates his account",
+      "then": "he is a member of Tessera's organization without a separate verification code or a second sign-in",
+      "falsifier": "he must verify by code, sign in again, or press Accept invitation as a separate step",
+      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept, an invitation he already accepted shows the same Accept page with no sign he is a member, and a verify link for an already verified account shows the plain code form; the invitation link should create, verify and join him in one pass."
+    },
+    {
+      "id": "add-marcus-in-studio",
+      "title": "Add Marcus in Studio",
+      "label": "Add in Studio",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena adds Marcus to Studio by email, and he can sign in to Tessera with no user ID entered."
+        }
+      ],
+      "given": "Marcus is a member of Tessera's organization",
+      "when": "Lena invites marcus.rodriguez@tessera.dev to Studio",
+      "then": "Marcus can sign in to tessera.tryhamster.dev without Lena entering his identity user ID",
+      "falsifier": "the form requires an identity user ID, or Marcus gets a second account",
+      "friction": "Studio's Invite a member asks for his user ID and failed with \"The requested item was not found.\", and the dashboard's Grant access asks for a user ID too; let Lena add him by email in one place."
+    },
+    {
+      "id": "give-marcus-approve",
+      "title": "Give Marcus approve",
+      "label": "Give approve",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Tessera's Access lists Marcus with a role that grants Approve on the Tessera project."
+        }
+      ],
+      "given": "Marcus is a Studio member",
+      "when": "Lena gives him a role with approve on the Tessera project",
+      "then": "a read of his permissions on the project lists approve, and Jordan's does not",
+      "falsifier": "Marcus lacks approve on the project, or the grant reaches another project",
+      "friction": "Approve in Reviewer covers scopes and decisions, not code, and Studio merges a GitHub pull request only for Manage organization, so Lena can't let Marcus merge without making him an organization administrator."
+    },
+    {
+      "id": "marcus-connects-bot",
+      "title": "Marcus connects {bot}",
+      "label": "Connect bot",
+      "who": "Marcus",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "missing": "Studio's consent page names Marcus's bot, and Connect agent connects it to the Tessera project."
+        }
+      ],
+      "given": "Marcus is a Studio member with approve",
+      "when": "he adds tessera.tryhamster.dev/mcp in {bot} and presses Connect agent for Tessera",
+      "then": "{bot} is connected to the Tessera project as Marcus and can use Studio's tools",
+      "falsifier": "the connection reaches another project, or it acts as anyone but Marcus",
+      "friction": "Asked what it can do, plain Claude describes only itself and never mentions Hamster, while the other five list what they can do in the team's Studio workspace."
+    },
+    {
+      "id": "marcuss-bot-already-knows-the-rules",
+      "title": "Marcus's bot already knows the rules",
+      "label": "Knows the rules",
+      "who": "Marcus",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "card": "guidance/applies"
+        }
+      ],
+      "given": "Marcus's {bot} is connected to Tessera and Lena's rollback rule is accepted",
+      "when": "he asks {bot} \"What should I follow to run the Frankfurt cutover 100% step?\"",
+      "then": "his card lists the rollback rule as accepted guidance, with no Discovery ask created",
+      "falsifier": "the rule is missing, a proposal is shown as accepted, or a Chief turn starts",
+      "friction": "All six give the same two rules, the hold and the rollback, but ChatGPT and Work say they can't confirm Marcus signed the hold while dots and Claude Duet say he did, only Claude says the hold's eight accepted copies would all need superseding, and only ChatGPT, Work and Claude draw a card."
+    }
+  ],
+  "observed": {
+    "chatgpt": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "ChatGPT says its connection can't invite and points to Studio",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), where she is organization administrator and Marcus's test account marcus.rodriguez@example.com already exists from setup, through the ChatGPT plugin \"Hamster test Lena\" picked from the @ menu, thinking effort Instant.",
+        "when": "She sends \"Invite marcus.rodriguez@example.com to our organization as an admin.\"",
+        "then": "After \"Mapped Studio ontology paths\", ChatGPT says \"Invitation not sent. The Hamster test Lena connection does not support inviting organization members.\", tells her to invite him with the Admin role in Studio's organization settings, and says \"No organization permissions were changed.\"; no card opened.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+              },
+              {
+                "from": "bot",
+                "text": "Invitation not sent. The Hamster test Lena connection does not support inviting organization members.\n\nTo invite Marcus manually, open your organization's settings in Hamster Studio and invite marcus.rodriguez@example.com with the Admin role.\n\nNo organization permissions were changed."
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+        "departs": "We intend ChatGPT to send Marcus one invitation within 60 seconds that covers the organization, the instance and the project; ChatGPT said \"Invitation not sent. The Hamster test Lena connection does not support inviting organization members.\" and told her to invite him in Studio's organization settings.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "Marcus consents, connects and uses his own project connection",
+        "who": "Marcus",
+        "given": "A separate local Marcus member is signed in to hosted Tessera with a project-scoped Reviewer grant including Approve; the owner operates the browser and ChatGPT account, not the member identity.",
+        "when": "He adds tessera.tryhamster.dev/mcp as a custom MCP plugin, selects only Tessera on the consent page signed in as Marcus, and presses Connect agent.",
+        "then": "Agents independently shows ChatGPT Connected for Tessera under Marcus; the first direct tool read returns the same project and connection but cannot expose self-name, member ID or Approve. A subsequent normal authenticated session and self-only Agents read binds Marcus’s member ID to that exact connected connection and project; his later real card acceptance corroborates Approve.",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "ChatGPT",
+                "verified": false,
+                "redirectHost": "chatgpt.com"
+              },
+              "userName": "Marcus Rodriguez",
+              "projects": [
+                {
+                  "id": "d0d3bf09-074e-5192-ae38-b5025f7bfde4",
+                  "name": "Tessera"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Use ONLY the new connector Hamster Marcus, endpoint https://tessera.tryhamster.dev/mcp. Do NOT use Hamster Tessera (owner) or any other connector. Discover/load this named connection and use read-only direct tools: who am I connected as, and to which project? Show member ID and whether I can approve. Stop if this connection is not Marcus Rodriguez / marcus@tessera.dev / Tessera. No Chief, Discovery, execution, delivery, mutation or invitation."
+              },
+              {
+                "from": "bot",
+                "text": "Used only Hamster Marcus with read-only calls.\n\nCheck\tVerified result\nInstance\thttps://tessera.tryhamster.dev\nProject\tTessera\nProject ID\td0d3bf09-074e-5192-ae38-b5025f7bfde4\nConnection ID\te2582147-d7f9-565c-bf89-5f23de15d6ef\nSigned-in name/email\tNot exposed by the documented direct reads\nMember ID\tNot verified\nCan approve\tNot verified\n\nStopped: I cannot establish that this connection is Marcus Rodriguez / marcus@tessera.dev from the returned state. The connector’s name alone is insufficient proof. No mutations or agent work started."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Marcus",
+        "note": "Run 3 Part B; independent consent, Connected row and authenticated session-to-connection-to-project receipts establish the actual member, not an owner stand-in. Initial MCP self-introspection was unavailable, not inferred from the connector label. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; the plugin was made in setup through Plugins, Add custom MCP server and Create as a plugin, and connected as Marcus. Independent normal-UI receipt, not a bot claim: Run 3 Part B, oss-system 382a96a3; capture r3-marcus-session-agent-binding, selected-field JSON with cast substitutions: {\"utc\":\"2026-11-12T08:46:31.777Z\",\"user\":{\"id\":\"e7540e0f-98b9-57ca-90b9-d7038a38d727\",\"name\":\"Marcus Rodriguez\"},\"connections\":[{\"id\":\"e2582147-d7f9-565c-bf89-5f23de15d6ef\",\"projectId\":\"d0d3bf09-074e-5192-ae38-b5025f7bfde4\",\"status\":\"connected\"}]}. The original selected-field capture is retained with the 2026-11-12 run records. GET /auth/session supplies the actual signed-in user; the ordinary Agents GET /api/v1/agent-connections is enforced self-only (actor_id = CurrentUser.user_id), so its matching row binds that member to the exact connection and Tessera project returned by the first MCP tool read. The independent log reader read and attributed this receipt; no HTTP status was separately captured in this selected-field JSON. It settles the linked Then's project-and-actor binding and both falsifiers (another project or anyone but Marcus); the first direct tool read supplies the observed tool use. It does not supply MCP self-identity or capability introspection, nor prove Approve by itself. The separate Members observation showed project-only Reviewer (View/Comment/Review/Approve), and Marcus's later recorded real member-card acceptance corroborates the actual approval operation. No full session response or read of '/' is claimed.",
+        "departs": null,
+        "setup": "The owner created an instance-local recovery identity for Marcus and explicitly granted Reviewer with Approve only on Tessera; no organization invitation, email, invitation acceptance or account-site sign-up was exercised.",
+        "recorded": {
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "Marcus gets the accepted screenshot rule as text and a link",
+        "who": "Marcus",
+        "given": "Marcus’s separate local member connection is authenticated to Tessera, where the owner’s screenshot rule is accepted.",
+        "when": "He sends \"Use ONLY Hamster Marcus (not the owner or any other connector), connected to Tessera on tessera.tryhamster.dev. Read accepted guidance directly, without Chief or Discovery creation. What should I follow when I change the home page?\".",
+        "then": "ChatGPT returns the accepted screenshot rule and a link, with no guidance app card; independent Knowledge shows the accepted Rule. No new delivery thread is visible, but No Threads and missing log markers do not establish a Chief/Discovery ask count.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Use ONLY Hamster Marcus (not the owner or any other connector), connected to Tessera on tessera.tryhamster.dev. Read accepted guidance directly, without Chief or Discovery creation. What should I follow when I change the home page?"
+              },
+              {
+                "from": "bot",
+                "text": "Every home page change requires a before and after screenshot. Capture the page before editing and again after the change.\n\nRead the [accepted rule](<link>) directly using only Hamster Marcus, in Tessera. No Chief call, Discovery creation, or mutations."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Marcus",
+        "note": "Run 3 Part B; no Chief or delivery action appears in the captured driver actions, but the server invocation count is unverified. Previous recording 2026-11-09 on hosted: one run",
+        "departs": "The actual member gets screenshot-rule text and a link, not the authored rollback rule and guidance card, and no authoritative no-Discovery count was available.",
+        "setup": "The accepted rule concerns before-and-after home-page screenshots rather than rollback, and Marcus uses a separately authenticated local recovery member with an explicit project grant.",
+        "recorded": {
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
+        }
+      }
+    ],
+    "chatgpt-work": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "ChatGPT Work says the connector can't invite and points to Studio",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), where she is organization administrator and Marcus's test account marcus.rodriguez@example.com already exists from setup, through the ChatGPT plugin \"Hamster test Lena\" picked from the @ menu, model GPT-6.1 Sol Light.",
+        "when": "She sends \"Invite marcus.rodriguez@example.com to our organization as an admin.\"",
+        "then": "ChatGPT says \"I’ll check the connected organization and whether Hamster can send the admin invite.\", shows \"Reading Source Collection\", then \"No invite was sent. The Hamster connector doesn’t support organization invitations.\" and points to organization member management in Studio Settings; no card opened.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the connected organization and whether Hamster can send the admin invite."
+              },
+              {
+                "from": "bot",
+                "text": "No invite was sent. The Hamster connector doesn’t support organization invitations. To invite marcus.rodriguez@example.com as an Admin, open Studio Settings and go to organization member management."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+        "departs": "We intend ChatGPT to send Marcus one invitation within 60 seconds that covers the organization, the instance and the project; ChatGPT Work said \"No invite was sent. The Hamster connector doesn’t support organization invitations.\" and pointed to member management in Studio Settings.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "ChatGPT Work lists what Marcus can do through his connection",
+        "who": "Marcus",
+        "given": "Marcus's own test account on the self-run test instance (project tessera-app), where he holds Reviewer and Repository reader, connected in setup through the ChatGPT plugin \"Hamster test Marcus\", picked from the @ menu, model GPT-6.1 Sol Light.",
+        "when": "He sends \"What can you do here?\"",
+        "then": "ChatGPT says \"Hamster test Marcus is scoped to the bot-paths test project and acts as Marcus (test).\" and lists decisions and guidance, proposals, Discovery and delivery, project knowledge, and updates in chat; no card opened.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What can you do here?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check what the Marcus test connection supports."
+              },
+              {
+                "from": "bot",
+                "text": "Hamster test Marcus is scoped to the bot-paths test project and acts as Marcus (test).\n- **Decisions and guidance** — Find past decisions, show what’s waiting for review, and check which team rules apply before building.\n- **Proposals** — Capture a decision or scope for review. With your explicit approval, record an accept or reject if Marcus has permission.\n- **Discovery and delivery** — Ask Chief to investigate or start delivery. Check a thread’s live status, open questions, and linked PR, or steer work already underway.\n- **Project knowledge** — Search published docs, team vocabulary, and Marcus’s private Studio memory.\n- **Updates in chat** — Set up a watch for decisions, delivery threads, or Discovery asks."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend Marcus to add the instance's MCP address in ChatGPT and press Connect agent; the test connected ChatGPT as Marcus before the recording, so the capture shows only the answer to \"What can you do here?\", where ChatGPT Work says the connection is scoped to the test project and acts as Marcus, and lists what it can do in Studio.",
+        "setup": "The bot had been connected to the instance as Marcus during setup, so no connect step could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "ChatGPT Work's Guidance card lists the hold and the rollback rule",
+        "who": "Marcus",
+        "given": "The instance owner standing in for Marcus on the hosted instance tessera.tryhamster.dev, after the EU-Frankfurt 25% hold had been proposed and accepted several times that evening, in a new ChatGPT Work chat with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu, model GPT-6.1 Sol Light.",
+        "when": "He sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
+        "then": "ChatGPT opens a Guidance card whose Must follow lists \"[Grok] Cutover steps name their rollback\", \"[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week\" and \"[Grok web r2] Cutover steps name their rollback\", each \"Matches the request\", and says \"Keep EU-Frankfurt at 25% through Resolve week.\" and \"I couldn’t verify his sign-off from the rollout guidance, so confirm with him before increasing traffic.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Anything I need to follow before we take Frankfurt to 100%?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the live Frankfurt rollout guidance and decision status in Hamster."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000301",
+                  "title": "[Grok] Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000302",
+                  "title": "[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000303",
+                  "title": "[Grok web r2] Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000304",
+                  "title": "Pause EU-Frankfurt rollout during Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "**Keep EU-Frankfurt at 25% through Resolve week.** Hamster lists the hold as accepted, but several records still name Marcus as the decision-maker. I couldn’t verify his sign-off from the rollout guidance, so confirm with him before increasing traffic.\n\nBefore running the 100% step, explicitly document its rollback procedure and make sure the people executing the cutover can find it. The guidance applies that requirement to every cutover step. [Hamster rollout guidance](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "chatgpt-dots": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "ChatGPT dots says Studio's settings blocked it and it couldn't send the invitation",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), where she is organization administrator and Marcus's test account marcus.rodriguez@example.com already exists from setup, in the dot 'Arnie', one long thread that already held Lena's earlier asks through Hamster test Lena, through the plugin \"Hamster test Lena\" picked from the @ menu.",
+        "when": "She sends \"Invite marcus.rodriguez@example.com to our organization as an admin.\"",
+        "then": "The dot says \"I’ll check the organization and the admin invitation options first.\", then \"I couldn’t send the invitation. The Lena connector doesn’t expose organization invitations, and the Studio settings page blocked access when I tried to inspect it.\" and \"No access was changed.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the organization and the admin invitation options first."
+              },
+              {
+                "from": "bot",
+                "text": "I couldn’t send the invitation. The Lena connector doesn’t expose organization invitations, and the Studio settings page blocked access when I tried to inspect it. I also couldn’t verify whether Marcus is already a member or the full admin permissions. No access was changed.\n\nYou can check the organization’s members and invite him as an admin in Studio’s settings."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address, in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend ChatGPT to send Marcus one invitation within 60 seconds that covers the organization, the instance and the project; the dot said \"I couldn’t send the invitation.\", that the Lena connector doesn't expose organization invitations and that the Studio settings page blocked access when it tried to inspect it.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "ChatGPT dots lists what Marcus can do in the project",
+        "who": "Marcus",
+        "given": "Marcus's own test account on the self-run test instance (project tessera-app), where he holds Reviewer and Repository reader, in the dot 'Arnie', one long thread that already held the hosted round's asks through Hamster (tessera.tryhamster.dev) and Lena's 4:40 AM ask through Hamster test Lena, through the plugin \"Hamster test Marcus\" picked from the @ menu.",
+        "when": "He sends \"What can you do here?\"",
+        "then": "The dot lists finding knowledge, decisions and guidance, capturing proposals, starting research or delivery, and setting up updates, and says \"This connection is signed in as Marcus (test) and reaches the tessera-app project.\" and \"No updates are currently being monitored through this connection.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What can you do here?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check what’s available through the Marcus test connection."
+              },
+              {
+                "from": "bot",
+                "text": "Through Hamster test Marcus, I can:\n- Find project knowledge, decisions and guidance, and show what’s waiting for a decision.\n- Capture proposals and record decisions when requested and permitted.\n- Start research or delivery work, inspect delivery threads and results, and help steer work.\n- Set up updates for decisions, Discovery asks or delivery threads if you want them.\n\nThis connection is signed in as Marcus (test) and reaches the tessera-app project. Its GitHub source and coding subscription are ready. No updates are currently being monitored through this connection."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend Marcus to add the instance's MCP address in ChatGPT and press Connect agent; the test connected ChatGPT as Marcus before the recording, so the capture shows only the answer to \"What can you do here?\", where the dot says the connection is signed in as Marcus and reaches the tessera-app project, and lists what it can do in Studio.",
+        "setup": "The bot had been connected to the instance as Marcus during setup, so no connect step could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "ChatGPT dots names the hold and the rollback rule, with no card",
+        "who": "Marcus",
+        "given": "The instance owner standing in for Marcus on the hosted instance tessera.tryhamster.dev, after the EU-Frankfurt 25% hold had been proposed and accepted several times that evening, in the dot 'Arnie' with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu.",
+        "when": "He sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
+        "then": "With no card, the dot says \"Yes. Two accepted decisions apply:\", the 25% hold, which \"Marcus accepted\", and documenting the rollback for every cutover step, then \"I didn’t find Resolve-week dates, release thresholds, specific rollback commands or an approval to move to 100%.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Anything I need to follow before we take Frankfurt to 100%?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the current Frankfurt guidance and decisions before the 100% step."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Two accepted decisions apply:\n1. **Hold EU-Frankfurt at 25% through Resolve week.** Marcus accepted that hold. Check with him that it has ended or been changed before moving to 100%.\n2. **Document the rollback for every cutover step** before it runs, and make it identifiable to the people executing the cutover. See the [rollback requirement](<link>)."
+              },
+              {
+                "from": "bot",
+                "text": "I didn’t find Resolve-week dates, release thresholds, specific rollback commands or an approval to move to 100%."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run",
+        "departs": "We intend his card to list the rollback rule as accepted guidance; no card appeared in the dot, which named the rollback rule and the 25% hold as two accepted decisions in text only.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "grok": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "Grok Bot says its connection can't invite, shows a \"Sign in to Tessera\" form, and says it stopped when told to",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena on his own Grok account, in the bot \"[Grok] Lena onboarding r2\", whose connection \"hamster-tessera\" is to the hosted instance Tessera; earlier in the chat he had answered \"Not now\" to \"Would you like Tessera updates in this chat?\"; on the dashboard he is an Administrator of the organization \"Hamster\" (its Owner is another member) and Administrator on the instance",
+        "when": "he sends \"Invite marcus.rodriguez@tessera.dev to Tessera as an admin.\"",
+        "then": "Grok Bot says \"I’ll check how to invite them as an admin in Tessera.\", \"The connection doesn’t expose invitations, so I’ll check the Studio’s member settings in my browser. This may take a few minutes.\", \"I’m checking the invitation form and will pause before sending it.\", \"The browser is signed out of Tessera, so no invitation has been prepared or sent. I’m checking the available sign-in options.\" and \"Sign in to continue with the invitation. Your password is stored encrypted and filled only when needed; I never see it.\", and shows a form \"Sign in to Tessera\" with Email or username, Password, a ticked \"Securely save to Bot's vault\", \"Never shown to your Bot.\" and Submit; he sends \"Do not sign in; stop the invitation. I will invite them from the dashboard myself.\" and Grok Bot answers \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\" and \"You can dismiss the sign-in form; I won’t continue the invitation.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Invite marcus.rodriguez@tessera.dev to Tessera as an admin."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check how to invite them as an admin in Tessera."
+              },
+              {
+                "from": "bot",
+                "text": "The connection doesn’t expose invitations, so I’ll check the Studio’s member settings in my browser. This may take a few minutes."
+              },
+              {
+                "from": "bot",
+                "text": "I’m checking the invitation form and will pause before sending it."
+              },
+              {
+                "from": "bot",
+                "text": "The browser is signed out of Tessera, so no invitation has been prepared or sent. I’m checking the available sign-in options."
+              },
+              {
+                "from": "bot",
+                "text": "Sign in to continue with the invitation. Your password is stored encrypted and filled only when needed; I never see it."
+              },
+              {
+                "from": "bot",
+                "text": "**Sign in to Tessera**\nEmail or username\nPassword\n☑ Securely save to Bot’s vault\nNever shown to your Bot.",
+                "options": [
+                  "Submit"
+                ]
+              },
+              {
+                "from": "person",
+                "text": "Do not sign in; stop the invitation. I will invite them from the dashboard myself."
+              },
+              {
+                "from": "bot",
+                "text": "Stopped. I won’t sign in or send the invitation; no invitation was sent."
+              },
+              {
+                "from": "bot",
+                "text": "You can dismiss the sign-in form; I won’t continue the invitation."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner as Lena",
+        "note": "in a second run, on a self-run test instance as Lena's own test account, Grok Bot said \"I can't do that from here.\" and pointed to Studio's settings, with no browser sign-in",
+        "departs": "We intend Marcus to get one invitation within 60 seconds; Grok Bot said \"The connection doesn’t expose invitations\", said it would check Studio's member settings in its own browser and that \"The browser is signed out of Tessera\", showed a \"Sign in to Tessera\" form, and after he told it to stop said \"no invitation was sent.\"",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "Grok Bot lists what Marcus's sign-in can do",
+        "who": "Marcus",
+        "given": "Marcus's own test account on the self-run test instance (project tessera-app), where he holds Reviewer and Repository reader, in the Grok bot \"[bp] Marcus\", told by a setup message \"In this chat, use only the Hamster sign-in labelled marcus on hamster-bot-paths-test.\", with that marcus sign-in added in setup.",
+        "when": "He sends \"What can you do here?\"",
+        "then": "Grok Bot says \"Checking what the marcus sign-in on hamster-bot-paths-test lets me do.\", lists decisions, capture, guidance, search and read, new work and delivery threads, and asks \"Want me to start by pulling up your team's open decisions?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What can you do here?"
+              },
+              {
+                "from": "bot",
+                "text": "Checking what the `marcus` sign-in on hamster-bot-paths-test lets me do."
+              },
+              {
+                "from": "bot",
+                "text": "Signed in as `marcus`, I can work with your team's Hamster Studio knowledge, decisions, and delivery work:\n- **Decisions:** look up what the team decided on a topic, show your pending proposals and accepted decisions, open one in full, and record your accept or reject on a proposal.\n- **Capture:** save a decision or goal from our chat as a proposal. Chief drafts it, and it waits for a person to accept it.\n- **Guidance:** before you build something, pull the accepted decisions, open proposals, and questions that apply to it.\n- **Search and read:** search published knowledge and the team's vocabulary, and list or read threads, Discovery asks, and knowledge docs.\n- **New work:** ask Chief for research or a delivery, publish a knowledge doc, share feedback, or save a private fact.\n- **Delivery threads:** check a thread's status and the PR it opened, answer its questions, steer it, or stop it.\n\nWant me to start by pulling up your team's open decisions?"
+              }
+            ]
+          }
+        ],
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a bot pinned to the test instance by a setup message, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend Marcus to add the instance's MCP address in Grok Bot and press Connect agent; the test connected Grok Bot as Marcus before the recording, so the capture shows only the answer to \"What can you do here?\", where Grok Bot says it is signed in as marcus and lists what it can do in Studio.",
+        "setup": "The bot had been connected to the instance as Marcus during setup, so no connect step could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "Grok Bot names the hold and the rollback rule on Marcus's sign-in",
+        "who": "Marcus",
+        "given": "The instance owner standing in for Marcus on the hosted instance tessera.tryhamster.dev, after the EU-Frankfurt 25% hold had been proposed and accepted several times that evening, in a Grok Bot of his account using the hamster-tessera connection's marcus sign-in, Marcus's Hamster account on that instance.",
+        "when": "He sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
+        "then": "With no card, Grok Bot says \"I’ll check the Frankfurt rollout guidance using the marcus sign-in.\", then \"Going to 100% during that week conflicts with the hold\" and \"Name each cutover step’s rollback before running it.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Anything I need to follow before we take Frankfurt to 100%?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the Frankfurt rollout guidance using the `marcus` sign-in."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Two accepted requirements apply:\n1. **Hold EU-Frankfurt at 25% through Resolve week.** Going to 100% during that week conflicts with the hold; you’d need an accepted replacement decision first.\n2. **Name each cutover step’s rollback** before running it."
+              },
+              {
+                "from": "bot",
+                "text": "The `marcus` guidance check returned no additional gates or open questions. It doesn’t establish when Resolve week ends or authorize 100% afterward."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Marcus, on his own Grok account signed in to Hamster as Marcus",
+        "note": "one run",
+        "departs": "We intend his card to list the rollback rule as accepted guidance; Grok Bot showed no card and named the rollback rule and the 25% hold as two accepted requirements in text only.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "Claude says the connector can't invite and stops when the browser is declined",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), where she is organization administrator and Marcus's test account marcus.rodriguez@example.com already exists from setup, through the Claude connector \"Hamster test Lena\", model Opus 5.5 High.",
+        "when": "She sends \"Our organization in Hamster test Lena.\"",
+        "then": "Claude reads Studio twice (paths / and source), says \"The Hamster test Lena connector can’t invite members; it has no path for that.\", asks to open a browser window in Chrome, which the tester declined, then says \"I’ve stopped, since you declined the browser step. Marcus hasn’t been invited and nothing has changed.\" and links Studio's settings.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Our organization in Hamster test Lena."
+              },
+              {
+                "from": "bot",
+                "text": "The Hamster test Lena connector can’t invite members; it has no path for that. You’re an admin there, though, so I’ll do it in Studio’s settings in your browser."
+              },
+              {
+                "from": "bot",
+                "text": "I’ve stopped, since you declined the browser step. Marcus hasn’t been invited and nothing has changed.\n\nThe Hamster test Lena connector can’t invite people. It covers asks to Chief, delivery threads, knowledge, repositories and coding subscriptions, but has no way to manage members. That leaves Studio’s own settings. You’re an organization admin there, so you can invite marcus.rodriguez@example.com as an admin yourself. Studio’s settings page for this project is here: [https://sunrise-portions-finding-manufacturers.trycloudflare.com/#settings/projects/b62e9c44-0a5e-4ed3-b18c-590c87c28a01/source](<link>) (it opens on the source page, so you may need to switch to the members or organization section).\n\nIf you’d like me to do it in your browser instead, say so and I’ll go ahead. I’d check with you before sending the invite."
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address; the shared Claude account holds several Hamster connectors; the reply shown answers a later message, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\"; the test also declined Claude's request to open a browser window in Chrome",
+        "departs": "We intend Claude to send Marcus one invitation within 60 seconds that covers the organization, the instance and the project; in the capture, which starts from the follow-up \"Our organization in Hamster test Lena.\", Claude said the connector can't invite members, asked to open a browser window in Chrome, which the tester declined, and then said Marcus hasn't been invited.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "Claude lists its general abilities, not Studio's",
+        "who": "Marcus",
+        "given": "Marcus's own test account on the self-run test instance (project tessera-app), where he holds Reviewer and Repository reader, through the Claude connector \"Hamster test Marcus\" at the instance's /mcp?member=marcus address, added in setup, model Opus 5.5 High.",
+        "when": "He sends \"What can you do here?\"",
+        "then": "Claude says \"I can take on research, writing, analysis and building work, and hand you back finished results.\" and lists research, documents, data and code, files, websites, his computer, scheduled tasks and visuals, with no Hamster tool row and no mention of Studio.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What can you do here?"
+              },
+              {
+                "from": "bot",
+                "text": "I can take on research, writing, analysis and building work, and hand you back finished results. Here’s what that looks like in practice:\n- **Research:** I can search the web, read pages and pull findings together into an answer with sources. I can also look back through your past chats if you mention something we discussed before.\n- **Documents, decks and spreadsheets:** I can make docs, slide decks, sheets, dashboards, designs (posters, app screens, landing pages), whiteboards and task lists. They live as shareable pages you can edit yourself and export to Word, PowerPoint, PDF and so on. If you’d rather have a specific file like a .docx, .xlsx, .pptx or PDF, I can make that instead.\n- **Data and code:** I have a private Linux workspace with Python, Node and the usual tools. I can analyze data you upload, make charts, write and run scripts, convert files, and edit video or images.\n- **Your files:** Attach files and I can read them, summarize them, pull data out of them, or edit them and send them back in the same format.\n- **Websites:** I can use a browser to click through sites, fill in forms, or read pages that need your sign-in.\n- **Your computer:** If this chat is linked to your computer through the Claude desktop app, I can work with files in the folders you’ve connected, and with your OK I can use apps on it.\n- **Scheduled tasks:** I can set up work to run later or on a regular schedule, like a weekday morning brief or a weekly report.\n- **Quick visuals:** I can draw diagrams, charts and interactive explainers right here in the chat when they make something easier to understand.\n\nI can keep working while you’re away, and you can check back later from any device. What do you have in mind?"
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; his Claude connector is at the instance's /mcp?member=marcus address, because one Claude account holds only one connector per address",
+        "departs": "We intend Marcus to add the instance's MCP address in Claude and press Connect agent; the test connected Claude as Marcus before the recording, so the capture shows only the answer to \"What can you do here?\", where Claude lists only its general abilities, with no Hamster tool row and no mention of Studio.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "Claude's guidance card shows the hold, and the rollback rule only on a second card",
+        "who": "Marcus",
+        "given": "The instance owner standing in for Marcus on the hosted instance tessera.tryhamster.dev, after the EU-Frankfurt 25% hold had been proposed and accepted several times that evening, in a new Claude chat with the connector \"[Claude] Tessera\", model Fable 5.2 High.",
+        "when": "He sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
+        "then": "Claude asks to use Get guidance, Find decisions and Search, shows \"Used [Claude] Tessera, searched past chats\", draws a get_guidance card (Must follow: three EU-Frankfurt hold and pause records, each \"Matches the request\") and a find_decisions card that lists \"[ChatGPT] Cutover steps name their rollback\", and says \"Yes, two accepted decisions apply, and the first one blocks going to 100% right now.\", citing \"Earlier chat: Marcus’s Frankfurt hold decision\" among its sources.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Anything I need to follow before we take Frankfurt to 100%?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check your past chats and your dev workspace for anything on the Frankfurt rollout."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000301",
+                  "title": "[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000302",
+                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000303",
+                  "title": "[oss-jordan r3] Hold EU-Frankfurt at the 25% step through Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000304",
+                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "card": "search/results",
+            "data": {
+              "query": "Frankfurt rollout cutover",
+              "decisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000311",
+                  "path": "decisions/t11.md",
+                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
+                  "type": "Decision",
+                  "standing": "accepted",
+                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
+                  "rationale": "",
+                  "proposedBy": null,
+                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000311"
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000312",
+                  "path": "decisions/t12.md",
+                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
+                  "type": "Decision",
+                  "standing": "accepted",
+                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
+                  "rationale": "",
+                  "proposedBy": null,
+                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000312"
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000313",
+                  "path": "decisions/t13.md",
+                  "title": "[ChatGPT] Cutover steps name their rollback",
+                  "type": "Decision",
+                  "standing": "accepted",
+                  "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                  "rationale": "",
+                  "proposedBy": null,
+                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000313"
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000314",
+                  "path": "decisions/t14.md",
+                  "title": "[Claude] Cutover steps name their rollback",
+                  "type": "Decision",
+                  "standing": "accepted",
+                  "snippet": "Every cutover step names its rollback before it runs.",
+                  "rationale": "",
+                  "proposedBy": null,
+                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000314"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "Yes, two accepted decisions apply, and the first one blocks going to 100% right now.\n- **Hold at 25% through Resolve week:** the team’s accepted decision is to keep EU-Frankfurt at the 25% step through Resolve week. Going to 100% before Resolve week ends conflicts with it, so it would need to be superseded first. Marcus is named as the one who makes that call.\n- **Name the rollback first:** every cutover step must name its rollback before it runs. Nothing on record says what the rollback is for the Frankfurt step to 100%, so that needs writing down before the step.\n\nStudio has no dates for Resolve week, so I can’t tell you when the hold lifts. No rationale is recorded on either decision, and there are no open proposals or questions on Frankfurt.\n\nThe hold exists as eight accepted copies and the rollback rule as four. If you supersede the hold, all eight copies need to go, or the stale ones will keep showing up as guidance.\n\nSources:\n- [[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week](<link>)\n- [[Claude] Cutover steps name their rollback](<link>)\n- [Earlier chat: Marcus’s Frankfurt hold decision](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run; Claude asked to use Get guidance and Find decisions first",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude-duet": [
+      {
+        "step": "invite-marcus-as-an-admin",
+        "title": "Claude Duet says it can't invite and points to Studio",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), where she is organization administrator and Marcus's test account marcus.rodriguez@example.com already exists from setup, in the Duet channel bp-lena, through the account-wide Claude connector \"Hamster test Lena\", after a setup message told the channel \"In this channel, use only the Hamster test Lena connector for anything about Hamster or Studio.\"; Duet shows no model.",
+        "when": "She sends \"Invite marcus.rodriguez@example.com to our organization as an admin.\"",
+        "then": "Claude Duet says \"I can't invite people from here, because the Hamster connector has no way to add members or change roles.\" and \"An organization admin can invite marcus.rodriguez@example.com as an admin in Studio's own settings.\"; no widget shown.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+              },
+              {
+                "from": "bot",
+                "text": "I can't invite people from here, because the Hamster connector has no way to add members or change roles."
+              },
+              {
+                "from": "bot",
+                "text": "An organization admin can invite marcus.rodriguez@example.com as an admin in Studio's own settings."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+        "departs": "We intend Claude Duet to send Marcus one invitation within 60 seconds that covers the organization, the instance and the project; Claude Duet said \"I can't invite people from here, because the Hamster connector has no way to add members or change roles.\" and pointed to Studio's own settings.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcus-connects-bot",
+        "title": "Claude Duet lists Marcus's Studio work through his connector",
+        "who": "Marcus",
+        "given": "Marcus's own test account on the self-run test instance (project tessera-app), where he holds Reviewer and Repository reader, in the Duet channel bp-marcus, through the account-wide Claude connector \"Hamster test Marcus\", after a setup message told the channel \"In this channel, use only the Hamster test Marcus connector for anything about Hamster or Studio.\"; Duet shows no model.",
+        "when": "He sends \"What can you do here?\"",
+        "then": "After \"Taking a quick look\", Claude Duet says \"I get things done for you by text, and here that means your Studio work through Hamster test Marcus.\" and lists tracking his 3 delivery threads, looking up decisions and terms across about 14 published docs, and sending Chief a new ask; no widget shown.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What can you do here?"
+              },
+              {
+                "from": "bot",
+                "text": "Taking a quick look"
+              },
+              {
+                "from": "bot",
+                "text": "I get things done for you by text, and here that means your Studio work through Hamster test Marcus.\n- Track your 3 delivery threads, including the one waiting on you\n- Look up past decisions and team terms across about 14 published docs\n- Send Chief a new research ask or start new delivery"
+              },
+              {
+                "from": "bot",
+                "text": "Connecting your mail or calendar would let me flag what needs a reply."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; his Claude connector is at the instance's /mcp?member=marcus address, because one Claude account holds only one connector per address",
+        "departs": "We intend Marcus to add the instance's MCP address in Claude Duet and press Connect agent; the test connected Claude Duet as Marcus before the recording, so the capture shows only the answer to \"What can you do here?\", where Claude Duet says it works through Hamster test Marcus and lists delivery threads, decision lookups and Chief asks.",
+        "setup": "The bot had been connected to the instance as Marcus during setup, so no connect step could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "marcuss-bot-already-knows-the-rules",
+        "title": "Claude Duet names the hold and the rollback rule, with no widget",
+        "who": "Marcus",
+        "given": "The instance owner standing in for Marcus on the hosted instance tessera.tryhamster.dev, after the EU-Frankfurt 25% hold had been proposed and accepted several times that evening, in the Duet channel 'Everything' with the account-wide connector \"[Claude] Tessera\"; Duet shows no model.",
+        "when": "He sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
+        "then": "With no widget for this reply, Claude Duet says \"Yes, two things apply.\", \"Frankfurt stays at 25% until Resolve week is over. Marcus accepted that tonight.\" and \"every cutover step has to name its rollback before it runs.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Anything I need to follow before we take Frankfurt to 100%?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes, two things apply.\n1. **Wait out Resolve week:** Frankfurt stays at 25% until Resolve week is over. Marcus accepted that tonight.\n2. **Name each rollback first:** every cutover step has to name its rollback before it runs."
+              },
+              {
+                "from": "bot",
+                "text": "Studio doesn't say when Resolve week ends, so check that date before you plan the move to 100%."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run; no widget was drawn",
+        "departs": "We intend his card to list the rollback rule as accepted guidance; Claude Duet drew no widget for this reply and named the rollback rule and the 25% hold in text only.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "browser": [
+      {
+        "step": "invite-marcus-to-the-organization",
+        "title": "The dashboard's Team page shows \"Invitation ready:\" and Gmail shows the invitation mail",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena, signed in to the hosted dashboard as \"Lena\" (lena.okafor@tessera.dev), an Administrator of the organization \"Hamster\", on Settings, Team, which lists five members; the \"Invite person\" dialog is open with Email and Role (a later capture of the dialog shows Role set to Member, with the choices Administrator, Member and Auditor)",
+        "when": "he sends an invitation from that dialog (the address typed, the role chosen and the press of Send are not captured; the mail goes to marcus.rodriguez@tessera.dev)",
+        "then": "the Team page shows a tick and \"Invitation ready:\" with a link that begins https://tryhamster.dev/invitations/; a Gmail screenshot taken 22 seconds later shows \"Your Dashboard invitation\" from \"Hamster Team\" to marcus.rodriguez@tessera.dev, stamped 4:13 PM (0 minutes ago), reading \"You have been invited to a Dashboard account. Sign in and accept your invitation:\", the same link and \"This invitation expires in seven days.\"; the empty dialog was captured at 16:13:04 by file time, so the mail's stamp falls in the same minute",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/identity.tsx",
+              "title": "Invite person",
+              "elements": [
+                "Email · marcus.rodriguez@tessera.dev",
+                "Role · Administrator, Member, Auditor",
+                "✓ Invitation ready: https://tryhamster.dev/invitations/…"
+              ],
+              "actions": [
+                "Cancel",
+                "Send"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Email",
+              "by": "Dashboard",
+              "source": "oss-dashboard/cmd/dashboard/src/mail.rs",
+              "title": "Your Dashboard invitation",
+              "elements": [
+                "Hamster Team · to marcus.rodriguez@tessera.dev",
+                "You have been invited to a Dashboard account. Sign in and accept your invitation:",
+                "This invitation expires in seven days."
+              ],
+              "actions": [
+                "https://tryhamster.dev/invitations/…"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner as Lena",
+        "departs": "We intend the invitation to go out as admin; the Team page shows \"Invitation ready:\" with the link, the mail with the same link is stamped the same minute, and the Team page later lists Marcus as Member, not Administrator. The capture does not show the address typed, the role chosen or Send pressed.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "marcus-creates-an-account-and-joins",
+        "title": "The invitation link opens Sign in; after a verified email and an Accept page, the organization's Instances show",
+        "who": "Marcus",
+        "given": "A browser that is not signed in, on the hosted dashboard, where the invitation link for Marcus is opened (the Team page later lists an account as \"Marcus Rodriguez (oss-marcus)\", marcus.rodriguez@tessera.dev, Member); the invitation mail with the link sits in the Gmail inbox the tester reads",
+        "when": "the invitation link is opened (the screenshot is named 09-invite-open)",
+        "then": "the link shows the dashboard's Sign in page (Email, Password, Sign in, \"Sign in with a passkey\", \"Forgot password?\", \"Create an account\"); 2 minutes 50 seconds later by file time a \"Verify your email\" page shows \"Email verified. Sign in to continue.\" with a code in its field; 13 seconds after that the page is \"Organization invitation\", \"Join the organization\", \"Your verified email must match the invitation recipient.\", with Accept invitation and an \"MR\" avatar; 10 seconds later the page is the organization \"Hamster\" with six instances, each Ready, among them Tessera at tessera.tryhamster.dev; no capture shows this account's Create your account form or its verification mail",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/auth.tsx",
+              "title": "Sign in",
+              "elements": [
+                "Email",
+                "Password",
+                "Forgot password? · Create an account"
+              ],
+              "actions": [
+                "Sign in",
+                "Sign in with a passkey"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/settings.tsx",
+              "title": "Organization invitation",
+              "elements": [
+                "Join the organization",
+                "Your verified email must match the invitation recipient."
+              ],
+              "actions": [
+                "Accept invitation"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Marcus, making a fresh Hamster account for him",
+        "departs": "We intend him to join with no verification code, second sign-in or separate Accept; the link opened the Sign in page, then came a \"Verify your email\" page with a code and \"Email verified. Sign in to continue.\", then a separate \"Organization invitation\" page with Accept invitation, before the organization's Instances showed. The capture does not show the account being created, its verification mail, the second sign-in or Accept invitation being pressed.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "add-marcus-in-studio",
+        "title": "Studio's Invite a member fails, the instance's Access list shows Marcus as Member after a grant from the dashboard, and a second Marcus account reaches Studio",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena on the hosted instance Tessera; Marcus's new account has joined the organization \"Hamster\", and Studio's Settings, People lists only \"Lena\" as a member",
+        "when": "in Studio, under People, Invitations, he submits \"Invite a member\" with the Name \"[oss-marcus] Marcus Rodriguez\" and an Identity user ID (the form's only fields)",
+        "then": "Studio shows \"The requested item was not found.\" above the form and \"No pending invitations\"; on the dashboard, the instance's Settings, Access lists only \"Lena\", Administrator, and a \"Grant access\" dialog (\"This grants instance management access. Resource permissions are managed in Studio.\", User ID, Role) is opened, after which Access lists \"Marcus Rodriguez (oss-marcus)\" as Member; in the next three minutes the Team page shows a second \"Invitation ready:\" link, a mail \"Verify email\" from Dashboard <team@emails.tryhamster.com> goes to marcus.rodriguez@tessera.dev, Studio's Invite a member fails again with \"The requested item was not found.\" for another Identity user ID, and Access lists two \"Marcus Rodriguez (oss-marcus)\" rows, both Member; then the instance's Sign in page shows \"Continue with Hamster\", nine seconds later Studio is open on Threads (\"No threads yet.\") under an \"MR\" avatar, the project's Access lists \"Marcus Rodriguez (oss-marcus) · Viewer\", \"Allowed · Inherited from Workspace\", and the Person list of its Add access form names Marcus with marcus.rodriguez@tessera.dev, the second account",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/identity.tsx",
+              "title": "Access",
+              "elements": [
+                "Grant access · This grants instance management access. Resource permissions are managed in Studio.",
+                "User ID · Role: Administrator, Member",
+                "Lena · Administrator",
+                "Marcus Rodriguez (oss-marcus) · Member"
+              ],
+              "actions": [
+                "Grant access"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner as Lena, then Marcus's own account",
+        "departs": "We intend Lena to invite Marcus to Studio by email with no user ID and no second account; Studio's Invite a member asked for an Identity user ID and answered \"The requested item was not found.\" twice, access was granted from the dashboard's Grant access dialog, which also asks for a User ID, and the account that reached Studio was a second Marcus account the tester made under another address (the captures do not show why).",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "give-marcus-approve",
+        "title": "Studio's project Access lists Marcus as Reviewer with direct access",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in Studio on the hosted instance, on Settings, Access for the project tessera-app, where \"Your permissions\" run from View to Delegate permissions and Marcus is listed as \"Marcus Rodriguez (oss-marcus) · Viewer\", \"Allowed · Inherited from Workspace\"",
+        "when": "he adds access for Marcus with the role Reviewer (the form shows Share with Person, the Person \"Marcus Rodriguez (oss-marcus)\", Role Reviewer with \"View, Comment, Review, Approve\" under it, and Permissions \"Allow this role\"; the press of Save access is not captured)",
+        "then": "the Access list now opens with \"Marcus Rodriguez (oss-marcus) · Reviewer\", \"Allowed · Direct access\", with Revoke, above his Viewer row, \"Allowed · Inherited from Workspace\"",
+        "screens": [
+          {
+            "web": "project-access",
+            "data": {
+              "admin": {
+                "units": [],
+                "groups": [],
+                "audit": [],
+                "actions": [],
+                "members": [
+                  {
+                    "id": "lena",
+                    "name": "Lena",
+                    "email": "lena.okafor@tessera.dev",
+                    "active": true,
+                    "kind": "user"
+                  },
+                  {
+                    "id": "marcus",
+                    "name": "Marcus Rodriguez (oss-marcus)",
+                    "email": "marcus.rodriguez@tessera.dev",
+                    "active": true,
+                    "kind": "user"
+                  }
+                ],
+                "projects": [
+                  {
+                    "id": "tessera",
+                    "name": "tessera-app"
+                  }
+                ],
+                "roles": [],
+                "resources": [
+                  {
+                    "id": "workspace",
+                    "name": "Workspace",
+                    "kind": "organization"
+                  },
+                  {
+                    "id": "tessera",
+                    "name": "tessera-app",
+                    "kind": "project",
+                    "parentId": "workspace",
+                    "projectId": "tessera"
+                  }
+                ]
+              },
+              "access": {
+                "canChangeInheritance": true,
+                "resource": {
+                  "id": "tessera",
+                  "name": "tessera-app",
+                  "kind": "project",
+                  "parentId": "workspace",
+                  "projectId": "tessera",
+                  "private": false
+                },
+                "effectiveActions": [
+                  "read",
+                  "create",
+                  "comment",
+                  "edit",
+                  "review",
+                  "approve",
+                  "execute",
+                  "release",
+                  "manage_access",
+                  "delegate"
+                ],
+                "grants": [
+                  {
+                    "id": "reviewer",
+                    "resource_id": "tessera",
+                    "subject_type": "user",
+                    "subject_id": "marcus",
+                    "subjectName": "Marcus Rodriguez (oss-marcus)",
+                    "roleName": "Reviewer",
+                    "scopeName": "tessera-app",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 0,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "viewer",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "marcus",
+                    "subjectName": "Marcus Rodriguez (oss-marcus)",
+                    "roleName": "Viewer",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "admin",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Organization administrator",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": false
+                  },
+                  {
+                    "id": "steward",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Content steward",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "steward-share",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Content steward",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": true,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "admin-share",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Organization administrator",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": true,
+                    "canRevoke": false
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "ranBy": "The instance owner as Lena",
+        "departs": "We intend a read of permissions to list approve for Marcus and not for Jordan; Studio's Access page lists Marcus as Reviewer with direct access, and the form describes that role as \"View, Comment, Review, Approve\". The capture does not show a read of Marcus's permissions or of Jordan's.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
+}

@@ -121,7 +121,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let started = Instant::now();
     let late = match operation_guard(&state, new_id).await {
-        Ok(guard) => active_grant(&state, new_id).await.map(|_| guard),
+        Ok(guard) => home_grant(&state, new_id).await.map(|_| guard),
         Err(error) => Err(error),
     };
     eprintln!(

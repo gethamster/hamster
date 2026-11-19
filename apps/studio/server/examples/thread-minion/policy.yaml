@@ -6,6 +6,15 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
+  # Model and coding-harness hosts set allow_uninspected_credentials. A conversation
+  # is free text and can hold OpenShell's reserved reference syntax, for example
+  # after an agent reads source that names it. OpenShell then refuses the request
+  # body, or closes the websocket, unless every rule for the host opts out of that
+  # scan. The process-scoped provider recipes (packages/provider-library,
+  # FIXED_MODEL_HOSTS) opt out too; keep them the same. The credential is still a
+  # header that the gateway injects. The Kata runtime refuses this field on an
+  # inspected endpoint: its placement form of this policy (oss-sre) drops it, and
+  # the sandbox-scoped recipes and the profile files next to this one do not set it.
   tuara:
     name: tuara
     binaries:
@@ -16,6 +25,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   openrouter:
     name: openrouter
     binaries:
@@ -26,6 +36,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # The provider-composed rule admits only the provider's known binaries. The
   # attached provider still supplies the credential; the workload never holds it.
   google_vertex:
@@ -51,6 +62,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # Subscription credentials are injected by their attached provider profiles.
   codex:
     name: codex
@@ -62,6 +74,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   cursor:
     name: cursor
     binaries:
@@ -72,6 +85,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # Project repositories. git clones and fetches with the project's installation
   # token and pushes with the member's user token; Delivery opens pull requests
   # through the API as that member. Both credentials are placeholders here.
@@ -194,7 +208,7 @@ network_policies:
       - path: /usr/local/bin/node
       - path: /sandbox/.nvm/versions/node/*/bin/node
       - path: /usr/local/toolchains/bun/bun
-      - path: /sandbox/.corepack/v1/pnpm/*/bin/pnpm-native
+      - path: /sandbox/.corepack/v1/pnpm/*/pnpm-native
     endpoints:
       - host: registry.npmjs.org
         port: 443
@@ -248,6 +262,33 @@ network_policies:
         access: read-only
         enforcement: enforce
       - host: fonts.gstatic.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # GitHub-hosted dependencies, uncredentialed: a `github:` spec in package.json (npm,
+  # pnpm, bun, yarn) downloads its tarball from codeload, and install scripts download
+  # GitHub Release assets, which redirect to release-assets (objects is the older
+  # redirect host). The project's own repository stays on the credentialed `github` rule.
+  github_packages:
+    name: github_packages
+    binaries:
+      - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+      - path: /usr/local/toolchains/bun/bun
+      - path: /sandbox/.corepack/v1/pnpm/*/pnpm-native
+    endpoints:
+      - host: codeload.github.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: objects.githubusercontent.com
         port: 443
         protocol: rest
         access: read-only

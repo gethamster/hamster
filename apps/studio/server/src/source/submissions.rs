@@ -134,7 +134,8 @@ pub(super) async fn submit(
 }
 
 /// Freeze the thread's exact commit for review as `actor`, who needs `git_write`. The
-/// operation id names the submission: the same submission again is the same one.
+/// operation id names the submission: the same submission again is the same one. A thread
+/// its base branch has moved past is accepted too, as a held submission.
 pub(super) async fn submit_as(
     state: &AppState,
     actor: Uuid,
@@ -161,11 +162,16 @@ pub(super) async fn submit_as(
     .fetch_optional(&state.pool)
     .await?
     {
-        if row.get::<Uuid, _>("project_id") != project
-            || row.get::<Uuid, _>("thread_id") != input.thread_id
-            || row.get::<Uuid, _>("repository_id") != repository_id
-            || row.get::<String, _>("head_sha") != input.head_sha
-        {
+        let recorded: String = row.get("head_sha");
+        // Studio freezes a held submission again at a later head of the same thread (its
+        // own merge of the base, or the thread's resolution), so a retry that names the
+        // head it submitted is still the same submission.
+        let same = row.get::<Uuid, _>("project_id") == project
+            && row.get::<Uuid, _>("thread_id") == input.thread_id
+            && row.get::<Uuid, _>("repository_id") == repository_id
+            && (recorded == input.head_sha
+                || descends(&binding, input.thread_id, &input.head_sha, &recorded).await);
+        if !same {
             return Err(AppError::Conflict("Submission identity was reused.".into()));
         }
         return Ok(json!({"id":input.operation_id}));
@@ -187,9 +193,30 @@ pub(super) async fn submit_as(
             "Thread commit changed or has no changes.".into(),
         ));
     }
-    checkout
-        .run(&["merge-base", "--is-ancestor", &base, &head], None, None)
-        .await?;
+    // Exit code 1 is an answer: the thread does not contain the base branch's tip. Its
+    // submission is recorded held, which accepts the change: Studio then brings the thread
+    // up to date (`changes::our_git::reconcile`) and returns it for approval.
+    let submitted = match checkout
+        .exit(&["merge-base", "--is-ancestor", &base, &head], None, None)
+        .await?
+    {
+        (0, _) => "pending",
+        (1, _) => {
+            // The base contains the whole thread: nothing is left to bring up to date.
+            if let (0, _) = checkout
+                .exit(&["merge-base", "--is-ancestor", &head, &base], None, None)
+                .await?
+            {
+                return Err(AppError::Conflict("This change is already merged.".into()));
+            }
+            "held"
+        }
+        _ => {
+            return Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            ));
+        }
+    };
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
@@ -201,9 +228,9 @@ pub(super) async fn submit_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_write")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
-    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING")
+    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-        .bind(base).bind(&head).bind(tree).bind(actor).execute(&mut *tx).await?;
+        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
             .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
@@ -214,6 +241,25 @@ pub(super) async fn submit_as(
     }
     tx.commit().await?;
     Ok(json!({"id":input.operation_id}))
+}
+
+/// Whether the thread's recorded head `later` descends from `earlier`. A read that fails
+/// answers no.
+async fn descends(binding: &RepositoryBinding, thread: Uuid, earlier: &str, later: &str) -> bool {
+    let Some(remote) = binding.remote.as_deref() else {
+        return false;
+    };
+    let Ok(Some(checkout)) =
+        Checkout::fetch_if_exists(remote, &binding.base_branch, &format!("threads/{thread}")).await
+    else {
+        return false;
+    };
+    matches!(
+        checkout
+            .exit(&["merge-base", "--is-ancestor", earlier, later], None, None)
+            .await,
+        Ok((0, _))
+    )
 }
 
 #[derive(Deserialize)]
@@ -266,7 +312,7 @@ pub(super) async fn approve_as(
     require_live(&mut tx, org, project, &binding).await?;
     if row.get::<String, _>("state") == "held" {
         return Err(AppError::Conflict(
-            "Source changed. Reconcile the thread and submit again.".into(),
+            "Studio is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
         ));
     }
     sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;

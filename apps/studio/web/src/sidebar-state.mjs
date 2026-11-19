@@ -1,8 +1,11 @@
 const KEY = "studio-sidebar";
+// `storage` may be a getter, as for the thread list's preference: reading `window.localStorage`
+// itself throws where storage is blocked, and that counts as a failed read or write.
+const storageOf = storage => (typeof storage === "function" ? storage() : storage);
 
 export function readSidebarCollapsed(storage) {
   try {
-    return storage.getItem(KEY) === "collapsed";
+    return storageOf(storage).getItem(KEY) === "collapsed";
   } catch {
     return false;
   }
@@ -10,7 +13,7 @@ export function readSidebarCollapsed(storage) {
 
 export function saveSidebarCollapsed(storage, collapsed) {
   try {
-    storage.setItem(KEY, collapsed ? "collapsed" : "expanded");
+    storageOf(storage).setItem(KEY, collapsed ? "collapsed" : "expanded");
     return true;
   } catch {
     return false;

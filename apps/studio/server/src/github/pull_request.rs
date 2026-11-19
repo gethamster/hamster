@@ -28,23 +28,12 @@ fn sha(value: &Value) -> AppResult<String> {
 
 impl GitHubApp {
     /// Write access to one repository's contents and pull requests, and nothing else.
-    pub async fn pull_request_token(
+    pub(crate) async fn pull_request_token(
         &self,
-        installation: u64,
-        repository: u64,
+        grant: &crate::github::authority::Grant,
     ) -> AppResult<InstallationToken> {
-        let value = self
-            .send(
-                self.http
-                    .post(format!(
-                        "{}/app/installations/{installation}/access_tokens",
-                        self.api
-                    ))
-                    .bearer_auth(self.jwt()?)
-                    .json(&json!({"repository_ids": [repository], "permissions": {"contents": "write", "pull_requests": "write"}})),
-            )
-            .await?;
-        serde_json::from_value(value).map_err(|_| unavailable())
+        let permissions = super::permissions(&[("contents", "write"), ("pull_requests", "write")]);
+        self.token_for(grant, Some(&permissions)).await
     }
 
     /// `files` (path, bytes) as one parentless commit that `reference` (`refs/…`) points at,

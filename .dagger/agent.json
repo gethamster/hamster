@@ -7,7 +7,14 @@
   },
   "source_argument": "source-identity",
   "inputs_argument": "source-inputs",
+  "source_inputs": {
+    "sdk": {
+      "repository": "https://github.com/gethamster/adam.git",
+      "lock": "apps/agent/Cargo.lock"
+    }
+  },
   "variables_argument": "variables",
+  "artifact_inputs_argument": "artifact-inputs",
   "publication": {
     "function": "publish-agent",
     "variables_argument": "variables",
@@ -17,12 +24,14 @@
     "secret_versions_argument": "secret-versions"
   },
   "source_paths": [
-    ".cargo",
-    ".dagger",
-    "Cargo.lock",
+    ".dagger/agent.json",
+    ".dagger/pyproject.toml",
+    ".dagger/src/system_build",
     "Cargo.toml",
     "LICENSE",
     "apps/agent",
+    "apps/studio/server/examples/team-workspace/policy.yaml",
+    "apps/studio/server/examples/thread-minion/policy.yaml",
     "dagger.json",
     "packages/identity",
     "scripts/managed-agent.py"

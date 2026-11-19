@@ -12,7 +12,7 @@ committed development candidate before release publication. Generated files unde
 
 Applications send OTLP HTTP or gRPC to the Studio origin. Studio forwards producer
 authentication to Signals. The producer credential fixes tenant, project, scope
-(`system`, `inference`, `delivery`, or `product`), and environment. Payload attributes cannot
+(`system`, `inference`, or `product`), and environment. Payload attributes cannot
 change that binding. The private collector batches exports, persists its bounded
 queue, retries ClickHouse outages, and reports rejected/dropped exports. Accepted
 ingestion means collector acceptance, not confirmed ClickHouse persistence.
@@ -62,8 +62,11 @@ its own identity.
 
 The System MCP `create` path `feedback?key=...` records feedback for the caller's
 project. An optional `traceId` links to evidence verified in that project.
-Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an exact restricted Studio project
-UUID to send new reports from `submit_feedback` to that project's Discovery queue.
+Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an active, restricted Studio project
+UUID to show new tool reports under **Feedback** in that project's **Suggested Threads**.
+It does not need a Signals binding or a model. A member with project create permission
+can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` as well
+to receive tool feedback relayed from other installations.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
 ## Platform Operations in Foundry
@@ -73,7 +76,9 @@ them in its own Signals backend. Each installation keeps its own ClickHouse
 and raw traces. System traces describe the installed Hamster services.
 Inference traces describe model execution and timing. Product traces describe
 applications customers build in their projects. Each trace scope uses its own
-producer credential.
+producer credential. Customer project reads and Discovery investigations are restricted to
+`product` within the authorized tenant and project. Internal scopes are available
+through the explicitly configured private Platform Operations connection.
 
 Bind the internal Foundry project to platform Signals through private Studio
 configuration.
@@ -130,6 +135,20 @@ variables from those files. `system dev` also writes OpenShell's OTLP trace
 configuration. OpenShell security-event bodies are not enabled by this setup.
 `signals/runtime/observe-openshell.py` can sample sandbox health every 60 seconds with a separate producer token; it performs no repairs. For individually managed processes, apply their producer environment through
 their ordinary service manager.
+
+Studio records Discovery and Delivery operation timing, eligible-queue delay,
+terminal outcomes, and structured service failures. Each Studio replica persists
+its own contribution before the installation reporter freezes a completed minute.
+The reporter retains the exact payload across retries and records delivery before
+retiring its pending state. Platform Operations receives grouped diagnostics with
+normalized error fingerprints and available source locations through the existing
+platform report, alongside operation counts and latency distributions.
+
+Discovery, Delivery, Releases, and the other installation services export
+operational traces to `system`, with service and operation attributes identifying
+the component. Model execution traces use `inference`. Existing Delivery producer
+credentials continue to authenticate and write into `system`; retained historical
+Delivery traces keep their original storage identity.
 
 Studio, the System agent, and the model broker each have a sibling inference
 producer directory. The launcher maps the sibling token file to

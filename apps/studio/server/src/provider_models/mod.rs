@@ -2,22 +2,27 @@
 pub(crate) mod budgets;
 mod catalog;
 pub(crate) mod credentials;
+mod reasoning;
 mod selection;
 mod settings;
 use crate::{
     AppState,
     auth::CurrentUser,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
     intelligence::ExecutionContext,
 };
-pub(crate) use selection::{Selection, authorize_call, authorize_selected, native, selected};
+pub(crate) use selection::{
+    Selection, authorize_call, authorize_selected, hosted_coding, native, selected,
+};
 use serde_json::{Value, json};
 pub use settings::router;
+pub(crate) use settings::{Save, catalog_for, save_default, settings_for};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 fn tenant() -> AppResult<String> {
-    studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
-        .map_err(|_| AppError::Unavailable("Model settings are unavailable.".into()))
+    studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").map_err(|_| {
+        AppError::Unavailable("Model settings are unavailable. Try again in a few minutes.".into())
+    })
 }
 fn invalid(message: &str) -> AppError {
     AppError::Invalid(message.into())

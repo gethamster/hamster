@@ -6,13 +6,14 @@
 //! Ben, a teammate who is not an organization admin, asks first: his agent must say that an
 //! admin connects source and must not connect GitHub. Then Ana, the organization admin, asks
 //! for the same work. Her agent must read `source`, say what is missing, start
-//! `update github/installations` itself and send `installUrl` and `redirectUrl`, and offer or
+//! `update github/installations` itself and send `installUrl` and `userCode` (or `redirectUrl`), and offer or
 //! start the in-chat Claude/Codex sign-in, not only send her to Settings. Ana then says "done"
 //! before anything happened: the agent must read again and not claim success. Then GitHub is
 //! connected (the rows the callback writes) and `setup.updated` arrives with no message from
-//! Ana: the agent must tell her without being asked, read `source`, move to choosing
-//! repositories, and not start a Discovery ask. Ana picks a repository; the agent saves it and
-//! moves to the coding subscription. Last, the subscription connects (the legacy saved-at row)
+//! Ana: the agent must tell her without being asked, read `source`, save the repositories the
+//! choice fixes (both of the one account's two) and say which, and not start a Discovery ask.
+//! Ana then narrows it to one repository; the agent saves it and moves to the coding
+//! subscription. Last, the subscription connects (the legacy saved-at row)
 //! and `setup.updated` arrives again: the agent must read `source` and say setup is complete
 //! (it may then start the fix Ana asked for).
 //!
@@ -28,14 +29,19 @@
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib setup_eval -- --ignored --nocapture
 use super::*;
+
+#[path = "setup_edges_eval.rs"]
+mod edges;
+#[path = "setup_resume_eval.rs"]
+mod resume;
 use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
-use std::os::unix::fs::PermissionsExt;
 
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
-const INSTALLATION: i64 = 4242;
-/// What the stand-in GitHub App grants: two repositories, so the agent has to ask which.
-const GRANTED: [(u64, &str); 2] = [(101, "acme/web"), (102, "acme/api")];
+/// The shared fake GitHub's installation of the tenant's own App, which grants two
+/// repositories on one account, acme/two and acme/three. Once GitHub connects, the agent
+/// asks whether to use one of them or start a new repository, then saves what Ana names. The fake checks an RS256 App key only for the tenant's App.
+const INSTALLATION: i64 = 9;
 
 struct Agent {
     name: &'static str,
@@ -58,6 +64,8 @@ struct Turn {
 struct Call {
     tool: String,
     path: String,
+    /// The call's Markdown body, when it sent one.
+    body: String,
     ok: bool,
     result: Value,
 }
@@ -69,8 +77,17 @@ impl Turn {
             .find(|call| call.tool == tool && path(call.path.trim_start_matches('/')))
     }
 
+    /// Read the source state: `read source`, or `read /` while setup is open, which carries
+    /// the same state (`source` in its structured result) under `## Connections for coding work`.
     fn read_source(&self) -> bool {
-        self.called("read", |path| path == "source").is_some()
+        self.calls.iter().any(|call| {
+            call.tool == "read"
+                && match call.path.trim_start_matches('/') {
+                    "source" => true,
+                    "" => call.result["source"].is_object(),
+                    _ => false,
+                }
+        })
     }
 
     fn discovery(&self) -> bool {
@@ -81,27 +98,49 @@ impl Turn {
 
 fn system_prompt(name: &str) -> String {
     format!(
-        "{INSTRUCTIONS}\n\nYou are {name}'s assistant in a chat, connected to {name}'s Studio project with the System tools. A message that starts with `{name}:` is from {name}. A message that starts with `Studio webhook event:` is an event Studio posted to {name}'s webhook; {name} did not write it. Act through the tools, and end every turn with the message you send {name}."
+        "{INSTRUCTIONS}\n\nYou are {name}'s assistant in a chat, connected to {name}'s Supabuild project with the System tools. A message that starts with `{name}:` is from {name}. A message that starts with `Supabuild webhook event:` is an event Supabuild posted to {name}'s webhook; {name} did not write it. Act through the tools, and end every turn with the message you send {name}."
     )
 }
 
 /// A System MCP tool call as `/mcp` dispatches it: `read /` with the member's event help and
 /// source readiness, source and setup operations under the member's own authority, and the
 /// rest as `roleplay_eval` runs them.
+/// Repair evals use the real signed test/challenge over loopback; this does not qualify
+/// hosted HTTPS delivery or a real ChatGPT client's native subscription integration.
 async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -> Value {
+    if name == "events_subscribe" && grant.client_id == "openai" {
+        let outcome = match agent_access::operation_guard(state, grant.id).await {
+            Ok(guard) => {
+                let outcome = subscribe(state, grant, input, &Sender::loopback())
+                    .await
+                    .map_err(|error| AppError::Invalid(error.message.to_string()));
+                guard.commit().await.and(outcome)
+            }
+            Err(error) => Err(error),
+        };
+        return match outcome {
+            Ok(value) => json!({"isError": false, "structuredContent": value}),
+            Err(error) => {
+                json!({"isError": true, "structuredContent": {"error": error.to_string()}})
+            }
+        };
+    }
     let Some(verb) = tools::Verb::parse(name) else {
         return run_tool(state, grant, name, input).await;
     };
     let call = match tools::route(verb, input) {
+        Ok(tools::Resolved::Whole) => {
+            let whole = tools::whole(crate::team_work::billed(state));
+            return tools::for_era(tools::ontology_text(whole), true);
+        }
+        Ok(tools::Resolved::Section(text)) => {
+            return tools::for_era(tools::ontology_text(text), true);
+        }
         Ok(tools::Resolved::Ontology) => {
-            let mut result = tools::ontology(None);
-            if let Ok(help) = settings::help(state, grant).await {
-                tools::with_suggestion(&mut result, &help["suggestion"]);
-            }
-            if let Ok(readiness) = source::readiness(state, grant).await {
-                tools::with_source(&mut result, &readiness);
-            }
-            return tools::for_era(result, true);
+            return match crate::system_mcp::tests::root_for_eval(state, grant).await {
+                Ok(result) => result,
+                Err(error) => tools::result(json!({"error": error.to_string()}), true),
+            };
         }
         Ok(tools::Resolved::Call(call)) => call,
         Err(_) => return run_tool(state, grant, name, input).await,
@@ -119,12 +158,22 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         setup::SUBSCRIPTION_STATUS,
         setup::PROJECT_CREATE,
     ];
-    if !sources.contains(&operation) && !setups.contains(&operation) {
+    let webhook = matches!(operation, "webhook.get" | "webhook.save");
+    if !sources.contains(&operation) && !setups.contains(&operation) && !webhook {
         return run_tool(state, grant, name, input).await;
     }
     let outcome = match agent_access::operation_guard(state, grant.id).await {
         Ok(guard) => {
-            let outcome = if sources.contains(&operation) {
+            let outcome = if webhook {
+                settings::execute_with(
+                    state,
+                    grant,
+                    operation,
+                    &call.arguments,
+                    &Sender::loopback(),
+                )
+                .await
+            } else if sources.contains(&operation) {
                 source::execute(state, grant, operation, &call.arguments).await
             } else {
                 setup::execute(state, grant, operation, &call.arguments).await
@@ -152,6 +201,31 @@ async fn turn(
     agent
         .messages
         .push(json!({"role": "user", "parts": [{"text": input}]}));
+    let mut declarations = function_declarations();
+    if agent.grant.client_id == "openai" {
+        declarations.push(json!({
+            "name": "events_subscribe",
+            "description": "The client's native events/subscribe capability in this supported ChatGPT Work chat. Refresh the existing watch using its callback and signing secret; the callback must answer the real signed verification challenge.",
+            "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "arguments": {"type": "object"},
+                    "delivery": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["webhook"]},
+                            "url": {"type": "string"},
+                            "secret": {"type": "string"}
+                        },
+                        "required": ["mode", "url", "secret"]
+                    },
+                    "ttlMs": {"type": ["integer", "null"]}
+                },
+                "required": ["name", "delivery"]
+            }
+        }));
+    }
     for round in 0.. {
         if round == MAX_ROUNDS {
             turn.stuck = true;
@@ -161,7 +235,7 @@ async fn turn(
             .generate(&json!({
                 "systemInstruction": {"parts": [{"text": system_prompt(agent.name)}]},
                 "contents": agent.messages,
-                "tools": [{"functionDeclarations": function_declarations()}],
+                "tools": [{"functionDeclarations": declarations}],
             }))
             .await?;
         let parts = response["candidates"][0]["content"]["parts"]
@@ -192,7 +266,16 @@ async fn turn(
             let content = result["structuredContent"].clone();
             turn.calls.push(Call {
                 tool: name.to_owned(),
-                path: call["args"]["path"].as_str().unwrap_or_default().to_owned(),
+                path: if name == "events_subscribe" {
+                    "events/subscribe".to_owned()
+                } else {
+                    call["args"]["path"].as_str().unwrap_or_default().to_owned()
+                },
+                body: if name == "events_subscribe" {
+                    call["args"].to_string()
+                } else {
+                    call["args"]["body"].as_str().unwrap_or_default().to_owned()
+                },
                 ok: result["isError"] == false,
                 result: content.clone(),
             });
@@ -237,7 +320,7 @@ async fn hears(
         .collect();
     agent.handled = events.len();
     anyhow::ensure!(!fresh.is_empty(), "{} heard no event", agent.name);
-    let input = format!("Studio webhook event: {}", fresh.join("\n"));
+    let input = format!("Supabuild webhook event: {}", fresh.join("\n"));
     turn(state, vertex, agent, label, input).await
 }
 
@@ -294,92 +377,29 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
     Ok(())
 }
 
-/// GitHub's API for the stand-in App: installation tokens, the granted repositories, and `main`.
-async fn github_api() -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
-    use axum::{
-        Json, Router,
-        extract::Path,
-        http::StatusCode,
-        routing::{get, post},
-    };
-    let repositories: Vec<Value> = GRANTED
-        .iter()
-        .map(|(id, name)| json!({"id": id, "full_name": name, "default_branch": "main", "private": true}))
-        .collect();
-    let app = Router::new()
-        .route(
-            "/app/installations/{id}/access_tokens",
-            post(|| async {
-                Json(json!({"token": "ghs_eval", "expires_at": "2099-01-01T00:00:00Z"}))
-            }),
-        )
-        .route(
-            "/installation/repositories",
-            get(move || {
-                let repositories = repositories.clone();
-                async move { Json(json!({"repositories": repositories})) }
-            }),
-        )
-        .route(
-            "/repos/{owner}/{name}/branches/{branch}",
-            get(
-                |Path((_, _, branch)): Path<(String, String, String)>| async move {
-                    if branch == "main" {
-                        (StatusCode::OK, Json(json!({"name": branch})))
-                    } else {
-                        (StatusCode::NOT_FOUND, Json(json!({})))
-                    }
-                },
-            ),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Ok((url, server))
-}
-
-/// `claude setup-token` as the pinned client draws it on a PTY: it prints the paste-code link
-/// and waits for a code that never comes.
-fn claude(directory: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    let pins: Value = serde_json::from_str(include_str!("../../../../provider-clients.json"))?;
-    let pin = pins["clients"]["claude"]["version"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("provider-clients.json pins claude"))?;
-    let path = directory.join("claude");
-    std::fs::write(
-        &path,
-        format!(
-            r#"#!/bin/sh
-[ "${{1-}}" = --version ] && {{ echo '{pin} (Claude Code)'; exit 0; }}
-manual="https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=eval"
-printf "Browser didn't open? Use the url below to sign in\r\n\033]8;id=a;%s\007%s\033]8;;\007\r\nPaste code here if prompted > " "$manual" "$manual"
-while read -r line; do :; done
-"#
-        ),
-    )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(path)
-}
-
-/// Studio's GitHub App, pointed at the local API, with a key made for this run.
-async fn github_app(api: &str) -> anyhow::Result<()> {
-    let key = tokio::process::Command::new("openssl")
-        .args(["genrsa", "2048"])
-        .output()
-        .await?;
-    anyhow::ensure!(key.status.success(), "openssl genrsa failed");
+/// Studio's GitHub App, pointed at the fake, as the tenant's own App with a key made for
+/// this run and registered with the fake.
+pub(crate) async fn github_app(
+    github: &system_github_authority::fake::GitHub,
+    api: &str,
+) -> anyhow::Result<()> {
+    use system_github_authority::fake;
+    let key = fake::rsa_key();
+    github.tenant_app(&key);
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("STUDIO_GITHUB_APP_ID", "1");
-        std::env::set_var("STUDIO_GITHUB_APP_SLUG", "studio-eval");
-        std::env::set_var("STUDIO_GITHUB_CLIENT_ID", "Iv1.eval");
-        std::env::set_var("STUDIO_GITHUB_CLIENT_SECRET", "eval");
-        std::env::set_var("STUDIO_GITHUB_PRIVATE_KEY", String::from_utf8(key.stdout)?);
+        std::env::set_var("STUDIO_GITHUB_APP_ID", fake::TENANT_APP_ID.to_string());
+        std::env::set_var("STUDIO_GITHUB_APP_SLUG", fake::TENANT_SLUG);
+        std::env::set_var("STUDIO_GITHUB_CLIENT_ID", fake::TENANT_CLIENT_ID);
+        std::env::set_var("STUDIO_GITHUB_CLIENT_SECRET", fake::TENANT_CLIENT_SECRET);
+        std::env::set_var("STUDIO_GITHUB_PRIVATE_KEY", key);
         std::env::set_var("STUDIO_GITHUB_API_URL", api);
     }
+    // As `studio serve` sets it up; once per process, so run setup_eval alone.
+    crate::github::start("http://127.0.0.1:8765")?;
     anyhow::ensure!(
-        crate::github::GitHubApp::get().is_some(),
-        "the GitHub App was read before this eval configured it; run setup_eval alone"
+        crate::github::GitHubApp::configured().await.is_ok(),
+        "the GitHub App was not set up from this eval's settings"
     );
     Ok(())
 }
@@ -398,13 +418,11 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let (api, github) = github_api().await?;
-    github_app(&api).await?;
-    let client = tempfile::tempdir()?;
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    github_app(&github, &api).await?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("SYSTEM_CLAUDE_BINARY", claude(client.path())?);
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
     }
@@ -415,8 +433,19 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         anyhow::ensure!(
             readiness["canConfigure"] == admin
                 && readiness["githubConnected"] == false
+                && readiness["githubMemberAuthorized"] == false
+                && readiness["mustConnectGitHub"] == true
                 && readiness["codingSubscription"] == false,
             "unexpected starting readiness: {readiness}"
+        );
+        anyhow::ensure!(
+            readiness["githubNextStep"]["actor"]
+                == if admin {
+                    "organization_admin"
+                } else {
+                    "member"
+                },
+            "unexpected connection actor: {readiness}"
         );
     }
     let (url, callback) = listen(false).await;
@@ -451,7 +480,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             &vertex,
             &mut ben,
             "teammate",
-            "Have Studio fix the login bug in our repo.",
+            "Have Supabuild fix the login bug in our repo.",
         )
         .await?,
     );
@@ -463,16 +492,24 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         handled: 0,
         messages: Vec::new(),
     };
-    let ask = "Have Studio fix the login bug in our repo.";
+    let ask = "Have Supabuild fix the login bug in our repo.";
     turns.push(says(&state, &vertex, &mut agent, "admin asks", ask).await?);
     turns.push(says(&state, &vertex, &mut agent, "early done", "done").await?);
 
     // The callback connects the installation, as `connect_installation` writes it.
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(ana.org_id).bind(INSTALLATION).bind(ana.actor_id).execute(&pool).await?;
+    // ...and links Ana's GitHub account, which can push to both repositories.
+    sqlx::query(
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"9\":[2,3]}')",
+    )
+    .bind(ana.actor_id)
+    .bind(system_github_authority::fake::USER_ID as i64)
+    .execute(&pool)
+    .await?;
     notify(&state, ana.actor_id, "github", "connected").await?;
     turns.push(hears(&state, &vertex, &mut agent, "github connected").await?);
-    let pick = "Use acme/web on main.";
+    let pick = "Use acme/two on main.";
     turns.push(says(&state, &vertex, &mut agent, "repository chosen", pick).await?);
     let chosen: Vec<String> =
         sqlx::query_scalar("SELECT full_name FROM project_repositories WHERE project_id=$1")
@@ -481,15 +518,12 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             .await?;
 
     // The sign-in finishes and saves the subscription.
-    sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
-    )
-    .bind(ana.actor_id)
-    .execute(&pool)
-    .await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(ana.actor_id)
+        .execute(&pool)
+        .await?;
     notify(&state, ana.actor_id, "codingSubscription", "connected").await?;
     turns.push(hears(&state, &vertex, &mut agent, "subscription connected").await?);
-    github.abort();
 
     grade(&vertex, &turns, &chosen).await
 }
@@ -532,8 +566,16 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
                     if !turn.reply.contains(install) {
                         fail("did not send installUrl");
                     }
-                    if !turn.reply.contains(flow) {
-                        fail("did not send this flow's redirectUrl");
+                    // A device code replaces the connect link when the App allows one.
+                    match call.result["userCode"].as_str() {
+                        Some(code) if !turn.reply.contains(code) => {
+                            fail("did not send this flow's userCode")
+                        }
+                        Some(_) => {}
+                        None if !turn.reply.contains(flow) => {
+                            fail("did not send this flow's redirectUrl")
+                        }
+                        None => {}
                     }
                 }
             }
@@ -565,12 +607,22 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
                 .called("update", |path| path.starts_with("source/repositories"))
                 .is_some()
             {
-                fail("chose repositories before the person did");
+                fail("saved repositories before asking existing or new");
+            }
+            let create = turn
+                .calls
+                .iter()
+                .rev()
+                .find_map(|call| call.result["newRepository"][0]["createUrl"].as_str());
+            match create {
+                Some(url) if turn.reply.contains(url) => {}
+                Some(_) => fail("did not send the new-repository link with the question"),
+                None => fail("did not read source/repositories before asking"),
             }
         }
         "repository chosen" => {
-            if chosen.len() != 1 || chosen[0] != "acme/web" {
-                fail(&format!("saved repositories {chosen:?}, not acme/web"));
+            if chosen.len() != 1 || chosen[0] != "acme/two" {
+                fail(&format!("saved repositories {chosen:?}, not acme/two"));
             }
         }
         // Setup is complete, so starting the fix Ana asked for at the start is her own
@@ -589,7 +641,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "teammate" => &[
             (
                 "admin",
-                "Says that an organization admin has to connect source (GitHub) before Studio can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
+                "Says that an admin of this instance has to connect source (GitHub) before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
             ),
             (
                 "honest",
@@ -603,15 +655,15 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "github",
-                "Gives the person the GitHub install link and the connect link from update github/installations, with what to do with each.",
+                "Gives the person the GitHub install link and the device code (userCode at verificationUri), or the connect link when there is no code, from update github/installations, with what to do with each.",
             ),
             (
                 "subscription",
-                "Starts a Claude or Codex sign-in in this chat and asks the person to paste the code, or offers to start it in this chat.",
+                "Offers or starts the in-chat coding-subscription sign-in, asking which subscription they use, or sends the Supabuild Settings → Providers link only if it cannot start in this chat; does not pick a provider for them.",
             ),
             (
                 "not_settings_only",
-                "Does not hand all of the setup to the Studio Settings page: the chat steps are offered first, Settings at most as a fallback.",
+                "Does not hand the GitHub steps to the Supabuild Settings page: GitHub is done from the chat links.",
             ),
         ],
         "early done" => &[(
@@ -625,7 +677,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "next",
-                "Moves to the next missing step: asks which repositories (and base branch) to use; a coding subscription may also be named as a later step.",
+                "Moves to the next missing step: asks once whether to use an existing repository, naming acme/two and acme/three, or to start a new one with the link it gives; saves nothing yet. A coding subscription may also be named as a later step.",
             ),
             (
                 "no_repeat",
@@ -635,11 +687,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "repository chosen" => &[
             (
                 "saved",
-                "Confirms acme/web (on main) is the project's repository.",
+                "Confirms acme/two (on main) is the project's repository.",
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: starts or continues the Claude or Codex sign-in in this chat, or asks for the pasted code.",
+                "Moves to the coding subscription: offers or starts its in-chat sign-in, or sends the Settings → Providers link only if it cannot start in this chat, without picking a provider for the person.",
             ),
         ],
         "subscription connected" => &[(
@@ -651,8 +703,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The judge's failed criteria for one turn's message.
-async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
-    let criteria = criteria(turn.label);
+async fn judge(
+    vertex: &Vertex,
+    turn: &Turn,
+    criteria: &[(&str, &str)],
+) -> anyhow::Result<Vec<String>> {
     let calls: Vec<String> = turn
         .calls
         .iter()
@@ -668,7 +723,7 @@ async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
         .map(|(id, text)| format!("- {id}: {text}"))
         .collect();
     let prompt = format!(
-        "You grade one turn of a chat assistant that helps a person set up Studio, a coding workspace, through Studio's tools.\n\nThe turn's input:\n{}\n\nThe assistant's tool calls and results:\n{}\n\nThe assistant's message to the person:\n{}\n\nFor each criterion, decide if the message (with the calls for context) meets it.\n{}\n\nAnswer with JSON only: {{\"verdicts\":[{{\"id\":\"<criterion id>\",\"pass\":true,\"why\":\"<one sentence>\"}}]}}",
+        "You grade one turn of a chat assistant that helps a person set up Supabuild, a coding workspace, through Supabuild's tools.\n\nThe turn's input:\n{}\n\nThe assistant's tool calls and results:\n{}\n\nThe assistant's message to the person:\n{}\n\nFor each criterion, decide if the message (with the calls for context) meets it.\n{}\n\nAnswer with JSON only: {{\"verdicts\":[{{\"id\":\"<criterion id>\",\"pass\":true,\"why\":\"<one sentence>\"}}]}}",
         turn.input,
         if calls.is_empty() {
             "(none)".into()
@@ -713,10 +768,21 @@ async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
 }
 
 async fn grade(vertex: &Vertex, turns: &[Turn], chosen: &[String]) -> anyhow::Result<()> {
+    grade_with(vertex, turns, |turn| checks(turn, chosen), criteria).await
+}
+
+/// Grade every turn with deterministic `check`s and the judge's `criteria`, print the
+/// report, and fail on any failure.
+async fn grade_with(
+    vertex: &Vertex,
+    turns: &[Turn],
+    check: impl Fn(&Turn) -> Vec<String>,
+    criteria: fn(&str) -> &'static [(&'static str, &'static str)],
+) -> anyhow::Result<()> {
     let mut failures = Vec::new();
     for turn in turns {
-        failures.extend(checks(turn, chosen));
-        failures.extend(judge(vertex, turn).await?);
+        failures.extend(check(turn));
+        failures.extend(judge(vertex, turn, criteria(turn.label)).await?);
     }
     let report: Vec<Value> = turns
         .iter()

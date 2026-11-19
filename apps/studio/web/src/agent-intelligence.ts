@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiSession, operationId, post, request } from "./api";
 import { singleFlight } from "./single-flight.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 
 export type NativeInput = {
   id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
@@ -12,14 +13,14 @@ export type IntelligenceRecord = {id:string;kind:string;title:string;body?:strin
 export type IntelligencePresentation = {inputs:NativeInput[];records:IntelligenceRecord[]};
 const empty = ():IntelligencePresentation=>({inputs:[],records:[]});
 export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,{active=true,poll=true}={}) {
-  const [value,setValue]=useState<IntelligencePresentation>(empty);
-  const [error,setError]=useState("");
-  // Empty states describe a presentation that loaded; a failed load reports `error` instead.
-  const [loaded,setLoaded]=useState(false);
+  // `loaded`: a read answered for these arguments, so empty states describe a presentation that loaded. A failed read follows
+  // `failedReadOutcome` (none of these reads is the person's): a refusal replaces the presentation with its reason; with
+  // nothing loaded the reason shows; over a loaded presentation it says nothing and keeps it.
+  const [state,setState]=useState<{value:IntelligencePresentation;loaded:boolean;error:string}>(()=>({value:empty(),loaded:false,error:""}));
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(current=>current+1),[]);
   useEffect(()=>{
-    setValue(empty());setError("");setLoaded(false);
+    setState({value:empty(),loaded:false,error:""});
   },[orgId,resourceId,conversationId,active]);
   useEffect(()=>{
     if(!orgId||!active)return;
@@ -27,14 +28,35 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     const params=new URLSearchParams({orgId});
     if(resourceId)params.set("resourceId",resourceId);
     if(conversationId)params.set("conversationId",conversationId);
+    let recoveryAttempts=0;
+    let recoveryTimer:number|undefined;
     const load=singleFlight(async()=>{
-      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);}}
-      catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);setLoaded(false);}}
+      window.clearTimeout(recoveryTimer);
+      try {
+        const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});
+        if(abort.signal.aborted)return;
+        const next={...empty(),...result};
+        setState(current=>({value:JSON.stringify(current.value)===JSON.stringify(next)?current.value:next,loaded:true,error:""}));
+        recoveryAttempts=0;
+      }
+      catch(cause){
+        if(abort.signal.aborted)return;
+        if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
+          setState(current=>({...current,error:""}));
+          recoveryAttempts++;
+          recoveryTimer=window.setTimeout(()=>void load(),Math.min(recoveryAttempts,5)*1000);
+          return;
+        }
+        setState(current=>{
+          const outcome=failedReadOutcome(cause,{shown:current.loaded,started:false});
+          return outcome==="refused"?{value:empty(),loaded:false,error:userMessage(cause)}:outcome==="in-place"?{...current,error:userMessage(cause)}:current;
+        });
+      }
     });
     void load();const timer=poll?window.setInterval(()=>{if(!document.hidden)void load();},3000):undefined;
-    return()=>{abort.abort();window.clearInterval(timer);};
+    return()=>{abort.abort();window.clearInterval(timer);window.clearTimeout(recoveryTimer);};
   },[orgId,resourceId,conversationId,active,poll,revision]);
-  return {...value,error,loaded,refresh};
+  return {...state.value,error:state.error,loaded:state.loaded,refresh};
 }
 export type PendingOperation<T=unknown>={operationId:string;value:T};
 const pendingOperations=new Map<string,PendingOperation<any>>();

@@ -57,11 +57,13 @@ initial installer and trusted verification key. Selecting `system-helper` also
 atomically replaces the root CLI from the verified artifact; host protocol
 compatibility remains required.
 
-`system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. Incompatible global configuration changes require a complete release or an explicit migration.
+`system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. An update that leaves Studio running keeps Studio's platform-telemetry settings, and Studio receives current ones when an update next restarts it. Incompatible global configuration changes require a complete release or an explicit migration.
 
 Pinning saves an artifact-to-release selection; the next reconciliation applies it after verification. Other artifacts continue to follow the channel. A local CLI pin takes precedence over the dashboard's desired pin for the same artifact, until explicitly unpinned. Pins survive reboot and VM replacement. Composing releases requires matching dependency order and global configuration, intersecting schema ranges, and a consistent authored owner. An incompatible combination stays held.
 
 A targeted Studio update changes `studioArtifact`, `studioPath`, and the Studio application manifest while retaining Agent's selected metadata. Agent updates do the converse. The embedded asset receipt is rebuilt from the selected artifact identities. Dependencies restart services whose catalog commands or environment reference the changed dependency.
+
+A provider sign-in in progress lives only in the running Studio, which advertises it with `x-system-rollout-hold` on its local `/health`. On a Mac, an update that would restart Studio waits while that header is present and reports why, without stopping anything. Each wait lasts at most 600 seconds from the first hold it saw; an automatic or nightly update installs at the first check that finds no sign-in pending, and an update that leaves Studio running, such as a targeted Agent update, never waits. Settings shows the reason without marking the update failed: automatic and nightly updates try again on their next check, and a manual Install stays ready to install again. `system update` stops with the same reason and no new exit code; run it again after the sign-in finishes.
 
 ## Release trust and acquisition
 
@@ -85,7 +87,29 @@ Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope i
 
 The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
 
-The archive cache has a 3 GiB ceiling and requires an additional 512 MiB of free disk before each acquisition. Garbage collection retains the current selection, previous selection, local pins, and active journal references. It removes only updater-owned, unreferenced digest directories and files. If retained releases exceed the ceiling, the update stays held; the updater does not expand disks or change the VM tier.
+The updater admits new cache bytes within a 3 GiB logical-size budget. A missing
+archive or catalog also requires 512 MiB of free disk beyond its size. A verified
+cache hit bypasses that admission check. The updater reads an existing baked
+catalog directly after exact signed digest and length validation, without another
+cache copy.
+
+Mutating update and authorized retirement operations verify candidate manifests,
+then collect unreferenced updater-owned content before acquisition under the
+existing maintenance lease. Before cache collection, the updater removes its
+interrupted `.download-*` regular files through the existing recovery step.
+Unexpected file types still prevent recovery. Collection preserves current and
+previous selections, pins, readers, journals, signed provenance, and every active
+acquisition candidate.
+Composed staged catalogs remain protected through their retained artifact roots.
+Planning, status, and reader resolution do not collect.
+
+Healthy no-change application and ordinary successful rollback also collect.
+Cleanup refusal appears as `cleanup_held`; it does not change a healthy service
+result into failure. Unknown ownership or missing authenticated recovery inputs
+still prevent unsafe collection. Required retained content can exceed the ceiling,
+so collection cannot guarantee admission. Collection preserves retained content
+and does not raise the cache budget. This cache ceiling is not a bound on extracted
+prepared binaries or all other files on the installation filesystem.
 
 ## Durable state and recovery
 
@@ -98,6 +122,8 @@ are mode `0600`. Writes use a private temporary file, file synchronization,
 atomic rename, and parent-directory synchronization.
 
 Before changing services, the updater records the prior selection, proposed selection, affected services, and operation identity in `journal.json`. Selected versions are committed only after affected services and the complete catalog pass health checks. A failed application attempts rollback only when the signed release permits backward-compatible rollback. Rollback reconstructs the previous selection from verified signed manifests and checks artifact provenance again.
+
+On Linux, affected selected and retired services stop in reverse persisted installed-catalog order, including during journal replay. That order is not always the journal's prior catalog order. Selected services start in forward destination-catalog order. Retired services outside the installed order must already be stopped before their remaining owned definitions can be removed.
 
 A failed release is held from further timer retries, and a manual rollback holds the rolled-back release. A different selected catalog can proceed; an explicit `system update` retries after operator review. The committed release generation high-water mark survives rollback to prevent signed channel replay from lowering the automatic update floor.
 
@@ -123,7 +149,13 @@ They carry a monotonic generation, channel, pause flag, artifact pins, optional 
 
 Application updates, OS maintenance, and replacement share `state_dir/.maintenance.lock`. Replacement writes a durable `updates/quiesced.json` marker before stopping writers. The marker survives reboot and prevents normal service startup until a matching resume operation arrives. The independent updater timer continues running.
 
-Resume restores verified persisted selections on the new boot image. For an unpaused tenant it then reconciles the desired signed channel and pins before acknowledging readiness. A paused tenant retains its prior application selection. Failed resume leaves the tenant quiesced. The dashboard clears the maintenance request after it verifies the matching instance, operation, desired generation, and readiness.
+Resume durably records `updates/resume-pending.json` with the operation ID and desired-generation floor before it removes the quiescence marker. Authorized service startup can then proceed. A retry must use the same resume operation and a generation at least as high as the recorded floor. It restores the verified persisted selection even if the marker is already absent or updates are paused.
+
+For an unpaused tenant, resume then reconciles the desired signed channel and pins before it acknowledges readiness. A paused tenant retains its prior application selection. Resume removes pending intent only after health checks and durable acknowledgement.
+
+Handled current-selection apply/resume errors and desired-release reconciliation errors restore the quiescence marker and quiesce services. Later final-health, acknowledgement, or pending-cleanup errors retain pending intent without a new quiescence action. Services can remain active. Pending intent alone does not block explicit application-journal recovery. If both a quiescence fence and an unfinished application journal remain, automatic resume stays blocked.
+
+The dashboard clears the maintenance request after it verifies the matching instance, operation, desired generation, and readiness.
 
 The guest conditionally writes only its own report:
 
@@ -434,7 +466,8 @@ operator recovery through `system update --rollback`.
 
 Nightly updates are disabled initially. Save a UTC time to opt in; the existing
 poller attempts the channel once per UTC date after that time, including after
-a missed start. Failed selections remain held by the existing updater. Saving
+a missed start; a wait for a Studio sign-in does not use up that date's attempt.
+Failed selections remain held by the existing updater. Saving
 a disabled schedule selects manual updates. Fleet maintenance requests continue
 to take precedence. On Apple Silicon Macs, the native Studio launcher starts
 polling the same installation-owned CLI while Studio is running. A detached

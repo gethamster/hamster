@@ -20,7 +20,11 @@ fn field(value: &Value, key: &str) -> AppResult<String> {
         .as_str()
         .filter(|value| !value.is_empty() && value.len() <= 65_536)
         .map(str::to_owned)
-        .ok_or_else(|| AppError::Invalid("Invalid credential document.".into()))
+        .ok_or_else(|| {
+            AppError::Invalid(
+                "The credential is missing a value. Paste the complete credential file.".into(),
+            )
+        })
 }
 fn document(value: &str) -> AppResult<Value> {
     serde_json::from_str(value)
@@ -88,13 +92,13 @@ pub(super) fn prepare(
             let payload = access
                 .split('.')
                 .nth(1)
-                .ok_or_else(|| AppError::Invalid("Invalid Codex access token.".into()))?;
+                .ok_or_else(|| AppError::Invalid("Supabuild cannot use this Codex token. Sign in with Codex again and paste the new token.".into()))?;
             let claims: Value = serde_json::from_slice(
                 &base64::engine::general_purpose::URL_SAFE_NO_PAD
                     .decode(payload)
-                    .map_err(|_| AppError::Invalid("Invalid Codex access token.".into()))?,
+                    .map_err(|_| AppError::Invalid("Supabuild cannot use this Codex token. Sign in with Codex again and paste the new token.".into()))?,
             )
-            .map_err(|_| AppError::Invalid("Invalid Codex access token.".into()))?;
+            .map_err(|_| AppError::Invalid("Supabuild cannot use this Codex token. Sign in with Codex again and paste the new token.".into()))?;
             let account = tokens["account_id"]
                 .as_str()
                 .or_else(|| claims["https://api.openai.com/auth"]["chatgpt_account_id"].as_str())
@@ -194,15 +198,19 @@ pub(super) fn prepare_oauth(
         return Err(AppError::Forbidden);
     }
     let token = input(values, "oauthAccessToken")?;
-    let payload = token
-        .split('.')
-        .nth(1)
-        .ok_or_else(|| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
+    let payload = token.split('.').nth(1).ok_or_else(|| {
+        AppError::Invalid("Cursor sent a token Supabuild cannot use. Start sign-in again.".into())
+    })?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload)
-        .map_err(|_| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
-    let claims: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
+        .map_err(|_| {
+            AppError::Invalid(
+                "Cursor sent a token Supabuild cannot use. Start sign-in again.".into(),
+            )
+        })?;
+    let claims: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::Invalid("Cursor sent a token Supabuild cannot use. Start sign-in again.".into())
+    })?;
     let expiry = claims["exp"]
         .as_i64()
         .filter(|expiry| *expiry > chrono::Utc::now().timestamp())

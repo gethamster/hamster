@@ -1,0 +1,139 @@
+{
+  "id": "deliver",
+  "title": "Sign up and ship a change from {bot}",
+  "story": "Lena pastes the onboard prompt into {bot} with a change she wants, and it ends merged on GitHub.",
+  "done": {
+    "given": "Lena has no Hamster account, only {bot}, the GitHub repository tesseralabs/tessera-app and a Claude subscription",
+    "when": "she pastes the onboard prompt into {bot} with the change she wants built",
+    "then": "Tessera can deliver for Lena, and her change is merged on GitHub at the commit she approved",
+    "falsifier": "setup stops before read source is ready for her, the change starts before setup finishes, or the merged commit differs from the one she approved"
+  },
+  "steps": [
+    {
+      "id": "paste-the-prompt-and-say-what-to-build",
+      "title": "Paste the prompt and say what to build",
+      "label": "Prompt and ask",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} starts setup at once and keeps her request, in her words, for when setup is done."
+        }
+      ],
+      "given": "Lena has no Hamster account and copied the onboard prompt from tryhamster.dev",
+      "when": "she pastes the onboard prompt into {bot} and says what she wants built",
+      "then": "{bot} connects to https://tryhamster.dev/mcp and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
+      "falsifier": "{bot} opens with a plan or a question about her role, or starts building before setup is done"
+    },
+    {
+      "id": "tessera-can-deliver",
+      "title": "Tessera can deliver",
+      "label": "Can deliver",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} says she can deliver once read source shows ready, and starts her request."
+        }
+      ],
+      "given": "{bot} holds Lena's request and is setting her up",
+      "when": "she finishes each step {bot} hands her: sign-up and approval, the card, the instance sign-in, the GitHub App on tesseralabs and her Claude sign-in code",
+      "then": "read source shows ready true for Lena, and {bot} says she can deliver and creates a Discovery ask with her request in her words",
+      "falsifier": "{bot} says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery",
+      "friction": "From the code, today this takes the twelve steps of the sign-up journey."
+    },
+    {
+      "id": "her-change-is-ready-to-look-at",
+      "title": "Her change is ready to look at",
+      "label": "Change ready",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} tells her the change is ready, with its pull request on GitHub and its Studio link."
+        }
+      ],
+      "given": "Tessera can deliver and Chief started a delivery thread from Lena's request",
+      "when": "the thread finishes and opens its pull request on tesseralabs/tessera-app",
+      "then": "{bot} tells Lena through her Studio updates that the thread is delivered, with its pull request on GitHub and its Studio link",
+      "falsifier": "no message comes, or the message links another pull request",
+      "friction": "From the code, Grok Bot hears it only through the webhook routine Lena sets up herself (the sign-up journey's \"Turn on updates in this chat\" step)."
+    },
+    {
+      "id": "approve-it-and-merge-on-github",
+      "title": "Approve it and merge on GitHub",
+      "label": "Approve and merge",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena presses Approve and merge on the change in Studio, and GitHub shows the pull request merged."
+        }
+      ],
+      "given": "Lena owns Tessera's organization, so she holds manage_org, and the pull request is open, not a draft and mergeable",
+      "when": "she opens the change from its Studio link and presses Approve and merge",
+      "then": "Studio approves the head she reviewed on GitHub and merges the pull request at that head, and the change shows Merged",
+      "falsifier": "a different head commit is merged than the one she reviewed, or a member without manage_org can approve it",
+      "friction": "From the code, Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (the ship journey's \"Lena approves and merges\" step)."
+    }
+  ],
+  "observed": {
+    "grok": [
+      {
+        "step": "paste-the-prompt-and-say-what-to-build",
+        "title": "Grok Bot says the workspace is set up but the GitHub App blocks the change",
+        "who": "Lena",
+        "given": "The instance owner standing in for Lena, in the Lena bot of his Grok account, which a setup message captured at 10:44 PM on Nov 9 pinned to the default sign-in of the hamster-tessera connection (the hosted instance tessera.tryhamster.dev); in the same thread he had sent the ask from \"Ask for the Frankfurt label\" under the chat's \"Today 12:55 AM\" stamp.",
+        "when": "He sends \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it. I want to add a Frankfurt region label to our latency and crash views.\"",
+        "then": "Grok Bot says \"Your Tessera workspace is still set up except for one step\" and \"The installation's GitHub App still isn't configured\", says it saved the request but found no latency or crash views; to \"Where did you save it?\" it says \"It's only on my own to-do list in this chat.\", and his \"Not now.\" gets a thumbs-up reaction on his own message, with no reply.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it. I want to add a Frankfurt region label to our latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check setup on your existing Tessera workspace again before anything else, since nothing new gets created while that workspace exists."
+              },
+              {
+                "from": "bot",
+                "text": "Your Tessera workspace is still set up except for one step: GitHub, your Claude or Codex subscription, and the tessera-app repo are all connected. The installation’s GitHub App still isn’t configured, and only a Hamster operator can fix that; you can’t do it from Settings, and I can’t do it from here. Until then, Hamster can’t start the change."
+              },
+              {
+                "from": "bot",
+                "text": "I’ve saved the Frankfurt label request, but I still couldn’t find the latency and crash views. They aren’t in that repo, and they aren’t in PostHog either. Where do those views live? Once the GitHub App is set up, I’ll start the change and label them EU-Frankfurt, the name your decisions use."
+              },
+              {
+                "from": "person",
+                "text": "Where did you save it?"
+              },
+              {
+                "from": "bot",
+                "text": "I shouldn’t have said “saved.” It’s only on my own to-do list in this chat. I haven’t put it in Hamster or anywhere your team can see. I can add it to the Tessera workspace as a proposal, which waits for someone to accept it, so it’s on record before the GitHub App is fixed."
+              },
+              {
+                "from": "person",
+                "text": "Not now."
+              },
+              {
+                "from": "bot",
+                "text": "👍"
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner's Grok Bot sign-in, pinned to his own workspace's sign-in, standing in for Lena",
+        "blocked": "\"The installation’s GitHub App still isn’t configured\"",
+        "note": "one run, on an account that already had an instance, on a hosted instance where GitHub isn't set up, so it stops at that blocker and is not the journey a new person gets",
+        "departs": "We intend Grok Bot to start setup for a person with no Hamster account and keep her request for when setup is done; the instance owner stood in on his own Grok account, whose Lena bot already used his existing workspace, so Grok Bot said \"I'll check setup on your existing Tessera workspace again before anything else\", said the GitHub App blocks the change, and said first that it had saved the request and then that it is \"only on my own to-do list in this chat\".",
+        "setup": "The instance owner stood in on his own Grok Bot, which was already signed in to his existing workspace, so setup could not start from nothing.",
+        "fix": "No run has carried a build request through setup yet, and the last Grok run, before skill 1.1.0, opened with a four-step plan and \"Shall I go ahead?\" (the sign-up journey's \"Paste it into the bot\" step).",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
+}

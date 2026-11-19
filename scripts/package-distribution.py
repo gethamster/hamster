@@ -5,6 +5,7 @@ import ctypes
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import platform as host_platform
@@ -403,6 +404,21 @@ def export_resources(binary, out, version, root=ROOT):
     shutil.rmtree(resources)
 
 
+def studio_archive(destination, binary, source_commit, app_root, license_path):
+    """Studio's native archive. Its compile no longer embeds the source commit, so the
+    archive names it in bin/studio.revision, which Studio reads beside its executable."""
+    require(hexadecimal(source_commit, 40), 'Invalid qualified Studio source commit')
+    revision = (source_commit + '\n').encode()
+    with tarfile.open(destination, 'w:gz') as archive:
+        archive.add(license_path, arcname='LICENSE')
+        archive.add(Path(binary).resolve(), arcname='bin/studio')
+        member = tarfile.TarInfo('bin/studio.revision')
+        member.size, member.mode = len(revision), 0o644
+        archive.addfile(member, io.BytesIO(revision))
+        archive.add(app_root / 'apps/studio/web/dist', arcname='web')
+        archive.add(app_root / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
+
+
 def agent_scope(profile):
     """Map the packaged execution profile to its public installation scope."""
     require(profile in ('local', 'studio'), 'Unsupported Agent execution profile')
@@ -517,11 +533,7 @@ def main():
     studio_source = images['images']['studio']['sourceCommit']
     assert not run('git', 'diff', studio_source, app_identity['commit'], '--', 'apps/studio', cwd=app_root), 'Qualified Studio authored source differs from this distribution'
     studio = out / f'studio-{metadata["version"]}-{platform}.tar.gz'
-    with tarfile.open(studio, 'w:gz') as archive:
-        archive.add(ROOT / 'LICENSE', arcname='LICENSE')
-        archive.add(Path(args.studio_binary).resolve(), arcname='bin/studio')
-        archive.add(app_root / 'apps/studio/web/dist', arcname='web')
-        archive.add(app_root / 'apps/studio/server/crates/studio-db/migrations', arcname='migrations')
+    studio_archive(studio, args.studio_binary, studio_source, app_root, ROOT / 'LICENSE')
     native_catalogs, catalog_clis = package_native_catalogs(args.native_catalog, out, metadata['version'], cli_overrides)
     cli_archives = {platform: {'asset': cli.name, 'sourceCommit': cli_source}, **catalog_clis}
     # Apply explicit platform CLI inputs after all catalog defaults.

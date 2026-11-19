@@ -314,7 +314,10 @@ pub async fn download(
     Query(target): Query<Target>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "thread_image")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)
@@ -344,9 +347,10 @@ pub async fn download(
             "thread_image_not_in_registry",
         ));
     };
+    let (window, limit) = crate::limits::budget(&binding.tenant_id, "thread-image", caller);
     let permit = app
         .limits
-        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .admit_as(&window, limit, "owner:thread-image")
         .await?;
     let serving = SERVING
         .try_acquire()

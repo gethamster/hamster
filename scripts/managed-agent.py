@@ -43,13 +43,54 @@ def prepare(inputs, identity, destination):
         sys.dont_write_bytecode = before
     revision = package.sdk_identity(source / 'apps/agent')['gitRevision']
     subprocess.run(['git', 'clone', '--quiet', '--mirror', str(inputs / 'sdk.bundle'), str(sdk)], check=True)
-    require(git(sdk, 'rev-parse', 'HEAD') == revision, 'SDK bundle differs from the source-owned Cargo lock')
+    supplied = git(sdk, 'rev-parse', 'HEAD')
+    # Releases reads this commit from the lock (.dagger/agent.json, source_inputs), so the
+    # two differ only when the Releases that queued the build does not read that declaration.
+    require(supplied == revision,
+            f'The sdk source input is adam commit {supplied}, and apps/agent/Cargo.lock pins {revision}. '
+            'Update the Releases service that queued this build: it must take the commit from the recipe.')
     return source, sdk
 
 
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def verdict(artifacts):
+    """The verified oss-verdict build the controller supplied, or None when it supplied none.
+
+    `oss-verdict` is an ordinary Releases application build of that project. The worker
+    has already checked its receipt and bytes against the frozen configuration; this
+    repeats the checks that decide what the sandbox agent delivers: a succeeded build
+    for this platform with its required checks passed, and the selected executable and
+    license matching the receipt.
+    """
+    root = None if artifacts is None else artifacts / 'oss-verdict'
+    if root is None or not (root / 'receipt.json').exists():
+        return None
+    receipt_bytes = (root / 'receipt.json').read_bytes()
+    receipt = json.loads(receipt_bytes)
+    build, outcome = receipt['build'], receipt['result']['outcome']
+    target = {'x86_64': 'linux/amd64', 'aarch64': 'linux/arm64', 'arm64': 'linux/arm64'}.get(platform.machine())
+    require(platform.system() == 'Linux' and build['state'] == 'succeeded' and outcome['status'] == 'succeeded'
+            and build['configuration']['platform'] == target
+            and re.fullmatch('[a-f0-9]{40}', build['source']['commit_sha']),
+            'oss-verdict input is not a succeeded build for this platform')
+    checks = outcome['checks']
+    require({row['name'] for row in checks} == set(build['configuration']['required_checks'])
+            and all(row['passed'] is True for row in checks), 'oss-verdict input lacks its required check evidence')
+    rows = {row['name']: row for row in outcome['artifacts']}
+    files = {}
+    for name in ('oss-verdict', 'LICENSE'):
+        path = root / 'artifacts' / name
+        require(name in rows and path.is_file() and not path.is_symlink()
+                and path.stat().st_size == rows[name]['size'] and digest(path) == rows[name]['sha256'],
+                'oss-verdict input differs from its receipt')
+        files[name] = rows[name]['sha256']
+    return {'directory': root / 'artifacts',
+            'identity': {'commit': build['source']['commit_sha'], 'build': build['id'],
+                         'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'files': files}}
 
 
 def settings():
@@ -63,14 +104,24 @@ def settings():
     return values
 
 
-def build(inputs, identity, output, cache):
+def build(inputs, identity, output, cache, artifacts=None):
     values = settings()
+    delivered = verdict(artifacts)
     compiler = subprocess.check_output(['rustc', '-vV'], text=True)
     sdk_heads = subprocess.check_output(['git', 'bundle', 'list-heads', str(inputs / 'sdk.bundle'), 'HEAD'], text=True).split()
     require(len(sdk_heads) == 2 and re.fullmatch('[a-f0-9]{40}', sdk_heads[0]), 'SDK bundle must contain its exact HEAD')
     key = {'source': identity, 'sdk_commit': sdk_heads[0], 'compiler': compiler,
            'platform': [platform.system(), platform.machine()], 'configuration': values}
+    # Only a build given oss-verdict names it, so every other build keeps its identity.
+    if delivered is not None:
+        key['oss_verdict'] = delivered['identity']
     identifier = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+    # Each execution configuration keeps its own stage and Cargo target directory,
+    # keyed only on its settings, never on the commit. Projects with different
+    # settings then never wait on each other's build-directory lock, and the stable
+    # stage path the binary records always matches the target that linked it.
+    # The commit reaches the package only in manifest.json and the build receipt.
+    configuration = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
     root = cache / 'managed-agent' / identifier
     root.mkdir(parents=True, exist_ok=True)
     with (root / 'build.lock').open('a') as lock:
@@ -96,7 +147,10 @@ def build(inputs, identity, output, cache):
                                 '--execution-profile', values['EXECUTION_PROFILE'], '--sandbox-backend', values['SANDBOX_BACKEND'],
                                 '--model-provider', values['MODEL_PROVIDER'], '--model-id', values['MODEL_ID'],
                                 '--context-window', values['CONTEXT_WINDOW_TOKENS'], '--output', str(artifacts),
-                                '--target-dir', str(cache / 'agent-target')], cwd=source, env=env, check=True)
+                                '--target-dir', str(cache / ('agent-target-' + configuration)),
+                                '--stage-dir', str(cache / ('agent-stage-' + configuration)),
+                                *(['--verdict', str(delivered['directory'])] if delivered is not None else [])],
+                               cwd=source, env=env, check=True)
                 shutil.copyfile(source / 'LICENSE', artifacts / 'LICENSE')
                 files = {path.name: digest(path) for path in artifacts.iterdir() if path.is_file()}
                 require(any(name.endswith('.tar.gz') for name in files), 'Agent package is missing')
@@ -124,9 +178,12 @@ def main():
     parser.add_argument('--identity', default=os.environ.get('RELEASE_SOURCE_IDENTITY'))
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cache', type=Path, default=os.environ.get('CARGO_TARGET_DIR'))
+    parser.add_argument('--artifact-inputs', type=Path, default=os.environ.get('RELEASE_ARTIFACT_INPUTS'),
+                        help='verified artifact inputs; an oss-verdict input is delivered in the sandbox agent')
     args = parser.parse_args()
     require(args.inputs is not None and args.identity is not None and args.cache is not None, 'Verified source inputs and cache are required')
-    build(args.inputs.resolve(), json.loads(args.identity), args.output.resolve(), args.cache.resolve())
+    build(args.inputs.resolve(), json.loads(args.identity), args.output.resolve(), args.cache.resolve(),
+          args.artifact_inputs.resolve() if args.artifact_inputs is not None else None)
 
 
 if __name__ == '__main__':
