@@ -1,8 +1,9 @@
 //! `read source`, and `read`/`update source/repositories`: the person picks their
 //! project's GitHub repositories and base branches from their agent. Choosing repositories
-//! is an organization admin's setting, so, like a person's own decision, it runs under the
-//! member's own `manage_org` authority rather than the grant's project ceiling, and only
-//! ever for the grant's own project.
+//! takes Merge Git on the project, like the Source settings page, so, like a person's own
+//! decision, it runs under the member's own authority rather than the grant's project
+//! ceiling, and only ever for the grant's own project. Connecting GitHub installations and
+//! exporting stay with an organization admin (`manage_org`).
 use crate::{
     AppState,
     agent_access::Grant,
@@ -98,6 +99,7 @@ async fn execute_with(
     args: &Value,
 ) -> AppResult<Value> {
     let admin = is_admin(state, grant).await?;
+    let manages = manages_source(state, grant).await?;
     if operation == READINESS_OPERATION {
         // The account linked before waiting, so a link that lands meanwhile names the
         // account it replaced: another GitHub user, not a renamed login.
@@ -110,7 +112,7 @@ async fn execute_with(
         if args["wait"] == "export" && admin {
             super::source_export::wait(state, grant, args).await?;
         }
-        let mut result = readiness_as(state, grant, admin, &app, None).await?;
+        let mut result = readiness_as(state, grant, admin, manages, &app, None).await?;
         if let Some((previous_id, previous)) = before {
             let now = crate::github::linked_account(&state.pool, grant.actor_id).await?;
             if now.is_some_and(|(id, _)| id != previous_id) {
@@ -119,7 +121,7 @@ async fn execute_with(
         }
         return Ok(result);
     }
-    if !admin {
+    if !manages {
         return Err(AppError::Forbidden);
     }
     let reached = granted(state, &app, grant).await?;
@@ -129,7 +131,7 @@ async fn execute_with(
     if operation == SELECT_OPERATION {
         // GitHub only: choosing GitHub repositories here would silently switch a project off
         // its Our Git source, so that switch stays a deliberate step in Studio.
-        let current = readiness_as(state, grant, true, &app, Some(&reached)).await?;
+        let current = readiness_as(state, grant, admin, manages, &app, Some(&reached)).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
                 "This project uses Our Git. Switching it to GitHub is done in Supabuild at {}, not here.",
@@ -193,12 +195,12 @@ async fn execute_with(
             })
         })
         .collect();
-    let mut result = readiness_as(state, grant, true, &app, Some(&reached)).await?;
+    let mut result = readiness_as(state, grant, admin, manages, &app, Some(&reached)).await?;
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
     let recovery = crate::source::readiness::github_pending_step(
         &result,
-        true,
+        admin,
         if must_link {
             "member_not_authorized"
         } else {
@@ -220,7 +222,7 @@ async fn execute_with(
                 "reason": account.reason,
                 "retryable": account.retryable,
                 "nextStep": if account.retryable || account.reason == "installation_not_connected" || account.reason == "installation_gone" {
-                    crate::source::readiness::github_pending_step(&result, true, account.reason).step
+                    crate::source::readiness::github_pending_step(&result, admin, account.reason).step
                 } else if account.reason == "sandbox_contract_mismatch" {
                     json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
                 } else {
@@ -251,7 +253,8 @@ async fn execute_with(
     // repositories added since where GitHub confirms they can push. Older sandbox access,
     // or a repository past its check limit, still needs this new authorization.
     // Only for a member already authorized with nothing pending: never restart an attempt.
-    result["newRepositoryRefresh"] = if result["githubMemberAuthorized"] == true
+    result["newRepositoryRefresh"] = if admin
+        && result["githubMemberAuthorized"] == true
         && result["githubDeviceCode"] != "waiting"
         && !must_link
     {
@@ -269,9 +272,10 @@ async fn execute_with(
 /// `read source` for the grant's member, as `read /` also shows it.
 pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let admin = is_admin(state, grant).await?;
+    let manages = manages_source(state, grant).await?;
     match GitHubApp::current().await {
-        Ok(app) => readiness_as(state, grant, admin, &Ok(&app), None).await,
-        Err(error) => readiness_as(state, grant, admin, &Err(error), None).await,
+        Ok(app) => readiness_as(state, grant, admin, manages, &Ok(&app), None).await,
+        Err(error) => readiness_as(state, grant, admin, manages, &Err(error), None).await,
     }
 }
 
@@ -288,10 +292,27 @@ pub(super) async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool>
     }
 }
 
+/// The member's own Merge Git on the grant's project: whether they choose and create its
+/// repositories, as the Source settings page allows. Not the grant's project ceiling.
+pub(super) async fn manages_source(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "git_merge")
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(other) => Err(other),
+    }
+}
+
+/// `admin`: the member's own `manage_org`, which also shows exports, connect links and
+/// installation steps. `manages`: their Merge Git on the project, which is `canConfigure`.
 async fn readiness_as(
     state: &AppState,
     grant: &Grant,
     admin: bool,
+    manages: bool,
     app: &AppResult<&GitHubApp>,
     reached: Option<&Reachable>,
 ) -> AppResult<Value> {
@@ -432,7 +453,7 @@ async fn readiness_as(
             }
         }
     }
-    crate::source::readiness::for_member(&mut result, admin);
+    crate::source::readiness::for_manager(&mut result, admin, manages);
     append_recovery(&mut result, &advices);
     Ok(result)
 }
@@ -1480,7 +1501,7 @@ mod tests {
                         ("missing", _) => AuthorizationAction::Start,
                         _ => unreachable!(),
                     };
-                    let read = readiness_as(&state, &grant, true, &Ok(&app), None).await;
+                    let read = readiness_as(&state, &grant, true, true, &Ok(&app), None).await;
                     let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
                     set_progress_for_test(&pool, org, member, None).await?;
                     for (surface, payload) in [("readiness", read?), ("list", listed?)] {
@@ -1968,5 +1989,50 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    /// Choosing a project's repositories from the agent takes Merge Git on the project, as
+    /// in Source settings; exporting stays with an organization admin.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_a_member_who_merges_git_chooses_repositories_but_cannot_export()
+    -> anyhow::Result<()> {
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("mcp_source_contributor", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Contributor','contributor')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            let mut members = Vec::new();
+            for actions in [vec!["git_read", "git_write", "git_merge"], vec!["git_read"]] {
+                let (user, role) = (Uuid::new_v4(), Uuid::new_v4());
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture member')").bind(user).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(user).execute(&pool).await?;
+                sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+                    .bind(role).bind(org).bind(format!("Fixture {role}")).bind(&actions).execute(&pool).await?;
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+                    .bind(Uuid::new_v4()).bind(org).bind(user).bind(role).execute(&pool).await?;
+                members.push(Grant { id: Uuid::new_v4(), actor_id: user, org_id: org, project_id: project, client_id: "fixture".into() });
+            }
+            let (contributor, reader) = (&members[0], &members[1]);
+            let (_, api) = GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            assert_eq!(execute_with(&state, Ok(&app), contributor, READINESS_OPERATION, &Value::Null).await?["canConfigure"], true);
+            assert_eq!(execute_with(&state, Ok(&app), reader, READINESS_OPERATION, &Value::Null).await?["canConfigure"], false);
+            assert!(matches!(execute_with(&state, Ok(&app), reader, LIST_OPERATION, &Value::Null).await, Err(AppError::Forbidden)));
+            assert!(!matches!(execute_with(&state, Ok(&app), contributor, LIST_OPERATION, &Value::Null).await, Err(AppError::Forbidden)));
+            // What stays with an organization admin.
+            for operation in [crate::system_mcp::source_export::EXPORT_CONNECT, crate::system_mcp::source_export::EXPORT_REMOVE] {
+                let args = json!({"kind": "github", "remote": "https://github.com/acme/repo"});
+                let refused = crate::system_mcp::source_export::execute(&state, contributor, operation, &args).await;
+                assert!(matches!(refused, Err(AppError::Forbidden)), "{operation}");
+            }
+            Ok(())
+        }).await
     }
 }

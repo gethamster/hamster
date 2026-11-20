@@ -26,8 +26,9 @@ struct AdminOnly {
     what: &'static str,
     /// The operation an admin runs for it, as the route names it.
     action: &'static str,
-    /// Checked as `people::can_invite`, the invitation refusal's check; otherwise as
-    /// `source::is_admin`, the member's own `manage_org`.
+    /// Checked as `people::can_invite`, the invitation refusal's check; `source.select` as
+    /// the member's own Merge Git on the project; otherwise as `source::is_admin`, the
+    /// member's own `manage_org`.
     invite: bool,
     /// Only a project whose code is on GitHub has it.
     github: bool,
@@ -70,7 +71,7 @@ const ADMIN_ONLY: [AdminOnly; 5] = [
         connects_app: true,
     },
     AdminOnly {
-        what: "Only an admin of this instance may change the project's source or repository choices.",
+        what: "Only an admin of this instance, or a member who can merge Git changes in this project, may change the project's source or repository choices.",
         action: source::SELECT_OPERATION,
         invite: false,
         github: false,
@@ -107,10 +108,12 @@ pub(super) async fn situation(
         you["githubMemberAuthorized"] = source["githubMemberAuthorized"].clone();
         you["mustConnectGitHub"] = source["mustConnectGitHub"].clone();
     }
-    // `read source` sets `canConfigure` from `source::is_admin`, the same check.
-    let manages = match source {
+    // `manages`: the member's own `manage_org`. `read source`'s `canConfigure` is the
+    // project's Merge Git instead, which is `chooses`.
+    let manages = source::is_admin(state, grant).await?;
+    let chooses = match source {
         Some(source) => source["canConfigure"] == true,
-        None => source::is_admin(state, grant).await?,
+        None => source::manages_source(state, grant).await?,
     };
     let mut blocked = Vec::new();
     if let Some(link) = github
@@ -129,7 +132,15 @@ pub(super) async fn situation(
             && (invitations || !entry.invite)
             && (unconnected || !entry.connects_app)
     };
-    let allowed = |entry: &AdminOnly| if entry.invite { invites } else { manages };
+    let allowed = |entry: &AdminOnly| {
+        if entry.invite {
+            invites
+        } else if entry.action == source::SELECT_OPERATION {
+            chooses
+        } else {
+            manages
+        }
+    };
     let missing: Vec<&AdminOnly> = ADMIN_ONLY
         .iter()
         .filter(applies)

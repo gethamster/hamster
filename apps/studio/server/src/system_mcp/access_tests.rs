@@ -250,6 +250,8 @@ fn admin_only(github: bool, connected: bool, invitations: bool) -> Vec<String> {
         .filter(|entry| github || !entry.github)
         .filter(|entry| !connected || !entry.connects_app)
         .filter(|entry| invitations || !entry.invite)
+        // The tests' member is a Contributor, who chooses the project's repositories.
+        .filter(|entry| entry.action != crate::system_mcp::source::SELECT_OPERATION)
         .map(|entry| entry.what.to_owned())
         .collect()
 }
@@ -261,7 +263,8 @@ async fn with_invitations(test: &str) -> anyhow::Result<bool> {
         .await
 }
 
-/// What a Contributor on a GitHub project with a connected App cannot do here, each with the
+/// What a Contributor on a GitHub project with a connected App cannot do here (choosing
+/// the project's repositories is theirs: it takes Merge Git on the project), each with the
 /// operation an admin of this instance runs for it.
 fn contributor_entries() -> Vec<Value> {
     [
@@ -271,10 +274,6 @@ fn contributor_entries() -> Vec<Value> {
             "changes.approve",
         ),
         ("Only an admin of this instance can create a project.", "projects.create"),
-        (
-            "Only an admin of this instance may change the project's source or repository choices.",
-            "source.select",
-        ),
     ]
     .into_iter()
     .map(|(what, action)| {
@@ -727,13 +726,11 @@ async fn postgres_each_entry_follows_its_refusal_check() -> anyhow::Result<()> {
                 json!({"path": "source/project", "body": "Second"}),
             ),
             ("update", json!({"path": "github/installations"})),
-            (
-                "update",
-                json!({"path": "source/repositories", "body": "acme/app"}),
-            ),
         ];
+        // Choosing repositories follows project Merge Git instead: the source tests cover it.
         let actions: Vec<_> = ADMIN_ONLY
             .iter()
+            .filter(|entry| entry.action != crate::system_mcp::source::SELECT_OPERATION)
             .map(|entry| entry.what)
             .zip(calls)
             .collect();

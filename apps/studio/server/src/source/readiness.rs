@@ -527,10 +527,19 @@ const HOSTED_CODING_OPTIONAL: &str = "Coding sessions run on Supabuild's hosted 
 const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
 const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
 
-/// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
-/// them: an admin sets it up themselves, anyone else asks an admin.
+/// [`for_manager`] for a member whose project repository management comes with being an
+/// organization admin.
+#[cfg(test)]
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
-    readiness["canConfigure"] = json!(admin);
+    for_manager(readiness, admin, admin);
+}
+
+/// Adds `canConfigure` and `nextStep`, what to tell the member. `manages`: the member holds
+/// Merge Git on the project, so they choose and create its repositories themselves.
+/// `admin`: they also administer the organization (connect GitHub, export). Anyone else
+/// asks an admin.
+pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
+    readiness["canConfigure"] = json!(manages);
     if readiness["provider"] == "github" {
         if readiness["githubUnavailable"] == true {
             readiness["githubNextStep"] =
@@ -599,10 +608,10 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     if readiness["sourceReady"] == false {
         next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required Supabuild authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support.");
         if super::create::available() {
-            next.push_str(&without_github(url, admin));
+            next.push_str(&without_github(url, admin, manages));
         }
         next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
-        next.push_str(&source_next(readiness, admin, url, hosted));
+        next.push_str(&source_next(readiness, admin, manages, url, hosted));
     }
     if optional_mention {
         next.push(' ');
@@ -625,10 +634,16 @@ const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the 
 /// GitHub is one way to connect code, not a requirement: what a team without it does. An
 /// organization admin's agent can create the repository itself; importing one stays in
 /// Settings, where the person enters the access token.
-fn without_github(url: &str, admin: bool) -> String {
-    if admin {
+fn without_github(url: &str, admin: bool, manages: bool) -> String {
+    if manages {
+        // Exports stay with an organization admin, so only an admin's agent offers one.
+        let export = if admin {
+            " Afterwards the person can keep a copy on GitHub, GitLab, Bitbucket or Gitea: read ontology/source, then update source/export."
+        } else {
+            ""
+        };
         return format!(
-            " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account. Offer to create a repository in Our Git: ask for a name, then call create source/our-git/repositories?key=<key> with the name as body. It adds a first commit and selects the repository, then read source. Afterwards the person can keep a copy on GitHub, GitLab, Bitbucket or Gitea: read ontology/source, then update source/export. To import an existing repository from GitLab, Bitbucket, Gitea or another Git host instead, the person uses Supabuild at {url} with its HTTPS address and an access token. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+            " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account. Offer to create a repository in Our Git: ask for a name, then call create source/our-git/repositories?key=<key> with the name as body. It adds a first commit and selects the repository, then read source.{export} To import an existing repository from GitLab, Bitbucket, Gitea or another Git host instead, the person uses Supabuild at {url} with its HTTPS address and an access token. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
         );
     }
     format!(
@@ -636,7 +651,7 @@ fn without_github(url: &str, admin: bool) -> String {
     )
 }
 
-fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> String {
+fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted: bool) -> String {
     // Without the hosted model the subscription is the other setup step to continue with.
     let carry_on = if hosted {
         "Knowledge, planning and repository-free work can continue."
@@ -669,7 +684,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
         format!("{APP_MISSING} {app_step}{alternative} Tell the person once. {carry_on}")
     } else if readiness["provider"] == "our_git" {
         format!("an admin of this instance can reconnect Our Git in Supabuild at {url}.")
-    } else if admin {
+    } else if manages {
         let mut how = vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
         if readiness["repositories"]
             .as_array()
@@ -680,8 +695,13 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
             );
         }
         format!(
-            "tell the person what is missing ({}), then, as an admin of this instance, they can set it up now: {}.",
+            "tell the person what is missing ({}), then, {}they can set it up now: {}.",
             source_steps(readiness).trim_end_matches('.'),
+            if admin {
+                "as an admin of this instance, "
+            } else {
+                "as a member who can merge Git changes in this project, "
+            },
             how.join(", then ").trim_end_matches('.')
         )
     } else {
