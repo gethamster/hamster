@@ -368,6 +368,8 @@ fn effect(operation: &str) -> Effect {
         "memory.remember"
         | "memory.forget"
         | "knowledge.create"
+        // The person's own reference text, changed in place.
+        | "knowledge.revise"
         | "knowledge.decide"
         // A member's own step on a Source change; approval merges it into the base branch.
         | "changes.submit"
@@ -520,6 +522,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.update",
             "chief.cancel",
             "knowledge.decide",
+            "knowledge.revise",
             "changes.submit",
             "changes.approve",
             "changes.reject",
@@ -1599,6 +1602,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            format!("knowledge/{D}?key=note-1&revision={D}"),
+            Some("---\ntype: note\ntitle: Claim\n---\nStill on it.\n"),
+            "knowledge.revise",
+            json!({"operationId":"note-1","id":D,"revision":D,"content":"---\ntype: note\ntitle: Claim\n---\nStill on it.\n"}),
+        ),
+        (
+            Verb::Update,
             format!("knowledge/{D}/decision?key=decide-1&revision={D}"),
             Some("accept"),
             "knowledge.decide",
@@ -1946,7 +1956,7 @@ fn cancelling_an_ask_is_an_update_to_its_cancellation() {
     for (verb, path) in [
         (Verb::Update, format!("threads/{T}")),
         (Verb::Update, "threads/x".to_owned()),
-        (Verb::Update, format!("knowledge/{D}")),
+        (Verb::Update, "knowledge".to_owned()),
         (Verb::Message, "knowledge".to_owned()),
         (Verb::Create, format!("threads/{T}/questions")),
     ] {

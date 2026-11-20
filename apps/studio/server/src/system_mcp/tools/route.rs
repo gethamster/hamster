@@ -327,7 +327,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 101] = [
+pub(super) static ROUTES: [Route; 102] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -718,6 +718,16 @@ pub(super) static ROUTES: [Route; 101] = [
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
             DECIDE_OPERATION,
         )
+    },
+    // The caller's own reference document, changed in place from their exact bytes with no
+    // agent turn, under their edit permission. Any other document changes through Chief.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        query: &[REVISION],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.revise")
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
     // Changing an existing document still goes through Chief.
@@ -1530,7 +1540,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change a reference document you wrote with update knowledge/<documentId>?key=<key>&revision=<revision> and its full new OKF Markdown as body. Change any other through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

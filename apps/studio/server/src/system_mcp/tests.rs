@@ -4485,6 +4485,194 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_an_author_edits_and_retires_their_own_note() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_own_note", author_edits_and_retires_own_note).await
+}
+
+/// A local session's claim note: an Editor (edit, no approve) touches it in place and releases
+/// it with a retire, without Chief. Someone else's note and a proposal stay out of reach.
+async fn author_edits_and_retires_own_note(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{decider_and_editor, state_for};
+    let state = state_for(pool.clone()).await?;
+    let (decider, editor) = decider_and_editor(&state).await?;
+    let as_member = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let call = |name: &'static str, arguments: Value| as_member(&editor, name, arguments);
+    let note = |body: &str| {
+        format!("---\ntype: note\ntitle: 'Claim: own notes'\n---\n# Claim\n\n{body}\n")
+    };
+    let created = call(
+        "create",
+        json!({"path":"knowledge/notes/claims/own.md?key=claim-1","body":note("Started today.")}),
+    )
+    .await?;
+    assert_eq!(created["isError"], false, "{created}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = created["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Touch in place: same document and path, new content, still reference text.
+    let touch = json!({"path":format!("knowledge/{document}?key=touch-1&revision={revision}"),"body":note("Last touched later.")});
+    let touched = call("update", touch.clone()).await?;
+    assert_eq!(touched["isError"], false, "{touched}");
+    assert_eq!(
+        touched["structuredContent"]["documentId"],
+        document.as_str()
+    );
+    assert!(
+        touched["structuredContent"]["studioUrl"].is_string(),
+        "{touched}"
+    );
+    let replay = call("update", touch).await?;
+    assert_eq!(
+        replay["structuredContent"]["revision"], touched["structuredContent"]["revision"],
+        "a retry returns the first publication: {replay}"
+    );
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    let current = &read["structuredContent"]["document"];
+    assert_eq!(current["standing"], "reference", "{read}");
+    assert_eq!(current["path"], "notes/claims/own.md");
+    assert!(
+        current["content"]
+            .as_str()
+            .unwrap()
+            .contains("Last touched later."),
+        "{read}"
+    );
+    let revision = read["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The new content stays reference text, and only its writer changes it.
+    let proposed = call(
+        "update",
+        json!({"path":format!("knowledge/{document}?key=touch-2&revision={revision}"),"body":"---\ntype: note\ntitle: X\nsupabuild:\n  status: proposed\n---\nX\n"}),
+    )
+    .await?;
+    assert_eq!(
+        proposed["structuredContent"]["error"]["code"], "invalid_input",
+        "{proposed}"
+    );
+    let theirs = as_member(
+        &decider,
+        "update",
+        json!({"path":format!("knowledge/{document}?key=other-1&revision={revision}"),"body":note("Mine now.")}),
+    )
+    .await?;
+    assert_eq!(
+        theirs["structuredContent"]["error"]["code"], "forbidden",
+        "{theirs}"
+    );
+
+    // A proposal is not reference text: it changes through Chief and is decided by approvers.
+    let scope = call(
+        "create",
+        json!({"path":"knowledge/scopes/own.md?key=scope-1","body":"---\ntype: scope\ntitle: Own\nsupabuild:\n  status: proposed\n---\nOwn.\n"}),
+    )
+    .await?;
+    let scope_id = scope["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = scope["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edited = call(
+        "update",
+        json!({"path":format!("knowledge/{scope_id}?key=scope-edit&revision={revision}"),"body":"---\ntype: scope\ntitle: Own\n---\nOwn.\n"}),
+    )
+    .await?;
+    assert_eq!(
+        edited["structuredContent"]["error"]["code"], "conflict",
+        "{edited}"
+    );
+    let retired = call(
+        "update",
+        json!({"path":format!("knowledge/{scope_id}/decision?key=scope-retire&revision={revision}"),"body":"retire"}),
+    )
+    .await?;
+    assert_eq!(
+        retired["structuredContent"]["error"]["code"], "forbidden",
+        "{retired}"
+    );
+
+    // Someone else's note can't be retired without approve, nor one's own rejected.
+    let other = as_member(
+        &decider,
+        "create",
+        json!({"path":"knowledge/notes/other.md?key=other-note","body":note("Theirs.")}),
+    )
+    .await?;
+    let other_id = other["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = other["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let refused = call(
+        "update",
+        json!({"path":format!("knowledge/{other_id}/decision?key=other-retire&revision={revision}"),"body":"retire"}),
+    )
+    .await?;
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"], "forbidden",
+        "{refused}"
+    );
+    let rejected = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=own-reject&revision={revision}"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(
+        rejected["structuredContent"]["error"]["code"], "forbidden",
+        "{rejected}"
+    );
+
+    // Release: the author retires their own note, recorded as a retire.
+    let released = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=release-1&revision={revision}"),"body":"retire\n\nMerged."}),
+    )
+    .await?;
+    assert_eq!(released["isError"], false, "{released}");
+    assert_eq!(
+        released["structuredContent"]["action"], "retire",
+        "{released}"
+    );
+    assert_eq!(
+        released["structuredContent"]["repaired"],
+        "retired reference text"
+    );
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    assert_eq!(
+        read["structuredContent"]["document"]["standing"], "historical",
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["receipts"][0]["action"], "retire",
+        "{read}"
+    );
+    assert_eq!(read["structuredContent"]["receipts"][0]["actor"], "Editor");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
 async fn postgres_a_dictated_rule_is_accepted_without_chief() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_dictated_rule", dictated_rule_is_accepted).await
 }
