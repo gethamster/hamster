@@ -277,7 +277,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": SETUP_UPDATED,
-            "description": r#"A setup step you started finished in the browser, or failed: connecting GitHub, a Claude Code, Codex or Cursor sign-in, or repositories chosen in Supabuild Settings. Always tell the person the summary as a Supabuild update, never a Supabuild one, even when the step was already done, then read source for what remains; they do not need to tell you it is done."#,
+            "description": r#"A setup step you started finished in the browser, or failed: connecting GitHub, a Claude Code, Codex or Cursor sign-in, or repositories chosen in Supabuild Settings. Always tell the person the summary as a Supabuild update, never a Studio one, even when the step was already done, then read source for what remains; they do not need to tell you it is done."#,
             "delivery": ["webhook"],
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "payloadSchema": {
