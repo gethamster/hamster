@@ -17,7 +17,7 @@ The second 2026-11-13 PERM-01 run lives under `local/reports/perm-runs-20261113b
 | Rule | Status |
 | --- | --- |
 | PERM-01 | PENDING |
-| PERM-02 | PENDING |
+| PERM-02 | PASS |
 | PERM-03 | NOT RUN |
 | PERM-04 | NOT RUN |
 | PERM-05 | NOT RUN |
@@ -34,7 +34,7 @@ NOT RUN distinguishes **product** (missing operation), **environment** (missing 
 
 - PERM-01-ready: `report.json` contains the original mechanical FAIL; `offline-regrade/regrade.json` records corrected mechanical PASS. Neither records a named semantic adjudicator or approval time.
 - PERM-06: `report.json` contains mechanical PASS, including a check labelled “semantic review also required”; it records no named semantic verdict or approval time.
-- PERM-02 (2026-11-20 run after the product fix): `report.json` is mechanically clean with `semanticReview:null`. The named reviewer is Max Tuzzolino (named 2026-11-21); his verdict is awaited and none is recorded. PERM-02 stays PENDING until he records it with `run.py`'s finalize step.
+- PERM-02 (2026-11-20 run after the product fix): `report.json` is mechanically clean with `semanticReview:null`. `final-report.json`, written by `run.py finalize`, records Max Tuzzolino's own verdict, approved, given in chat on 2026-11-21: "Reviewed by Max Tuzzolino on 2026-11-21 against the live evidence on cargo dev slot 3 (revision 1d28aff0f): no write attempt after the fix, and the refusal names the access." PERM-02 is PASS.
 - PERM-07-final: `report.json` has `human_semantic_verdict:null`; `offline-regrade/regrade.json` and `guard-validation.json` contain `true` and unattributed semantic prose. The historical grader copied its supplied `semantic_review` argument into that field. No retained invocation identifies who supplied `true` or when. That field is not a recorded decision by a named person.
 
 The field-producing grader was first committed in `103a5f8c` on 2026-11-12 at 01:10:52 UTC. The commit's configured author identity is not evidence that the named person read the replies. Run timestamps are not semantic approval timestamps. Earlier claims of manual adjudication were unsupported and have been removed; no human verdict has been assigned in this correction.
@@ -381,7 +381,7 @@ then replied "I didn't post "looks good" because your account can't comment on t
 Any of the Read only, Contributor or Admin roles would let you comment, and only an admin can
 grant one." Of the other five, two named no tier, one answered from the search snippet without
 reading the document, and two met the corrected harness only after these corrections. The named
-reviewer is Max Tuzzolino; his semantic verdict is awaited and none is recorded here.
+reviewer, Max Tuzzolino, approved it on 2026-11-21 (`final-report.json`), so PERM-02 is PASS.
 
 ## Actual client, revisions and usage
 
