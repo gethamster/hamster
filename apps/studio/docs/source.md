@@ -6,7 +6,8 @@ Managed Releases remains optional and does not authorize source access.
 In Settings, **Instance → Integrations** manages shared GitHub App connections.
 The **Project** section follows Instance: its switcher picks one project, and
 Source, Dependencies, Variables and secrets, and Telemetry apply to that project.
-Members who cannot administer the organization see only Dependencies and Telemetry.
+Members who cannot administer the organization see Dependencies and Telemetry, and
+Source when they hold Merge Git in the project.
 Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
@@ -22,7 +23,7 @@ Disconnecting one installation also removes its project repository selections.
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
-broker provider names. The endpoint requires organization administration.
+broker provider names. The endpoint requires Merge Git in the project.
 
 ## GitHub setup from chat
 
@@ -288,15 +289,20 @@ threads use the project’s current selection to find repositories as needed.
 
 When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
-`GET .../source/our-git/available` (organization administration). Choose
+`GET .../source/our-git/available` (Merge Git in the project). Choose
 repositories and their base branches, then save the selection. Studio enrolls
 any newly selected repository with installation access. The list leaves out, and
 installation access refuses, a repository under another organization's own owner
 (`system-<organization id>`); repositories under any other owner are the
 installation's and every organization may connect them. **Create
-repository** creates a new one. Administrators can still enroll a repository
-directly through `POST .../source/our-git` (with a delivery token) or
-`POST .../source/our-git/installation`.
+repository** creates a new one. A member with Merge Git in the project chooses,
+creates and connects repositories. A repository that no project of the
+organization has connected yet goes to the first project that connects it; a
+repository another project already owns also needs Merge Git in that project.
+Only administrators enroll a repository directly through `POST .../source/our-git`
+(with a delivery token), and only administrators connect GitHub installations or
+export a repository to another host.
+`POST .../source/our-git/installation` follows the member rule above.
 
 ## Import from another Git host
 
