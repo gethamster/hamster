@@ -1,8 +1,11 @@
-# Claim notes
+# Claim notes (fallback)
 
 A claim note says, in the team's published knowledge, that a person is working on one
-idea from a local session. It is a stop-gap until local sessions can join the idea's
-thread. It decides nothing, needs no approval and goes stale on its own.
+idea from a local session. Use it only on an instance that cannot list threads by
+words or let a local session join one (`read threads?q=` or
+`create threads/<threadId>/participants` answers `not_found` or `method_not_allowed`);
+elsewhere the session joins the idea's thread ([skill step 1](../SKILL.md)). A claim
+decides nothing, needs no approval and goes stale on its own.
 
 Publish, refresh or release a claim only after the developer agrees. Tell them in
 plain words ("I'll note in Supabuild that you're on this, so nobody starts the same
@@ -86,8 +89,8 @@ The person who wrote the claim's current text retires it with their edit permiss
 approve permission is not needed. Someone else's claim needs a person with approve, or
 it goes stale on its own. Knowledge has no delete: a retire is how a note ends.
 
-## Replacing claims with threads
+## When the instance supports joining
 
-When local sessions can join an idea's thread, the overlap check reads threads only,
-"claim" becomes "join the idea's thread, or ask Chief to start one", and release becomes linking the
-merged change to it. Live claim notes then go stale on their own.
+Once the instance answers `read threads?q=`, find or ask Chief for the idea's thread,
+join it and record `thread:` in the work file. Release any live claim for the same
+branch with a retire saying the work moved to the thread.

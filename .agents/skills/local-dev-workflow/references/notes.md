@@ -83,7 +83,8 @@ approve (`teammates?grantors=approve`). Do not accept it for them unless they sa
 
 ## Result
 
-Published at close-out, after the change is raised for merge.
+Optional, at close-out, after the change is raised on the thread: the change on the
+thread already shows what came of the work.
 
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
@@ -97,12 +98,12 @@ supabuild:
   rationale: 'Result of local work on <repo> branch <branch> by <name>. Reference only; publication does not accept or approve the work.'
   links:
   - rel: references
-    target: <claim documentId>
+    target: <related decision or note, by documentId or path; or omit links>
 ---
 
 # Result: <one-line idea>
 
-- **Change:** <Our Git commit or change link>
+- **Change:** <the change's link on the thread>
 - **What changed:** <two or three sentences>
 - **What was checked:** <commands, live checks, evals>
 - **Left out:** <what was not done, and why>

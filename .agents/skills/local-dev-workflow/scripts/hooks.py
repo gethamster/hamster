@@ -4,7 +4,8 @@
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Supabuild first and to check for overlapping work.
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
-once per reason and session, to claim larger work and keep lessons and close-out current.
+once per reason and session, to join larger work's thread and keep lessons and close-out
+current.
 `hooks.py signed-in --url <mcp url>` records a fresh sign-in, so a later session start
 can say when the 30-day connection is about to expire. The instance root gives the
 connection's real end; the hook cannot read it, so it tells the agent to, and keeps the
@@ -325,28 +326,42 @@ def start_context(client, root, home, now):
     )
     if branch in MAIN_BRANCHES or not branch:
         lines.append(
-            "This checkout is on the main branch: skip the claim. Suggest a branch "
+            "This checkout is on the main branch: skip the thread. Suggest a branch "
             "before feature work."
         )
         return " ".join(lines)
     work = read_work(root)
     if work is None:
         lines.append(
-            f"Branch '{branch}' has no claim or work file yet. If the developer is "
-            "starting a larger feature, run the overlap check and offer a claim "
-            "before writing any code (skill step 1). For a small fix, skip it and record "
+            f"Branch '{branch}' has no thread or work file yet. If the developer is "
+            "starting a larger feature, run the overlap check, then offer to join the "
+            "idea's thread or to ask Chief to open one, before writing any code (skill "
+            "step 1). For a small fix, skip it and record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}."
         )
     elif work["fields"].get("scale") == "small":
-        lines.append("This branch is marked as a small fix: no claim needed.")
+        lines.append("This branch is marked as a small fix: no thread needed.")
     else:
-        claim = work["fields"].get("claim") or "none"
+        fields = work["fields"]
         unsaved = open_items(work, "lessons")
-        lines.append(
-            f"Resume the work file {WORK_DIR}/{WORK_FILE} (claim: {claim}; "
-            f"{len(unsaved)} unsaved lesson(s)). Check that the claim is still live "
-            "and refresh it if it was last touched more than a day ago."
-        )
+        if fields.get("thread") and fields["thread"] != "none":
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (thread: {fields['thread']}; "
+                f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
+                "since the last session."
+            )
+        elif fields.get("claim") and fields["claim"] != "none":
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (claim: {fields['claim']}; "
+                f"{len(unsaved)} unsaved lesson(s)). Check that the claim is still live "
+                "and refresh it if it was last touched more than a day ago."
+            )
+        else:
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (thread: none; "
+                f"{len(unsaved)} unsaved lesson(s)). If this is a larger feature, look for "
+                "the idea's thread and offer to join it (skill step 1)."
+            )
     return " ".join(lines)
 
 
@@ -371,10 +386,10 @@ def stop_reasons(client, root, home, now):
         if len(names) < UNTRACKED_FEATURE_FILES:
             return []
         return [(
-            "no-claim",
-            f"This branch changes {len(names)} files but has no claim or work file. "
+            "no-thread",
+            f"This branch changes {len(names)} files but has no thread or work file. "
             "Ask the developer whether this is a larger feature; if so, run the "
-            f"overlap check and offer a claim (skill step 1). If not, record "
+            f"overlap check and offer to join the idea's thread (skill step 1). If not, record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}.",
         )]
     if work["fields"].get("scale") == "small":

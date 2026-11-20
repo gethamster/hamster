@@ -108,17 +108,19 @@ A developer's own agent session (Claude Code, Codex or another client) on an oss
 branch applies [local-dev-workflow](.agents/skills/local-dev-workflow/SKILL.md), which
 is repository-local. At session start, read the team's Supabuild over MCP and say how
 many teammate messages wait; help connect it when it is missing, without blocking other
-work. Before writing code for a larger feature, check threads, open proposals, open
-changes and claim notes for the same idea; stop and tell the developer when someone is
-actively on it, and otherwise offer a claim note. Follow the guidance and terms the
-knowledge context returns, and stop before coding against an accepted decision. Save
-each lesson as its own note, raise real design choices as decision proposals, and close
-out with the change raised through Our Git (never GitHub), a short result and the claim
-released. Do not open a thread to mark local work: a thread is a record of one idea
-started from Chief, not an agent (accepted decision `6cbd22ee`), and delivery runs in a
-delivery sandbox. Talk to the developer in plain words, never naming tools, paths or ids,
-and publish nothing without their go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt these
-steps and stay quiet when Supabuild is not connected.
+work. Before writing code for a larger feature, look for the idea's thread
+(`threads?q=`), open changes and open proposals; stop and tell the developer when
+someone is actively on it, otherwise join the matching thread, or ask Chief to open one
+with no delivery sandbox and join that. Follow the guidance and terms the knowledge
+context returns, and stop before coding against an accepted decision. Save each lesson
+as its own note, raise real design choices as decision proposals, and close out by
+pushing the branch to Our Git (never GitHub) and raising it as a change on the thread.
+A thread is a record of one idea started from Chief, not an agent (accepted decision
+`6cbd22ee`), and delivery runs in a delivery sandbox; do not open a thread any other
+way. Claim notes remain only as a fallback for an instance without joins. Talk to the
+developer in plain words, never naming tools, paths or ids, and publish nothing without
+their go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt
+these steps and stay quiet when Supabuild is not connected.
 
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
 change, and use the affected local checks. Follow the user's authorized workflow
