@@ -293,9 +293,10 @@ repositories and their base branches, then save the selection. Studio enrolls
 any newly selected repository with installation access. The list leaves out, and
 installation access refuses, a repository under another organization's own owner
 (`system-<organization id>`); repositories under any other owner are the
-installation's and every organization may connect them. **Connect by name** and
-**Connect repository** (with a delivery token) remain for repositories the
-listing does not show.
+installation's and every organization may connect them. **Create
+repository** creates a new one. Administrators can still enroll a repository
+directly through `POST .../source/our-git` (with a delivery token) or
+`POST .../source/our-git/installation`.
 
 ## Import from another Git host
 
