@@ -4,16 +4,12 @@
 //! the provider on the install's project, so an ask from the chat runs as that member with the
 //! member's access, and revoking that connection stops it.
 use crate::{
-    AppState,
-    agent_access,
+    AppState, agent_access,
     error::{AppError, AppResult},
 };
-use axum::{
-    Json, Router,
-    extract::{Path, State},
-    routing::get,
-};
+use axum::{Json, Router, extract::State, routing::post};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -24,7 +20,16 @@ use uuid::Uuid;
 const OFFER_MINUTES: i32 = 15;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/chat/links/{token}", get(show).post(confirm))
+    // The token travels in the body, never the path, so request logs do not hold it.
+    Router::new()
+        .route("/api/v1/chat/links/lookup", post(show))
+        .route("/api/v1/chat/links/confirm", post(confirm))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Offer {
+    token: String,
 }
 
 pub(super) fn digest(token: &str) -> String {
@@ -72,7 +77,7 @@ async fn live_offer(
     lock: bool,
 ) -> AppResult<sqlx::postgres::PgRow> {
     let sql = format!(
-        "SELECT o.install_id,o.external_user_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.provider,i.project_id,p.name AS project_name FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL WHERE o.token_hash=$1{}",
+        "SELECT o.install_id,o.external_user_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.workspace_name,i.provider,i.project_id,p.name AS project_name FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL WHERE o.token_hash=$1{}",
         if lock { " FOR UPDATE OF o" } else { "" }
     );
     let row = sqlx::query(&sql)
@@ -80,7 +85,9 @@ async fn live_offer(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(AppError::NotFound)?;
-    if row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("used_at").is_some()
+    if row
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("used_at")
+        .is_some()
         || row.get::<bool, _>("expired")
     {
         return Err(AppError::Conflict(
@@ -102,16 +109,35 @@ fn provider(row: &sqlx::postgres::PgRow) -> AppResult<super::Provider> {
 async fn show(
     State(state): State<AppState>,
     user: CurrentUser,
-    Path(token): Path<String>,
+    Json(Offer { token }): Json<Offer>,
 ) -> AppResult<Json<Value>> {
     let mut conn = state.pool.acquire().await?;
     let row = live_offer(&mut conn, &token, false).await?;
+    drop(conn);
     let (org, project): (Uuid, Uuid) = (row.get("org_id"), row.get("project_id"));
-    state.authz.check(user.user_id, org, project, "read").await?;
+    state
+        .authz
+        .check(user.user_id, org, project, "read")
+        .await?;
+    let chat_user: String = row.get("external_user_id");
+    // The chat user's name, so the member sees whose account the link names, not only an id.
+    let name = match super::install(&state, row.get("install_id")).await? {
+        Some(install) => install
+            .provider
+            .user_name(&install, &chat_user)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "chat user name not read");
+                None
+            }),
+        None => None,
+    };
     Ok(Json(json!({
         "provider": provider(&row)?.label(),
-        "externalUserId": row.get::<String, _>("external_user_id"),
-        "workspaceId": row.get::<Option<String>, _>("workspace_id"),
+        "externalUserId": chat_user,
+        "userName": name,
+        "workspaceId": row.get::<String, _>("workspace_id"),
+        "workspaceName": row.get::<Option<String>, _>("workspace_name"),
         "projectName": row.get::<String, _>("project_name"),
     })))
 }
@@ -119,7 +145,7 @@ async fn show(
 async fn confirm(
     State(state): State<AppState>,
     user: CurrentUser,
-    Path(token): Path<String>,
+    Json(Offer { token }): Json<Offer>,
 ) -> AppResult<Json<Value>> {
     let (install, chat_user, project, provider) = {
         let mut conn = state.pool.acquire().await?;
@@ -132,14 +158,21 @@ async fn confirm(
         )
     };
     // Checks `read` on the project for this member; a member without it gets no connection.
-    let grant =
-        agent_access::create_internal(&state, user.user_id, project, provider.as_str(), provider.label()).await?;
+    let grant = agent_access::create_internal(
+        &state,
+        user.user_id,
+        project,
+        provider.as_str(),
+        provider.label(),
+    )
+    .await?;
     let mut tx = state.pool.begin().await?;
     // The offer is used once: a second confirm racing this one finds it used and stops here.
     let row = live_offer(&mut tx, &token, true).await?;
     if row.get::<Uuid, _>("install_id") != install {
         return Err(AppError::Conflict(
-            "This link no longer matches the chat app. Send the app a message to get a new link.".into(),
+            "This link no longer matches the chat app. Send the app a message to get a new link."
+                .into(),
         ));
     }
     sqlx::query("UPDATE chat_link_offers SET used_at=now() WHERE token_hash=$1")
@@ -162,9 +195,11 @@ async fn confirm(
         .await?;
     tx.commit().await?;
     tracing::info!(%install, provider = provider.as_str(), actor = %user.user_id, "chat user linked");
-    if let Err(error) = super::worker::tell_direct(&state, install, &chat_user,
-        "You are linked. Message me here, or mention me in a channel, and I will ask your team's agent.").await
-    {
+    let linked = format!(
+        "You are linked. To ask your team's agent, {}.",
+        provider.how_to_ask()
+    );
+    if let Err(error) = super::worker::tell_direct(&state, install, &chat_user, &linked).await {
         tracing::warn!(%install, %error, "could not confirm the link in the chat");
     }
     Ok(Json(json!({"linked": true})))

@@ -6,7 +6,7 @@ use super::{
     app::{Waiting, redirect_url, wait},
     ingress::request_url,
     public_origin,
-    setup::admin,
+    setup::{admin, revoke_secrets},
 };
 use crate::{
     AppState,
@@ -34,7 +34,8 @@ pub fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Update {
-    config_token: String,
+    /// The provider's one-time token for changing apps (Slack: an app configuration token).
+    provider_token: String,
 }
 
 /// Saves the current manifest to the organization's app. Returns `authorizeUrl` when the
@@ -60,17 +61,31 @@ async fn update(
     let origin = public_origin(&state);
     let redirect = redirect_url(&origin, provider);
     if !redirect.starts_with("https://") {
-        return Err(AppError::Invalid(format!("{} can reach this instance only over HTTPS, so Studio cannot update the app.", provider.label())));
+        return Err(AppError::Invalid(format!(
+            "{} can reach this instance only over HTTPS, so Studio cannot update the app.",
+            provider.label()
+        )));
     }
     let app_id: String = row.get("app_id");
     let added_permissions = provider
-        .update_app(&input.config_token, &app_id, &request_url(&origin, provider, org), &redirect)
+        .update_app(
+            &input.provider_token,
+            &app_id,
+            &request_url(&origin, provider, org),
+            &redirect,
+        )
         .await?;
     let install: Uuid = row.get("id");
     if !added_permissions {
-        sqlx::query("UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1")
+        // A consent still waiting from an earlier update keeps the old version: the provider
+        // reports new permissions only once, so the app is current only after that consent.
+        sqlx::query(
+            "UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
+        )
             .bind(install)
             .bind(provider.app_version())
+            .bind(org)
+            .bind(provider.as_str())
             .execute(&state.pool)
             .await?;
         tracing::info!(%org, %install, app = %app_id, "chat app updated");
@@ -87,23 +102,42 @@ async fn update(
     let next = Uuid::new_v4();
     let client_ref = copy_secret(install, next, client_reference).await?;
     let verification_ref = match row.get::<Option<String>, _>("verification_reference") {
-        Some(reference) => Some(copy_secret(install, next, reference).await?),
+        Some(reference) => match copy_secret(install, next, reference).await {
+            Ok(copied) => Some(copied),
+            Err(error) => {
+                revoke_secrets(vec![(next, vec![client_ref])]).await;
+                return Err(error);
+            }
+        },
         None => None,
     };
     let client_id: String = row.get("client_id");
-    let authorize_url = provider.authorize_url(&client_id);
-    let url = wait(&state, org, provider, user.user_id, Waiting {
-        install: next,
-        app_id: &app_id,
-        client_id: &client_id,
-        client_ref: &client_ref,
-        verification_ref: verification_ref.as_deref(),
-        authorize_url: &authorize_url,
-        project: row.get("project_id"),
-        verified: row.get("verified"),
-    }, &redirect)
-    .await?;
-    Ok(Json(json!({ "authorizeUrl": url })))
+    let saved = wait(
+        &state,
+        org,
+        provider,
+        Waiting {
+            install: next,
+            app_id: &app_id,
+            client_id: &client_id,
+            client_ref: &client_ref,
+            verification_ref: verification_ref.as_deref(),
+            project: row.get("project_id"),
+            verified: row.get("verified"),
+        },
+        &redirect,
+    )
+    .await;
+    if saved.is_err() {
+        revoke_secrets(vec![(
+            next,
+            std::iter::once(client_ref)
+                .chain(verification_ref)
+                .collect(),
+        )])
+        .await;
+    }
+    Ok(Json(json!({ "authorizeUrl": saved? })))
 }
 
 async fn copy_secret(from: Uuid, to: Uuid, reference: String) -> AppResult<String> {

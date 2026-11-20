@@ -52,11 +52,19 @@ pub fn router() -> Router<AppState> {
 
 /// Where the provider sends the admin back after the consent page.
 pub(crate) fn redirect_url(origin: &str, provider: Provider) -> String {
-    format!("{}/api/v1/chat/{}/authorized", origin.trim_end_matches('/'), provider.as_str())
+    format!(
+        "{}/api/v1/chat/{}/authorized",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
 }
 
 /// The waiting app, for Settings: what to show and whether the last attempt failed.
-pub(super) async fn pending(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Option<Value>> {
+pub(super) async fn pending(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+) -> AppResult<Option<Value>> {
     let row = sqlx::query(
         "SELECT app_id,failure,created_at FROM chat_setups WHERE org_id=$1 AND provider=$2 AND expires_at>now()",
     )
@@ -76,7 +84,8 @@ pub(super) async fn pending(state: &AppState, org: Uuid, provider: Provider) -> 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Start {
-    config_token: String,
+    /// The provider's one-time token for making apps (Slack: an app configuration token).
+    provider_token: String,
     project_id: Option<Uuid>,
 }
 
@@ -101,7 +110,9 @@ async fn start(
             .fetch_one(&state.pool)
             .await?;
         if !active {
-            return Err(AppError::Invalid("Choose an active project of this organization.".into()));
+            return Err(AppError::Invalid(
+                "Choose an active project of this organization.".into(),
+            ));
         }
     }
     let origin = public_origin(&state);
@@ -113,11 +124,15 @@ async fn start(
         )));
     }
     let events = request_url(&origin, provider, org);
-    let created = provider.create_app(&input.config_token, &events, &redirect).await?;
-    match save(&state, org, provider, user.user_id, input.project_id, &created, &redirect).await {
+    let created = provider
+        .create_app(&input.provider_token, &events, &redirect)
+        .await?;
+    match save(&state, org, provider, input.project_id, &created, &redirect).await {
         Ok(url) => Ok(Json(json!({ "authorizeUrl": url }))),
         Err(error) => {
-            provider.delete_app(&input.config_token, &created.app_id).await;
+            provider
+                .delete_app(&input.provider_token, &created.app_id)
+                .await;
             Err(error)
         }
     }
@@ -128,7 +143,6 @@ async fn save(
     state: &AppState,
     org: Uuid,
     provider: Provider,
-    user: Uuid,
     project: Option<Uuid>,
     created: &super::Created,
     redirect: &str,
@@ -136,7 +150,13 @@ async fn save(
     let install = Uuid::new_v4();
     let client_ref = secret_store::store(install, Uuid::new_v4(), &created.client_secret).await?;
     let verification_ref = match &created.verification {
-        Some(secret) => Some(secret_store::store(install, Uuid::new_v4(), secret).await?),
+        Some(secret) => match secret_store::store(install, Uuid::new_v4(), secret).await {
+            Ok(reference) => Some(reference),
+            Err(error) => {
+                revoke_secrets(vec![(install, vec![client_ref])]).await;
+                return Err(error);
+            }
+        },
         None => None,
     };
     let waiting = Waiting {
@@ -145,11 +165,20 @@ async fn save(
         client_id: &created.client_id,
         client_ref: &client_ref,
         verification_ref: verification_ref.as_deref(),
-        authorize_url: &created.authorize_url,
         project,
         verified: false,
     };
-    wait(state, org, provider, user, waiting, redirect).await
+    let saved = wait(state, org, provider, waiting, redirect).await;
+    if saved.is_err() {
+        revoke_secrets(vec![(
+            install,
+            std::iter::once(client_ref)
+                .chain(verification_ref)
+                .collect(),
+        )])
+        .await;
+    }
+    saved
 }
 
 /// An app that waits for an admin to allow it: a new one, or an existing one whose update
@@ -160,19 +189,24 @@ pub(super) struct Waiting<'a> {
     pub client_id: &'a str,
     pub client_ref: &'a str,
     pub verification_ref: Option<&'a str>,
-    pub authorize_url: &'a str,
     pub project: Option<Uuid>,
     /// The provider already checked the app's request URL.
     pub verified: bool,
 }
 
 /// Saves the waiting row, in place of an earlier one, and returns the consent link.
-pub(super) async fn wait(state: &AppState, org: Uuid, provider: Provider, user: Uuid, app: Waiting<'_>, redirect: &str) -> AppResult<String> {
+pub(super) async fn wait(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+    app: Waiting<'_>,
+    redirect: &str,
+) -> AppResult<String> {
     let token = one_time_token()?;
     let mut tx = state.pool.begin().await?;
     let earlier = drop_pending(&mut tx, org, provider).await?;
     sqlx::query(
-        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,authorize_url,state_hash,project_id,created_by,expires_at,app_version,verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(days=>$12),$13,CASE WHEN $14 THEN now() END)",
+        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,state_hash,project_id,expires_at,app_version,verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10),$11,CASE WHEN $12 THEN now() END)",
     )
     .bind(app.install)
     .bind(org)
@@ -181,10 +215,8 @@ pub(super) async fn wait(state: &AppState, org: Uuid, provider: Provider, user: 
     .bind(app.client_id)
     .bind(app.client_ref)
     .bind(app.verification_ref)
-    .bind(app.authorize_url)
     .bind(digest(&token))
     .bind(app.project)
-    .bind(user)
     .bind(PENDING_DAYS)
     .bind(provider.app_version())
     .bind(app.verified)
@@ -193,11 +225,15 @@ pub(super) async fn wait(state: &AppState, org: Uuid, provider: Provider, user: 
     tx.commit().await?;
     revoke_secrets(earlier).await;
     tracing::info!(%org, install = %app.install, provider = provider.as_str(), app = %app.app_id, "chat app waiting to be allowed");
-    consent_url(app.authorize_url, redirect, &token)
+    consent_url(&provider.authorize_url(app.client_id), redirect, &token)
 }
 
 /// Removes the waiting app's row. Returns its secrets for the caller to revoke after commit.
-async fn drop_pending(tx: &mut sqlx::PgConnection, org: Uuid, provider: Provider) -> AppResult<Secrets> {
+pub(super) async fn drop_pending(
+    tx: &mut sqlx::PgConnection,
+    org: Uuid,
+    provider: Provider,
+) -> AppResult<Secrets> {
     Ok(sqlx::query_as(
         "DELETE FROM chat_setups WHERE org_id=$1 AND provider=$2 RETURNING install_id,array_remove(ARRAY[client_reference,verification_reference],NULL)",
     )
@@ -208,9 +244,14 @@ async fn drop_pending(tx: &mut sqlx::PgConnection, org: Uuid, provider: Provider
 }
 
 fn consent_url(base: &str, redirect: &str, state: &str) -> AppResult<String> {
-    let mut url = reqwest::Url::parse(base)
-        .map_err(|_| AppError::Unavailable("The provider sent a consent page Studio could not read. Try again.".into()))?;
-    url.query_pairs_mut().append_pair("redirect_uri", redirect).append_pair("state", state);
+    let mut url = reqwest::Url::parse(base).map_err(|_| {
+        AppError::Unavailable(
+            "The provider sent a consent page Studio could not read. Try again.".into(),
+        )
+    })?;
+    url.query_pairs_mut()
+        .append_pair("redirect_uri", redirect)
+        .append_pair("state", state);
     Ok(url.into())
 }
 
@@ -222,17 +263,25 @@ async fn resume(
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
     let token = one_time_token()?;
-    let base: Option<String> = sqlx::query_scalar(
-        "UPDATE chat_setups SET state_hash=$3, created_by=$4, failure=NULL WHERE org_id=$1 AND provider=$2 AND expires_at>now() RETURNING authorize_url",
+    let client: Option<String> = sqlx::query_scalar(
+        "UPDATE chat_setups SET state_hash=$3, failure=NULL WHERE org_id=$1 AND provider=$2 AND expires_at>now() RETURNING client_id",
     )
     .bind(org)
     .bind(provider.as_str())
     .bind(digest(&token))
-    .bind(user.user_id)
     .fetch_optional(&state.pool)
     .await?;
-    let base = base.ok_or_else(|| AppError::Invalid(format!("Nothing waits in {}. Connect again.", provider.label())))?;
-    let url = consent_url(&base, &redirect_url(&public_origin(&state), provider), &token)?;
+    let client = client.ok_or_else(|| {
+        AppError::Invalid(format!(
+            "Nothing waits in {}. Connect again.",
+            provider.label()
+        ))
+    })?;
+    let url = consent_url(
+        &provider.authorize_url(&client),
+        &redirect_url(&public_origin(&state), provider),
+        &token,
+    )?;
     Ok(Json(json!({ "authorizeUrl": url })))
 }
 
@@ -259,14 +308,22 @@ struct Back {
 
 /// The provider's redirect after the consent page. It always lands the admin on Settings,
 /// which shows the install, or why it did not finish.
-async fn authorized(State(state): State<AppState>, Path(provider): Path<String>, Query(back): Query<Back>) -> Response {
+async fn authorized(
+    State(state): State<AppState>,
+    Path(provider): Path<String>,
+    Query(back): Query<Back>,
+) -> Response {
     let Some(provider) = Provider::parse(&provider) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Err(error) = finish(&state, provider, back).await {
         tracing::warn!(provider = provider.as_str(), %error, "chat app consent not finished");
     }
-    Redirect::to(&format!("{}/#settings/integrations", state.config.origin().trim_end_matches('/'))).into_response()
+    Redirect::to(&format!(
+        "{}/#settings/integrations",
+        state.config.origin().trim_end_matches('/')
+    ))
+    .into_response()
 }
 
 async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<()> {
@@ -275,7 +332,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
     };
     // An unknown or expired state finds nothing; there is nothing to show anyone.
     let Some(row) = sqlx::query(
-        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,created_by,verified_at FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
+        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,verified_at FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
     )
     .bind(digest(&token))
     .bind(provider.as_str())
@@ -308,13 +365,20 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
 }
 
 /// Trades the code for the app's credential and makes the install from the waiting row.
-async fn connect(state: &AppState, provider: Provider, row: &sqlx::postgres::PgRow, code: &str) -> AppResult<()> {
+async fn connect(
+    state: &AppState,
+    provider: Provider,
+    row: &sqlx::postgres::PgRow,
+    code: &str,
+) -> AppResult<()> {
     let install: Uuid = row.get("install_id");
     let org: Uuid = row.get("org_id");
     let client_ref: String = row.get("client_reference");
     let client_secret = secret_store::read(install, &client_ref).await?;
     let redirect = redirect_url(&public_origin(state), provider);
-    let (credentials, connected) = provider.exchange(row.get("client_id"), &client_secret, code, &redirect).await?;
+    let (credentials, connected) = provider
+        .exchange(row.get("client_id"), &client_secret, code, &redirect)
+        .await?;
     let token_ref = secret_store::store(install, Uuid::new_v4(), &credentials.token).await?;
     let app_id: String = row.get("app_id");
     let client_id: String = row.get("client_id");
@@ -330,17 +394,24 @@ async fn connect(state: &AppState, provider: Provider, row: &sqlx::postgres::PgR
         let _ = secret_store::revoke(install, &token_ref).await;
         return Ok(());
     }
-    let replaced = swap(&mut *tx, Swap {
-        org,
-        provider,
-        user: row.get("created_by"),
-        install,
-        token_ref,
-        verification_ref: row.get("verification_reference"),
-        connected: &connected,
-        app: Some(MadeApp { id: &app_id, version: row.get("app_version"), client_id: &client_id, client_ref: &client_ref }),
-        project: row.get("project_id"),
-    })
+    let replaced = swap(
+        &mut tx,
+        Swap {
+            org,
+            provider,
+            install,
+            token_ref,
+            verification_ref: row.get("verification_reference"),
+            connected: &connected,
+            app: Some(MadeApp {
+                id: &app_id,
+                version: row.get("app_version"),
+                client_id: &client_id,
+                client_ref: &client_ref,
+            }),
+            project: row.get("project_id"),
+        },
+    )
     .await?;
     // The provider may have checked the request URL while the app waited.
     sqlx::query("UPDATE chat_installs SET verified_at=$2 WHERE id=$1 AND $2 IS NOT NULL")

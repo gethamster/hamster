@@ -25,18 +25,20 @@ export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, p
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) });
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
-export const startChatApp = (org: string, provider: ChatProvider, configToken: string, projectId?: string) =>
-  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ configToken, projectId }) });
+export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
+  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken, projectId }) });
 /** Saves this Studio's manifest to the app Studio made. `authorizeUrl` is set when the update added permissions to allow. */
-export const updateChatApp = (org: string, provider: ChatProvider, configToken: string) =>
-  request<{ authorizeUrl: string | null }>(`${settingsPath(org, provider)}/app/update`, { method: 'PUT', body: JSON.stringify({ configToken }) });
+export const updateChatApp = (org: string, provider: ChatProvider, providerToken: string) =>
+  request<{ authorizeUrl: string | null }>(`${settingsPath(org, provider)}/app/update`, { method: 'PUT', body: JSON.stringify({ providerToken }) });
 export const resumeChatApp = (org: string, provider: ChatProvider) =>
   request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app/authorize`, { method: 'POST' });
 export const cancelChatApp = <Setup,>(org: string, provider: ChatProvider) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/app`, { method: 'DELETE' });
 
 /** A one-time link offer a chat app sent a person, as the signed-in member sees it. */
-export type ChatLinkOffer = { provider: string; externalUserId: string; workspaceId: string | null; projectName: string };
-const linkPath = (token: string) => `/api/v1/chat/links/${encodeURIComponent(token)}`;
-export const loadChatLink = (token: string, signal?: AbortSignal) => request<ChatLinkOffer>(linkPath(token), { signal });
-export const confirmChatLink = (token: string) => request<{ linked: boolean }>(linkPath(token), { method: 'POST' });
+export type ChatLinkOffer = { provider: string; externalUserId: string; userName: string | null; workspaceId: string; workspaceName: string | null; projectName: string };
+// The token goes in the body, so request logs never hold it.
+export const loadChatLink = (token: string, signal?: AbortSignal) =>
+  request<ChatLinkOffer>('/api/v1/chat/links/lookup', { method: 'POST', body: JSON.stringify({ token }), signal });
+export const confirmChatLink = (token: string) =>
+  request<{ linked: boolean }>('/api/v1/chat/links/confirm', { method: 'POST', body: JSON.stringify({ token }) });

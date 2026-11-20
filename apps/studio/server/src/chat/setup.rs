@@ -32,8 +32,16 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
-pub(super) async fn admin(state: &AppState, user: &CurrentUser, org: Uuid, provider: &str) -> AppResult<Provider> {
-    state.authz.check(user.user_id, org, org, "manage_org").await?;
+pub(super) async fn admin(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    provider: &str,
+) -> AppResult<Provider> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
     Provider::parse(provider).ok_or(AppError::NotFound)
 }
 
@@ -61,7 +69,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         json!({
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Studio made can be updated by Studio.
-            "updateAvailable": app_id.is_some() && r.get::<Option<i32>, _>("app_version").is_none_or(|v| v < provider.app_version()),
+            "updateAvailable": r.get::<Option<i64>, _>("app_version").is_some_and(|v| v < provider.app_version()),
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
@@ -104,10 +112,43 @@ async fn connect(
         Some(secret) => Some(secret_store::store(install, Uuid::new_v4(), secret).await?),
         None => None,
     };
-    let mut tx = state.pool.begin().await?;
-    let replaced = swap(&mut *tx, Swap { org, provider, user: user.user_id, install, token_ref, verification_ref, connected: &connected, app: None, project: None }).await?;
-    tx.commit().await?;
-    revoke_secrets(replaced).await;
+    let stored: Secrets = vec![(
+        install,
+        std::iter::once(token_ref.clone())
+            .chain(verification_ref.clone())
+            .collect(),
+    )];
+    let saved = async {
+        let mut tx = state.pool.begin().await?;
+        // An app Studio made that still waits to be allowed must not replace this one later.
+        let mut replaced = super::app::drop_pending(&mut tx, org, provider).await?;
+        replaced.extend(
+            swap(
+                &mut tx,
+                Swap {
+                    org,
+                    provider,
+                    install,
+                    token_ref,
+                    verification_ref,
+                    connected: &connected,
+                    app: None,
+                    project: None,
+                },
+            )
+            .await?,
+        );
+        tx.commit().await?;
+        AppResult::Ok(replaced)
+    }
+    .await;
+    match saved {
+        Ok(replaced) => revoke_secrets(replaced).await,
+        Err(error) => {
+            revoke_secrets(stored).await;
+            return Err(error);
+        }
+    }
     view(&state, org, provider).await.map(Json)
 }
 
@@ -118,7 +159,7 @@ pub(super) type Secrets = Vec<(Uuid, Vec<String>)>;
 pub(super) struct MadeApp<'a> {
     pub id: &'a str,
     /// The manifest version the app was made or last updated with.
-    pub version: i32,
+    pub version: i64,
     pub client_id: &'a str,
     /// The client secret, kept to ask the workspace again when an update adds permissions.
     pub client_ref: &'a str,
@@ -128,7 +169,6 @@ pub(super) struct MadeApp<'a> {
 pub(super) struct Swap<'a> {
     pub org: Uuid,
     pub provider: Provider,
-    pub user: Uuid,
     pub install: Uuid,
     pub token_ref: String,
     pub verification_ref: Option<String>,
@@ -142,7 +182,16 @@ pub(super) struct Swap<'a> {
 /// workspace keeps its project, links and open asks; another workspace's links end. Returns
 /// the replaced installs, whose secrets the caller revokes after commit.
 pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResult<Secrets> {
-    let Swap { org, provider, user, install, token_ref, verification_ref, connected, app, project } = new;
+    let Swap {
+        org,
+        provider,
+        install,
+        token_ref,
+        verification_ref,
+        connected,
+        app,
+        project,
+    } = new;
     let replaced: Secrets = sqlx::query_as(
         "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,array_remove(ARRAY[token_reference,verification_reference,client_reference],NULL)",
     )
@@ -152,7 +201,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,app_id,project_id,app_version,client_id,client_reference) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,$11,COALESCE($12,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)),$13,$14,$15",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14",
     )
     .bind(install)
     .bind(org)
@@ -161,7 +210,6 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.app_user_id)
     .bind(&verification_ref)
     .bind(&token_ref)
-    .bind(user)
     .bind(&earlier)
     .bind(&connected.workspace_name)
     .bind(app.as_ref().map(|a| a.id))
@@ -205,8 +253,11 @@ async fn disconnect(
     .await?;
     let ids: Vec<Uuid> = removed.iter().map(|(id, _)| *id).collect();
     let ended = end_links(&mut tx, &ids).await?;
+    // A pending consent ends too, so the app cannot come back after it is removed.
+    let pending = super::app::drop_pending(&mut tx, org, provider).await?;
     tx.commit().await?;
     revoke_secrets(removed).await;
+    revoke_secrets(pending).await;
     tracing::info!(%org, provider = provider.as_str(), ended, "chat app disconnected");
     Ok(StatusCode::NO_CONTENT)
 }

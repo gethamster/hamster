@@ -40,7 +40,8 @@ pub fn check(
         return Err(Refused::MissingHeaders);
     };
     let sent: i64 = timestamp.parse().map_err(|_| Refused::BadTimestamp)?;
-    if (now - sent).abs() > MAX_SKEW_SECONDS {
+    // abs_diff: a hostile timestamp near i64::MIN cannot overflow.
+    if now.abs_diff(sent) > MAX_SKEW_SECONDS.unsigned_abs() {
         return Err(Refused::Stale);
     }
     let expected = sign(secret, timestamp, body);

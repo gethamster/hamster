@@ -17,7 +17,9 @@ fn bounded(text: &str) -> String {
         return text.to_owned();
     }
     let cut: String = text.chars().take(MAX_TEXT).collect();
-    format!("{cut}\n\n_The answer is longer than Slack allows. Open it in Studio to read the rest._")
+    format!(
+        "{cut}\n\n_The answer is longer than Slack allows. Open it in Studio to read the rest._"
+    )
 }
 
 /// One Web API call, as Slack answered it. Slack answers 200 with `ok:false` for refusals.
@@ -29,15 +31,24 @@ pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
-        .map_err(|_| AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into()))?
+        .map_err(|_| {
+            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+        })?
         .json()
         .await
-        .map_err(|_| AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into()))
+        .map_err(|_| {
+            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
+        })
 }
 
 /// `oauth.v2.access`: the app's client credentials (HTTP Basic, as Slack recommends) and the
 /// code from the consent page, form-encoded.
-pub(crate) async fn oauth_access(client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<Value> {
+pub(crate) async fn oauth_access(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_url: &str,
+) -> AppResult<Value> {
     reqwest::Client::new()
         .post(format!("{}/oauth.v2.access", base()))
         .basic_auth(client_id, Some(client_secret))
@@ -45,10 +56,33 @@ pub(crate) async fn oauth_access(client_id: &str, client_secret: &str, code: &st
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
-        .map_err(|_| AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into()))?
+        .map_err(|_| {
+            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+        })?
         .json()
         .await
-        .map_err(|_| AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into()))
+        .map_err(|_| {
+            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
+        })
+}
+
+/// A read method that takes form arguments (Slack reads JSON bodies only for some methods).
+pub(crate) async fn read(token: &str, method: &str, args: &[(&str, &str)]) -> AppResult<Value> {
+    reqwest::Client::new()
+        .post(format!("{}/{method}", base()))
+        .bearer_auth(token)
+        .form(args)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| {
+            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+        })?
+        .json()
+        .await
+        .map_err(|_| {
+            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
+        })
 }
 
 /// One Web API call that must succeed. A refusal returns Slack's error code, never the token.
@@ -56,13 +90,20 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
     let response = request(token, method, body).await?;
     if response["ok"] != json!(true) {
         let code = response["error"].as_str().unwrap_or("unknown");
-        return Err(AppError::Unavailable(format!("Slack refused {method} ({code}).")));
+        return Err(AppError::Unavailable(format!(
+            "Slack refused {method} ({code})."
+        )));
     }
     Ok(response)
 }
 
 /// A message in `channel`, in the thread `thread_ts` when given.
-pub(crate) async fn post(token: &str, channel: &str, thread_ts: Option<&str>, text: &str) -> AppResult<()> {
+pub(crate) async fn post(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<()> {
     let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false});
     // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
     // so a `markdown` block renders them as written; `text` stays as the notification fallback.

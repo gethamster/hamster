@@ -68,29 +68,35 @@ async fn handle(
     body: &[u8],
 ) -> AppResult<Response> {
     // No active install looks the same as a failed proof to the caller.
-    let active = sqlx::query_as::<_, (Uuid, Option<String>)>(
-        "SELECT id,verification_reference FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,app_user_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
-    let install = match active {
-        Some((install, reference)) if proven(provider, install, reference.as_deref(), headers, body).await? => install,
+    let (install, app_user) = match active {
+        Some((install, reference, app_user))
+            if proven(provider, install, reference.as_deref(), headers, body).await? =>
+        {
+            (install, app_user)
+        }
         // An app Studio made that waits to be allowed may already check its request URL. It
         // gets the handshake answer only; it has no install for events yet.
         _ => return handshake_for_waiting_app(state, provider, org, headers, body).await,
     };
+    // Any proven request shows the provider reaches the request URL.
+    sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
+        .bind(install)
+        .execute(&state.pool)
+        .await?;
     match provider.inbound(body) {
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
-        Some(Inbound::Handshake(answer)) => {
-            sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1")
-                .bind(install)
-                .execute(&state.pool)
-                .await?;
-            Ok(Json(answer).into_response())
-        }
+        Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
+            if !acted_on(state, provider, install, &app_user, &envelope).await? {
+                return Ok(StatusCode::OK.into_response());
+            }
             // Saved before the provider gets its answer; its retry of the same event changes nothing.
             let queued = sqlx::query(
                 "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
@@ -107,7 +113,38 @@ async fn handle(
     }
 }
 
-async fn proven(provider: Provider, owner: Uuid, reference: Option<&str>, headers: &HeaderMap, body: &[u8]) -> AppResult<bool> {
+/// Whether the app acts on the event, so only those are stored: a channel message is kept only
+/// when it asks the app or replies in a thread that holds an ask.
+async fn acted_on(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    app_user: &str,
+    envelope: &serde_json::Value,
+) -> AppResult<bool> {
+    let Some(message) = provider.message(envelope, app_user) else {
+        return Ok(false);
+    };
+    if message.direct || message.mention {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
+    )
+    .bind(install)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
+async fn proven(
+    provider: Provider,
+    owner: Uuid,
+    reference: Option<&str>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<bool> {
     let secret = match reference {
         Some(reference) => Some(verification_secret(owner, reference).await?),
         None => None,
@@ -115,7 +152,13 @@ async fn proven(provider: Provider, owner: Uuid, reference: Option<&str>, header
     Ok(provider.verify(secret.as_deref(), headers, body))
 }
 
-async fn handshake_for_waiting_app(state: &AppState, provider: Provider, org: Uuid, headers: &HeaderMap, body: &[u8]) -> AppResult<Response> {
+async fn handshake_for_waiting_app(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
     let waiting = sqlx::query_as::<_, (Uuid, Option<String>)>(
         "SELECT install_id,verification_reference FROM chat_setups WHERE org_id=$1 AND provider=$2 AND expires_at>now()",
     )
@@ -167,7 +210,11 @@ mod tests {
     #[test]
     fn request_url_names_provider_and_organization() {
         assert_eq!(
-            super::request_url("https://team.example.dev/", super::Provider::Slack, uuid::Uuid::nil()),
+            super::request_url(
+                "https://team.example.dev/",
+                super::Provider::Slack,
+                uuid::Uuid::nil()
+            ),
             "https://team.example.dev/api/v1/chat/slack/events/00000000-0000-0000-0000-000000000000"
         );
     }

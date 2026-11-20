@@ -79,8 +79,6 @@ pub struct Created {
     pub client_secret: String,
     /// As in [`Credentials::verification`].
     pub verification: Option<String>,
-    /// The provider's consent page, without Studio's state.
-    pub authorize_url: String,
 }
 
 /// Receive: what a verified request carries.
@@ -139,7 +137,12 @@ impl Provider {
         }
     }
 
-    async fn create_app(self, config_token: &str, request_url: &str, redirect_url: &str) -> AppResult<Created> {
+    async fn create_app(
+        self,
+        config_token: &str,
+        request_url: &str,
+        redirect_url: &str,
+    ) -> AppResult<Created> {
         match self {
             Provider::Slack => slack::create_app(config_token, request_url, redirect_url).await,
         }
@@ -153,16 +156,24 @@ impl Provider {
     }
 
     /// The version of the app manifest this Studio makes; an older made app is offered the update.
-    pub fn app_version(self) -> i32 {
+    pub fn app_version(self) -> i64 {
         match self {
             Provider::Slack => slack::MANIFEST_VERSION,
         }
     }
 
     /// Saves the current manifest to a made app. Returns whether it added permissions.
-    async fn update_app(self, config_token: &str, app_id: &str, request_url: &str, redirect_url: &str) -> AppResult<bool> {
+    async fn update_app(
+        self,
+        config_token: &str,
+        app_id: &str,
+        request_url: &str,
+        redirect_url: &str,
+    ) -> AppResult<bool> {
         match self {
-            Provider::Slack => slack::update_app(config_token, app_id, request_url, redirect_url).await,
+            Provider::Slack => {
+                slack::update_app(config_token, app_id, request_url, redirect_url).await
+            }
         }
     }
 
@@ -173,7 +184,13 @@ impl Provider {
         }
     }
 
-    async fn exchange(self, client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<(Credentials, Connected)> {
+    async fn exchange(
+        self,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_url: &str,
+    ) -> AppResult<(Credentials, Connected)> {
         match self {
             Provider::Slack => slack::exchange(client_id, client_secret, code, redirect_url).await,
         }
@@ -217,36 +234,68 @@ impl Provider {
     }
 
     /// Posts `text` where everyone in the conversation sees it, in `thread` when given.
-    async fn post(self, install: &Install, conversation: &str, thread: Option<&str>, text: &str) -> AppResult<()> {
+    async fn post(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        text: &str,
+    ) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::post(&install.token, conversation, thread, text).await,
         }
     }
 
     /// Posts `text` that only `user` sees, in `conversation` and `thread`.
-    async fn post_private(self, install: &Install, conversation: &str, user: &str, thread: Option<&str>, text: &str) -> AppResult<()> {
+    async fn post_private(
+        self,
+        install: &Install,
+        conversation: &str,
+        user: &str,
+        thread: Option<&str>,
+        text: &str,
+    ) -> AppResult<()> {
         match self {
-            Provider::Slack => slack::api::post_private(&install.token, conversation, user, thread, text).await,
+            Provider::Slack => {
+                slack::api::post_private(&install.token, conversation, user, thread, text).await
+            }
         }
     }
 
     /// Shows in `thread` that the app is working, as `status` (for example "is thinking…").
     /// The provider clears it when the app next posts there.
-    async fn show_working(self, install: &Install, conversation: &str, thread: &str, status: &str) -> AppResult<()> {
+    async fn show_working(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: &str,
+        status: &str,
+    ) -> AppResult<()> {
         match self {
-            // Slack's loading status ("<App> is thinking…" with a shimmer). It clears on the
-            // app's reply and after two minutes without one, so a long ask refreshes it.
-            Provider::Slack => slack::api::call(&install.token, "assistant.threads.setStatus", serde_json::json!({
-                "channel_id": conversation, "thread_ts": thread, "status": status,
-            })).await.map(drop),
+            Provider::Slack => {
+                slack::show_working(&install.token, conversation, thread, status).await
+            }
         }
     }
 
     /// Posts `text` to `user` in their direct conversation with the app.
     async fn post_direct(self, install: &Install, user: &str, text: &str) -> AppResult<()> {
         match self {
-            // Slack opens the app's DM with a user when posted to the user's id.
-            Provider::Slack => slack::api::post(&install.token, user, None, text).await,
+            Provider::Slack => slack::post_direct(&install.token, user, text).await,
+        }
+    }
+
+    /// The chat user's display name, for the person who confirms a link to see whose it is.
+    async fn user_name(self, install: &Install, user: &str) -> AppResult<Option<String>> {
+        match self {
+            Provider::Slack => slack::user_name(&install.token, user).await,
+        }
+    }
+
+    /// How a person starts an ask in this provider, to finish a sentence ("mention me").
+    pub fn how_to_ask(self) -> &'static str {
+        match self {
+            Provider::Slack => "message me, or mention me in a channel",
         }
     }
 }
@@ -275,7 +324,9 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
     Ok(Some(Install {
         id,
         provider,
-        app_user_id: row.get::<Option<String>, _>("app_user_id").unwrap_or_default(),
+        app_user_id: row
+            .get::<Option<String>, _>("app_user_id")
+            .unwrap_or_default(),
         token: crate::variables::secret_store::read(id, &reference).await?,
         project_id: row.get("project_id"),
     }))
@@ -291,7 +342,11 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 }
 
 pub fn router() -> axum::Router<AppState> {
-    ingress::router().merge(setup::router()).merge(app::router()).merge(update::router()).merge(link::router())
+    ingress::router()
+        .merge(setup::router())
+        .merge(app::router())
+        .merge(update::router())
+        .merge(link::router())
 }
 
 #[cfg(test)]
