@@ -732,10 +732,10 @@ this workflow makes no licensing decision.
 After qualified GCS publication, automation mirrors the exact verified catalog
 to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It first
 copies each track's downloadable target manifests and component artifacts to
-`releases/<release_id>/<original-file-name>`, which `install.sh` reads. Every
+`releases/<release_id>/<original-file-name>`. Every
 asset of a `gethamster/oss-system` or `gethamster/system` GitHub release is
 also copied to `releases/<release tag>/<original-file-name>`, the path the CLI
-reads in place of that GitHub URL. For each Mac target, the mirror reads the
+and `install.sh` read in place of that GitHub URL. For each Mac target, the mirror reads the
 signed update manifest pinned by the track, checks it against that pin, and
 copies the native catalog and every archive the manifest names to their
 release-tag paths too. Archives land before the JSON that names them. The
