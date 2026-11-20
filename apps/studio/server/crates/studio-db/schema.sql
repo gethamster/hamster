@@ -832,11 +832,13 @@ CREATE TABLE public.chat_asks (
     thread_id text NOT NULL,
     link_id uuid NOT NULL,
     invocation_id uuid NOT NULL,
+    last_event_id text NOT NULL,
     state text DEFAULT 'working'::text NOT NULL,
     next_check_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_asks_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 256))),
+    CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 128))),
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
     CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 256)))
 );

@@ -76,6 +76,8 @@ CREATE TABLE chat_asks (
     thread_id text NOT NULL CHECK (char_length(thread_id) BETWEEN 1 AND 256),
     link_id uuid NOT NULL REFERENCES chat_links(id) ON DELETE CASCADE,
     invocation_id uuid NOT NULL,
+    -- The provider event that last started or continued the ask: a re-run of it changes nothing.
+    last_event_id text NOT NULL CHECK (char_length(last_event_id) BETWEEN 1 AND 128),
     state text NOT NULL DEFAULT 'working' CHECK (state IN ('working', 'waiting', 'posting', 'answered', 'failed')),
     next_check_at timestamptz NOT NULL DEFAULT now(),
     created_at timestamptz NOT NULL DEFAULT now(),

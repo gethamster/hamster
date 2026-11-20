@@ -100,7 +100,7 @@ async fn act(state: &AppState, install_id: Uuid, event_id: &str, envelope: &Valu
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(false);
     };
-    let ask = sqlx::query("SELECT a.invocation_id,a.state,l.external_user_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,l.external_user_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install.id)
         .bind(&message.conversation)
         .bind(&message.thread)
@@ -127,14 +127,17 @@ async fn act(state: &AppState, install_id: Uuid, event_id: &str, envelope: &Valu
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
     match ask {
+        // A re-run of the event that started or continued this ask (a retry after a crash or
+        // restart) already did its work.
+        Some(row) if row.get::<String, _>("last_event_id") == event_id => {}
         None => {
             let started = run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text})).await?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
                 .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
-            let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation)
+            let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
                 .execute(&state.pool).await?.rows_affected();
             if added == 1 {
                 say(&install, &message, "Asking your team's agent. I will answer in this thread.").await?;
@@ -149,8 +152,8 @@ async fn act(state: &AppState, install_id: Uuid, event_id: &str, envelope: &Valu
         Some(row) => {
             let earlier: Uuid = row.get("invocation_id");
             run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier})).await?;
-            sqlx::query("UPDATE chat_asks SET state='working',link_id=$4,next_check_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
-                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link)
+            sqlx::query("UPDATE chat_asks SET state='working',link_id=$4,last_event_id=$5,next_check_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
                 .execute(&state.pool).await?;
         }
     }
