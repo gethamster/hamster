@@ -77,17 +77,14 @@ async fn update(
         .await?;
     let install: Uuid = row.get("id");
     if !added_permissions {
-        // A consent still waiting from an earlier update keeps the old version: the provider
-        // reports new permissions only once, so the app is current only after that consent.
-        sqlx::query(
-            "UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
+        mark_current(
+            &state.pool,
+            install,
+            org,
+            provider.as_str(),
+            provider.app_version(),
         )
-            .bind(install)
-            .bind(provider.app_version())
-            .bind(org)
-            .bind(provider.as_str())
-            .execute(&state.pool)
-            .await?;
+        .await?;
         tracing::info!(%org, %install, app = %app_id, "chat app updated");
         return Ok(Json(json!({ "authorizeUrl": null })));
     }
@@ -140,7 +137,53 @@ async fn update(
     Ok(Json(json!({ "authorizeUrl": saved? })))
 }
 
+/// Records that the install has the manifest `version`, unless a consent still waits from an
+/// earlier update: the provider reports new permissions only once, so the app is current only
+/// after that consent. Returns whether it was recorded.
+async fn mark_current(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    org: Uuid,
+    provider: &str,
+    version: i64,
+) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
+    )
+    .bind(install)
+    .bind(version)
+    .bind(org)
+    .bind(provider)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 async fn copy_secret(from: Uuid, to: Uuid, reference: String) -> AppResult<String> {
     let value = secret_store::read(from, &reference).await?;
     secret_store::store(to, Uuid::new_v4(), &value).await
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_update_waiting_for_consent_keeps_the_old_version() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_update", |pool| async move {
+            let (org, install) = crate::chat::worker::tests::install(&pool).await?;
+            sqlx::query("INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,app_version,state_hash,expires_at) VALUES($1,$2,'slack','A1','1.2','client-ref',2,$3,now()+interval '1 day')")
+                .bind(Uuid::new_v4()).bind(org).bind("d".repeat(64)).execute(&pool).await?;
+            // Slack reported the new permissions to the first update; this second one sees none.
+            assert!(!super::mark_current(&pool, install, org, "slack", 2).await?);
+            let version: i64 = sqlx::query_scalar("SELECT app_version FROM chat_installs WHERE id=$1").bind(install).fetch_one(&pool).await?;
+            assert_eq!(version, 1);
+            sqlx::query("DELETE FROM chat_setups").execute(&pool).await?;
+            assert!(super::mark_current(&pool, install, org, "slack", 2).await?);
+            Ok(())
+        })
+        .await
+    }
 }

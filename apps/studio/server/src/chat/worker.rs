@@ -59,19 +59,33 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
 /// Deletes finished events (they hold message text), used or expired link offers, and app
 /// setups nobody finished, with their secrets.
 async fn prune(state: &AppState) -> AppResult<()> {
+    super::setup::revoke_secrets(prune_rows(&state.pool).await?).await;
+    Ok(())
+}
+
+/// Deletes the rows [`prune`] removes and returns the expired setups' secrets to revoke.
+async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     sqlx::query("DELETE FROM chat_events WHERE state IN ('done','ignored','failed') AND updated_at<now()-interval '3 days'")
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
-    let expired: Vec<(Uuid, Vec<String>)> = sqlx::query_as(
+    Ok(sqlx::query_as(
         "DELETE FROM chat_setups WHERE expires_at<now() RETURNING install_id,array_remove(ARRAY[client_reference,verification_reference],NULL)",
     )
-    .fetch_all(&state.pool)
-    .await?;
-    super::setup::revoke_secrets(expired).await;
-    Ok(())
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Takes the next due event, counting the claim as an attempt. An event left 'processing' by a
+/// stopped process is taken again after five minutes.
+async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+    )
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// Posts `text` to `user` in their direct conversation with the app.
@@ -113,13 +127,7 @@ async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> 
 
 /// Takes one due event and acts on it. Returns whether there was one.
 async fn next_event(state: &AppState) -> AppResult<bool> {
-    // An event left 'processing' by a stopped process is taken again after five minutes.
-    let Some(row) = sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
-    )
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    let Some(row) = claim_event(&state.pool).await? else {
         return Ok(false);
     };
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
@@ -594,8 +602,73 @@ fn questions(result: &Value, origin: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::chat) mod tests {
     use serde_json::json;
+    use sqlx::Row;
+    use uuid::Uuid;
+
+    /// An organization with an active Slack install; returns the install id.
+    pub(in crate::chat) async fn install(pool: &sqlx::PgPool) -> anyhow::Result<(Uuid, Uuid)> {
+        let (org, install) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Chat test',$2)")
+            .bind(org)
+            .bind(format!("chat-{org}"))
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UBOT','token-ref',1)")
+            .bind(install).bind(org).execute(pool).await?;
+        Ok((org, install))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_event_that_keeps_stopping_the_process_runs_out_of_attempts()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_claim", |pool| async move {
+            let (_, install) = install(&pool).await?;
+            // Left 'processing' by a stopped process, already claimed MAX_ATTEMPTS times.
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state,attempts,updated_at) VALUES($1,'Ev1','{}','processing',$2,now()-interval '10 minutes')")
+                .bind(install).bind(super::MAX_ATTEMPTS).execute(&pool).await?;
+            // A fresh claim by another process is not taken.
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state,updated_at) VALUES($1,'Ev2','{}','processing',now())")
+                .bind(install).execute(&pool).await?;
+            let row = super::claim_event(&pool).await?.expect("the stale event is due");
+            assert_eq!(row.get::<String, _>("event_id"), "Ev1");
+            assert!(row.get::<i64, _>("attempts") > super::MAX_ATTEMPTS, "the claim counts, so the worker fails it without acting");
+            assert!(super::claim_event(&pool).await?.is_none(), "an event another process holds is not taken");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_pruning_keeps_live_rows_and_returns_expired_secrets() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_prune", |pool| async move {
+            let (org, install) = install(&pool).await?;
+            for (id, state, age) in [("old-done", "done", "4 days"), ("new-done", "done", "1 hour"), ("old-queued", "queued", "4 days")] {
+                sqlx::query(&format!("INSERT INTO chat_events(install_id,event_id,envelope,state,updated_at) VALUES($1,$2,'{{}}',$3,now()-interval '{age}')"))
+                    .bind(install).bind(id).bind(state).execute(&pool).await?;
+            }
+            for (hash, expired) in [("a", "2 days"), ("b", "-10 minutes")] {
+                sqlx::query(&format!("INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at) VALUES($1,$2,'U1',now()-interval '{expired}')"))
+                    .bind(hash.repeat(64)).bind(install).execute(&pool).await?;
+            }
+            let setup = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,app_version,state_hash,expires_at) VALUES($1,$2,'slack','A1','1.2','client-ref','verify-ref',1,$3,now()-interval '1 minute')")
+                .bind(setup).bind(org).bind("c".repeat(64)).execute(&pool).await?;
+
+            let secrets = super::prune_rows(&pool).await?;
+            assert_eq!(secrets, vec![(setup, vec!["client-ref".to_owned(), "verify-ref".to_owned()])]);
+            let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM chat_events ORDER BY event_id").fetch_all(&pool).await?;
+            assert_eq!(events, ["new-done", "old-queued"], "finished rows go after 3 days; unfinished ones stay");
+            let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers").fetch_one(&pool).await?;
+            assert_eq!(offers, 1, "an offer goes a day after it expires");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_setups").fetch_one(&pool).await?, 0);
+            Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn an_answer_lists_the_deliveries_it_started() {
