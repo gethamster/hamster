@@ -308,7 +308,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   };
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
-    if (result?.connected && result.organization) setNotice('GitHub installations connected. Return to the chat where you started setup and say connected.');
+    if (result?.connected && result.organization) setNotice(result.startedHere ? 'GitHub installations connected.' : 'GitHub installations connected. Return to the chat where you started setup and say connected.');
     else if (result?.connected) toast.success('Your GitHub account is connected.', { id: 'github:connected' });
     if (result?.appCreated) setAppCreated(true);
     if (result?.appError) setAppReturnError(gitHubAppErrorMessage(result.appError));
