@@ -207,6 +207,73 @@
             "file": "6-ship.json",
             "step": "deployed"
           }
+        },
+        {
+          "id": "D9",
+          "label": "Your coding agent claims the idea before coding",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "claim-the-idea"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D10",
+          "label": "Your coding agent saves lessons and choices",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "save-a-lesson-as-you-go"
+          }
+        },
+        {
+          "id": "D11",
+          "label": "Your pushed branch is raised as a change",
+          "actor": "bot",
+          "built": false,
+          "proof": null,
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "raise-the-pushed-branch-as-a-change"
+          }
+        },
+        {
+          "id": "D12",
+          "label": "Close out: your claim is released",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "close-out-and-release-the-claim"
+          }
+        },
+        {
+          "id": "D13",
+          "label": "Threads start only from Chief",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "threads-start-only-from-chief"
+          }
+        },
+        {
+          "id": "D14",
+          "label": "The thread shows what it produced",
+          "actor": "system",
+          "built": false,
+          "proof": null,
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-thread-shows-what-it-produced"
+          }
         }
       ]
     },
