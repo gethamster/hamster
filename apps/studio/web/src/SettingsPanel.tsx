@@ -221,7 +221,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
               <SettingsSection>
