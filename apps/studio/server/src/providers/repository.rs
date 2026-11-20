@@ -53,17 +53,29 @@ pub(crate) async fn authorize_credential(
             Ok(())
         }
         "organization" => {
+            let org: Uuid = row.get("org_id");
+            // An Our Git repository's credential belongs to its project: a member who can
+            // merge Git there creates it (source::our_git). Other organization credentials
+            // stay with the organization administrator.
+            let project: Option<Uuid> = if row.get::<String, _>("library_id") == "our-git" {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(access_project_id,project_id) FROM our_git_repositories WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+            } else {
+                None
+            };
+            let (resource, action) = match project {
+                Some(project) => (project, "git_merge"),
+                None => (org, "manage_org"),
+            };
             let authz = crate::authz::Authorization::new(pool.clone()).await?;
             let mut tx = pool.begin().await?;
             authz
                 .for_callback_reads()
-                .check_in_tx(
-                    &mut tx,
-                    actor,
-                    row.get("org_id"),
-                    row.get("org_id"),
-                    "manage_org",
-                )
+                .check_in_tx(&mut tx, actor, org, resource, action)
                 .await
         }
         _ => Err(AppError::Forbidden),

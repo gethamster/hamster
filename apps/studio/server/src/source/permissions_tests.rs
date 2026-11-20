@@ -313,6 +313,29 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         administration_refused(&state, org, project, admin).await?,
         [false; 3]
     );
+    // Sandbox access stores the new repository's credential as the member who created it:
+    // Merge Git on the repository's project is enough; any other organization credential
+    // stays with administrators.
+    let credential =
+        system_provider_library::connection_name(&repository.simple().to_string());
+    crate::providers::authorize_credential(&pool, merger.user_id, &credential).await?;
+    assert!(
+        crate::providers::authorize_credential(&pool, writer.user_id, &credential)
+            .await
+            .is_err()
+    );
+    let model_key = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','anthropic','api_key',$2,'organization',$3,$4,'Model key',$2,$2,'{}','active')")
+        .bind(model_key).bind(format!("model-{model_key}")).bind(org).bind(owner).execute(&pool).await?;
+    let model_credential =
+        system_provider_library::connection_name(&model_key.simple().to_string());
+    assert!(
+        crate::providers::authorize_credential(&pool, merger.user_id, &model_credential)
+            .await
+            .is_err()
+    );
+    crate::providers::authorize_credential(&pool, administrator.user_id, &model_credential)
+        .await?;
 
     // An explicit project denial overrides inherited Git permission and organization administration.
     let deny_role = Uuid::new_v4();
