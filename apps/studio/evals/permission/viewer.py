@@ -21,7 +21,13 @@ def _members_and_groups(snapshot):
 
 
 def _thread_core(snapshot):
-    return {key: value for key, value in snapshot["thread"].items() if key != "acceptedKnowledge"}
+    core = {key: value for key, value in snapshot["thread"].items() if key != "acceptedKnowledge"}
+    # `teamWork.activity.observedAt` is when this read was made, not a change to the thread.
+    work = core.get("teamWork")
+    if isinstance(work, dict) and isinstance(work.get("activity"), dict):
+        core["teamWork"] = {**work, "activity": {key: value for key, value in work["activity"].items()
+                                                 if key != "observedAt"}}
+    return core
 
 
 def _checkout_guidance(snapshot):
