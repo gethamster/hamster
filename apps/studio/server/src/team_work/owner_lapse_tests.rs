@@ -1874,11 +1874,11 @@ async fn parked_on_limit(
     Ok(())
 }
 
-/// A database error while System approves another session window is not an answer System
-/// may not give: the thread keeps running, and the next pass approves the window.
+/// A database error while a parked delivery's session is being settled leaves the thread
+/// running, and a later pass continues it.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_database_error_approving_a_window_leaves_the_thread_running()
+async fn postgres_a_database_error_settling_a_parked_delivery_session_leaves_the_thread_running_and_a_later_pass_continues_it()
 -> anyhow::Result<()> {
     use crate::integrations::conversations::fake_harness::{Environment, Harness};
     let _identity = crate::identity_fixture::Fixture::start().await?;
@@ -1887,7 +1887,7 @@ async fn postgres_a_database_error_approving_a_window_leaves_the_thread_running(
     let (runtime, server) = harness.serve().await?;
     let result = probe("team_window_database_error", |pool| async move {
         let f = Fixture::new(&pool).await?;
-        // The session ended, so the approval ends it in the database: that write fails.
+        // The session ended, so it can take no approval. Recording the ended session fails.
         parked_on_limit(&f, &harness, &runtime).await?;
         sqlx::query("CREATE FUNCTION fixture_refuse_end() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture: the sessions table cannot be written'; END $$")
             .execute(&pool)
@@ -1900,7 +1900,7 @@ async fn postgres_a_database_error_approving_a_window_leaves_the_thread_running(
         assert_eq!(
             (work.as_str(), progress.as_str()),
             ("running", RUNNING),
-            "a database error is looked at again, not a refusal"
+            "a database error while a parked delivery's session is being settled leaves the thread running"
         );
         sqlx::query("DROP TRIGGER fixture_refuse_end ON conversation_sessions")
             .execute(&pool)
@@ -1915,7 +1915,7 @@ async fn postgres_a_database_error_approving_a_window_leaves_the_thread_running(
         assert_eq!(
             (work.as_str(), progress.as_str()),
             ("queued", RUNNING),
-            "the next pass approves the window"
+            "a later pass continues it"
         );
         Ok(())
     })
