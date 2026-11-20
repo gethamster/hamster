@@ -25,7 +25,7 @@ supabuild:
   rationale: 'Lesson from local work on <repo> branch <branch> by <name>. Reference only; it decides nothing.'
   links:
   - rel: references
-    target: <documentId of a related decision or note>
+    target: <documentId or path of a related decision or note>
 ---
 
 # <Symptom> — <fix>
@@ -62,7 +62,7 @@ supabuild:
   supersedes: <path of the accepted record it replaces, or omit>
   links:
   - rel: references
-    target: <documentId of related guidance>
+    target: <documentId or path of related guidance>
 ---
 
 # <The choice>
@@ -125,7 +125,7 @@ supabuild:
   rationale: 'Reported by <name> from local work on <repo> branch <branch>. Reference only.'
   links:
   - rel: references
-    target: <documentId of the decision>
+    target: <documentId or path of the decision>
 ---
 
 # Concern: <record> looks stale

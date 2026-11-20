@@ -95,6 +95,72 @@ fn derives_typed_links_backlinks_and_reports_dangling_targets() {
 }
 
 #[test]
+fn a_link_written_as_a_root_path_resolves_to_that_document() {
+    let (thread, reference, feature, local) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let doc = |kind: &str, title: &str| format!("---\ntype: {kind}\ntitle: {title}\n---\nBody\n");
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (
+                reference,
+                "references/eval-contracts.md".into(),
+                doc("reference", "Contracts"),
+            ),
+            (
+                feature,
+                "features/open-threads.md".into(),
+                doc("feature", "Open threads"),
+            ),
+            (
+                local,
+                "decisions/notes/plan.md".into(),
+                doc("note", "Nearer plan"),
+            ),
+            (
+                local_root(),
+                "notes/plan.md".into(),
+                doc("note", "Root plan"),
+            ),
+            (
+                thread,
+                "decisions/thread-is-one-idea.md".into(),
+                format!(
+                    "---\ntype: decision\ntitle: One idea\nsupabuild:\n  status: proposed\n  supersedes: features/open-threads.md\n  links:\n  - rel: references\n    target: references/eval-contracts.md\n  - rel: references\n    target: notes/plan.md\n  - rel: references\n    target: {reference}\n  - rel: references\n    target: references/missing.md\n---\nBody\n"
+                ),
+            ),
+        ],
+    );
+    let mut out: Vec<_> = graph
+        .outgoing(thread)
+        .map(|e| (e.rel.as_str(), e.to))
+        .collect();
+    out.sort();
+    let mut want = vec![
+        ("references", reference),
+        ("references", local),
+        ("supersedes", feature),
+    ];
+    want.sort();
+    // An id target and a path target to the same document are one relation.
+    assert_eq!(out, want);
+    // A path relative to the linking document still wins over the same path from the root.
+    assert!(graph.incoming(local_root()).next().is_none());
+    assert_eq!(
+        graph.links(thread)["unresolved"],
+        json!([{"rel":"references","target":"references/missing.md"}])
+    );
+}
+
+fn local_root() -> Uuid {
+    Uuid::from_u128(0x5eed)
+}
+
+#[test]
 fn a_body_link_to_a_named_reference_is_one_relation() {
     let (freeze, bar, hold) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let accepted = |title: &str| {

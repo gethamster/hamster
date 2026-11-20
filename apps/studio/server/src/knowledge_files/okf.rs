@@ -422,6 +422,15 @@ pub fn resolve_path(from: &str, target: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// The paths a written link target can name, nearest first: relative to the linking
+/// document, then from the bundle root. `references/x.md` written in `decisions/y.md`
+/// names `decisions/references/x.md` if that exists, otherwise `references/x.md`.
+pub fn link_paths(from: &str, target: &str) -> impl Iterator<Item = String> {
+    let relative = resolve_path(from, target);
+    let root = resolve_path("", target).filter(|root| relative.as_ref() != Some(root));
+    relative.into_iter().chain(root)
+}
+
 pub fn target_id(target: &str) -> Option<Uuid> {
     Uuid::parse_str(target).ok()
 }

@@ -10,7 +10,8 @@ thing"), never the paths or keys below.
 
 ## Shape
 
-Link targets are document ids: a link by path is kept but reported as unresolved.
+A link target is a document id or a document path from the knowledge root (for
+example `decisions/<name>.md`).
 
 - **Type:** `note`, with no `supabuild.status` (reference standing).
 - **Path:** `notes/claims/<repo>--<branch>--<YYYYMMDD>.md`, where `<repo>` is the
@@ -29,7 +30,7 @@ supabuild:
   rationale: 'Short-lived claim from a local session: <name> is working on this idea on <repo> branch <branch>. Reference only; it decides nothing and is stale after 7 days without a touch.'
   links:
   - rel: references
-    target: <documentId of a related decision, scope or feature; one entry each, or omit links>
+    target: <documentId or path of a related decision, scope or feature; one entry each, or omit links>
 ---
 
 # Claim: <one-line idea>

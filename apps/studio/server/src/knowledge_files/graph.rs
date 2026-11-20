@@ -139,8 +139,8 @@ impl Graph {
                 let to = okf::target_id(&link.target)
                     .filter(|id| nodes.contains_key(id))
                     .or_else(|| {
-                        okf::resolve_path(&node.path, &link.target)
-                            .and_then(|p| by_path.get(&p).copied())
+                        okf::link_paths(&node.path, &link.target)
+                            .find_map(|p| by_path.get(&p).copied())
                     });
                 match to {
                     // One relation to one document is one edge: a body link to a document the

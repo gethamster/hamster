@@ -432,7 +432,8 @@ recording the decision published a newer revision.
 To record a concern without requesting work, create a reference note (`type: note`,
 with no `supabuild.status`). State who reported it and distinguish the report from
 verified facts. Link the existing decision using `supabuild.links` with
-`rel: references` and `target: <documentId>`; this gives both records a graph link.
+`rel: references` and `target: <documentId>` or its path (`decisions/<name>.md`, from the
+knowledge root or relative to the note); this gives both records a graph link.
 Use a stable create key. Recording the note does not reopen the decision or steer
 work. When the person's workflow also calls for action, separately message the
 existing thread with the concern and note reference. Do not start a new thread
