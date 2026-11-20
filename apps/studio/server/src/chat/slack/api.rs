@@ -7,6 +7,8 @@ pub(crate) fn base() -> String {
     studio_core::env::var("STUDIO_SLACK_API_URL").unwrap_or_else(|_| "https://slack.com/api".into())
 }
 
+/// Slack's `markdown` block holds at most 12 000 characters; a longer answer is sent as plain text.
+const MARKDOWN_BLOCK_MAX: usize = 12_000;
 /// Slack refuses a message text above 40 000 characters; long answers are cut with a note.
 const MAX_TEXT: usize = 39_000;
 
@@ -46,6 +48,11 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
 /// A message in `channel`, in the thread `thread_ts` when given.
 pub(crate) async fn post(token: &str, channel: &str, thread_ts: Option<&str>, text: &str) -> AppResult<()> {
     let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false});
+    // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
+    // so a `markdown` block renders them as written; `text` stays as the notification fallback.
+    if text.chars().count() <= MARKDOWN_BLOCK_MAX {
+        body["blocks"] = json!([{"type": "markdown", "text": text}]);
+    }
     if let Some(ts) = thread_ts {
         body["thread_ts"] = json!(ts);
     }
