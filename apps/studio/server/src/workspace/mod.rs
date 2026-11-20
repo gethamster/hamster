@@ -3,6 +3,9 @@ pub(crate) mod attachments;
 #[cfg(test)]
 mod attachments_smoke;
 pub(crate) mod commands;
+pub(crate) mod join;
+#[cfg(test)]
+mod join_smoke;
 pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]

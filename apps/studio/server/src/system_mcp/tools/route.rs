@@ -327,7 +327,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 101] = [
+pub(super) static ROUTES: [Route; 102] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -438,11 +438,27 @@ pub(super) static ROUTES: [Route; 101] = [
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     Route {
         query: &[
+            Q,
             Query::Text("state", "state"),
             LIMIT,
             Query::Int("offset", "offset"),
         ],
         ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // Joining a thread record from a local session: lists the member and records what the
+    // session works on. It needs only read on the thread and grants nothing.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("repository", "repository"),
+            Query::Text("branch", "branch"),
+        ],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("participants")],
+            "threads.join",
+        )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {

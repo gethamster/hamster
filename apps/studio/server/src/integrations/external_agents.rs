@@ -223,10 +223,28 @@ fn text<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
 /// `read threads?state=&limit=&offset=`: the listing narrowed to one attention state, then
 /// paged. The route's schema has already checked the values; no query keeps the whole list.
 /// ponytail: filters after loading every thread; page in SQL if a project's list gets large.
+/// The longest `q` a thread listing takes.
+const THREAD_QUERY_MAX: usize = 200;
+
+/// Whether every word of `q` is in the thread's title or brief, ignoring case.
+fn matches_words(item: &Value, words: &[String]) -> bool {
+    let text = format!(
+        "{} {}",
+        item["title"].as_str().unwrap_or_default(),
+        item["brief"].as_str().unwrap_or_default()
+    )
+    .to_lowercase();
+    words.iter().all(|word| text.contains(word.as_str()))
+}
+
 fn select_threads(threads: Value, args: &Value) -> Value {
     let Value::Array(items) = threads else {
         return threads;
     };
+    let words: Vec<String> = args["q"]
+        .as_str()
+        .map(|q| q.split_whitespace().map(str::to_lowercase).collect())
+        .unwrap_or_default();
     let wanted = args["state"].as_str().map(|state| match state {
         "needsYou" => "Needs you",
         "working" => "Working",
@@ -240,6 +258,7 @@ fn select_threads(threads: Value, args: &Value) -> Value {
         items
             .into_iter()
             .filter(|item| wanted.is_none_or(|state| item["state"] == state))
+            .filter(|item| matches_words(item, &words))
             .skip(offset)
             .take(limit)
             .collect(),
@@ -393,6 +412,14 @@ async fn execute_observed(
             ))
         }
         "threads.list" => {
+            if args["q"]
+                .as_str()
+                .is_some_and(|q| q.len() > THREAD_QUERY_MAX)
+            {
+                return Err(AppError::Invalid(format!(
+                    "Give q as words of up to {THREAD_QUERY_MAX} characters."
+                )));
+            }
             let threads = workspace::list_threads(
                 state,
                 grant.actor_id,
@@ -405,6 +432,29 @@ async fn execute_observed(
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;
             workspace::project_thread(state, grant.actor_id, thread).await
+        }
+        // A member joins a thread they can read from a local session (`workspace/join.rs`).
+        "threads.join" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let mut session = serde_json::Map::new();
+            for key in ["repository", "branch", "note"] {
+                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                    session.insert(key.into(), value.clone());
+                }
+            }
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: operation_id(args)?.into(),
+                    expected_version: None,
+                    action: "join".into(),
+                    payload: Value::Object(session),
+                },
+            )
+            .await?;
+            workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
         }
         "threads.create" => {
             let parents = args
@@ -546,6 +596,49 @@ mod select_threads_tests {
         );
         assert_eq!(
             ids(select_threads(threads, &json!({"state":"done","offset":1}))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn q_keeps_threads_whose_title_or_brief_has_every_word() {
+        let threads = json!([
+            {"id":"a","state":"Working","title":"Checkout retries","brief":"Retry a failed card payment."},
+            {"id":"b","state":"Needs you","title":"Cart badge","brief":"Show the CHECKOUT count."},
+            {"id":"c","state":"Working","title":"Search","brief":"Index products."},
+            {"id":"d","state":"Working","title":"Checkout copy","brief":"Plain words."},
+        ]);
+        let ids = |got: serde_json::Value| -> Vec<String> {
+            got.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({"q":"checkout"}))),
+            ["a", "b", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"q":"Checkout  CARD"})
+            )),
+            ["a"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"q":"checkout","state":"working","limit":1,"offset":1})
+            )),
+            ["d"]
+        );
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({"q":"   "}))),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(threads, &json!({"q":"refund"}))),
             Vec::<String>::new()
         );
     }

@@ -390,7 +390,8 @@ fn committed_message_error(error: AppError, message_committed: bool) -> AppError
 fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
         "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
-        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" => "read",
+        // Joining adds no authority: it lists the reader and records their local session.
+        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
         "metadata" | "membership_add" | "membership_remove" | "membership_move"
         | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
             "edit"
@@ -634,6 +635,7 @@ async fn mutate(
                 ));
             }
         }
+        "join" => super::join::join_in_tx(tx, org, actor, id, &c.operation_id, p).await?,
         "add_participant" => {
             let target = payload_id(p, "userId")?;
             let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)").bind(org).bind(target).fetch_one(&mut **tx).await?;
