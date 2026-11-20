@@ -521,6 +521,20 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
 });
 });
 
+test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
+  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." };
+  const merged = { mode: "closed", note: "This change is merged." };
+  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
+  assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
+  assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
+  assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
+  assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
+  // A change still waiting, two repositories with one unmerged, or no change at all: the member's stop.
+  assert.deepEqual(at([change("pending")]), stopped);
+  assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), stopped);
+  assert.deepEqual(at([]), stopped);
+});
+
 test("a change action's refusal reads in the thread card's words", () => {
   const refused = decideOutcome({ structuredContent: { error: { code: "forbidden", recovery: "You need merge access to Git on this project to approve it." } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
