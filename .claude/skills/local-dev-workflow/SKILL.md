@@ -5,9 +5,8 @@ description: >-
   oss-system branch, at session start and whenever a larger feature is built
   locally outside Supabuild delivery. Connects the team's Supabuild over MCP,
   checks for overlapping work and claims the idea before any code, pulls the
-  guidance and terms it must follow, keeps a brief and checklist, saves lessons
-  and design choices as they happen, and closes out with a change, a result and
-  the claim released.
+  guidance and terms it must follow, saves lessons and design choices as they
+  happen, and closes out with a change, a result and the claim released.
 metadata:
   audience: "contributors"
 ---

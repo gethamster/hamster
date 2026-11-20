@@ -108,13 +108,13 @@ many teammate messages wait; help connect it when it is missing, without blockin
 work. Before writing code for a larger feature, check threads, open proposals, open
 changes and claim notes for the same idea; stop and tell the developer when someone is
 actively on it, and otherwise offer a claim note. Follow the guidance and terms the
-knowledge context returns, and stop before coding against an accepted decision. Keep a
-brief and checklist, save each lesson as its own note, raise real design choices as
-decision proposals, and close out with the change raised through Our Git (never GitHub),
-a short result and the claim released. Never open a thread with no agent to mark local
-work. Talk to the developer in plain words, never naming tools, paths or ids, and
-publish nothing without their go-ahead. Session hooks in `.claude/settings.json` and
-`.codex/hooks.json` prompt these steps and stay quiet when Supabuild is not connected.
+knowledge context returns, and stop before coding against an accepted decision. Save
+each lesson as its own note, raise real design choices as decision proposals, and close
+out with the change raised through Our Git (never GitHub), a short result and the claim
+released. Never open a thread with no agent to mark local work. Talk to the developer in
+plain words, never naming tools, paths or ids, and publish nothing without their
+go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt these
+steps and stay quiet when Supabuild is not connected.
 
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
 change, and use the affected local checks. Follow the user's authorized workflow

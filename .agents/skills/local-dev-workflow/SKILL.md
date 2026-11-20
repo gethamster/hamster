@@ -5,9 +5,8 @@ description: >-
   oss-system branch, at session start and whenever a larger feature is built
   locally outside Supabuild delivery. Connects the team's Supabuild over MCP,
   checks for overlapping work and claims the idea before any code, pulls the
-  guidance and terms it must follow, keeps a brief and checklist, saves lessons
-  and design choices as they happen, and closes out with a change, a result and
-  the claim released.
+  guidance and terms it must follow, saves lessons and design choices as they
+  happen, and closes out with a change, a result and the claim released.
 metadata:
   audience: "contributors"
 ---
@@ -23,7 +22,7 @@ run this loop themselves; use it for work built on a developer's machine.
 them. Say "I'm checking the team's current work", not the call you make. Follow the
 Supabuild MCP's own rules (`read /` returns them) wherever they differ from this file.
 
-**Scale.** Step 0 runs every session. Steps 1–5 are for a larger feature: new
+**Scale.** Step 0 runs every session. Steps 1–4 are for a larger feature: new
 behavior, more than one component, or more than about a day of work. For a small,
 bounded fix, write `scale: small` in the work file (below) and skip them.
 
@@ -44,12 +43,6 @@ claim: <claim document link, or none>
 claim-path: <claim document path, or none>
 started: <YYYY-MM-DD>
 
-## Brief
-Problem, outcome, constraints, how success shows.
-
-## Checklist
-- [ ] ...
-
 ## Lessons
 - [ ] unsaved: <symptom> → <fix>
 - [x] saved: <document link>
@@ -62,7 +55,7 @@ Problem, outcome, constraints, how success shows.
 - [ ] Stale terms or decisions flagged
 ```
 
-Tick items as they finish, and add items as you learn them.
+Tick items as they finish.
 
 ## 0. Setup check
 
@@ -77,8 +70,8 @@ Tick items as they finish, and add items as you learn them.
 3. A refused call with `unauthorized` or `forbidden` on a path that worked before
    means the sign-in expired (a connection lasts 30 days and does not renew). Help
    them reconnect ([setup](references/setup.md#reconnect)) and continue.
-4. If a work file exists, resume it: read the brief and checklist, and refresh the
-   claim if it was last touched before today ([claims](references/claims.md)).
+4. If a work file exists, resume it: check that the claim is still live, refresh it
+   if it was last touched before today, and pick up any unsaved lessons ([claims](references/claims.md)).
 
 ## 1. Overlap check and claim, before any code
 
@@ -118,19 +111,11 @@ do not use it. Until local sessions can join a thread, claims are notes.
 2. `search vocabulary?q=<the request and your plan>` for the team's terms.
 3. If the plan conflicts with an accepted decision, name the decision to the
    developer in plain words and stop before coding. Continue only on their word:
-   change the plan, or propose replacing the decision (step 4).
+   change the plan, or propose replacing the decision (step 3).
 4. Use each term's preferred name in code, copy and notes, never an avoided one.
    If a pending replacement or open question affects the plan, tell the developer.
 
-## 3. Brief and checklist
-
-Write a short brief in the work file: the problem, the outcome, the constraints
-(including the decisions from step 2) and how success shows. Show it to the developer
-and adjust it with them. Turn it into a checklist of tasks small enough to check on
-their own. Work through it and keep it current: the stop hook reminds you when code
-changed and the checklist did not.
-
-## 4. Capture as you go
+## 3. Capture as you go
 
 - **Lessons.** Whatever cost time: an environment trap, a misleading error, a
   non-obvious invariant, a flaky check, a workaround. Add it to the work file's
@@ -145,7 +130,7 @@ changed and the checklist did not.
 - Write nothing to Supabuild without the developer's go-ahead for that kind of write
   in this session. One yes to "save lessons as we go" covers later lessons.
 
-## 5. Close out
+## 4. Close out
 
 1. **Raise the change for merge through Our Git, never GitHub.** Follow
    [pre-pr](../pre-pr/SKILL.md), then push the branch to the Foundry remote
@@ -163,6 +148,7 @@ changed and the checklist did not.
 ## Swapping claims for threads
 
 Claims are a stop-gap until a local session can join an idea's thread and link its
-change to it, as the accepted thread decision above leaves open. When that ships, step 1 joins or starts
-the thread instead of publishing a claim, and step 5 links the change to it. Only
+change to it, as the accepted thread decision above leaves open. When that ships,
+step 1 joins or starts the thread instead of publishing a claim, and step 4 links the
+change to it. Only
 [claims](references/claims.md) and those two steps change.

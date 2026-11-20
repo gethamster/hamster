@@ -8,7 +8,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -107,13 +106,14 @@ class HooksTest(unittest.TestCase):
         sh(self.repo, "git", "checkout", "-q", "main")
         self.assertIn("skip the claim", self.context())
 
-    def test_stop_nags_once_for_a_feature_without_brief(self):
+    def test_stop_nags_once_for_a_feature_without_claim(self):
         self.connect_claude()
         for name in ("a.rs", "b.rs", "c.rs"):
             self.write(name)
         first = self.run_hook("stop")
         self.assertEqual(first["decision"], "block")
-        self.assertIn("no brief", first["reason"])
+        self.assertIn("no claim or work file", first["reason"])
+        self.assertNotIn("brief", first["reason"])
         self.assertIsNone(self.run_hook("stop"))
         self.assertEqual((self.repo / ".supabuild" / ".gitignore").read_text(), "*\n")
         self.assertIsNone(self.run_hook("stop", session="s2", stop_hook_active=True))
@@ -126,30 +126,42 @@ class HooksTest(unittest.TestCase):
         self.write(".supabuild/work.md", "# Fix\nscale: small\n")
         self.assertIsNone(self.run_hook("stop"))
 
-    def test_stop_asks_for_lessons_and_close_out(self):
-        self.connect_claude()
-        self.write("a.rs")
-        work = self.write(
+    def work_file(self):
+        return self.write(
             ".supabuild/work.md",
-            "# Idea\nscale: feature\nclaim: none\n\n## Checklist\n- [x] build it\n\n"
+            "# Idea\nscale: feature\nclaim: none\n\n"
             "## Lessons\n- [ ] unsaved: cargo dev needs a pool checkout\n\n"
             "## Close-out\n- [ ] Change raised for merge\n- [x] Result published\n",
         )
-        later = time.time() + 3600
-        os.utime(work, (later, later))
+
+    def test_stop_asks_for_lessons_and_not_close_out_before_push(self):
+        self.connect_claude()
+        self.write("a.rs")
+        self.work_file()
         reason = self.run_hook("stop")["reason"]
         self.assertIn("1 lesson(s)", reason)
-        self.assertIn("Change raised for merge", reason)
-        self.assertNotIn("Result published", reason)
-        self.assertNotIn("checklist was last updated", reason)
+        self.assertNotIn("close-out", reason)
 
-    def test_stale_checklist(self):
+    def test_stop_asks_for_close_out_once_pushed(self):
         self.connect_claude()
-        work = self.write(".supabuild/work.md", "# Idea\n\n## Checklist\n- [ ] a\n")
-        earlier = time.time() - 3600
-        os.utime(work, (earlier, earlier))
+        self.work_file()
         self.write("a.rs")
-        self.assertIn("checklist was last updated", self.run_hook("stop")["reason"])
+        remote = Path(self.tmp.name) / "remote.git"
+        sh(self.tmp.name, "git", "init", "-q", "--bare", str(remote))
+        sh(self.repo, "git", "add", "a.rs")
+        sh(self.repo, "git", "commit", "-q", "-m", "a")
+        sh(self.repo, "git", "remote", "add", "origin", str(remote))
+        sh(self.repo, "git", "push", "-q", "-u", "origin", "feature")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("pushed, but close-out is open: Change raised for merge", reason)
+        self.assertNotIn("Result published", reason)
+
+    def test_start_resumes_claim_and_lessons(self):
+        self.connect_claude()
+        self.work_file()
+        text = self.context()
+        self.assertIn("claim: none; 1 unsaved lesson(s)", text)
+        self.assertNotIn("brief", text)
 
     def test_opt_out(self):
         os.environ["SUPABUILD_LOCAL_DEV"] = "off"

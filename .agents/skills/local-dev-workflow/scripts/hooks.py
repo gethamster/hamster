@@ -4,7 +4,7 @@
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Supabuild first and to check for overlapping work.
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
-once per reason and session, to keep the checklist, lessons and close-out current.
+once per reason and session, to claim larger work and keep lessons and close-out current.
 `hooks.py signed-in --url <mcp url>` records a fresh sign-in, so a later session start
 can say when the 30-day connection is about to expire.
 
@@ -31,7 +31,6 @@ NAGS_FILE = ".nags.json"
 DEFAULT_URL = re.compile(r"^https://[a-z0-9-]+\.tryhamster\.dev/mcp/?$")
 SIGNIN_DAYS = 30
 SIGNIN_WARN_DAYS = 3
-CHECKLIST_STALE_SECONDS = 20 * 60
 UNTRACKED_FEATURE_FILES = 3
 MAIN_BRANCHES = {"main", "master"}
 
@@ -195,7 +194,7 @@ def read_work(root):
         text = path.read_text()
     except OSError:
         return None
-    return {"path": path, "text": text, "mtime": path.stat().st_mtime, **parse_work(text)}
+    return {"path": path, "text": text, **parse_work(text)}
 
 
 def parse_work(text):
@@ -243,16 +242,6 @@ def changed_files(root):
         (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()
     )
     return sorted(n for n in names if n and not n.startswith(WORK_DIR + "/"))
-
-
-def newest_change(root, names):
-    newest = 0.0
-    for name in names:
-        try:
-            newest = max(newest, (root / name).stat().st_mtime)
-        except OSError:
-            continue
-    return newest
 
 
 def pushed(root):
@@ -309,20 +298,20 @@ def start_context(client, root, home, now):
     work = read_work(root)
     if work is None:
         lines.append(
-            f"Branch '{branch}' has no brief yet. If the developer is starting a "
-            "larger feature, run the overlap check and offer a claim before writing "
-            "any code (skill steps 1-3). For a small fix, skip it and record "
+            f"Branch '{branch}' has no claim or work file yet. If the developer is "
+            "starting a larger feature, run the overlap check and offer a claim "
+            "before writing any code (skill step 1). For a small fix, skip it and record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}."
         )
     elif work["fields"].get("scale") == "small":
-        lines.append("This branch is marked as a small fix: no claim or brief needed.")
+        lines.append("This branch is marked as a small fix: no claim needed.")
     else:
         claim = work["fields"].get("claim") or "none"
-        todo = open_items(work, "checklist")
+        unsaved = open_items(work, "lessons")
         lines.append(
-            f"Resume the brief and checklist in {WORK_DIR}/{WORK_FILE} "
-            f"({len(todo)} open item(s); claim: {claim}). Check that the claim is "
-            "still live and refresh it if it was last touched more than a day ago."
+            f"Resume the work file {WORK_DIR}/{WORK_FILE} (claim: {claim}; "
+            f"{len(unsaved)} unsaved lesson(s)). Check that the claim is still live "
+            "and refresh it if it was last touched more than a day ago."
         )
     return " ".join(lines)
 
@@ -348,21 +337,15 @@ def stop_reasons(client, root, home, now):
         if len(names) < UNTRACKED_FEATURE_FILES:
             return []
         return [(
-            "no-brief",
-            f"This branch changes {len(names)} files but has no brief, checklist or "
-            "claim. Ask the developer whether this is a larger feature; if so, run "
-            f"the overlap check, claim and brief (skill steps 1-3). If not, record "
+            "no-claim",
+            f"This branch changes {len(names)} files but has no claim or work file. "
+            "Ask the developer whether this is a larger feature; if so, run the "
+            f"overlap check and offer a claim (skill step 1). If not, record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}.",
         )]
     if work["fields"].get("scale") == "small":
         return []
     reasons = []
-    if newest_change(root, names) - work["mtime"] > CHECKLIST_STALE_SECONDS:
-        reasons.append((
-            "stale-checklist",
-            "Code changed since the checklist was last updated: tick what is done "
-            "and add what you found.",
-        ))
     unsaved = open_items(work, "lessons")
     if unsaved:
         reasons.append((
@@ -370,13 +353,11 @@ def stop_reasons(client, root, home, now):
             f"{len(unsaved)} lesson(s) are not saved yet: check for duplicates and "
             "publish each as its own note, or drop the ones that turned out wrong.",
         ))
-    checklist = work["sections"].get("checklist", [])
-    finished = bool(checklist) and not open_items(work, "checklist")
     closing = open_items(work, "close-out")
-    if closing and (finished or pushed(root)):
+    if closing and pushed(root):
         reasons.append((
             "close-out:" + digest(closing),
-            "The work looks finished or pushed, but close-out is open: "
+            "The branch is pushed, but close-out is open: "
             + "; ".join(closing)
             + ".",
         ))
