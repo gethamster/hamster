@@ -89,5 +89,5 @@ it goes stale on its own. Knowledge has no delete: a retire is how a note ends.
 ## Replacing claims with threads
 
 When local sessions can join an idea's thread, the overlap check reads threads only,
-"claim" becomes "join or start the idea's thread", and release becomes linking the
+"claim" becomes "join the idea's thread, or ask Chief to start one", and release becomes linking the
 merged change to it. Live claim notes then go stale on their own.
