@@ -23,6 +23,7 @@ pub mod providers;
 pub mod proxy_child;
 mod release_health;
 pub mod signal_discovery;
+pub mod slack;
 pub mod source;
 pub mod system_mcp;
 pub mod system_updates;
@@ -203,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
         .merge(system_mcp::hosted_feedback::router())
+        .merge(slack::router())
         .merge(system_mcp::events::settings::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())

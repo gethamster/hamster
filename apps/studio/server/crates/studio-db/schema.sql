@@ -2597,6 +2597,46 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
+-- Name: slack_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_events (
+    install_id uuid NOT NULL,
+    event_id text NOT NULL,
+    envelope jsonb NOT NULL,
+    state text DEFAULT 'queued'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    failure_code text,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_events_attempts_check CHECK (((attempts >= 0) AND (attempts <= 10))),
+    CONSTRAINT slack_events_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 128))),
+    CONSTRAINT slack_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'done'::text, 'failed'::text, 'ignored'::text])))
+);
+
+--
+-- Name: slack_installs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_installs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    slack_team_id text,
+    slack_app_id text,
+    bot_user_id text,
+    signing_secret_reference text NOT NULL,
+    bot_token_reference text NOT NULL,
+    created_by uuid,
+    verified_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_installs_bot_token_reference_check CHECK (((char_length(bot_token_reference) >= 1) AND (char_length(bot_token_reference) <= 256))),
+    CONSTRAINT slack_installs_signing_secret_reference_check CHECK (((char_length(signing_secret_reference) >= 1) AND (char_length(signing_secret_reference) <= 256)))
+);
+
+--
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4022,7 +4062,7 @@ ALTER TABLE ONLY public.intelligence_channel_bindings
 --
 
 ALTER TABLE public.intelligence_channel_bindings
-    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = 'email'::text)) NOT VALID;
+    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['email'::text, 'slack'::text]))) NOT VALID;
 
 --
 -- Name: intelligence_channel_cursors intelligence_channel_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4057,7 +4097,7 @@ ALTER TABLE ONLY public.intelligence_connection_requests
 --
 
 ALTER TABLE public.intelligence_connection_requests
-    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text]))) NOT VALID;
+    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text, 'slack'::text]))) NOT VALID;
 
 --
 -- Name: intelligence_context_sources intelligence_context_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4881,6 +4921,20 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+
+--
+-- Name: slack_events slack_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_events
+    ADD CONSTRAINT slack_events_pkey PRIMARY KEY (install_id, event_id);
+
+--
+-- Name: slack_installs slack_installs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_installs
+    ADD CONSTRAINT slack_installs_pkey PRIMARY KEY (id);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5714,6 +5768,18 @@ CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING b
 --
 
 CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
+
+--
+-- Name: slack_events_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_events_due ON public.slack_events USING btree (next_attempt_at) WHERE (state = 'queued'::text);
+
+--
+-- Name: slack_installs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_installs_one_active ON public.slack_installs USING btree (org_id) WHERE (revoked_at IS NULL);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
@@ -7687,6 +7753,27 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: slack_events slack_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_events
+    ADD CONSTRAINT slack_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.slack_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_installs slack_installs_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_installs
+    ADD CONSTRAINT slack_installs_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: slack_installs slack_installs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_installs
+    ADD CONSTRAINT slack_installs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
