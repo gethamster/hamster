@@ -224,6 +224,34 @@ fn listing_adds_proposals_of_any_type() {
     assert!(!graph.lists(ids[3], &decision, Some("accepted"), false));
 }
 
+/// A path filter keeps only documents under that prefix, and none at all for no match.
+#[test]
+fn a_path_prefix_keeps_documents_under_it() {
+    let doc = |path: &str| {
+        (
+            Uuid::new_v4(),
+            path.to_owned(),
+            "---\ntype: note\ntitle: Claim\n---\nBody\n".to_owned(),
+        )
+    };
+    let files = vec![
+        doc("notes/claims/oss-system--a--20261120.md"),
+        doc("notes/claims-old.md"),
+        doc("notes/thread-load.md"),
+    ];
+    let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let under = |prefix| {
+        ids.iter()
+            .map(|id| graph.under(*id, prefix))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(under(Some("notes/claims/")), [true, false, false]);
+    assert_eq!(under(Some("notes/")), [true, true, true]);
+    assert_eq!(under(Some("decisions/")), [false, false, false]);
+    assert_eq!(under(None), [true, true, true]);
+}
+
 /// A type filter applies before the limit: many better-matching documents of another type
 /// never push a matching decision out of the results.
 #[test]

@@ -52,9 +52,10 @@ then record its link and path in the work file's `claim:` and `claim-path:` line
 
 ## Find
 
-List live notes with `read knowledge?type=note&standing=reference&limit=500` and keep
-those whose `path` starts with `notes/claims/`. A released claim is `historical` and
-drops out of that listing; also drop any claim with a matching `--released` note.
+List live claims with
+`read knowledge?path=notes/claims/&type=note&standing=reference&limit=500`. A released
+claim is `historical` and drops out of that listing; also drop any claim with a
+matching `--released` note.
 For each live claim, read the newest one per repository and branch: its
 **Last touched** date says whether it is active (within 7 days) or stale.
 
