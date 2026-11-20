@@ -303,7 +303,10 @@ class StudioCase:
 
     def observe(self) -> dict:
         directory = self.founder.json("GET", self.admin)
-        accesses = {resource["id"]: self._access(resource["id"]) for resource in directory["resources"]}
+        # A person's private conversation with Chief is listed but its access is theirs alone;
+        # no case acts on conversations, so the snapshot leaves them out.
+        accesses = {resource["id"]: self._access(resource["id"]) for resource in directory["resources"]
+                    if resource.get("kind") != "conversation"}
         root = self._access(self.org)
         project = self._access(self.project)
         inventory = _success(self.observer, "read", path="knowledge?limit=500&proposed=any")
