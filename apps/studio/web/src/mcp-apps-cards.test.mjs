@@ -7,7 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome,
+  captureStudioUrl, settleChangeOutcome, commentPosted,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -589,6 +589,25 @@ test("a refused Submit or Approve is done only when the re-read shows the change
   // No usable re-read, or a success: nothing to settle.
   assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
   assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
+});
+
+test("a refused message that Studio says was posted as a comment is told apart from one that posted nothing", () => {
+  const ask = recovery => decideOutcome({ structuredContent: { error: { code: "forbidden", recovery } }, isError: false }, CHANGE_URL("x"), { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
+  const server = readFileSync(new URL("../../server/src/system_mcp/mcp_apps.rs", import.meta.url), "utf8");
+  for (const posted of [
+    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
+  ]) {
+    assert.ok(server.includes(posted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(posted)), true);
+    assert.equal(ask(posted).message, posted, "the card shows Studio's own sentence");
+  }
+  for (const unposted of ["You need comment access on this thread.", "You need execute access on this thread.", "You do not have access to send this message."]) {
+    assert.ok(server.includes(unposted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(unposted)), false);
+  }
+  assert.equal(commentPosted(decideOutcome({ isError: false, structuredContent: {} }, "", THREAD_WORDS)), false);
+  assert.equal(commentPosted(decideOutcome(hostRefused(), "", THREAD_WORDS)), false);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {

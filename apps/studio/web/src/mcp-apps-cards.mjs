@@ -945,6 +945,16 @@ export function settleChangeOutcome(outcome, read, action) {
   return PAST_STEP[action].includes(read.change?.state) ? { done: true, message: "", retry: false, refresh: false } : outcome;
 }
 
+/** The start of Studio's refusal of `ask_for_changes` when the message was already posted as the person's comment
+ * (`system_mcp/mcp_apps.rs` `ChangeAction::outcome`). The refusal carries no flag for it, so its sentence tells. The
+ * thread page gets the same fact as `stored` on its command answer, and takes the message as sent. */
+const COMMENT_POSTED = "Your message was posted on the thread as your comment.";
+
+/** Whether a refused ask says its message was posted anyway: sending it again would post it twice. */
+export function commentPosted(outcome) {
+  return !outcome.done && outcome.message.startsWith(COMMENT_POSTED);
+}
+
 /** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so
  * a decision that landed but whose answer was lost replays instead of conflicting; the other action starts a new one. */
 export function operationFor(pending, action, mint) {

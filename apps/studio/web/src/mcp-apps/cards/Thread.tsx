@@ -4,7 +4,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-re
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -194,8 +194,9 @@ function Composer({ card }: { card: ThreadCard }) {
       ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id, approval })
       : await bridge.callTool("message", { path: `threads/${card.threadId}?key=${operation.id}`, body: message });
     const outcome = decideOutcome(result, card.studioUrl, { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
+    // A refusal that says the message was posted as a comment is as good as sent: the box empties, so Send can't post it twice.
+    if (outcome.done || (mode === "ask" && commentPosted(outcome))) setText("");
     if (outcome.done) {
-      setText("");
       setSent(mode === "ask" ? THREAD_WORDS.asked : THREAD_WORDS.sent);
       void bridge.updateModelContext(`The person ${mode === "ask" ? "asked for changes to" : "messaged"} ${fence(card.title)} from its card: ${fence(message)}`);
     }

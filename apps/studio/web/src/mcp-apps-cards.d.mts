@@ -221,6 +221,7 @@ export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): 
 export function decideOutcome(result: ToolResultLike, studioUrl?: string, words?: { chatCantRun: string; refused: string }): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
 export function settleChangeOutcome(outcome: ActionOutcome, read: ThreadCard | null, action: "submit" | "approve"): ActionOutcome;
+export function commentPosted(outcome: ActionOutcome): boolean;
 export type DecideOperation = { action: "accept" | "reject"; id: string };
 export function operationFor<A extends string = DecideOperation["action"]>(pending: { action: A; id: string } | null, action: A, mint: () => string): { action: A; id: string };
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
