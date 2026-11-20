@@ -42,8 +42,14 @@ import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
+import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
+import type { TeamWorkActions } from "./TeamWorkActions";
+import type { ThreadDetail } from "./thread-shapes";
 
 const nothing = () => {};
+/** Thread actions that do nothing: the thread page's rows are shown, never acted on. */
+const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, stopSurface: null, confirmingStop: false,
+  requestStop: nothing, cancelStop: nothing, stop: async () => {}, decide: async () => {} };
 
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
@@ -55,6 +61,11 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
   /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
   "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
+  /** The thread page's Artifacts list and Who is involved, for a loaded thread; Open and Start delivery do nothing. */
+  "thread-artifacts": data => {
+    const thread = data as ThreadDetail;
+    return <><ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} /><WhoIsInvolved thread={thread} /></>;
+  },
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {
     const { admin, access } = data as { admin: AccessData; access: Access };

@@ -1,12 +1,12 @@
 {
   "id": "local-dev",
   "title": "Build an idea locally with your coding agent",
-  "story": "Priya builds an idea on her own machine; her coding agent claims it, saves what it learns, raises the change and releases the claim in the team's Supabuild.",
+  "story": "Priya builds an idea on her own machine; her coding agent joins the idea's thread, saves what it learns and raises her pushed branch as a change on it.",
   "done": {
     "given": "Priya's coding agent is connected to the team's Supabuild and she starts a larger feature on a branch",
     "when": "she builds it locally until her change is merged",
-    "then": "her teammates could see she was on the idea, the lessons and choices she made, and her change on the idea's thread; her claim is released",
-    "falsifier": "A teammate starts the same idea unaware, a lesson or choice is lost, or her claim still lists as live after the merge"
+    "then": "her teammates could see she was on the idea, the lessons and choices she made, and her change on the idea's thread",
+    "falsifier": "A teammate starts the same idea unaware, a lesson or choice is lost, or her change does not show on the idea's thread"
   },
   "steps": [
     {
@@ -31,18 +31,89 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The agent reads threads, open proposals, open changes and live claims for the same idea, and stops if someone is actively on it."
+          "missing": "The agent reads threads by words, open changes and open proposals for the same idea, and stops if someone is actively on it."
         }
       ],
       "given": "Priya asks her coding agent to start a larger feature on a branch",
       "when": "the agent runs the overlap check",
-      "then": "it lists open changes in only the open states and live claims under notes/claims/, and tells Priya whether anyone is on the idea",
-      "falsifier": "The check needs every change or every note read and filtered by the agent, or finds a released claim as live"
+      "then": "it lists matching threads by words, open changes in only the open states, and open proposals, and tells Priya whether anyone is on the idea",
+      "falsifier": "The check needs every thread or change read and filtered by the agent, or misses an open change for the idea"
+    },
+    {
+      "id": "find-and-join-the-ideas-thread",
+      "label": "Join the thread",
+      "title": "The agent finds the idea's thread and joins it",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "A thread for the idea exists and Priya is starting to build it on her own branch",
+      "when": "her agent finds it by words and, with her yes, joins it naming the repository and branch",
+      "then": "the thread lists Priya as a participant working from a local session on that branch, with no new authority and no delivery started",
+      "falsifier": "The thread is not found by its words, joining starts delivery or grants authority, or the thread does not show her local session"
+    },
+    {
+      "id": "ask-chief-for-a-thread-without-delivery",
+      "label": "Ask Chief",
+      "title": "With no thread for the idea, the agent asks Chief to open one without delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Chief opens a thread record for the idea with no delivery sandbox, and the agent then joins it."
+        }
+      ],
+      "given": "No thread matches Priya's idea",
+      "when": "her agent asks Chief to open a thread for it with no delivery sandbox",
+      "then": "Chief opens one thread for the idea, starts no delivery, and the agent finds and joins it",
+      "falsifier": "Chief starts delivery, opens nothing, or the agent has to open a thread some other way",
+      "friction": "Chief's only thread tool starts delivery, so it cannot open a thread record without a delivery sandbox; give Chief a way to open one."
     },
     {
       "id": "claim-the-idea",
       "label": "Claim the idea",
-      "title": "With Priya's go-ahead, the agent publishes a claim note",
+      "title": "On an instance without joins, the agent publishes a claim note instead",
       "who": "Priya",
       "screens": [
         {
@@ -72,7 +143,7 @@
           }
         }
       ],
-      "given": "No one is on the idea and Priya agrees to note that she is working on it",
+      "given": "The instance cannot list threads by words or let a local session join one, and Priya agrees to note that she is working on the idea",
       "when": "the agent publishes the claim note",
       "then": "the note is published at reference standing and a later overlap check finds it under notes/claims/",
       "falsifier": "The claim needs an approver, or the claims listing does not show it"
@@ -117,7 +188,7 @@
     {
       "id": "refresh-the-claim-in-place",
       "label": "Refresh claim",
-      "title": "On a later day the agent refreshes Priya's claim in place",
+      "title": "On an instance without joins, the agent refreshes Priya's claim in place",
       "who": "Priya",
       "screens": [
         {
@@ -159,18 +230,66 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "A branch pushed to Our Git is raised as a change for merge and linked to the idea's thread."
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
         }
       ],
       "given": "Priya's branch is pushed to the team's Our Git",
       "when": "the agent raises it for merge",
-      "then": "an open change for that branch shows in the overlap check's open states and on the idea's thread",
-      "falsifier": "The pushed branch never appears as a change, or it appears without a link to the idea's thread"
+      "then": "a pending change for that branch, frozen at the pushed commit, shows in the open changes and on the thread as raised by Priya from her branch; Supabuild never writes to or deletes the branch",
+      "falsifier": "The pushed branch never appears as a change, appears without the thread, or Studio writes a commit to or deletes Priya's branch"
     },
     {
       "id": "close-out-and-release-the-claim",
       "label": "Release claim",
-      "title": "At close-out the agent releases Priya's claim",
+      "title": "On an instance without joins, the agent releases Priya's claim at close-out",
       "who": "Priya",
       "screens": [
         {
@@ -229,8 +348,8 @@
       ],
       "given": "Priya's agent wants the team to see her local work",
       "when": "it tries to open a thread directly",
-      "then": "the call is refused and its recovery says threads start through Chief",
-      "falsifier": "A placeholder thread is created outside Chief, or the refusal gives no way forward"
+      "then": "the call is refused with a recovery through Chief, Studio has no button or route that opens a thread, and asking Chief starts one",
+      "falsifier": "A thread is created outside Chief, the refusal gives no way forward, or a New thread control remains"
     },
     {
       "id": "the-thread-shows-what-it-produced",
@@ -239,7 +358,62 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The thread page lists its knowledge, its changes raised for merge and its delivery sandboxes, and who is involved."
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                },
+                {
+                  "id": "thread:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "available",
+                  "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "requestedBy": "Delivery"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
         }
       ],
       "given": "Priya's merged change is linked to the idea's thread",
@@ -300,11 +474,11 @@
       },
       {
         "step": "check-for-overlapping-work",
-        "title": "Threads, decisions, changes in the open states and live claims under notes/claims/ all read back",
+        "title": "threads?q= finds the idea's thread; open changes list only the open states, now with a raised change",
         "who": "Priya",
-        "given": "A local cargo dev stack with no threads, no changes and one earlier live claim note",
+        "given": "A local cargo dev stack with a thread seeded by the operator command and one change raised on it",
         "when": "the harness runs the skill's overlap reads",
-        "then": "read changes?state=available,pending,held returned an empty list with no errors, a limit of 1 capped the list, state=bogus and limit=0 were refused as invalid_input naming the field; read knowledge?path=notes/claims/&type=note&standing=reference listed only the claims, and a decisions/ prefix excluded them",
+        "then": "read threads?q=saved carts returned the seeded thread under result and a nonsense query returned none; read changes?state=available,pending,held&limit=10 listed only the pending raised change with its threadId and branch; state=merged excluded it and limit=1 capped the list",
         "screens": [
           {
             "wireframe": {
@@ -312,24 +486,117 @@
               "by": "live-eval harness",
               "title": "Overlap check",
               "elements": [
-                "read changes?state=available,pending,held&limit=5 → changes [] errors []",
-                "read changes?state=bogus → invalid_input: ?state: \"bogus\" is not one of \"available\", \"pending\" or 4 other candidates",
-                "read knowledge?path=notes/claims/&type=note&standing=reference&limit=500 → 2 claim notes"
+                "read threads?q=saved carts → result [Saved carts keep one cart per member]",
+                "read changes?state=available,pending,held&limit=10 → [submission:… pending e2e/raise-… threadId …]",
+                "read changes?state=merged → no pending change"
               ],
               "actions": [
-                "read changes",
-                "read knowledge"
+                "read threads",
+                "read changes"
               ]
             }
           }
         ],
-        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
-        "departs": "The stack had no changes, so the state filter was seen accepted and validated but not seen narrowing a non-empty list.",
-        "setup": "No change existed: a pushed branch is not a change until it can be raised, and a thread could not run without a model sign-in on this machine.",
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 65d7f037"
+          "build": "oss-system 24f6e970"
+        },
+        "note": "An earlier run on oss-system 65d7f037 had no changes to filter; that run's departure no longer holds."
+      },
+      {
+        "step": "find-and-join-the-ideas-thread",
+        "title": "Joining lists the member as participant with a local-session record; the thread page shows it under Who is involved",
+        "who": "Priya",
+        "given": "A thread in the teammate's project seeded by the founder with studio threads create",
+        "when": "the harness, as the teammate, sends create threads/<threadId>/participants?key=<key>&repository=tessera-app&branch=priya/export-checklist with one line as body",
+        "then": "the call returned role member and the record \"Demo teammate is working on this from a local session on tessera-app priya/export-checklist.\"; read threads/<threadId> listed the founder as owner and the teammate as member with that session; Studio's thread page read \"Participant · Working from a local session on tessera-app priya/export-checklist\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "tessera-app",
+                  "branch": "priya/export-checklist"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "ask-chief-for-a-thread-without-delivery",
+        "title": "Chief declines: its only thread action starts delivery",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Chief on a Vertex model and no thread for the idea",
+        "when": "the harness sends create discovery asking Chief to open a thread for 'gift wrap option at checkout' with no delivery sandbox, built locally on consolidation-live priya/gift-wrap",
+        "then": "Chief answered \"I cannot open that thread here without starting delivery. The only thread-creation action available to me starts a delivery thread with a delivery sandbox…\" and suggested opening one in Supabuild instead; read threads showed no new thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create discovery",
+              "elements": [
+                "Chief: I cannot open that thread here without starting delivery.",
+                "Chief: … or you can open the discovery thread directly in Supabuild if the web app supports creating a non-delivery thread there.",
+                "read threads → no new thread"
+              ],
+              "actions": [
+                "create discovery"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "Chief opened no thread, and its reply points to a Studio route that no longer exists.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 0abf3b51"
         }
       },
       {
@@ -486,6 +753,77 @@
         }
       },
       {
+        "step": "raise-the-pushed-branch-as-a-change",
+        "title": "A pushed branch is raised, re-frozen, refused, rejected and merged, and Studio never writes to it",
+        "who": "Priya",
+        "given": "A local cargo dev stack with an Our Git repository selected for the project, a seeded thread, and branches pushed with the slot's Source token",
+        "when": "the harness sends create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=e2e/raise-…&head=<sha>",
+        "then": "the receipt was submission:… pending on the branch with the threadId and a studioUrl, and the thread's sourceChanges held it; threads/…, never-pushed, wrong-head and main were refused as conflict with recoveries; after a second push the read said the branch moved and raising again returned the same change at the new head; after main moved the read said \"Merge main into e2e/raise-…, push, and raise it again.\" and approval was refused as conflict; rejection kept the branch; after merging main and raising again, approval merged it with a mergeSha, main contained the head and the branch still existed",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "consolidation-live",
+                  "branch": "e2e/raise-9fd1933d"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "merged",
+                    "branch": "e2e/raise-072679c7",
+                    "requestedBy": "Priya"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "branch": "e2e/raise-9fd1933d",
+                    "requestedBy": "Priya"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "With the base moved, approval was refused as a conflict instead of the change turning held; the branch was untouched.",
+        "setup": "Branches were pushed with the slot's Source token, not Priya's own credential.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      },
+      {
         "step": "close-out-and-release-the-claim",
         "title": "The teammate retires her own claim without approve; the receipt reads retire and the claim drops out of the listing",
         "who": "Priya",
@@ -542,33 +880,91 @@
       },
       {
         "step": "threads-start-only-from-chief",
-        "title": "create threads is refused as method_not_allowed, with recovery through Chief",
+        "title": "MCP create threads and POST /api/v1/threads are refused; Studio has no New thread control; asking Chief starts a thread",
         "who": "Priya",
-        "given": "A local cargo dev stack",
+        "given": "A local cargo dev stack with Chief on a Vertex model and the founder's Codex sign-in imported",
         "when": "the harness sends create threads?key=<key> with a body asking to mark local work",
-        "then": "the call was refused with code method_not_allowed, \"create threads is not allowed; threads takes read.\", and recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"",
+        "then": "the call was refused as method_not_allowed with recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"; a signed-in POST /api/v1/threads answered 405; Threads showed no New thread button, only an Ask Chief icon; create discovery \"Start a thread: add a PRINT.md …\" made Chief start one thread, which read threads listed and which ran to a change on its threads/<id> branch",
         "screens": [
           {
             "wireframe": {
               "page": "MCP exchange",
               "by": "live-eval harness",
-              "title": "create threads",
+              "title": "Threads start from Chief",
               "elements": [
-                "method_not_allowed: create threads is not allowed; threads takes read.",
-                "recovery: Threads start through Chief: create discovery?key=<key> with the request in body."
+                "create threads → method_not_allowed: Threads start through Chief: create discovery?key=<key> with the request in body.",
+                "POST /api/v1/threads → 405",
+                "create discovery → Started the thread Add PRINT.md with invoice printing instructions"
               ],
               "actions": [
-                "create threads"
+                "create threads",
+                "create discovery"
               ]
             }
           }
         ],
-        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
         "departs": null,
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 65d7f037"
+          "build": "oss-system 0abf3b51"
+        }
+      },
+      {
+        "step": "the-thread-shows-what-it-produced",
+        "title": "The thread page lists raised and delivered changes, the delivery sandbox, and who is involved",
+        "who": "Priya",
+        "given": "Threads on a local cargo dev stack: one with raised changes and a joined local session, one that Chief started and delivered, and one with nothing produced",
+        "when": "the founder opens each thread in Studio",
+        "then": "the raised-change thread listed \"consolidation-live · Raised by Local founder from e2e/raise-…\" as Merged and Awaiting approval; the delivered thread listed \"consolidation-live · From the delivery sandbox · Changes available\" and a Delivery sandbox row; the empty thread read \"Nothing produced yet.\" with Start delivery; Who is involved listed the owner and \"Participant · Working from a local session on …\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "thread:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "available",
+                    "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                    "requestedBy": "Delivery"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack",
+        "departs": "The delivered thread's work panel still reads \"Environment recovered\" beside the delivery sandbox rows.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 0abf3b51"
         }
       },
       {
@@ -577,7 +973,7 @@
         "who": "Priya",
         "given": "A throwaway worktree on a test branch, with a Claude Code configuration that points at the local stack's MCP address",
         "when": "the session-start hook runs for a new session",
-        "then": "it added context naming the configured instance, to read the root, the sign-in end and the missing claim; the stop hook blocked once asking about a claim for a branch with 26 changed files and said nothing the second time in the same session; with IS_SANDBOX=1 both exited 0 with no output",
+        "then": "it added context to run the overlap check and offer to join the idea's thread or ask Chief to open one; with a work file naming thread: it said to resume that thread and read it; the stop hook blocked once offering to join the idea's thread; with IS_SANDBOX=1 both exited 0 with no output",
         "screens": [
           {
             "wireframe": {
@@ -585,8 +981,8 @@
               "by": "Claude Code",
               "title": "Session hooks",
               "elements": [
-                "SessionStart: Supabuild instance 'http://localhost:31765/mcp' is configured for this session (MCP server 'local-supabuild'). … The instance root says when this sign-in ends …",
-                "Stop: Before ending (local-dev-workflow skill): This branch changes 26 files but has no claim or work file. …",
+                "SessionStart: Branch 'priya/saved-carts' has no thread or work file yet. … run the overlap check, then offer to join the idea's thread or to ask Chief to open one …",
+                "SessionStart: Resume the work file .supabuild/work.md (thread: …#thread=f7d956d8…; 1 unsaved lesson(s)). Read the thread …",
                 "IS_SANDBOX=1: no output, exit 0"
               ],
               "actions": [
@@ -601,7 +997,7 @@
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 65d7f037"
+          "build": "oss-system 24f6e970"
         }
       }
     ]

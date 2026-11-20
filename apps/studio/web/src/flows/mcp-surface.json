@@ -10068,13 +10068,13 @@
             "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "The coding agent checks for overlapping work and publishes a claim note with the person's go-ahead.",
+            "text": "The coding agent finds the idea's thread by words and joins it from the local session.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
                 "file": "19-local-dev.json",
-                "step": "claim-the-idea"
+                "step": "find-and-join-the-ideas-thread"
               }
             ]
           }
@@ -10105,10 +10105,10 @@
       "D11": {
         "moves": [
           {
-            "kind": "missing",
+            "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "Raise a branch pushed to Our Git as a change linked to the idea's thread.",
+            "text": "The coding agent raises the branch pushed to Our Git as a change on the idea's thread.",
             "id": "move-1",
             "references": [
               {
@@ -10165,16 +10165,36 @@
       "D14": {
         "moves": [
           {
-            "kind": "missing",
+            "kind": "system",
             "actor": "system",
             "surface": "studio",
-            "text": "Show the thread's knowledge, changes and delivery sandboxes as its artifacts.",
+            "text": "The thread page lists its changes, delivery sandbox and knowledge as artifacts, and who is involved.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "the-thread-shows-what-it-produced"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D15": {
+        "moves": [
+          {
+            "kind": "missing",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Open a thread record for an idea with no delivery sandbox, from Chief.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "ask-chief-for-a-thread-without-delivery"
               }
             ]
           }
