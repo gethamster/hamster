@@ -217,8 +217,8 @@ pub(crate) async fn notify_github_link(
 
 /// Whoever approves a code becomes its member's account. Each other active member who
 /// linked `linked`'s account is told who linked it too, in every organization they share
-/// with `member`, whichever link (personal or install) recorded it. Only through their
-/// assistant's events: a member with no connected assistant is not told.
+/// with `member`, whenever a link (personal or install) makes it this member's account.
+/// Only through their assistant's events: a member with no connected assistant is not told.
 pub(crate) async fn notify_github_owners(
     state: &AppState,
     member: Uuid,

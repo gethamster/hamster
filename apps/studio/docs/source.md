@@ -31,7 +31,10 @@ An organization administrator can connect GitHub with `update github/installatio
 then choose repositories with `update source/repositories`. Each member authorizes
 their own GitHub identity even when another member has already connected the
 organization's installation. Any member links their own account with
-`update github/account`, by device code or browser link; it never connects an installation.
+`update github/account` by browser link, which finishes only in a browser signed in to
+Studio as that member; an admin of this instance may also use a device code. It never
+connects an installation. An admin's device code links whichever GitHub account approves
+it. A link made by device code while any member could start one stays until it is unlinked.
 
 `read source` and `read source/repositories` report the member's device
 authorization progress independently of that installation. All authorization
