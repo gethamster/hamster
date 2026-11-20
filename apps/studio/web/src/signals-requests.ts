@@ -5,7 +5,7 @@ import { toast } from "./components/ui/sonner";
 
 export const SignalActivity = createContext(true);
 
-export function useSignalRead<T>(url: string | null, pollMs = 0, inlineErrors = false) {
+export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const active = useContext(SignalActivity);
   const [result, setResult] = useState<{ url: string; data: T | null; error: string; refused: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -27,7 +27,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0, inlineErrors = 
         if (!controller.signal.aborted) setResult({ url: path, data: next, error: "", refused: false });
       } catch (cause) {
         if (controller.signal.aborted) return;
-        const outcome = failedReadOutcome(cause, { shown: !inlineErrors && !!shown.current, started: !!started });
+        const outcome = failedReadOutcome(cause, { shown: !!shown.current, started: !!started });
         if (outcome === "toast") {
           if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
           else toast.error(userMessage(cause), { id: "signals:refresh" });
@@ -38,7 +38,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0, inlineErrors = 
     }
     void load(url, person);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [url, attempt, pollMs, active, inlineErrors]);
+  }, [url, attempt, pollMs, active]);
 
   const error = result?.url === url ? result.error : "";
   const refused = result?.url === url && result.refused;

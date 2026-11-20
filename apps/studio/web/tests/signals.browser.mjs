@@ -42,6 +42,9 @@ let failMore = false;
 let failMetrics = false;
 let failInvestigate = false;
 let failSuggestions = 0;
+let failFeedback = 0;
+let feedbackReports = [];
+const feedbackReport = { id: "report-1", reportId: "report-1", installationId: null, operation: null, sourceRevision: null, body: "The export button does nothing.", kind: "bug", createdAt: timestamp, started: false, threadId: null };
 let workUnavailable = false;
 let failWork = false;
 let failReloads = false;
@@ -59,7 +62,7 @@ await page.route("**/api/**", route => reply(route, []));
 await page.route("**/auth/session", route => reply(route, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture",
   organizations: [{ id: "org-1", name: "Fixture" }],
-  projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project" }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
+  projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project", maintenanceFeedback: true }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
 }));
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
 let savedAlert;
@@ -134,6 +137,9 @@ await page.route(url => url.pathname.startsWith(base), async route => {
     case "/suggestions":
       if (failSuggestions) return failure(route, failSuggestions, failSuggestions === 403 ? "Signals access removed." : "Suggestions could not load.");
       return reply(route, { items: proposal ? [proposal] : [] });
+    case "/feedback":
+      if (failFeedback) return failure(route, failFeedback, failFeedback === 403 ? "Feedback access removed." : "Feedback could not load.");
+      return reply(route, feedbackReports);
     case "/suggestions/suggestion-1/start":
       assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
       if (uncertainStart) return failure(route, 503, "The thread may have started. Check the suggestions before starting it again.");
@@ -352,6 +358,22 @@ try {
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).waitFor();
   failSuggestions = 0;
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  // The Feedback poll keeps its list the same way: a failed poll is quiet, a refusal replaces it.
+  const feedbackList = detailPanel.getByRole("region", { name: "Feedback", exact: true });
+  feedbackReports = [feedbackReport];
+  await feedbackList.getByText(feedbackReport.body, { exact: true }).waitFor();
+  failFeedback = 500;
+  await page.waitForResponse(response => response.url().endsWith(`${base}/feedback`) && response.status() === 500);
+  await painted();
+  assert.equal(await feedbackList.getByText(feedbackReport.body, { exact: true }).count(), 1, "a failed poll keeps the Feedback list");
+  assert.equal(await feedbackList.locator('[role="alert"]').count(), 0, "a failed Feedback poll shows nothing inline");
+  assert.equal(await toastWith(page, "Feedback could not load.").count(), 0, "a failed Feedback poll never toasts");
+  failFeedback = 403;
+  await feedbackList.getByRole("alert").filter({ hasText: "Feedback access removed." }).waitFor();
+  assert.equal(await feedbackList.getByText(feedbackReport.body, { exact: true }).count(), 0, "lost access drops the Feedback list");
+  failFeedback = 0;
+  await feedbackList.getByText(feedbackReport.body, { exact: true }).waitFor();
+  feedbackReports = [];
   workUnavailable = true;
 
   await tabs.getByRole("tab", { name: "Incidents" }).click();

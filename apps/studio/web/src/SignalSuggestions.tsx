@@ -48,7 +48,7 @@ export function SignalSuggestions({ base, project, configured, maintenance, queu
   onFocus?: () => void;
 }) {
   const data = useSignalRead<{ items: SignalSuggestion[] }>(configured ? `${base}/suggestions` : null, 4000);
-  const feedback = useSignalRead<MaintenanceReport[]>(maintenance ? `${base}/feedback` : null, 4000, true);
+  const feedback = useSignalRead<MaintenanceReport[]>(maintenance ? `${base}/feedback` : null, 4000);
   const items = data.data?.items ?? [];
   const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
   return <section className="signal-detail" aria-label="Suggested Threads">
