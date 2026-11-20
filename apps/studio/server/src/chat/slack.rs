@@ -19,11 +19,11 @@ fn manifest(request_url: &str, redirect_url: &str) -> Value {
     let redirects: Vec<&str> = redirect_url.starts_with("https://").then_some(redirect_url).into_iter().collect();
     json!({
         "display_information": {
-            "name": "Hamster OSS",
+            "name": "Supabuild",
             "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
         },
         "features": {
-            "bot_user": {"display_name": "Hamster OSS", "always_online": true},
+            "bot_user": {"display_name": "Supabuild", "always_online": true},
             "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
         },
         "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": [
