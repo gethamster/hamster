@@ -773,6 +773,62 @@ mod tests {
         }).await
     }
 
+    /// A member who holds Merge Git on the project and is not an admin, with GitHub connected
+    /// for the organization and no link of their own, is refused a save with the step
+    /// `read source` gives them, and sees no install link: that is the admin's.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_a_contributor_refused_a_save_gets_the_step_read_source_gives_them()
+    -> anyhow::Result<()> {
+        use super::super::tools::{self, Resolved, Verb};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_contributor_recovery", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Contributor recovery','contributor-recovery')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,7,'acme','Organization',$2)")
+                .bind(org).bind(owner).execute(&pool).await?;
+            let (member, role) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture contributor')").bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+                .bind(role).bind(org).bind(format!("Fixture {role}")).bind(vec!["git_read", "git_write", "git_merge"]).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+                .bind(Uuid::new_v4()).bind(org).bind(member).bind(role).execute(&pool).await?;
+            // An install link the member opened would show on an admin's refusal.
+            sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,expires_at) VALUES($1,$2,$3,'install',now()+interval '5 minutes')")
+                .bind("b".repeat(64)).bind(member).bind(org).execute(&pool).await?;
+            let (_, api) = GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            assert!(!is_admin(&state, &grant).await?);
+            assert!(manages_source(&state, &grant).await?);
+            let args = json!({"path": "source/repositories", "body": "acme/missing"});
+            let Ok(Resolved::Call(call)) = tools::route(Verb::Update, &args) else {
+                panic!("Source selection route must exist");
+            };
+            let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
+            let outcome = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &args).await;
+            assert!(matches!(outcome, Err(AppError::SourceGitHubReach(_))), "{outcome:?}");
+            let refused = with_recovery(&call, outcome, &pool, (org, member), false).await?.unwrap_err();
+            assert_eq!(read["canConfigure"], true);
+            assert_eq!(read["githubNextStep"]["action"], "link_own_github_identity", "{read}");
+            assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"], "{refused}");
+            assert!(refused["error"].get("githubConnectLink").is_none(), "{refused}");
+            assert!(!refused.to_string().contains("github/installations"), "{refused}");
+            Ok(())
+        }).await
+    }
+
     #[test]
     fn picks_parse_names_and_branches_and_resolve_to_grants() {
         let picks = parse("- acme/web@release/1\n* `acme/api`\n\nacme/docs develop\n").unwrap();
