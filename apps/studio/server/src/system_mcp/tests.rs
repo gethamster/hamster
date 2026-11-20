@@ -83,7 +83,12 @@ fn challenge_points_clients_at_the_origin_metadata() {
         challenge("https://acme.tryhamster.dev/", false),
         "Bearer resource_metadata=\"https://acme.tryhamster.dev/.well-known/oauth-protected-resource/mcp\", scope=\"system:access\""
     );
-    assert!(challenge("https://acme.tryhamster.dev", true).ends_with("error=\"invalid_token\""));
+    let invalid = challenge("https://acme.tryhamster.dev", true);
+    assert!(invalid.contains(", error=\"invalid_token\", "));
+    // A client that shows the challenge tells the person why and what to do.
+    assert!(invalid.ends_with(
+        "error_description=\"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\""
+    ));
 }
 
 #[tokio::test]

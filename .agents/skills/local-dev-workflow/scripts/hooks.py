@@ -6,7 +6,9 @@ tells the agent to read the team's Supabuild first and to check for overlapping 
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
 once per reason and session, to claim larger work and keep lessons and close-out current.
 `hooks.py signed-in --url <mcp url>` records a fresh sign-in, so a later session start
-can say when the 30-day connection is about to expire.
+can say when the 30-day connection is about to expire. The instance root gives the
+connection's real end; the hook cannot read it, so it tells the agent to, and keeps the
+recorded date as the fallback for an instance that does not say.
 
 Both read the hook's JSON on stdin and never fail the session: any error, a missing
 Supabuild connection, `SUPABUILD_LOCAL_DEV=off` or a Supabuild delivery environment
@@ -300,18 +302,22 @@ def start_context(client, root, home, now):
         "developer in plain words, never naming tools, files, paths or ids.",
         "First read the instance root and tell the developer, in plain words, how "
         "many teammate messages are waiting (including none).",
+        "The instance root says when this sign-in ends; if it says the end is near, "
+        "tell the developer once and offer to reconnect.",
     ]
     age = signin_age_days(url, home, now)
     if age is not None and age >= SIGNIN_DAYS:
         lines.append(
-            "The recorded sign-in is older than 30 days and has expired: offer to "
-            "reconnect before anything else (setup step of the skill)."
+            "The sign-in recorded on this machine is older than 30 days and has "
+            "expired: offer to reconnect before anything else (setup step of the "
+            "skill), unless the instance root gives a later end."
         )
     elif age is not None and age >= SIGNIN_DAYS - SIGNIN_WARN_DAYS:
         left = max(0, round(SIGNIN_DAYS - age))
         lines.append(
-            f"The sign-in expires in about {left} day(s) and does not renew: "
-            "mention it once and offer to reconnect."
+            f"By the sign-in recorded on this machine, it expires in about {left} "
+            "day(s) and does not renew: if the instance root gives no end, mention "
+            "it once and offer to reconnect."
         )
     lines.append(
         "If a call is refused as unauthorized, the sign-in has expired: help the "

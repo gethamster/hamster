@@ -58,7 +58,9 @@ server and sign in. The hooks only recognize Claude Code and Codex configuration
 
 ## After signing in
 
-1. Record the sign-in so the session-start hook can warn before it expires:
+1. Record the sign-in. The instance root gives the connection's real end, but the
+   session-start hook cannot read it, so it falls back to this date to warn before
+   the sign-in expires:
 
    ```sh
    python3 .agents/skills/local-dev-workflow/scripts/hooks.py signed-in --url https://foundry.tryhamster.dev/mcp
@@ -70,8 +72,9 @@ server and sign in. The hooks only recognize Claude Code and Codex configuration
 
 ## Reconnect
 
-An `unauthorized` or `forbidden` refusal on a call that worked before, or a recorded
-sign-in older than 30 days, means the connection expired.
+An `unauthorized` or `forbidden` refusal on a call that worked before means the
+connection expired. Before that, the instance root says when it ends; on an instance
+that does not say, a recorded sign-in older than 30 days means the same.
 
 - **Claude Code:** `/mcp`, choose the server, then **Re-authenticate** (or
   **Clear authentication** and **Authenticate**).

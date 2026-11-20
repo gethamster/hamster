@@ -357,6 +357,20 @@ async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
         .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)
 }
 
+/// When the connection's sign-in ends. A connection lasts 30 days and does not renew, so its
+/// client reconnects after this time. `None` when the connection is no longer live.
+pub async fn expires_at(
+    state: &AppState,
+    id: Uuid,
+) -> AppResult<Option<chrono::DateTime<chrono::Utc>>> {
+    Ok(sqlx::query_scalar(
+        "SELECT expires_at FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now()",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
 /// Re-read the grant and live Studio policy for its home project: the project a path without
 /// a `projects/<project>` prefix means. A cached token is never authority.
 ///
