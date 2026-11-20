@@ -10185,10 +10185,10 @@
       "D15": {
         "moves": [
           {
-            "kind": "missing",
+            "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Open a thread record for an idea with no delivery sandbox, from Chief.",
+            "text": "Chief opens a thread record for an idea with no delivery sandbox when the ask says it is built elsewhere.",
             "id": "move-1",
             "references": [
               {

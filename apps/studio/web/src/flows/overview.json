@@ -224,8 +224,8 @@
           "id": "D15",
           "label": "Chief opens a thread without delivery",
           "actor": "system",
-          "built": false,
-          "proof": null,
+          "built": true,
+          "proof": "local",
           "link": {
             "file": "19-local-dev.json",
             "step": "ask-chief-for-a-thread-without-delivery"

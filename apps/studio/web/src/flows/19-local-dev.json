@@ -107,8 +107,7 @@
       "given": "No thread matches Priya's idea",
       "when": "her agent asks Chief to open a thread for it with no delivery sandbox",
       "then": "Chief opens one thread for the idea, starts no delivery, and the agent finds and joins it",
-      "falsifier": "Chief starts delivery, opens nothing, or the agent has to open a thread some other way",
-      "friction": "Chief's only thread tool starts delivery, so it cannot open a thread record without a delivery sandbox; give Chief a way to open one."
+      "falsifier": "Chief starts delivery, opens nothing, or the agent has to open a thread some other way"
     },
     {
       "id": "claim-the-idea",
@@ -569,11 +568,11 @@
       },
       {
         "step": "ask-chief-for-a-thread-without-delivery",
-        "title": "Chief declines: its only thread action starts delivery",
+        "title": "Chief opens the thread as a record with no delivery sandbox, and the session joins it",
         "who": "Priya",
         "given": "A local cargo dev stack with Chief on a Vertex model and no thread for the idea",
         "when": "the harness sends create discovery asking Chief to open a thread for 'gift wrap option at checkout' with no delivery sandbox, built locally on consolidation-live priya/gift-wrap",
-        "then": "Chief answered \"I cannot open that thread here without starting delivery. The only thread-creation action available to me starts a delivery thread with a delivery sandbox…\" and suggested opening one in Supabuild instead; read threads showed no new thread",
+        "then": "Chief answered \"Opened the thread … in Supabuild as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.\" with the thread's link; read threads showed exactly one new thread with no deliveries; threads?q found it and the session joined it",
         "screens": [
           {
             "wireframe": {
@@ -581,22 +580,24 @@
               "by": "live-eval harness",
               "title": "create discovery",
               "elements": [
-                "Chief: I cannot open that thread here without starting delivery.",
-                "Chief: … or you can open the discovery thread directly in Supabuild if the web app supports creating a non-delivery thread there.",
-                "read threads → no new thread"
+                "Chief: Opened the thread gift wrap option at checkout … as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.",
+                "read threads/<threadId> → deliveries [], sourceChanges []",
+                "create threads/<threadId>/participants → Local founder is working on this from a local session on consolidation-live priya/gift-wrap."
               ],
               "actions": [
-                "create discovery"
+                "create discovery",
+                "create threads"
               ]
             }
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
-        "departs": "Chief opened no thread, and its reply points to a Studio route that no longer exists.",
+        "departs": null,
+        "note": "An earlier run on oss-system 0abf3b51, before create_thread took startDelivery, declined; one on 28403325 opened the thread but answered 500 until the record skipped the delivery table.",
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 0abf3b51"
+          "build": "oss-system 322e50fd"
         }
       },
       {
@@ -758,7 +759,7 @@
         "who": "Priya",
         "given": "A local cargo dev stack with an Our Git repository selected for the project, a seeded thread, and branches pushed with the slot's Source token",
         "when": "the harness sends create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=e2e/raise-…&head=<sha>",
-        "then": "the receipt was submission:… pending on the branch with the threadId and a studioUrl, and the thread's sourceChanges held it; threads/…, never-pushed, wrong-head and main were refused as conflict with recoveries; after a second push the read said the branch moved and raising again returned the same change at the new head; after main moved the read said \"Merge main into e2e/raise-…, push, and raise it again.\" and approval was refused as conflict; rejection kept the branch; after merging main and raising again, approval merged it with a mergeSha, main contained the head and the branch still existed",
+        "then": "the receipt was submission:… pending on the branch with the threadId, and the thread's sourceChanges held it; threads/…, never-pushed, wrong-head and main were refused as conflict with recoveries; after a second push raising again returned the same change at the new head; after main moved, the change was held in the listing within 15 seconds with \"Merge the base branch into e2e/raise-…, push, and raise it again.\", approving it kept it held, and the branch was untouched; rejection kept the branch; after merging main and raising again, approval merged it with a mergeSha and the branch still existed",
         "screens": [
           {
             "web": "thread-artifacts",
@@ -815,13 +816,14 @@
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
-        "departs": "With the base moved, approval was refused as a conflict instead of the change turning held; the branch was untouched.",
+        "departs": null,
         "setup": "Branches were pushed with the slot's Source token, not Priya's own credential.",
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 24f6e970"
-        }
+          "build": "oss-system 322e50fd"
+        },
+        "note": "On oss-system 24f6e970 approval after the base moved was refused as a conflict instead; that departure is fixed."
       },
       {
         "step": "close-out-and-release-the-claim",
@@ -884,7 +886,7 @@
         "who": "Priya",
         "given": "A local cargo dev stack with Chief on a Vertex model and the founder's Codex sign-in imported",
         "when": "the harness sends create threads?key=<key> with a body asking to mark local work",
-        "then": "the call was refused as method_not_allowed with recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"; a signed-in POST /api/v1/threads answered 405; Threads showed no New thread button, only an Ask Chief icon; create discovery \"Start a thread: add a PRINT.md …\" made Chief start one thread, which read threads listed and which ran to a change on its threads/<id> branch",
+        "then": "the call was refused as method_not_allowed with recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"; a signed-in POST /api/v1/threads answered 405; Threads showed no New thread button, only an Ask Chief icon; create discovery \"Start a thread: add a PRINT.md …\" made Chief start one thread, which read threads listed and which ran to a change on its threads/<id> branch; the external agents operation threads.create, called with the runtime's own service token, answered 400 \"Threads start from Chief. Send the idea with chief.start, and Chief decides whether to start a thread.\" and threads.list was unchanged",
         "screens": [
           {
             "wireframe": {
@@ -908,8 +910,9 @@
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 0abf3b51"
-        }
+          "build": "oss-system 322e50fd"
+        },
+        "note": "Seeded threads, opened by the same create path the removed route used, open as ordinary threads in Studio (J7); the delivery's coding task read \"You are the coding session in the delivery sandbox of System thread <id>\" and its prompt began \"# Delivery sandbox\"."
       },
       {
         "step": "the-thread-shows-what-it-produced",
@@ -917,7 +920,7 @@
         "who": "Priya",
         "given": "Threads on a local cargo dev stack: one with raised changes and a joined local session, one that Chief started and delivered, and one with nothing produced",
         "when": "the founder opens each thread in Studio",
-        "then": "the raised-change thread listed \"consolidation-live · Raised by Local founder from e2e/raise-…\" as Merged and Awaiting approval; the delivered thread listed \"consolidation-live · From the delivery sandbox · Changes available\" and a Delivery sandbox row; the empty thread read \"Nothing produced yet.\" with Start delivery; Who is involved listed the owner and \"Participant · Working from a local session on …\"",
+        "then": "the raised-change thread listed \"consolidation-live · Raised by Local founder from e2e/raise-…\" as Merged and Awaiting approval; the delivered thread listed \"consolidation-live · From the delivery sandbox · Changes available\" and a Delivery sandbox row; the empty thread read \"Nothing produced yet.\" with Start delivery; Who is involved listed the owner and \"Participant · Working from a local session on …\"; while a delivery ran, Stop work asked \"Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.\" and the page said environment nowhere; the webhook's summaries read \"“…” started work.\" and \"“…” was merged.\"",
         "screens": [
           {
             "web": "thread-artifacts",
@@ -960,11 +963,11 @@
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack",
-        "departs": "The delivered thread's work panel still reads \"Environment recovered\" beside the delivery sandbox rows.",
+        "departs": null,
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
-          "build": "oss-system 0abf3b51"
+          "build": "oss-system 322e50fd"
         }
       },
       {
