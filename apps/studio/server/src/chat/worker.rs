@@ -246,14 +246,17 @@ async fn act(
         }
         // The agent waits for answers in Studio and takes no new message until it has them.
         Some(row) if row.get::<String, _>("state") == "waiting" => {
-            say(&install, &message, &format!(
-                "The agent is waiting for your answers in Studio. Answer there, and I will post the result here: {}",
-                state.config.origin().trim_end_matches('/')
-            )).await?;
+            say(&install, &message, &answer_in_studio(state)).await?;
         }
         Some(row) => {
             let earlier: Uuid = row.get("invocation_id");
-            run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier})).await?;
+            let continued = run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier})).await;
+            // The ask still waits for answers in Studio (the thread stopped following it).
+            if let Err(AppError::Conflict(_)) = continued {
+                say(&install, &message, &answer_in_studio(state)).await?;
+                return Ok(true);
+            }
+            continued?;
             working(&install, &message.conversation, &message.thread, None).await?;
             sqlx::query("UPDATE chat_asks SET state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
@@ -261,6 +264,13 @@ async fn act(
         }
     }
     Ok(true)
+}
+
+fn answer_in_studio(state: &AppState) -> String {
+    format!(
+        "The agent is waiting for your answers in Studio. Answer there to continue: {}",
+        state.config.origin().trim_end_matches('/')
+    )
 }
 
 /// The sender's link and grant on `project`. When there is no usable link, sends a new link
@@ -386,9 +396,18 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     };
     if row.get::<bool, _>("expired") {
-        ask.post_once(state, &install, ask.state, "failed", &format!(
-            "I stopped following this ask after {ASK_LIMIT_HOURS} hours. Reply in this thread to continue it."
-        )).await?;
+        let text = if ask.state == "waiting" {
+            format!(
+                "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
+                answer_in_studio(state)
+            )
+        } else {
+            format!(
+                "I stopped following this ask after {ASK_LIMIT_HOURS} hours. Reply in this thread to continue it."
+            )
+        };
+        ask.post_once(state, &install, ask.state, "failed", &text)
+            .await?;
         return Ok(true);
     }
     let connection: Option<Uuid> = sqlx::query_scalar(

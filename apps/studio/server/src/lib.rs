@@ -5,6 +5,7 @@ pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
 pub mod alerts;
+pub mod chat;
 pub mod cli;
 pub mod dependency_preparations;
 pub mod evidence_support;
@@ -23,7 +24,6 @@ pub mod providers;
 pub mod proxy_child;
 mod release_health;
 pub mod signal_discovery;
-pub mod chat;
 pub mod source;
 pub mod system_mcp;
 pub mod system_updates;

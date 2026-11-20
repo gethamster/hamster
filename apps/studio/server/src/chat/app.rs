@@ -382,45 +382,55 @@ async fn connect(
     let token_ref = secret_store::store(install, Uuid::new_v4(), &credentials.token).await?;
     let app_id: String = row.get("app_id");
     let client_id: String = row.get("client_id");
-    let mut tx = state.pool.begin().await?;
-    // Consumes the state; a second redirect with the same state finds nothing.
-    let consumed = sqlx::query("DELETE FROM chat_setups WHERE install_id=$1")
-        .bind(install)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if consumed == 0 {
-        drop(tx);
-        let _ = secret_store::revoke(install, &token_ref).await;
-        return Ok(());
-    }
-    let replaced = swap(
-        &mut tx,
-        Swap {
-            org,
-            provider,
-            install,
-            token_ref,
-            verification_ref: row.get("verification_reference"),
-            connected: &connected,
-            app: Some(MadeApp {
-                id: &app_id,
-                version: row.get("app_version"),
-                client_id: &client_id,
-                client_ref: &client_ref,
-            }),
-            project: row.get("project_id"),
-        },
-    )
-    .await?;
-    // The provider may have checked the request URL while the app waited.
-    sqlx::query("UPDATE chat_installs SET verified_at=$2 WHERE id=$1 AND $2 IS NOT NULL")
-        .bind(install)
-        .bind(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"))
-        .execute(&mut *tx)
+    // The new bot token is revoked again when the install is not made.
+    let made: AppResult<Option<Secrets>> = async {
+        let mut tx = state.pool.begin().await?;
+        // Consumes the state; a second redirect with the same state finds nothing.
+        let consumed = sqlx::query("DELETE FROM chat_setups WHERE install_id=$1")
+            .bind(install)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if consumed == 0 {
+            return Ok(None);
+        }
+        let replaced = swap(
+            &mut tx,
+            Swap {
+                org,
+                provider,
+                install,
+                token_ref: token_ref.clone(),
+                verification_ref: row.get("verification_reference"),
+                connected: &connected,
+                app: Some(MadeApp {
+                    id: &app_id,
+                    version: row.get("app_version"),
+                    client_id: &client_id,
+                    client_ref: &client_ref,
+                }),
+                project: row.get("project_id"),
+            },
+        )
         .await?;
-    tx.commit().await?;
-    revoke_secrets(replaced).await;
+        // The provider may have checked the request URL while the app waited.
+        sqlx::query("UPDATE chat_installs SET verified_at=$2 WHERE id=$1 AND $2 IS NOT NULL")
+            .bind(install)
+            .bind(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(replaced))
+    }
+    .await;
+    match made {
+        Ok(Some(replaced)) => revoke_secrets(replaced).await,
+        Ok(None) => revoke_secrets(vec![(install, vec![token_ref])]).await,
+        Err(error) => {
+            revoke_secrets(vec![(install, vec![token_ref])]).await;
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
