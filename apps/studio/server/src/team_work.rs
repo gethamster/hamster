@@ -2534,7 +2534,7 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
             match parked_on_session_limit(&history) {
                 // Every message re-parks on the pending request, so it is answered here
                 // rather than reported as waiting for a message.
-                // A harness that is unreachable or still starting, a request answered
+                // A harness that is unreachable or still starting, or a request answered
                 // meanwhile (a conflict), or a database error is looked at again on a later
                 // pass without holding back other threads. Only an answer System may not
                 // give blocks the thread.
