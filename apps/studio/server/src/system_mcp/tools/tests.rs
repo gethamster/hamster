@@ -385,7 +385,6 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
-        | "threads.create"
         // Settings > Models under the member's own role.
         | "models.save"
         | "models.clear"
@@ -493,7 +492,6 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.create",
             "members.groups.add",
             "variables.create",
-            "threads.create",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -1495,13 +1493,6 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
-            "threads?key=thread-1".into(),
-            Some("Ship it"),
-            "threads.create",
-            json!({"operationId":"thread-1","idea":"Ship it"}),
-        ),
-        (
-            Verb::Create,
             "source/project".into(),
             Some("Home"),
             "projects.create",
@@ -1894,8 +1885,9 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ROUTES
             .iter()
             .all(|route| !route.operation.starts_with("knowledge.publish")
+                && route.operation != "threads.create"
                 && route.operation != "projects.list"),
-        "whole-snapshot publishing and projects stay out"
+        "work starts through Chief; whole-snapshot publishing and projects stay out"
     );
 }
 
@@ -2039,7 +2031,7 @@ fn calls_that_moved_to_another_verb_name_it() {
         &["message threads/<threadId>", "?key=<key>"],
     );
     let collection = refused(Verb::Message, "threads", Some("Hi all"));
-    assert_eq!(collection["allow"], json!(["create", "read"]));
+    assert_eq!(collection["allow"], json!(["read"]));
 }
 
 #[test]
@@ -2049,18 +2041,14 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
     assert_eq!(thread_update["allow"], json!(["read", "message"]));
     says(&thread_update, &["update", "threads/x", "read", "message"]);
 
-    let create_thread = refused(
-        Verb::Create,
-        &format!("threads/{T}"),
-        Some("Build checkout"),
-    );
+    let create_thread = refused(Verb::Create, "threads", Some("Build checkout"));
     assert_eq!(create_thread["code"], "method_not_allowed");
     assert_eq!(create_thread["ontology"], section("threads"));
     assert!(
         create_thread["recovery"]
             .as_str()
             .unwrap()
-            .starts_with("Open a thread with no agent with create threads?key=<key>")
+            .starts_with("Threads start through Chief: create discovery?key=<key>")
     );
 
     let publish = refused(Verb::Update, "knowledge/scopes/checkout.md", Some("edit"));
