@@ -214,7 +214,7 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     // A change held for longer is left to its reader, whose read still moves it on: a pass
     // starts no thread again for a change nobody has touched in two weeks.
     let waiting: HashSet<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT thread_id,repository_id FROM source_submissions WHERE state='held' AND updated_at>now()-interval '14 days'",
+        "SELECT thread_id,repository_id FROM source_submissions WHERE state='held' AND source_branch IS NULL AND updated_at>now()-interval '14 days'",
     )
     .fetch_all(&state.pool)
     .await?
@@ -395,7 +395,8 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     bring_up_to_date_in(state, org, project, thread, binding, &checkout).await
 }
 
-/// The thread's latest submission in one repository.
+/// The thread's latest submission of its own branch in one repository. A change a member
+/// raised from their branch is never brought up to date here: Studio does not write to it.
 struct Latest {
     id: Uuid,
     state: String,
@@ -411,7 +412,7 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
         Ok(row.map(|(id, state, head, approved)| Self {
             id,

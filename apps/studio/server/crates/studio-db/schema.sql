@@ -2716,7 +2716,8 @@ CREATE TABLE public.source_submissions (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rejected_by uuid,
     rejected_at timestamp with time zone,
-    file_stats jsonb
+    file_stats jsonb,
+    source_branch text
 );
 
 --
@@ -4939,6 +4940,13 @@ ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
 
 --
+-- Name: source_submissions source_submissions_source_branch_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_source_branch_check CHECK (((source_branch IS NULL) OR (((length(source_branch) >= 1) AND (length(source_branch) <= 255)) AND (source_branch !~~ 'threads/%'::text)))) NOT VALID;
+
+--
 -- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5720,6 +5728,12 @@ CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs
 --
 
 CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
+
+--
+-- Name: source_submissions_open_branch_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX source_submissions_open_branch_idx ON public.source_submissions USING btree (thread_id, repository_id, source_branch) WHERE ((source_branch IS NOT NULL) AND (state = ANY (ARRAY['pending'::text, 'held'::text])));
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -

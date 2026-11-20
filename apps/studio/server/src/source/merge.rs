@@ -76,6 +76,8 @@ async fn reconcile_submission(
     let project: Uuid = row.get("project_id");
     let thread: Uuid = row.get("thread_id");
     let org = row.get("org_id");
+    // A change raised from a member's branch is merged from that branch, never written to.
+    let source_branch: Option<String> = row.get("source_branch");
     let binding = submissions::recorded_repository(
         state,
         org,
@@ -98,7 +100,7 @@ async fn reconcile_submission(
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
-        &format!("threads/{thread}"),
+        &submissions::branch(thread, source_branch.clone()),
     )
     .await?;
     let base: String = row.get("base_sha");
@@ -169,12 +171,15 @@ async fn reconcile_submission(
             .bind(id)
             .execute(&mut **tx)
             .await?;
-        crate::team_work::end_merged_in_tx(
-            tx,
-            project,
-            crate::team_work::MergedChange::Submission(thread),
-        )
-        .await?;
+        // A member's raised branch is not the thread's delivery: its merge ends no work.
+        if source_branch.is_none() {
+            crate::team_work::end_merged_in_tx(
+                tx,
+                project,
+                crate::team_work::MergedChange::Submission(thread),
+            )
+            .await?;
+        }
     } else {
         if actual != base {
             hold(tx, id).await?;

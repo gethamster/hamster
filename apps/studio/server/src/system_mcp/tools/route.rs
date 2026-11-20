@@ -15,6 +15,8 @@ pub const CHANGES_GET: &str = "changes.get";
 pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
+/// A branch a member pushed to Our Git, raised as a change on a thread (`source::raise`).
+pub const CHANGES_RAISE: &str = "changes.raise";
 
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
@@ -798,6 +800,22 @@ pub(super) static ROUTES: [Route; 102] = [
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
             CHANGES_REJECT,
+        )
+    },
+    // A branch the member pushed to Our Git, raised at its exact head as a change on the
+    // thread. The key names the raise; the same branch again with a new head freezes the
+    // same change again.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("repository", "repositoryId"),
+            Query::Text("branch", "branch"),
+            HEAD,
+        ],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
+            CHANGES_RAISE,
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.

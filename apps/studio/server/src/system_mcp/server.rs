@@ -726,6 +726,7 @@ impl SystemMcp {
                     tools::CHANGES_SUBMIT,
                     tools::CHANGES_APPROVE,
                     tools::CHANGES_REJECT,
+                    tools::CHANGES_RAISE,
                 ]
                 .contains(&call.operation()) =>
             {
@@ -1308,7 +1309,14 @@ impl SystemMcp {
         // a pull request's review operation) and, once it succeeded, the change it left (a
         // thread's change becomes `submission:<id>`).
         let mut subject = serde_json::Map::new();
-        for name in ["changeId", "headSha", "baseSha"] {
+        for name in [
+            "changeId",
+            "headSha",
+            "baseSha",
+            "threadId",
+            "repositoryId",
+            "branch",
+        ] {
             if let Some(value) = call.arguments[name].as_str() {
                 subject.insert(name.to_owned(), serde_json::json!(value));
             }
@@ -1354,6 +1362,31 @@ impl SystemMcp {
                 linked(change, &id);
             }
             return Ok(listed);
+        }
+        if call.operation() == tools::CHANGES_RAISE {
+            let id = |name: &str| {
+                text(name)
+                    .and_then(|value| value.parse::<uuid::Uuid>().ok())
+                    .ok_or(AppError::NotFound)
+            };
+            let operation = tools::change_operation(
+                call.operation(),
+                grant,
+                call.arguments["operationId"].as_str().unwrap_or_default(),
+            );
+            let mut receipt = crate::source::raise_as_member(
+                &self.state,
+                grant,
+                id("threadId")?,
+                id("repositoryId")?,
+                text("branch").ok_or(AppError::NotFound)?,
+                text("headSha").ok_or(AppError::NotFound)?,
+                operation,
+            )
+            .await?;
+            let changed = receipt["changeId"].as_str().unwrap_or_default().to_owned();
+            linked(&mut receipt, &changed);
+            return Ok(receipt);
         }
         let change_id = text("changeId").ok_or(AppError::NotFound)?;
         if call.operation() == tools::CHANGES_GET {

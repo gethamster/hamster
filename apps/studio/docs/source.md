@@ -520,6 +520,43 @@ rejection. A change that is approved or already in the base branch cannot be
 rejected, and nothing merged is deleted. If the branch cannot be deleted, the
 rejection stands and retrying it deletes the branch.
 
+### Changes raised from a member's branch
+
+A member can raise a branch they pushed to one of the project's Our Git
+repositories as a change on a Thread, without a delivery sandbox: the System MCP
+path `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`
+(`crate::source::raise_as_member`, `source/raise.rs`). It needs read access to the
+Thread and Write Git on the project and on the repository. The repository is any
+repository the project selected; the Thread needs no source binding. Source fetches
+the named branch, checks it is still at `headSha` and has commits beyond the base,
+and records a submission like any other (frozen base, head and tree) that also
+names the branch in `source_submissions.source_branch`. It starts `pending`, or
+`held` when the branch does not contain the current base. The change id is
+`submission:<id>`, its `branch` is the member's branch, its `author` the member who
+raised it, and it lists under **Releases → Changes** and in the Thread's
+`sourceChanges`. Each raise writes a `source.raise` audit event.
+
+Approval and rejection use the same paths and permissions as any submission. The
+differences come from the branch belonging to the member:
+
+- Studio never writes to the branch. When the base moves (before approval, or
+  before an approved change merges), the change is held with the blocker "Merge
+  `<base>` into `<branch>`, push, and raise it again." The Source worker that keeps
+  Thread branches current never touches it.
+- Raising the same branch on the same Thread again with a new head freezes the
+  same open (pending, held or not yet merging approved) change at that head and
+  drops an approval of the earlier head. A partial unique index on
+  `(thread_id, repository_id, source_branch)` for pending and held rows keeps one
+  open change per branch.
+- Rejecting it records the rejection and does not delete the branch.
+- Merging it does not end the Thread's delivery work, and it is not exported as a
+  pull request on another host.
+
+A branch named `threads/…` is a delivery sandbox's branch and is refused. A
+branch that is missing, has no commits beyond its base, or moved since `headSha`
+is refused with `conflict`, and the refusal's `recovery` names the next step
+(push, merge the base, or read the head again).
+
 ### Keeping Thread branches current
 
 The base branch can move while a Thread works. Every 30 seconds, Studio's

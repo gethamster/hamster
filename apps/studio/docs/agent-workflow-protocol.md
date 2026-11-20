@@ -374,6 +374,17 @@ takes no more messages, answers or retries. It needs `execute` on the thread, no
 owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
 thread command does the same for a thread.
 
+`create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
+with no body, raises a branch the member pushed to Our Git as a change on the thread, for
+example from a local Claude Code or Codex session. It needs read access to the thread and
+Write Git; no delivery sandbox or agent is involved. The receipt names the
+`submission:<id>`, its `state` (`pending`, or `held` when the branch lacks its base), the
+`headSha` and the `branch`; `update changes/<changeId>/approval` and `/rejection` then act on
+it at that head. Raising the same branch again with a new head freezes the same change again.
+Studio never writes to or deletes the branch; a refusal (`threads/…` branch, missing branch,
+no commits beyond the base, or a head that moved) is a `conflict` whose `recovery` names the
+next step. See [Source](source.md#changes-raised-from-a-members-branch).
+
 In Studio, the thread's composer steers the delivery sandbox the same way while it
 can take a message: the delivery is queued, running or waiting for a message, and no
 question is open. The message goes to the agent as text. Only a member who may comment
