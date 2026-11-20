@@ -187,7 +187,9 @@ export interface TeamWorkStatus {
   activity?: ThreadActivity;
   state: string | null;
   progress: string | null;
-  sourceChanges?: { id: string; repository: string; state: string }[];
+  /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
+   * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
+  sourceChanges?: { id: string; repository: string; state: string; branch?: string; sourceBranch?: string | null; requestedBy?: string; raisedBy?: string | null }[];
   /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
   pullRequest?: string | null;
   /** The thread's Delivery results, oldest first (`team_work/completion.rs` `results`): each
@@ -318,6 +320,16 @@ export interface ThreadDetail extends ThreadFields {
   knowledgeProposals: KnowledgeProposal[];
   /** Present only when the viewer can read the thread's project. */
   acceptedKnowledge?: AcceptedKnowledge[];
+  /** The local sessions working on the thread, from joining it; absent where Studio does not record them. */
+  localSessions?: LocalSession[];
+}
+
+/** A member working on a thread from a local session (Claude Code, Codex) on a repository and branch. */
+export interface LocalSession {
+  memberId?: string;
+  name?: string;
+  repository?: string;
+  branch?: string;
 }
 
 /** What a conversation is about when it is not a thread's own or a discussion. */

@@ -40,7 +40,7 @@ try {
     await page.getByRole('option', { name: /Teammate/ }).click();
   };
 
-  // Proposal decision (A27): a 4xx toasts under work:proposal-decision and the shared work block
+  // Proposal decision (A27): a 4xx toasts under work:proposal-decision and the artifacts list
   // stays; the next good decision dismisses it. Add person (A11): a 4xx toasts under
   // thread:add-participant, which a good proposal decision leaves, and the next good add dismisses.
   {
@@ -49,7 +49,7 @@ try {
     fixture.command(snapshot(), { status: 409, error: { error: decisionFailure } });
     await decide(page);
     await liveToastWith(page, decisionFailure);
-    assert.equal(await page.getByRole('region', { name: 'Shared team work' }).count(), 1, 'The shared work block stays after a failed decision');
+    assert.equal(await page.getByRole('region', { name: 'Artifacts' }).count(), 1, 'The artifacts list stays after a failed decision');
     assert.equal(await page.locator('.detail-pane [role="alert"]').filter({ hasText: decisionFailure }).count(), 0, 'The failure is not also inline');
     await evidenceThemes(page, 'proposal-decision-failed-toast');
     fixture.command(snapshot());
