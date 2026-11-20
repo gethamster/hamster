@@ -208,10 +208,15 @@ async fn linked(state: &AppState, install: &Install, message: &Message, project:
     Ok(None)
 }
 
-/// Runs one Discovery operation as the grant, as `create` and `read discovery` do over MCP.
+/// How long starting an ask waits for Chief before it returns `working`; the answer is posted
+/// later by `next_answer`, so the worker is never held by a long turn.
+const ASK_HOLD: Duration = Duration::from_secs(2);
+
+/// Runs one Discovery operation as the grant, exactly as `create` and `read discovery` do over
+/// MCP: an ask sent while Chief's workspace starts is queued and sent once it is up.
 async fn run(state: &AppState, grant: &Grant, operation: &str, args: Value) -> AppResult<Value> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
-    external_agents::perform(state, guard, grant, operation, &args).await
+    external_agents::call(state, guard, grant, operation, &args, ASK_HOLD, |_, _| async {}).await
 }
 
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
