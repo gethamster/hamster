@@ -46,7 +46,11 @@
     },
     {
       "server": "instance",
-      "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de"
+      "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b"
+    },
+    {
+      "server": "instance",
+      "commit": "1392c7f3efd8917e19766450a48366d5d67910a7"
     }
   ],
   "operations": [
@@ -2549,9 +2553,9 @@
     {
       "server": "instance",
       "name": "update github/account",
-      "description": "Starts linking your own GitHub account with device authorization, with a one-use browser redirect as a fallback. It links the account only and never connects an installation. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Starts linking your own GitHub account with a one-use browser redirect that finishes only in your signed-in Studio browser; an admin of this instance also gets device authorization. It links the account only and never connects an installation. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may link only your own GitHub account, identified by your actor ID.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The GitHub account that approves is linked to you, the calling member.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -7666,9 +7670,9 @@
                   {
                     "kind": "source",
                     "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "commit": "1392c7f3efd8917e19766450a48366d5d67910a7",
                     "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "The steps below require the identity provider to allow local password\nauthentication. If it does not, the handoff instead explains how to enable it\nor invite an existing SSO identity. Studio creates no new account or invitation\nuntil this policy permits the password-based link.\n\n1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.\n2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.\n3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.\n4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.\n5. Do not use Create an account on the login page to join this team. Use the private invitation link."
+                    "quote": "1. An admin of this instance opens {studioOrigin}/#settings/people, then Invitations > Invite a member.\n2. The administrator enters the teammate's email and, optionally, their name."
                   }
                 ],
                 "place": "studio-people",
@@ -7696,9 +7700,9 @@
                     {
                       "kind": "source",
                       "server": "instance",
-                      "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                      "commit": "1392c7f3efd8917e19766450a48366d5d67910a7",
                       "path": "apps/studio/server/src/system_mcp/ontology.md",
-                      "quote": "The steps below require the identity provider to allow local password\nauthentication. If it does not, the handoff instead explains how to enable it\nor invite an existing SSO identity. Studio creates no new account or invitation\nuntil this policy permits the password-based link.\n\n1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.\n2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.\n3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.\n4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.\n5. Do not use Create an account on the login page to join this team. Use the private invitation link."
+                      "quote": "1. An admin of this instance opens {studioOrigin}/#settings/people, then Invitations > Invite a member.\n2. The administrator enters the teammate's email and, optionally, their name."
                     }
                   ],
                   "departure": true
@@ -7879,7 +7883,7 @@
             "text": "They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate their access to others.",
             "id": "move-1",
             "references": [
-              {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
+              {"kind": "source", "server": "instance", "commit": "1392c7f3efd8917e19766450a48366d5d67910a7", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
             ]
           }
         ],
@@ -9894,9 +9898,9 @@
               {
                 "kind": "source",
                 "server": "instance",
-                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b",
                 "path": "apps/studio/server/src/system_mcp/events/settings.rs",
-                "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, once the person says yes to the offer or asks it to watch something. In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
               }
             ],
             "moves": [
@@ -9910,9 +9914,9 @@
                   {
                     "kind": "source",
                     "server": "instance",
-                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b",
                     "path": "apps/studio/server/src/system_mcp/events/settings.rs",
-                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, once the person says yes to the offer or asks it to watch something. In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
                   }
                 ],
                 "place": null,
@@ -9934,9 +9938,9 @@
                   {
                     "kind": "source",
                     "server": "instance",
-                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b",
                     "path": "apps/studio/server/src/system_mcp/events/settings.rs",
-                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, once the person says yes to the offer or asks it to watch something. In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
                   }
                 ],
                 "call": {
@@ -9950,9 +9954,9 @@
                     {
                       "kind": "source",
                       "server": "instance",
-                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b",
                       "path": "apps/studio/server/src/system_mcp/events/settings.rs",
-                      "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                      "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, once the person says yes to the offer or asks it to watch something. In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
                     }
                   ],
                   "selection": {
@@ -14056,10 +14060,10 @@
     "witnesses": {
       "invitation-create-route": {
         "server": "instance",
-        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "commit": "1392c7f3efd8917e19766450a48366d5d67910a7",
         "path": "apps/studio/server/src/system_mcp/tools/route.rs",
-        "lines": "299-307",
-        "excerpt": "    Route {\n        verb: Verb::Create,\n        body: Body::Required(\"name\"),\n        query: &[\n            Query::Text(\"subject\", \"subject\"),\n            Query::Text(\"email\", \"email\"),\n        ],\n        ..base(&[Seg::Lit(\"invitations\")], people::INVITE)\n    },"
+        "lines": "334-339",
+        "excerpt": "    Route {\n        verb: Verb::Create,\n        body: Body::Optional(\"name\"),\n        query: &[Query::Text(\"email\", \"email\")],\n        ..base(&[Seg::Lit(\"invitations\")], people::INVITE)\n    },"
       },
       "invitation-handoff-email": {
         "server": "instance",
@@ -14980,10 +14984,10 @@
       },
       "root-conditional-access": {
         "server": "instance",
-        "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de",
-        "path": "apps/studio/server/src/system_mcp/tools.rs",
-        "lines": "1505-1506",
-        "excerpt": "pub fn with_access(result: &mut Value, access: &Value, origin: &str) {\n    result[\"structuredContent\"][\"access\"] = access.clone();"
+        "commit": "adfeb3869a5a4aad76157a1bcacb9d0000c9e35b",
+        "path": "apps/studio/server/src/system_mcp/server.rs",
+        "lines": "260-262",
+        "excerpt": "        match super::access::situation(&self.state, grant, source).await {\n            Ok(situation) => tools::with_access(result, &situation, self.state.config.origin()),\n            Err(error) => {"
       },
       "w128": {
         "server": "instance",

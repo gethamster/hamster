@@ -163,28 +163,58 @@ pub(super) async fn enroll_installation(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     // The installation credential reads every repository. It must not connect another
     // organization's repository; the same answer as a repository that does not exist.
     if owned_by_another_organization(&input.full_name, org) {
         return Err(AppError::NotFound);
     }
+    claimable(&state, user, org, project, &input.full_name).await?;
     let token = studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").map_err(|_| {
         AppError::Unavailable("Installation source access is not configured.".into())
     })?;
-    enroll(
-        State(state),
+    enroll_with(
+        &state,
         user,
-        Path((org, project)),
-        Json(Enrollment {
+        org,
+        project,
+        Enrollment {
             operation_id: input.operation_id,
             full_name: input.full_name,
             base_branch: input.base_branch,
             token,
-        }),
+        },
     )
     .await
+}
+
+/// Whether `user` may connect the installation repository `full_name` to `project`. A
+/// repository no project of this organization has connected is unclaimed: the first
+/// project to connect it owns it. A repository another project owns needs Merge Git
+/// there too, so connecting it here does not open that project's code to this one.
+async fn claimable(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    full_name: &str,
+) -> AppResult<()> {
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT COALESCE(r.access_project_id,r.project_id) FROM our_git_repositories r \
+         JOIN projects p ON p.id=r.project_id AND p.org_id=$1 WHERE r.full_name=$2",
+    )
+    .bind(org)
+    .bind(full_name)
+    .fetch_all(&state.pool)
+    .await?;
+    for owner in owners.into_iter().filter(|owner| *owner != project) {
+        state
+            .authz
+            .check(user.user_id, org, owner, "git_merge")
+            .await?;
+    }
+    Ok(())
 }
 
 /// Whether `full_name` is under the owner Studio gives another organization
@@ -317,14 +347,25 @@ pub(super) async fn enroll(
     Json(input): Json<Enrollment>,
 ) -> AppResult<Json<Value>> {
     // A caller-supplied token reads and writes a repository Studio did not create, so it
-    // stays with the organization administrator; `reserve` and `activate` only check the
-    // project, because creating a repository there is a project contributor's work.
+    // stays with the organization administrator. Creating a repository, and connecting an
+    // installation repository (`enroll_installation`), are a project contributor's work.
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
+    enroll_with(&state, user, org, project, input).await
+}
+
+/// Reserve and activate an enrollment once the caller's own check passed.
+async fn enroll_with(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: Enrollment,
+) -> AppResult<Json<Value>> {
     let prepared = reserve(
-        &state,
+        state,
         user,
         org,
         project,
@@ -333,7 +374,7 @@ pub(super) async fn enroll(
         "Our Git",
     )
     .await?;
-    activate(&state, user, org, project, input, prepared).await
+    activate(state, user, org, project, input, prepared).await
 }
 
 /// Persist a scoped operation before any external repository or credential write.

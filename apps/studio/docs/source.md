@@ -6,7 +6,8 @@ Managed Releases remains optional and does not authorize source access.
 In Settings, **Instance → Integrations** manages shared GitHub App connections.
 The **Project** section follows Instance: its switcher picks one project, and
 Source, Dependencies, Variables and secrets, and Telemetry apply to that project.
-Members who cannot administer the organization see only Dependencies and Telemetry.
+Members who cannot administer the organization see Dependencies and Telemetry, and
+Source when they hold Merge Git in the project.
 Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
@@ -22,7 +23,7 @@ Disconnecting one installation also removes its project repository selections.
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
-broker provider names. The endpoint requires organization administration.
+broker provider names. The endpoint requires Merge Git in the project.
 
 ## GitHub setup from chat
 
@@ -30,7 +31,10 @@ An organization administrator can connect GitHub with `update github/installatio
 then choose repositories with `update source/repositories`. Each member authorizes
 their own GitHub identity even when another member has already connected the
 organization's installation. Any member links their own account with
-`update github/account`, by device code or browser link; it never connects an installation.
+`update github/account` by browser link, which finishes only in a browser signed in to
+Studio as that member; an admin of this instance may also use a device code. It never
+connects an installation. An admin's device code links whichever GitHub account approves
+it. A link made by device code while any member could start one stays until it is unlinked.
 
 `read source` and `read source/repositories` report the member's device
 authorization progress independently of that installation. All authorization
@@ -288,15 +292,20 @@ threads use the project’s current selection to find repositories as needed.
 
 When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
-`GET .../source/our-git/available` (organization administration). Choose
+`GET .../source/our-git/available` (Merge Git in the project). Choose
 repositories and their base branches, then save the selection. Studio enrolls
 any newly selected repository with installation access. The list leaves out, and
 installation access refuses, a repository under another organization's own owner
 (`system-<organization id>`); repositories under any other owner are the
 installation's and every organization may connect them. **Create
-repository** creates a new one. Administrators can still enroll a repository
-directly through `POST .../source/our-git` (with a delivery token) or
-`POST .../source/our-git/installation`.
+repository** creates a new one. A member with Merge Git in the project chooses,
+creates and connects repositories. A repository that no project of the
+organization has connected yet goes to the first project that connects it; a
+repository another project already owns also needs Merge Git in that project.
+Only administrators enroll a repository directly through `POST .../source/our-git`
+(with a delivery token), and only administrators connect GitHub installations or
+export a repository to another host.
+`POST .../source/our-git/installation` follows the member rule above.
 
 ## Import from another Git host
 
@@ -422,11 +431,19 @@ and email. Without either, Our Git commits use `System delivery`. On GitHub,
 the thread pushes its branch and opens the pull request with that member's own
 GitHub account, so they need write access to the repository on GitHub; Studio
 asks GitHub whether that member can push to each repository the thread lists.
-When the member can push to none of the repositories a delivery run would check
-out, the run stops before any checkout and asks the member; when GitHub does not
-answer, the work runs and a refused push is reported as blocked. A team whose
-members cannot have write access on GitHub can use Our Git with a copy on GitHub
-instead.
+A delivery run checks that before it checks out repositories, and checks the
+thread's existing checkouts again at the first turn of every round. When the
+member can push to none of the repositories it would work on, because they lack
+write access, have no linked GitHub account, or the GitHub App's installation no
+longer includes the repository, the run stops before the work and asks the
+member. Otherwise the session's task names each repository they cannot push to,
+with that reason. Studio waits at most 10 seconds for GitHub's answers; then it
+lists the repositories without a push answer, the work runs, and a refused push is
+reported as blocked. So the check can add up to 10 seconds to the first turn of a
+round on a thread that already has checkouts. Where sandbox access holds the
+GitHub App, each list spends one call from this instance's GitHub window, which
+token rotation and account linking also use. A team whose members cannot have
+write access on GitHub can use Our Git with a copy on GitHub instead.
 
 ## Merged revisions
 

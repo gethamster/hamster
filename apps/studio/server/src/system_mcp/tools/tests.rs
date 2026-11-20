@@ -857,12 +857,12 @@ fn chatgpt_step_points_at_the_suggestion_and_says_the_offer_once() {
     let mut chatgpt = read();
     with_message_offer(&mut chatgpt, &help);
     assert_eq!(chatgpt["structuredContent"]["suggestion"], suggestion);
-    assert!(
-        chatgpt["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .ends_with("\n## Messages from teammates\n\nUnless you already made this offer in this conversation or the person answered it, make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Watch?\n")
+    assert_eq!(
+        chatgpt["content"][1]["text"],
+        "## Messages from teammates\n\nUnless you already made this offer in this conversation or the person answered it, make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Watch?\n"
     );
+    let first = chatgpt["content"][0]["text"].as_str().unwrap();
+    serde_json::from_str::<Value>(first).expect("the result's own block stays JSON");
     let mut failed = super::result(json!({"error": {"code": "not_found"}}), true);
     let unchanged = failed.clone();
     with_message_offer(&mut failed, &help);
@@ -893,12 +893,14 @@ fn chatgpt_step_points_at_the_suggestion_and_says_the_offer_once() {
             "{client}"
         );
         assert!(
-            routine["content"][0]["text"]
+            routine["content"][1]["text"]
                 .as_str()
                 .unwrap()
                 .ends_with(&format!("make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {client} updates?\n")),
             "{client}"
         );
+        let first = routine["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(first).expect("the result's own block stays JSON");
     }
 }
 
@@ -3148,6 +3150,30 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     assert!(!shown(
         json!({"ready": true, "sourceReady": true, "codingSubscription": true, "nextStep": next})
     ));
+}
+
+/// The member's own GitHub link is the only gap: `access` says it when it is their own step;
+/// otherwise (a waiting device approval, admin-only entries alone, or no `access`) setup does.
+#[test]
+fn read_root_shows_setup_when_access_gives_no_own_link_step() {
+    let source = json!({"ready": true, "sourceReady": true, "codingSubscription": true,
+        "mustConnectGitHub": true, "nextStep": "Wait for the approval."});
+    let shown = |access: Option<Value>| {
+        let mut result =
+            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
+        if let Some(access) = access {
+            result["structuredContent"]["access"] = access;
+        }
+        super::with_source(&mut result, &source);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        text.contains("## Connections for coding work\n\nWait for the approval.")
+    };
+    let own = json!({"what": crate::source::readiness::NOT_LINKED, "next": {"action": "link_own_github_identity"}});
+    let admin_only = json!({"what": "Only an admin.", "adminOnly": true, "next": {}});
+    assert!(!shown(Some(json!({"blocked": [own, admin_only.clone()]}))));
+    assert!(shown(Some(json!({"blocked": [admin_only]}))));
+    assert!(shown(Some(json!({"blocked": []}))));
+    assert!(shown(None));
 }
 
 /// The hosted model covers the coding session, so a missing subscription is no gap there.

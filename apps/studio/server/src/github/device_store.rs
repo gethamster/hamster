@@ -48,6 +48,8 @@ impl Purpose {
     }
 }
 
+/// `handle` is [`Purpose::stored`]: `github_device_codes.handle` carries the code's purpose,
+/// so every reader decodes it with [`Purpose::of`], or in SQL with [`LINK_PREFIX`].
 pub(super) async fn begin(
     pool: &PgPool,
     org: Uuid,

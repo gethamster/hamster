@@ -345,11 +345,12 @@ where
 }
 
 /// The repositories `team.source.list` offers, each GitHub one with the starter's
-/// `push` answer when GitHub gave one, and each one this thread checked out with the
-/// `directory` of its checkout.
+/// `push` answer when GitHub gave one, and each one this thread checked out (`checked_out`)
+/// with the `directory` of its checkout, named as [`path`] names it.
 pub(super) fn listed(
     allowed: &[RepositoryBinding],
     pushes: &HashMap<String, Outcome>,
+    checked_out: &[RepositoryBinding],
     paths: &Map<String, Value>,
 ) -> Vec<Value> {
     allowed
@@ -364,8 +365,11 @@ pub(super) fn listed(
             if let (Provider::Github, Some(push)) = (&binding.provider, push) {
                 entry["push"] = json!(push);
             }
-            if let Some(directory) = paths.get(&binding.repository_id) {
-                entry["directory"] = directory.clone();
+            if let Some(recorded) = checked_out
+                .iter()
+                .find(|recorded| recorded.repository_id == binding.repository_id)
+            {
+                entry["directory"] = json!(path(recorded, paths));
             }
             entry
         })
@@ -469,7 +473,7 @@ where
         tx.commit().await?;
         // GitHub is asked only after the organization lock is released.
         let pushes = starter_pushes(state, app, org, project, context.actor_id, &allowed).await;
-        return Ok(json!({"repositories":listed(&allowed, &pushes, &paths)}));
+        return Ok(json!({"repositories":listed(&allowed, &pushes, &repositories, &paths)}));
     };
     let selected = allowed
         .into_iter()
@@ -652,11 +656,7 @@ pub(super) async fn allowed_to_attach(
 /// provider. A linked GitHub account wins so commits mirrored from Our Git to
 /// GitHub attribute to the same person; otherwise their Studio identity.
 pub(crate) async fn git_author(tx: &mut PgConnection, actor: Uuid) -> AppResult<Value> {
-    let github: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let github = crate::github::linked_account(&mut *tx, actor).await?;
     if let Some((id, login)) = github {
         return Ok(
             json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")}),

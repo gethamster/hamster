@@ -62,30 +62,40 @@ async fn project_repositories_refused(
     ]
 }
 
+/// Whether `user` is refused connecting the installation repository `full_name` to `project`.
+async fn installation_refused(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    user: CurrentUser,
+    full_name: &str,
+) -> anyhow::Result<bool> {
+    let enrollment = serde_json::from_value(
+        json!({"operationId": Uuid::new_v4(), "fullName": full_name, "baseBranch": "main"}),
+    )?;
+    Ok(refused(
+        &our_git::enroll_installation(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(enrollment),
+        )
+        .await,
+    ))
+}
+
 /// Whether `user` is refused what stays with the organization's administrators:
-/// enrolling with an installation or a pasted token, and exporting to another host.
+/// enrolling with a pasted token, and exporting to another host.
 async fn administration_refused(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     user: CurrentUser,
-) -> anyhow::Result<[bool; 3]> {
-    let enrollment = serde_json::from_value(
-        json!({"operationId": Uuid::new_v4(), "fullName": "fixture/permissions", "baseBranch": "main"}),
-    )?;
+) -> anyhow::Result<[bool; 2]> {
     let pasted = serde_json::from_value(
         json!({"operationId": Uuid::new_v4(), "fullName": "fixture/permissions", "baseBranch": "main", "token": "fixture"}),
     )?;
     Ok([
-        refused(
-            &our_git::enroll_installation(
-                State(state.clone()),
-                user,
-                Path((org, project)),
-                Json(enrollment),
-            )
-            .await,
-        ),
         refused(
             &our_git::enroll(
                 State(state.clone()),
@@ -307,15 +317,44 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         administration_refused(&state, org, project, merger).await?,
-        [true; 3]
+        [true; 2]
     );
     assert_eq!(
         administration_refused(&state, org, project, admin).await?,
-        [false; 3]
+        [false; 2]
     );
+    // Connecting an installation repository: an unclaimed one, or one this project owns,
+    // takes Merge Git here; one another project owns takes Merge Git there too.
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other project','other-project')")
+        .bind(other).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other).bind(org).bind(owner).execute(&pool).await?;
+    let owned = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+        .bind(owned).bind(format!("source-{owned}")).bind(org).bind(owner)
+        .bind(json!({"remote":"https://forge.example/fixture/owned.git"})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/owned','main',true)")
+        .bind(owned).bind(other).execute(&pool).await?;
+    let scoped = member(&pool, org, &["read"]).await?;
+    let project_merge = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Project merge',ARRAY['git_read','git_write','git_merge'])")
+        .bind(project_merge).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(scoped.user_id).bind(project_merge).execute(&pool).await?;
+    assert!(!installation_refused(&state, org, project, scoped, "fixture/unclaimed").await?);
+    assert!(!installation_refused(&state, org, project, scoped, "fixture/permissions").await?);
+    assert!(installation_refused(&state, org, project, scoped, "fixture/owned").await?);
+    assert!(!installation_refused(&state, org, project, merger, "fixture/owned").await?);
+    assert!(installation_refused(&state, org, project, writer, "fixture/unclaimed").await?);
     // Sandbox access stores the new repository's credential as the member who created it:
     // Merge Git on the repository's project is enough; any other organization credential
     // stays with administrators.
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+    ]);
+    // SAFETY: database tests run one at a time (`--test-threads=1`); the guard restores it.
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "fixture") };
     let credential =
         system_provider_library::connection_name(&repository.simple().to_string());
     crate::providers::authorize_credential(&pool, merger.user_id, &credential).await?;

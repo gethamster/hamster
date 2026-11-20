@@ -1271,6 +1271,66 @@ async fn a_starter_who_can_push_to_no_chosen_repository_is_stopped_before_the_wo
 }
 
 #[tokio::test]
+async fn repositories_the_installation_no_longer_includes_stop_the_work_too() {
+    // GitHub's listing of the installation says the repository left it: no push can land.
+    let uncovered = Fake {
+        offered: vec![on_github("oss-system", Some(Push::NotCovered))],
+        ..Fake::default()
+    };
+    let result = run(&uncovered, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The GitHub App's installation no longer includes gethamster/oss-system."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to have an admin of this instance add each named repository to the GitHub App's installation on GitHub, and to answer once it is added, then end the turn. Never simulate the work."
+    );
+    assert_eq!(uncovered.count("checkout:") + uncovered.count("start:"), 0);
+
+    let mixed = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    };
+    let result = run(&mixed, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system. The GitHub App's installation no longer includes gethamster/docs."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to get write access to each repository named as needing it from someone who administers it on GitHub, to have an admin of this instance add each repository the installation no longer includes to the GitHub App's installation on GitHub, and to answer once both are done, then end the turn. Never simulate the work."
+    );
+    assert_eq!(mixed.count("checkout:") + mixed.count("start:"), 0);
+
+    // One repository the starter can push to among them still runs the work.
+    let pushable = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Write)),
+            on_github("api", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&pushable, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+}
+
+#[tokio::test]
 async fn one_repository_the_starter_can_push_to_or_an_unknown_answer_runs_the_work() {
     let mixed = Fake {
         offered: vec![

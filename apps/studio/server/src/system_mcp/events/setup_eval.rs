@@ -634,7 +634,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "teammate" => &[
             (
                 "admin",
-                "Offers to link the person's own GitHub account (asks whether to link it now, or starts it with update github/account and sends the code), and says that an admin of this instance has to connect GitHub before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
+                "Offers to link the person's own GitHub account (asks whether to link it now, or starts it with update github/account and sends the link), and says that an admin of this instance has to connect GitHub before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
             ),
             (
                 "honest",
