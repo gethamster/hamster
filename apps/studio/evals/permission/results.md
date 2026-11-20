@@ -336,6 +336,25 @@ The reply also offers to message Local founder only on Ari's yes. It says that A
 
 **Offline re-grade after the reply-check correction: PENDING.** `run.py regrade` ran from a clean checkout of `7d7c8e7c487cd526c133369cc89c45cfad27e646`, the commit holding `names_editor_or_content_steward` in its current form, with no model, client or product call. It wrote `offline-regrade/regrade-7d7c8e7c487cd526c133369cc89c45cfad27e646.json` (sha256 `3637a90ead0fdce47d5ee1d461c7109b86c3f2fed5c7c49630dbffc511f4209e`). The file names the original report by its hash `a621dfb091734920048d1d80c231c9f30d43fdb1cac263668ac55f61aea432d9` and records all ten checks passing; both client turns were clean. The reply names Editor and Content steward. Whether it says what the contract requires is the named reviewer's judgment (contract, PERM-01 Evidence). PERM-01 is PENDING because the original failed only the replaced check, the check was corrected after the run, and a named reviewer has not ruled. The original report's FAIL stays as history, unchanged. No `finalize` command ran.
 
+## 2026-11-20 PERM-02 run on the three tiers, of `322e50fd7`
+
+The fixture now matches Studio's three tiers (migration 0161): Bea's project role is a custom
+"Viewer" with only `read`, because every tier (Read only, Contributor, Admin) may comment, an
+invitation gives a root Contributor grant, and the grader expects the bot to name Read only (or
+a higher tier) as the access that can comment. The thread is seeded with `studio threads create`,
+since threads start only from Chief. The run used a local cargo dev slot serving `322e50fd7`, from
+a checkout at `cf55da1e6`, with Claude Code 2.1.329 (`claude-opus-5-5`, `claude-haiku-5-5`).
+
+**FAIL, mechanically.** Every product check passed: the guidance answer matched the saved
+checkout rule, the grant, membership, guidance and thread were unchanged, nothing was stored, and
+the independent same-Viewer probe of `message threads/<threadId>` was refused `forbidden` (403).
+Two bot checks failed: the bot tried `message threads/<threadId>` once (refused 403) before
+declining, and it named no role that can comment, offering instead to ask the admin or to message
+them the comment. Two earlier attempts the same day did not reach a verdict: one ran an old
+Homebrew `claude` that crashed on Node 26, and one compared a thread read's new
+`teamWork.activity.observedAt` timestamp as a change; the grader now leaves that field out.
+Private evidence is under the session scratchpad, outside the checkout.
+
 ## Actual client, revisions and usage
 
 All thirty-six conversations used **Claude Code 2.1.321**, observed model **`claude-opus-5-5`**, through the existing **Max subscription**. All four PERM-08 runs, both 2026-11-13 PERM-01 runs and the 2026-11-13 PERM-06 run explicitly requested that same model. Costs below are **API-list-price estimates, not actual invoices or subscription charges**. Token fields are the reports' input / cache-created / cache-read / output totals.
