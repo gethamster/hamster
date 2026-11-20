@@ -61,7 +61,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         json!({
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Studio made can be updated by Studio.
-            "updateAvailable": r.get::<Option<i32>, _>("app_version").is_some_and(|v| v < provider.app_version()),
+            "updateAvailable": app_id.is_some() && r.get::<Option<i32>, _>("app_version").is_none_or(|v| v < provider.app_version()),
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),

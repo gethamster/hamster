@@ -175,9 +175,9 @@ pub(crate) async fn exchange(client_id: &str, client_secret: &str, code: &str, r
 
 /// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
 /// from a manifest through the API, even when the manifest is saved again (both confirmed live
-/// 2026-11-20); the admin verifies it once, on the app's manifest page in the workspace.
+/// 2026-11-20); the admin verifies it once, from the app's settings page in the workspace.
 pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
-    format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
+    format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/general")
 }
 
 /// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.

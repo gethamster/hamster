@@ -47,7 +47,7 @@ async fn update(
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
     let row = sqlx::query(
-        "SELECT id,app_id,client_id,client_reference,verification_reference,project_id,verified_at IS NOT NULL AS verified FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL AND app_id IS NOT NULL AND client_reference IS NOT NULL",
+        "SELECT id,app_id,client_id,client_reference,verification_reference,project_id,verified_at IS NOT NULL AS verified FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL AND app_id IS NOT NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -76,10 +76,16 @@ async fn update(
         tracing::info!(%org, %install, app = %app_id, "chat app updated");
         return Ok(Json(json!({ "authorizeUrl": null })));
     }
+    let Some(client_reference) = row.get::<Option<String>, _>("client_reference") else {
+        return Err(AppError::Invalid(format!(
+            "The update added permissions, and Studio does not have this app's client secret to ask {} again. Connect again.",
+            provider.label()
+        )));
+    };
     // New permissions need a new token from the consent page. The app's secrets are stored
     // again under the install that consent will make; the current install keeps working until then.
     let next = Uuid::new_v4();
-    let client_ref = copy_secret(install, next, row.get("client_reference")).await?;
+    let client_ref = copy_secret(install, next, client_reference).await?;
     let verification_ref = match row.get::<Option<String>, _>("verification_reference") {
         Some(reference) => Some(copy_secret(install, next, reference).await?),
         None => None,
