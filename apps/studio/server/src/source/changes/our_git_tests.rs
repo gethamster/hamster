@@ -292,8 +292,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         polled["files"][0]["path"], "kept.txt",
         "a poll reads the kept counts"
     );
-    // A poll after both branches were counted asks each repository only for its heads (one
-    // request), and downloads nothing.
+    // A poll after both branches were counted asks each repository's API for its heads, and
+    // makes no Git request at all.
     let requests = || {
         (
             network_requests.load(std::sync::atomic::Ordering::SeqCst),
@@ -307,7 +307,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let after = requests();
     assert_eq!(
         (after.0 - before.0, after.1 - before.1),
-        (1, 1),
+        (0, 0),
         "a repeated poll reads heads only"
     );
     // A merged submission whose thread branch has not moved stands for the thread, with the
