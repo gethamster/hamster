@@ -22,9 +22,12 @@
 //!    acts on direct messages, mentions and replies in a thread that holds an ask, and starts or
 //!    continues a Discovery ask as the linked member, through the same operations and checks an
 //!    MCP client gets. Only the person who started a thread's ask continues it.
-//! 6. **Answer** (`worker`): the core reads each open ask and posts its answer, failure or
+//! 6. **Show working** (`worker`): while an ask runs, the thread shows that the agent is on it,
+//!    with its latest progress, refreshed until the answer (`show_working`). Where a provider
+//!    or conversation cannot show a status, a short text reply says it instead.
+//! 7. **Answer** (`worker`): the core reads each open ask and posts its answer, failure or
 //!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
-//! 7. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
+//! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
 pub mod ingress;
 pub mod link;
@@ -156,6 +159,18 @@ impl Provider {
     async fn post_private(self, install: &Install, conversation: &str, user: &str, thread: Option<&str>, text: &str) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::post_private(&install.token, conversation, user, thread, text).await,
+        }
+    }
+
+    /// Shows in `thread` that the app is working, as `status` (for example "is thinking…").
+    /// The provider clears it when the app next posts there.
+    async fn show_working(self, install: &Install, conversation: &str, thread: &str, status: &str) -> AppResult<()> {
+        match self {
+            // Slack's loading status ("<App> is thinking…" with a shimmer). It clears on the
+            // app's reply and after two minutes without one, so a long ask refreshes it.
+            Provider::Slack => slack::api::call(&install.token, "assistant.threads.setStatus", serde_json::json!({
+                "channel_id": conversation, "thread_ts": thread, "status": status,
+            })).await.map(drop),
         }
     }
 

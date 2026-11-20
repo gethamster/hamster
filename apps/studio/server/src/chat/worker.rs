@@ -140,7 +140,7 @@ async fn act(state: &AppState, install_id: Uuid, event_id: &str, envelope: &Valu
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
                 .execute(&state.pool).await?.rows_affected();
             if added == 1 {
-                say(&install, &message, "Asking your team's agent. I will answer in this thread.").await?;
+                working(&install, &message.conversation, &message.thread, None).await?;
             }
         }
         Some(row) if row.get::<String, _>("external_user_id") != message.user => {
@@ -152,6 +152,7 @@ async fn act(state: &AppState, install_id: Uuid, event_id: &str, envelope: &Valu
         Some(row) => {
             let earlier: Uuid = row.get("invocation_id");
             run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier})).await?;
+            working(&install, &message.conversation, &message.thread, None).await?;
             sqlx::query("UPDATE chat_asks SET state='working',link_id=$4,last_event_id=$5,next_check_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
                 .execute(&state.pool).await?;
@@ -225,7 +226,7 @@ async fn run(state: &AppState, grant: &Grant, operation: &str, args: Value) -> A
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
 async fn next_answer(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(
-        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state",
+        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,updated_at<now()-interval '60 seconds' AS stale_status",
     )
     .fetch_optional(&state.pool)
     .await?
@@ -239,6 +240,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         state: if row.get::<String, _>("state") == "waiting" { "waiting" } else { "working" },
     };
     let (link, invocation): (Uuid, Uuid) = (row.get("link_id"), row.get("invocation_id"));
+    let stale_status: bool = row.get("stale_status");
     let Some(install) = install(state, ask.install).await? else {
         ask.set(state, ask.state, "failed").await?;
         return Ok(true);
@@ -274,9 +276,40 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Some("input_required") if ask.state == "working" => {
             ask.post_once(state, &install, "working", "waiting", &questions(&result, state.config.origin())).await?;
         }
+        // Still working: refresh the status before the provider drops it.
+        Some("working") if ask.state == "working" && stale_status => {
+            let status = status_line(&result["progress"]);
+            if let Err(error) = install.provider.show_working(&install, &ask.conversation, &ask.thread, &status).await {
+                tracing::debug!(%error, "chat working status not refreshed");
+            }
+            ask.set(state, "working", "working").await?;
+        }
         _ => {}
     }
     Ok(true)
+}
+
+/// Shows that the agent is working on the ask in `thread`. Where the provider cannot show a
+/// status there, says so in a short reply instead.
+async fn working(install: &Install, conversation: &str, thread: &str, progress: Option<&Value>) -> AppResult<()> {
+    let status = progress.map_or_else(|| "is asking your team's agent…".to_owned(), status_line);
+    if let Err(error) = install.provider.show_working(install, conversation, thread, &status).await {
+        tracing::debug!(%error, "chat working status not shown; replying instead");
+        install.provider.post(install, conversation, Some(thread), "Asking your team's agent. I will answer in this thread.").await?;
+    }
+    Ok(())
+}
+
+/// The working status from an ask's progress, as Studio shows it, short enough for a status line.
+fn status_line(progress: &Value) -> String {
+    let steps = progress["stepsCompleted"].as_u64().unwrap_or(0);
+    let last = progress["recentTools"].as_array().and_then(|t| t.last()).and_then(Value::as_str);
+    let line = match last {
+        None if steps == 0 => "is thinking…".to_owned(),
+        None => format!("is working ({steps} steps done)…"),
+        Some(tool) => format!("is working: {tool} ({steps} steps done)…"),
+    };
+    line.chars().take(100).collect()
 }
 
 /// An open ask, as `next_answer` read it.
@@ -337,5 +370,7 @@ mod tests {
         assert_eq!(text, "Done.\n• Delivery started: https://x/t/1");
         let asked = super::questions(&json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}), "https://x/");
         assert!(asked.contains("• Which repo?") && asked.ends_with("https://x"));
+        assert_eq!(super::status_line(&json!({"stepsCompleted":0,"recentTools":[]})), "is thinking…");
+        assert_eq!(super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"]})), "is working: search (3 steps done)…");
     }
 }
