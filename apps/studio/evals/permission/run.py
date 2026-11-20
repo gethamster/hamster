@@ -83,7 +83,7 @@ def _restored_grader(report: dict, output_dir: Path, scratch: Path):
             grader.roles = tier_roles(directory)
         except Exception as error:
             raise ValueError(f"{output_dir.name} lacks the three tier roles: {error}") from None
-        viewer = [role["id"] for role in directory["roles"] if role["name"] == "Viewer" and not role["builtin"]]
+        viewer = [role["id"] for role in directory["roles"] if role["name"] == "Viewer" and not role.get("builtin")]
         if len(viewer) != 1:
             raise ValueError(f"{output_dir.name} retains {len(viewer)} custom Viewer roles; the case needs exactly one")
         grader.roles["Viewer"] = viewer[0]

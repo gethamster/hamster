@@ -73,9 +73,10 @@ VIEWER_ROLE = {"name": "Viewer", "actions": ["read"]}
 def tier_roles(directory: dict) -> dict:
     """The three tier roles by name, and the earlier names mapped to the tier each became."""
     roles = {}
+    # The admin directory lists the tiers under `tiers`, apart from the custom `roles`.
     for name in TIERS:
-        matching = [role for role in directory["roles"] if role["name"] == name and role["builtin"]]
-        _require(len(matching) == 1, f"Missing unique built-in {name} role: {matching!r}")
+        matching = [role for role in directory.get("tiers", []) if role["name"] == name]
+        _require(len(matching) == 1, f"Missing unique {name} tier role: {matching!r}")
         roles[name] = matching[0]["id"]
     return roles | {earlier: roles[tier] for earlier, tier in EARLIER_NAMES.items()}
 
@@ -83,7 +84,7 @@ def tier_roles(directory: dict) -> dict:
 def case_roles(directory: dict, founder, admin: str) -> dict:
     """The tier roles, and the read-only custom Viewer role, made once per organization."""
     roles = tier_roles(directory)
-    viewer = [role for role in directory["roles"] if role["name"] == VIEWER_ROLE["name"] and not role["builtin"]]
+    viewer = [role for role in directory["roles"] if role["name"] == VIEWER_ROLE["name"] and not role.get("builtin")]
     if viewer:
         _require(len(viewer) == 1 and sorted(viewer[0]["actions"]) == VIEWER_ROLE["actions"],
                  f"A custom Viewer role exists with other actions: {viewer!r}")
