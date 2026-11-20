@@ -373,6 +373,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.submit"
         | "changes.approve"
         | "changes.reject"
+        | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
         | "source.select"
@@ -498,6 +499,7 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.create",
+            "changes.raise",
             "source.our_git.create",
             "projects.create",
             "memory.remember",
@@ -1419,6 +1421,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "changes.reject",
             json!({"changeId":format!("submission:{D}"),"operationId":"reject-1","headSha":HEAD}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/changes?key=raise-1&repository={D}&branch=max/topic&head={HEAD}"),
+            None,
+            "changes.raise",
+            json!({"threadId":D,"operationId":"raise-1","repositoryId":D,"branch":"max/topic","headSha":HEAD}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
         (Verb::Read, "source".into(), None, "source.get", json!({})),

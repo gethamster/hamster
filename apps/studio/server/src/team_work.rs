@@ -69,7 +69,7 @@ fn ended(state: &str) -> bool {
 /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
 /// request merged on GitHub itself is recorded nowhere and stays unseen here.
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
- (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {

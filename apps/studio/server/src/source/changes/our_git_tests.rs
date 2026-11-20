@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
+pub(super) fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -22,11 +22,11 @@ fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
         .env("GIT_COMMITTER_NAME", "Source fixture")
         .env("GIT_COMMITTER_EMAIL", "source@localhost")
         .output()?;
-    anyhow::ensure!(output.status.success(), "fixture Git operation failed");
+    anyhow::ensure!(output.status.success(), "fixture Git operation failed: {args:?}");
     Ok(String::from_utf8(output.stdout)?.trim().into())
 }
 
-fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
+pub(super) fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
     std::fs::write(root.join("file with spaces.txt"), contents)?;
     git(root, &["add", "."])?;
     git(root, &["commit", "--quiet", "-m", contents])?;
@@ -1211,7 +1211,7 @@ struct HttpFixture {
     git_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-async fn http_fixture(
+pub(super) async fn http_fixture(
     root: std::path::PathBuf,
     repo: std::path::PathBuf,
     name: &'static str,

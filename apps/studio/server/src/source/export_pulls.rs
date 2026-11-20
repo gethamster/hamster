@@ -29,6 +29,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
                   s.repository_id,s.thread_id,s.state,s.head_sha
            FROM source_submissions s
            JOIN source_export_targets t ON t.repository_id=s.repository_id
+           WHERE s.source_branch IS NULL
            ORDER BY s.repository_id,s.thread_id,s.created_at DESC
          ), due AS (
            SELECT l.repository_id,l.thread_id
@@ -108,6 +109,7 @@ async fn attempt(
          JOIN LATERAL (
            SELECT s.state,s.head_sha,s.merge_sha FROM source_submissions s
            WHERE s.repository_id=x.repository_id AND s.thread_id=x.thread_id
+             AND s.source_branch IS NULL
            ORDER BY s.created_at DESC LIMIT 1
          ) s ON true
          LEFT JOIN resources e ON e.id=x.thread_id

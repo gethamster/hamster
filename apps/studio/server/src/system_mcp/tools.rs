@@ -89,7 +89,7 @@ impl Verb {
                 r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
@@ -253,8 +253,8 @@ pub(super) use route::percent_encode;
 pub(super) use route::reported_template;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
-    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
-    Scope, project_scope, route,
+    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_RAISE, CHANGES_REJECT, CHANGES_SUBMIT,
+    DECIDE_OPERATION, Scope, project_scope, route,
 };
 #[cfg(test)]
 use route::{Query, ROUTES};
@@ -499,6 +499,19 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
                 &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_RAISE,
+            object(
+                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha()}),
+                &[
+                    "threadId",
+                    "repositoryId",
+                    "branch",
+                    "operationId",
+                    "headSha",
+                ],
             ),
         ),
         ("help.get", object(json!({}), &[])),
@@ -1685,6 +1698,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         CHANGES_GET => &[
             "title", "branch", "author", "blockers", "checks", "files", "diff",
         ],
+        // The raised branch's name is the member's own words.
+        CHANGES_RAISE => &["branch", "blockers"],
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],

@@ -86,15 +86,9 @@ pub(in crate::source::changes) async fn submission_status(
     );
     if change.state == "pending" {
         let heads = heads(&binding, &[&binding.base_branch, &change.branch]).await?;
-        if heads.get(&change.branch) != Some(&change.head_sha)
-            || heads.get(&binding.base_branch) != Some(&base)
-        {
-            change.can_approve = false;
-            change.can_review = false;
-            change.latest_change_id = Some(format!("thread:{thread_id}:{}", change.repository_id));
-            change.blockers.push(
-                "Source changed since this review was submitted. Review the new revision.".into(),
-            );
+        let head_moved = heads.get(&change.branch) != Some(&change.head_sha);
+        if head_moved || heads.get(&binding.base_branch) != Some(&base) {
+            super::stale(&mut change, head_moved)?;
         }
     }
     Ok(change)
