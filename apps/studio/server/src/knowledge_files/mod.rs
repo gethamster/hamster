@@ -228,7 +228,7 @@ fn terms(files: &[File]) -> AppResult<()> {
         from.1.links.iter().any(|l| {
             rels.contains(&l.rel.as_str())
                 && (okf::target_id(&l.target) == Some(to.id)
-                    || okf::resolve_path(&from.0.path, &l.target).as_deref() == Some(&to.path))
+                    || okf::link_paths(&from.0.path, &l.target).any(|p| p == to.path))
         })
     };
     let mut named: std::collections::BTreeMap<vocabulary::Phrase, usize> = Default::default();
