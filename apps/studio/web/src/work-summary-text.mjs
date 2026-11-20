@@ -26,15 +26,36 @@ export function canStop(work) {
   return Boolean(work?.state) && !['completed', 'stopped'].includes(work.state);
 }
 
+/** The work states whose composer messages go to the thread's Chief: the delivery agent takes none
+ * while work is blocked or ended (`team_work.rs` `wake_for_follow_up`). */
+const CHIEF_STATES = ['stopped', 'completed', 'failed', 'blocked'];
+
+/** Whether one of the thread's questions still waits for its answer: the composer text may be that
+ * answer, so Chief reads it (`team_work.rs` `admit_composer_message`). */
+const hasOpenQuestion = work => Boolean(work?.questions?.some(question => question.answer === null));
+
 /**
  * Whether a composer message goes to the thread's Chief because the work is blocked or ended
  * (`team_work.rs` `takes_composer_message`). An open question also sends it to Chief, but the
  * composer keeps its own placeholder, so it is left out here.
  */
 export function messagesReachChief(work) {
-  return ['stopped', 'completed', 'failed', 'blocked'].includes(work?.state)
-    && !work.questions?.some(question => question.answer === null);
+  return CHIEF_STATES.includes(work?.state) && !hasOpenQuestion(work);
 }
+
+/**
+ * Whether the thread's delivery agent takes a message sent to the thread itself
+ * (`team_work.rs` `takes_composer_message`): its work is not blocked or ended and no question is
+ * open. A thread without work leaves the message with Chief. Studio refuses that agent a message
+ * with files (`AGENT_TAKES_TEXT_ONLY`).
+ */
+export function deliveryAgentTakes(work) {
+  return Boolean(work?.state) && !CHIEF_STATES.includes(work.state) && !hasOpenQuestion(work);
+}
+
+/** What Studio says when a message with files reaches a delivery agent (`team_work.rs`
+ * `admit_composer_message`); the composer says it before it sends, while the files can still be removed. */
+export const AGENT_TAKES_TEXT_ONLY = 'The delivery agent takes text only. Remove the files and describe them in the message.';
 
 /**
  * The workspace's state, or null when there is none to show: stopped work's environment is

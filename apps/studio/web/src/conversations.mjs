@@ -297,6 +297,18 @@ export function reconcileConversations(
   }
   return graph;
 }
+
+/** The resource a conversation's messages are about: its artifact, else its thread, which a
+ * thread's own conversation, its prototype's and its release's all name; a discussion is its own.
+ * @param {ConversationNode | undefined} node
+ * @returns {string} */
+export function conversationResource(node) {
+  if (!node) throw new Error("This thread is no longer available. Choose another thread.");
+  if (node.object?.kind === "artifact") return node.object.recordId;
+  if (node.object) return node.ownerId;
+  return node.id;
+}
+
 /** The conversation a record belongs to. A thread has at most one prototype and one release
  * conversation, so those are found by kind: the detail's release and approval records, which
  * the list's graph does not name, open the release's conversation.

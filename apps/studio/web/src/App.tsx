@@ -6,7 +6,7 @@ import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
-import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
+import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
@@ -69,13 +69,6 @@ function RetainedPage({ active, children }: { active: boolean; children: ReactNo
   return active || visited
     ? <div hidden={!active} inert={!active} style={{ display: active ? "contents" : "none" }}>{children}</div>
     : null;
-}
-
-function conversationResource(node: ConversationNode | undefined): string {
-  if (!node) throw new Error("This thread is no longer available. Choose another thread.");
-  if (node.object?.kind === "artifact") return node.object.recordId;
-  if (node.object) return node.ownerId;
-  return node.id;
 }
 
 export default function App() {

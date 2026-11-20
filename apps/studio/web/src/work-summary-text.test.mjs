@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, pausedDeliveries, threadChangeLinks, spendLine, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { readFileSync } from 'node:fs';
+import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief, pausedDeliveries, threadChangeLinks, spendLine, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -89,4 +90,21 @@ test('spend line shows what models and sandbox time add to the bill', () => {
     'Cost on your bill: under $0.01 · environment under $0.01 (1 min) · estimate');
   assert.equal(spendLine({ spend: { billedUsd: 0.375, modelUsd: 0.375, sandboxUsd: 0, tokens: 2_500_000, sandboxSeconds: 0 } }),
     'Cost on your bill: about $0.38 · models about $0.38 (2.5M tokens) · estimate');
+});
+test('the delivery agent takes a message only while its work runs and no question is open, as Studio routes it', () => {
+  for (const state of ['queued', 'running', 'waiting', 'ready']) assert.equal(deliveryAgentTakes({ state, questions: [{ answer: 'Blue.' }] }), true, state);
+  assert.equal(deliveryAgentTakes({ state: 'running' }), true);
+  // Blocked or ended work, an open question and a thread without work all leave the message with Chief.
+  for (const state of ['blocked', 'failed', 'completed', 'stopped']) assert.equal(deliveryAgentTakes({ state }), false, state);
+  assert.equal(deliveryAgentTakes({ state: 'running', questions: [{ answer: null }] }), false);
+  assert.equal(deliveryAgentTakes({ state: null }), false);
+  assert.equal(deliveryAgentTakes(undefined), false);
+  // Where the message goes is decided once: the work Chief gets is never work the agent takes.
+  for (const work of [{ state: 'blocked' }, { state: 'completed' }, { state: 'running' }, { state: 'running', questions: [{ answer: null }] }]) {
+    assert.equal(messagesReachChief(work) && deliveryAgentTakes(work), false, JSON.stringify(work));
+  }
+});
+test('the sentence for files a delivery agent cannot take is the one Studio refuses them with', () => {
+  const server = readFileSync(new URL('../../server/src/team_work.rs', import.meta.url), 'utf8');
+  assert.ok(server.includes(AGENT_TAKES_TEXT_ONLY), 'Studio still words the refusal this way');
 });

@@ -1,6 +1,6 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
-import { canStop, messagesReachChief } from "./work-summary-text.mjs";
+import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
 import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
@@ -63,6 +63,7 @@ import {
   ThreadArtifacts,
   ReleaseReview,
 } from "./ThreadJobs";
+import { conversationResource } from "./conversations.mjs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
@@ -71,7 +72,7 @@ import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
-import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
+import type { ConversationNode, ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
@@ -121,14 +122,7 @@ export function Detail({
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
-  conversation: {
-    id: string;
-    title: string;
-    parentId: string | null;
-    object: { kind: string; recordId: string } | null;
-    messages: ConversationMessage[];
-    handoff: string;
-  };
+  conversation: ConversationNode;
   conversations: { id: string; title: string; parentId: string | null }[];
   onOpenThread: (id: string) => void;
   onCreateChild: (title: string, handoff: string) => Promise<void>;
@@ -235,6 +229,10 @@ export function Detail({
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
   const toChief = messagesReachChief(thread.teamWork);
+  // Studio refuses the delivery agent a message with files, after storing it, so none is offered
+  // while the message would reach that agent: a message about the thread itself (the server reads
+  // no `resourceId` then, see `onMessage` in App.tsx), not a discussion's or a document's.
+  const agentTakes = conversationResource(conversation) === thread.id && deliveryAgentTakes(thread.teamWork);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -374,6 +372,11 @@ export function Detail({
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
     const text = draft;
+    if (agentTakes && files.uploaded.length) {
+      // Files stay in the field, where they can be removed, instead of being stored and refused.
+      setComposerError({ message: AGENT_TAKES_TEXT_ONLY });
+      return;
+    }
     const sent = onMessage(text, files.uploaded);
     if (!sent) return;
     flushSync(() => {
@@ -612,7 +615,7 @@ export function Detail({
             <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />
             <ChatComposer
               liftToasts
-              onFiles={files.attach}
+              onFiles={agentTakes ? undefined : files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy || !!outbox.reserved}
