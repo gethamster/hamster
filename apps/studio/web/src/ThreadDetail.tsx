@@ -192,10 +192,12 @@ export function Detail({
         : conversation.object?.kind === "release"
           ? "release"
           : "conversation";
-  const { view: storedView, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
+  const { view: storedView, setView, draft, setDraft, scrollRef, recordId, setRecordId, initialFiles, keepFiles } =
     useThreadViewState<View>(conversation.id, defaultView);
-  // Files for this conversation's next message upload to the thread as they are attached.
-  const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
+  // Files for this conversation's next message upload to the thread as they are attached; the
+  // finished ones are kept with the draft, so they come back with its text.
+  const files = useComposerAttachments({ threadId: thread.id }, conversation.id, initialFiles);
+  keepFiles(files.uploaded);
   // The conversation's reserved message and its accepted messages show until the read holds their copy.
   const outboxScope = reservationName(thread.id, conversation.id);
   const outbox = useSyncExternalStore(

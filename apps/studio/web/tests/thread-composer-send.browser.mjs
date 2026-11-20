@@ -237,6 +237,25 @@ try {
   // The rest of the file cases run where files are taken.
   await read(toChief());
 
+  // Leaving the conversation keeps the draft's finished files with its text, as it keeps the text; an upload still going is not kept.
+  await form.locator('input[type="file"]').setInputFiles({ name: 'kept.txt', mimeType: 'text/plain', buffer: Buffer.from('Kept') });
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'kept.txt' }).waitFor();
+  fixture.holdUploads();
+  await form.locator('input[type="file"]').setInputFiles({ name: 'going.txt', mimeType: 'text/plain', buffer: Buffer.from('Going') });
+  await form.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await input.fill('Draft with a file');
+  await page.evaluate(() => { window.location.hash = ''; });
+  await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+  fixture.releaseUploads();
+  await page.evaluate(id => { window.location.hash = `thread=${id}`; }, threadId);
+  await pane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+  await input.waitFor();
+  await page.waitForFunction(text => document.querySelector('.detail-pane form.chat-composer textarea')?.value === text, 'Draft with a file');
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'kept.txt' }).waitFor();
+  assert.equal(await form.locator('.composer-attachment').count(), 1, 'Only the finished file came back');
+  await form.getByRole('button', { name: /Remove kept\.txt/ }).click();
+  await input.fill('');
+
   // An attachment still uploading: Send is not offered until the upload finishes.
   const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Export columns') };
   fixture.holdUploads();
