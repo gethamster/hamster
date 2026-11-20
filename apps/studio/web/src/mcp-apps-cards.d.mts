@@ -134,6 +134,7 @@ export function ackPath(card: MessageCard): string;
 export function ackOutcome(result: ToolResultLike): ActionOutcome;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
+export function captureStudioUrl(card: CaptureCard): string;
 export function distinctStage(state: string, stage: string): string;
 export function threadCard(data: unknown, meta?: unknown): ThreadCard;
 export function walkthroughFromMeta(meta: unknown): ThreadCard["walkthrough"];

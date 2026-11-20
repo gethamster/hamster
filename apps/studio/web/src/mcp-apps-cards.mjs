@@ -386,6 +386,11 @@ export function captureCard(data, input) {
   };
 }
 
+/** The Studio page a capture card opens: the document its turn saved, else the project's Knowledge list. */
+export function captureStudioUrl(card) {
+  return card.proposed?.[0]?.studioUrl || card.studioUrl;
+}
+
 const MESSAGE_STATES = ["pending", "replied", "acknowledged"];
 const messageState = value => MESSAGE_STATES.includes(value) ? value : "";
 

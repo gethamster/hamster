@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
+import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, captureStudioUrl, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
@@ -109,7 +109,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
           <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
           <p className="mcp-apps-muted">{CAPTURE_WORDS.saved}</p>
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+        {!full && <Actions actions={[studioAction(captureStudioUrl(card))]} />}
       </>;
       if (card.proposed) return <div className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture"}</h2>
@@ -131,7 +131,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
           <p className="mcp-apps-muted">{CAPTURE_WORDS.savedThenFailed}</p>
           {card.errorMessage && <p className="mcp-apps-muted" dir="auto">{card.errorMessage}</p>}
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+        {!full && <Actions actions={[studioAction(captureStudioUrl(card))]} />}
       </>;
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
@@ -143,5 +143,5 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
   // Nothing on a capture card asks for a review: Studio shows where its document stands.
-  return <CardFrame full={full} studioUrl={card.studioUrl}><Body card={card} full={full} /></CardFrame>;
+  return <CardFrame full={full} studioUrl={captureStudioUrl(card)}><Body card={card} full={full} /></CardFrame>;
 }

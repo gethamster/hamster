@@ -7,6 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
+  captureStudioUrl,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -262,6 +263,19 @@ test("a completed capture says saved only when Studio lists a published document
   assert.equal(older.proposed, null);
   assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
+});
+
+test("a capture that saved a document opens that document, else the Knowledge list", () => {
+  const base = { invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved it." } };
+  const doc = docUrl(DOC);
+  const saved = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { documentId: OTHER, revision: "r1", studioUrl: docUrl(OTHER) }] }));
+  assert.equal(captureStudioUrl(saved), doc);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "failed", error: { message: "The ask failed." }, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }))), doc);
+  // A saved document with no link of its own, nothing saved, an older result and a working capture keep the list.
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1" }] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok(base))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "working" }))), KNOWLEDGE);
 });
 
 test("a failed capture that had published says what was saved and not to capture again", () => {
