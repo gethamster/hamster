@@ -1344,6 +1344,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Read,
+            "knowledge?path=notes/claims/&type=note&standing=reference".into(),
+            None,
+            "knowledge.list",
+            json!({"path":"notes/claims/","types":["note"],"standing":"reference"}),
+        ),
+        (
+            Verb::Search,
+            "knowledge?q=claim&path=notes/claims/".into(),
+            None,
+            "knowledge.search",
+            json!({"query":"claim","path":"notes/claims/"}),
+        ),
+        (
+            Verb::Read,
             format!("knowledge/{D}?revision={Q}"),
             None,
             "knowledge.get",

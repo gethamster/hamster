@@ -310,6 +310,7 @@ const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
+const PATH_PREFIX: Query = Query::Text("path", "path");
 const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
 const CONSUMERS: Query = Query::List("consumers", "consumers");
 
@@ -648,6 +649,7 @@ pub(super) static ROUTES: [Route; 102] = [
             Query::Text("q", "query"),
             Query::List("type", "types"),
             STANDING,
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],
@@ -659,6 +661,7 @@ pub(super) static ROUTES: [Route; 102] = [
             Query::List("type", "types"),
             STANDING,
             Query::Text("proposed", "proposed"),
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],

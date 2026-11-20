@@ -251,6 +251,11 @@ impl Graph {
         (typed && standing_matches) || (proposed && self.standing(id) == "proposed")
     }
 
+    /// Whether this document's path starts with `prefix` (every document when `None`).
+    pub fn under(&self, id: Uuid, prefix: Option<&str>) -> bool {
+        prefix.is_none_or(|p| self.nodes.get(&id).is_some_and(|n| n.path.starts_with(p)))
+    }
+
     pub fn standing(&self, id: Uuid) -> &'static str {
         okf::standing(self.status(id))
     }

@@ -364,14 +364,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
                 &[],
             ),
         ),
         (
             "knowledge.search",
             object(
-                json!({"query":text(),"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                json!({"query":text(),"types":strings(),"standing":standing(),"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
                 &["query"],
             ),
         ),
