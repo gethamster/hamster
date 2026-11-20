@@ -40,13 +40,17 @@ def create_thread(state_dir: Path, actor: str, thread: dict) -> dict:
     Threads start only from Chief, and Studio has no HTTP route that creates one; asking Chief
     would make this fixture depend on a model turn. The command runs Studio's own create path,
     with the actor's own permission, against the owned slot's database and fixture schema."""
-    database = json.loads((state_dir / "knowledge-env.json").read_text())["TEST_DATABASE_URL"]
+    knowledge = json.loads((state_dir / "knowledge-env.json").read_text())
+    database = knowledge["TEST_DATABASE_URL"]
     schema = json.loads((state_dir / "fixture" / "clients.json").read_text())["schema"]
     _require(isinstance(schema, str) and re.fullmatch(r"team_[a-z0-9_]+", schema) is not None,
              f"Unexpected local Studio fixture schema {schema!r}")
     separator = "&" if "?" in database else "?"
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(("STUDIO_", "SYSTEM_", "DATABASE_URL"))}
+    # Creating a thread writes its idea to knowledge, so the command needs the slot's store.
+    environment |= {key: value for key, value in knowledge.items()
+                    if key.startswith("SYSTEM_KNOWLEDGE_S3_")}
     environment |= {"DATABASE_URL": f"{database}{separator}options=-c%20search_path%3D{schema}",
                     "RUST_LOG": "off"}
     command = ["cargo", "run", "--manifest-path", str(ROOT / "apps/studio/server/Cargo.toml"),
