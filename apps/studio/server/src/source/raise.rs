@@ -23,8 +23,9 @@ pub(super) struct Raise {
 }
 
 /// The blocker of a raised change whose base moved: Studio does not write to the branch.
-pub(crate) fn held_blocker(branch: &str, base_branch: &str) -> String {
-    format!("Merge {base_branch} into {branch}, push, and raise it again.")
+/// The words are the accepted decision's (ee25dd77, rule 3.5); `base_branch` is not named.
+pub(crate) fn held_blocker(branch: &str, _base_branch: &str) -> String {
+    format!("Merge the base branch into {branch}, push, and raise it again.")
 }
 
 /// The blocker of a raised change whose branch moved past the commit it was frozen at.
@@ -321,7 +322,7 @@ mod tests {
     fn a_held_raised_change_names_the_merge_to_do() {
         assert_eq!(
             held_blocker("max/pc1", "main"),
-            "Merge main into max/pc1, push, and raise it again."
+            "Merge the base branch into max/pc1, push, and raise it again."
         );
     }
 }

@@ -548,6 +548,15 @@ async fn approve_as(
     match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(state, org, project, id, true).await?;
+            // A member's raised branch whose base moved is held, not refused: Studio records
+            // the hold and never writes to the branch (decision ee25dd77, rule 3.5).
+            if current.state == "held" && our_git::raised(&current) {
+                submissions::hold_raised(state, org, project, id).await?;
+                let change = our_git::submission(state, org, project, id, true).await?;
+                let current =
+                    require_change(state, actor, org, project, &ChangeId::Submission(id)).await?;
+                return Ok(current.apply(change));
+            }
             if current.state == "pending" && !current.can_approve {
                 return Err(stale());
             }

@@ -541,8 +541,9 @@ differences come from the branch belonging to the member:
 
 - Studio never writes to the branch. When the base moves (before approval, or
   before an approved change merges), the change is held with the blocker "Merge
-  `<base>` into `<branch>`, push, and raise it again." The Source worker that keeps
-  Thread branches current never touches it.
+  the base branch into `<branch>`, push, and raise it again." A read shows it held
+  as soon as the base moves, and approving it records the hold instead of being
+  refused. The Source worker that keeps Thread branches current never touches it.
 - Raising the same branch on the same Thread again with a new head freezes the
   same open (pending, held or not yet merging approved) change at that head and
   drops an approval of the earlier head. A partial unique index on

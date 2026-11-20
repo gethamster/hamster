@@ -172,7 +172,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(held.state, "held");
     assert_eq!(
         held.blockers,
-        ["Merge main into max/raise-me, push, and raise it again."]
+        ["Merge the base branch into max/raise-me, push, and raise it again."]
     );
     assert_eq!(
         git(&repo, &["rev-parse", branch])?,

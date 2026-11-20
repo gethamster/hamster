@@ -1178,6 +1178,11 @@ pub struct Delegate {
     /// read-only at /sandbox/knowledge in the minion's sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    /// False opens the thread as a record of the idea only, with no delivery sandbox and no
+    /// scope: for an idea a member builds elsewhere, such as in a local session that then
+    /// joins the thread. Omit it to start delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_delivery: Option<bool>,
 }
 /// A scoped adjustment to delivery already underway, with a stable retry identity.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

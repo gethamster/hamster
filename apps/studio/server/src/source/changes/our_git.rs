@@ -382,11 +382,19 @@ pub(super) fn stale(change: &mut Change, head_moved: bool) -> AppResult<()> {
     change.can_approve = false;
     change.can_review = false;
     if raised(change) {
-        change.blockers.push(if head_moved {
-            crate::source::raise::moved_blocker(&change.branch)
+        if head_moved {
+            change
+                .blockers
+                .push(crate::source::raise::moved_blocker(&change.branch));
         } else {
-            crate::source::raise::held_blocker(&change.branch, &change.base_branch)
-        });
+            // The base moved: the change is held until the member merges it and raises the
+            // branch again. Approving it records the hold (`changes::approve_as`).
+            change.state = "held".into();
+            change.blockers.push(crate::source::raise::held_blocker(
+                &change.branch,
+                &change.base_branch,
+            ));
+        }
         return Ok(());
     }
     change.latest_change_id = Some(format!(

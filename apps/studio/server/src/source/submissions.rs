@@ -392,6 +392,19 @@ pub(super) async fn approve_as(
     Ok(json!({"id":id}))
 }
 
+/// Hold a member's raised change whose base moved. Only a pending raised change moves, so a
+/// thread's own change is never held here.
+pub(super) async fn hold_raised(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions s SET state='held',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='pending' AND s.source_branch IS NOT NULL")
+        .bind(id).bind(project).bind(org).execute(&state.pool).await?;
+    Ok(())
+}
+
 /// Read the frozen submission, so review never silently follows a moving branch.
 pub(super) async fn detail(
     State(state): State<AppState>,

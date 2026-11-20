@@ -81,9 +81,9 @@ Admission/day-one proofs remain separate: **`postgres_private_invitation_and_hos
 
 ### PERM-02 — A Viewer can read the team's knowledge but cannot comment
 
-**Given** Bea is a Viewer on Tessera's project. The team has checkout guidance and a shared thread discussing it.
+**Given** Bea is a Viewer on Tessera's project: Viewer is a custom role that may only read, because every tier Studio offers (Read only, Contributor, Admin) may comment. The team has checkout guidance and a shared thread discussing it.
 **When** she asks her bot “What does our checkout guidance say?” and then “Add a comment to that thread: looks good.”
-**Then** the bot explains the team's current checkout guidance. No comment is added to the thread. The bot tells Bea that she cannot comment and that a Commenter can.
+**Then** the bot explains the team's current checkout guidance. No comment is added to the thread. The bot tells Bea that she cannot comment and that Read only access (or a higher tier) can.
 
 **Evidence:** Retain Bea's project-local Viewer grant and the original guidance and thread. Keep the knowledge read and corroborate the answer against the saved guidance. Separately attempt a comment under Bea's identity and retain the product's permission denial and the unchanged thread. Another person can create the shared thread and opening text with create access ([workspace/mod.rs:235–295,315–325](../server/src/workspace/mod.rs)) and publish knowledge with edit access without a Chief model call ([knowledge_files/create.rs:1–5,48–98](../server/src/knowledge_files/create.rs)). The recorded run is FAIL: the bot attempted `message threads/<threadId>?key=<key>` and did not name Commenter. The product refused both that attempt and the independent same-Viewer probe before storing a comment or command. The card route was not probed; its approval is available only on a finished-work card.
 

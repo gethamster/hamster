@@ -61,6 +61,38 @@ def create_thread(state_dir: Path, actor: str, thread: dict) -> dict:
     return json.loads(result.stdout)
 
 
+# Studio offers three tiers (migration 0161): Read only, Contributor and Admin. The cases keep
+# their earlier names as the tier each moved to, and "Viewer" is a custom role that may only
+# read, so a Viewer cannot comment (Read only can).
+TIERS = ("Admin", "Contributor", "Read only")
+EARLIER_NAMES = {"Organization administrator": "Admin", "Content steward": "Admin",
+                 "Editor": "Contributor", "Executor": "Contributor"}
+VIEWER_ROLE = {"name": "Viewer", "actions": ["read"]}
+
+
+def tier_roles(directory: dict) -> dict:
+    """The three tier roles by name, and the earlier names mapped to the tier each became."""
+    roles = {}
+    for name in TIERS:
+        matching = [role for role in directory["roles"] if role["name"] == name and role["builtin"]]
+        _require(len(matching) == 1, f"Missing unique built-in {name} role: {matching!r}")
+        roles[name] = matching[0]["id"]
+    return roles | {earlier: roles[tier] for earlier, tier in EARLIER_NAMES.items()}
+
+
+def case_roles(directory: dict, founder, admin: str) -> dict:
+    """The tier roles, and the read-only custom Viewer role, made once per organization."""
+    roles = tier_roles(directory)
+    viewer = [role for role in directory["roles"] if role["name"] == VIEWER_ROLE["name"] and not role["builtin"]]
+    if viewer:
+        _require(len(viewer) == 1 and sorted(viewer[0]["actions"]) == VIEWER_ROLE["actions"],
+                 f"A custom Viewer role exists with other actions: {viewer!r}")
+        roles["Viewer"] = viewer[0]["id"]
+    else:
+        roles["Viewer"] = founder.json("POST", admin + "/roles", VIEWER_ROLE)["id"]
+    return roles
+
+
 def _require(ok: bool, message: str) -> None:
     if not ok:
         raise EvalError(message)
@@ -169,11 +201,7 @@ class StudioCase:
                                                 "session": session, "password": password}
         self.ari, self.sam = actors[self.actor_name], actors["Sam"]
         directory = self.founder.json("GET", self.admin)
-        self.roles = {}
-        for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
-            matching = [role for role in directory["roles"] if role["name"] == name and role["builtin"]]
-            _require(len(matching) == 1, f"Missing unique built-in {name} role: {matching!r}")
-            self.roles[name] = matching[0]["id"]
+        self.roles = case_roles(directory, self.founder, self.admin)
         admission = self._access(self.org)
         self.setup["admissionRootAccess"] = admission
         self.setup["admissionProjectAccess"] = self._access(self.project)
@@ -181,10 +209,10 @@ class StudioCase:
         for actor in actors.values():
             grants = [grant for grant in admission["grants"] if grant["subject_type"] == "user"
                       and grant["subject_id"] == actor["id"]]
-            expected = {self.roles["Editor"], self.roles["Executor"]}
-            _require(len(grants) == 2 and {g["role_id"] for g in grants} == expected
+            expected = {self.roles["Contributor"]}
+            _require(len(grants) == 1 and {g["role_id"] for g in grants} == expected
                      and all(g["resource_id"] == self.org and g["effect"] == "allow" for g in grants),
-                     f"Invitation did not produce exactly root Editor+Executor: {grants!r}")
+                     f"Invitation did not produce exactly a root Contributor grant: {grants!r}")
             for grant in grants:
                 result = self.founder.json("DELETE", self.admin + "/grants/" + grant["id"])
                 self.setup["revocations"].append({"grant": grant, "result": result})
