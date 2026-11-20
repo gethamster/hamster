@@ -184,8 +184,8 @@
 .thread-uncertain {
   margin: 0 0 var(--space-3);
 }
-/* An empty conversation holds its prompt and composer at the optical centre,
-   the same lift as the new-thread page; the first message docks it to the bottom. */
+/* An empty conversation holds its prompt and composer just above the centre;
+   the first message docks it to the bottom. */
 .conversation[data-empty] {
   justify-content: center;
   padding-bottom: var(--space-16);
@@ -274,13 +274,6 @@
 /* New thread: the conversation column. The empty view holds the composer at
    the optical centre: the bottom padding lifts it a fixed amount above true
    centre at any height. */
-.page-content.new-thread-page[data-centered] {
-  justify-content: center;
-  padding-bottom: var(--space-16);
-}
-.new-thread-commands {
-  width: min(20rem, 100%);
-}
 /* Your message is in the thread, but Chief did not receive it: say so under it, with a retry. */
 .message-undelivered {
   display: flex;

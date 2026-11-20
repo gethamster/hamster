@@ -11,7 +11,6 @@ import {
   X,
   MessagesSquare,
   MessageCircle,
-  Plus,
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
@@ -32,12 +31,10 @@ import "./workspace-navigation.css";
 import { UncertainLines, UncertainLinesContext } from "../thread-action";
 
 export function WorkspaceNavigation({
-  creating,
   systemActive,
   knowledgeActive = false,
   threadsActive,
   pins,
-  onNewThread,
   onSystem,
   onThreads,
   onOpenPin,
@@ -54,7 +51,6 @@ export function WorkspaceNavigation({
   projectId,
   onProjectChange,
 }: {
-  creating: boolean;
   systemActive: boolean;
   knowledgeActive?: boolean;
   threadsActive: boolean;
@@ -75,7 +71,6 @@ export function WorkspaceNavigation({
   projects: { id: string; name: string }[];
   projectId: string;
   onProjectChange: (id: string) => void;
-  onNewThread: () => void;
   onSystem: () => void;
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
@@ -162,20 +157,6 @@ export function WorkspaceNavigation({
           <MessagesSquare size={16} aria-hidden="true" />
           {!compact && "Threads"}
         </Button>
-        {!compact && (
-        <Button
-          variant={creating ? "secondary" : "ghost"}
-          size="icon"
-          className="nav-row-action nav-new-thread"
-          aria-label="New thread"
-          title="New thread"
-          onClick={() => {
-            navigate(onNewThread);
-          }}
-        >
-          <Plus size={16} aria-hidden="true" />
-        </Button>
-        )}
       </nav>
       {onKnowledge && <nav aria-label="Knowledge" className="nav-title-row" data-active={knowledgeActive || undefined}>
         <Button className="nav-row"
@@ -232,14 +213,6 @@ export function WorkspaceNavigation({
           onClick={() => setMobileOpen(true)}
         >
           <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
-        </Button>
-        <Button
-          variant={creating ? "secondary" : "ghost"}
-          size="icon"
-          aria-label="New thread"
-          onClick={() => navigate(onNewThread)}
-        >
-          <Plus size={19} />
         </Button>
       </div>
       <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>

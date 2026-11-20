@@ -187,24 +187,37 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let projects = ok(&state, &grant, "projects.list", json!({})).await?;
     assert_eq!(projects.as_array().unwrap().len(), 1);
     assert_eq!(projects[0]["id"], json!(project));
-    let create = json!({"operationId":"create-work","idea":"Build the shared prototype"});
-    let thread = ok(&state, &grant, "threads.create", create.clone()).await?;
+    // Threads start only from Chief: threads.create refuses and names chief.start, and
+    // opens no thread record.
+    let (status, refused) = call(
+        &state,
+        &grant,
+        "threads.create",
+        json!({"operationId":"create-work","idea":"Build the shared prototype"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused.to_string().contains("chief.start"), "{refused}");
+    assert_eq!(
+        ok(&state, &grant, "threads.list", json!({})).await?,
+        json!([])
+    );
+    // The thread this test works on is one Chief would open, through the same workspace path.
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        actor,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Build the shared prototype".into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: "create-work".into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await?;
     let thread_id = thread["id"].clone();
-    assert_eq!(
-        ok(&state, &grant, "threads.create", create).await?["id"],
-        thread_id
-    );
-    assert_eq!(
-        call(
-            &state,
-            &grant,
-            "threads.create",
-            json!({"operationId":"create-work","idea":"Changed request"})
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
     assert_eq!(
         call(&state, &grant, "threads.get", json!({"threadId":private}))
             .await?
