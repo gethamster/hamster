@@ -290,7 +290,7 @@ fn link_entry() -> Value {
     json!({"what": NOT_LINKED, "next": {
         "actor": "member", "action": "link_own_github_identity",
         "tool": "update", "path": "github/account", "toolAvailable": true,
-        "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+        "browserAction": "redirectUrl",
         "page": "#settings/github", "readAfter": "source",
     }})
 }
@@ -367,6 +367,49 @@ async fn postgres_root_access_for_a_self_hosted_contributor() -> anyhow::Result<
         assert_eq!(linked["structuredContent"]["access"], expected);
         assert!(!text(&linked).contains(HEADING), "{}", text(&linked));
         says_no_admin_only(&linked);
+        Ok(())
+    })
+    .await
+}
+
+/// An admin of this instance whose own GitHub link is missing while their install code
+/// waits: `access` has no step of theirs for it, so `read /` shows the setup section with
+/// `read source`'s `nextStep` to wait.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_root_shows_a_waiting_install_in_setup() -> anyhow::Result<()> {
+    if with_invitations("postgres_root_shows_a_waiting_install_in_setup").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_root_access_waiting_install", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let (jay, jeremiah) = contributor(&pool, &state, "role").await?;
+        let admin = connect(&pool, &jay, jeremiah).await?;
+        crate::github::device::set_progress_for_test(
+            &pool,
+            admin.org_id,
+            jeremiah,
+            Some(crate::github::device::Progress::Waiting),
+        )
+        .await?;
+
+        let read = root(&state, &admin).await?;
+        let source = &read["structuredContent"]["source"];
+        assert_eq!(source["mustConnectGitHub"], true, "{read}");
+        assert_eq!(source["githubDeviceCode"], "waiting", "{read}");
+        assert_eq!(
+            read["structuredContent"]["access"]["blocked"],
+            json!([]),
+            "{read}"
+        );
+        let next = source["nextStep"].as_str().expect("nextStep");
+        assert!(next.contains("device approval is still pending"), "{next}");
+        assert!(
+            text(&read).contains(&format!("\n\n## Connections for coding work\n\n{next}")),
+            "{}",
+            text(&read)
+        );
+        assert!(!text(&read).contains(HEADING), "{}", text(&read));
         Ok(())
     })
     .await
@@ -461,7 +504,8 @@ async fn postgres_root_access_for_an_admin_not_linked() -> anyhow::Result<()> {
 
         link_github(&pool, jeremiah, "jeremiah").await?;
         let free = root(&state, &admin).await?;
-        assert_eq!(blocked(&free), Vec::<String>::new());
+        // `access` is on every `read /`: with nothing blocked, `blocked` is empty.
+        assert_eq!(free["structuredContent"]["access"]["blocked"], json!([]), "{free}");
         assert!(!text(&free).contains(HEADING), "{}", text(&free));
         Ok(())
     })
@@ -470,7 +514,9 @@ async fn postgres_root_access_for_an_admin_not_linked() -> anyhow::Result<()> {
 
 /// Two admins of this instance, and the project is private: an admin who cannot read it is
 /// named, but a teammate message cannot reach them, so `ask` leaves them out. When it
-/// reaches no admin there is no `ask`. Either way the text says none of it.
+/// reaches no admin there is no `ask`. Either way the text says none of it. Admins a message
+/// reaches are named first, so with more admins than `admins` names, the reachable one is
+/// named and askable, and the admins left out are ones it cannot reach.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_ask_names_only_admins_a_message_reaches() -> anyhow::Result<()> {
@@ -485,14 +531,18 @@ async fn postgres_ask_names_only_admins_a_message_reaches() -> anyhow::Result<()
             .await?;
         hold_on_project(&pool, &jay, jay.actor_id, "Contributor").await?;
         hold_on_project(&pool, &jay, jeremiah, "Contributor").await?;
-        let admins = json!([
+        let by_name = json!([
             {"memberId": ada, "name": "Ada Lovelace"},
             {"memberId": jeremiah, "name": "Jeremiah Harvey"},
+        ]);
+        let reachable_first = json!([
+            {"memberId": jeremiah, "name": "Jeremiah Harvey"},
+            {"memberId": ada, "name": "Ada Lovelace"},
         ]);
 
         let read = root(&state, &jay).await?;
         let access = &read["structuredContent"]["access"];
-        assert_eq!(access["admins"], admins);
+        assert_eq!(access["admins"], reachable_first);
         assert_eq!(access["ask"], ask(&[jeremiah]));
         says_no_admin_only(&read);
 
@@ -506,10 +556,26 @@ async fn postgres_ask_names_only_admins_a_message_reaches() -> anyhow::Result<()
         .await?;
         let unreached = root(&state, &jay).await?;
         let access = &unreached["structuredContent"]["access"];
-        assert_eq!(access["admins"], admins);
+        assert_eq!(access["admins"], by_name);
         assert!(access.get("ask").is_none(), "{access}");
         says_no_admin_only(&unreached);
         assert_eq!(blocked(&unreached), admin_only(true, true, false));
+
+        hold_on_project(&pool, &jay, jeremiah, "Contributor").await?;
+        let mut shown = vec![json!(jeremiah)];
+        for n in 0..9 {
+            shown.push(json!(admin(&pool, &jay, &format!("Aa {n}")).await?));
+        }
+        let many = root(&state, &jay).await?;
+        let access = &many["structuredContent"]["access"];
+        let named: Vec<Value> = access["admins"]
+            .as_array()
+            .expect("admins")
+            .iter()
+            .map(|admin| admin["memberId"].clone())
+            .collect();
+        assert_eq!(named, shown, "{access}");
+        assert_eq!(access["ask"], ask(&[jeremiah]), "{access}");
         Ok(())
     })
     .await

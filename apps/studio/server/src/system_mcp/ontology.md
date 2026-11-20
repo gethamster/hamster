@@ -77,7 +77,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
   `sourceReady` true, `hostedCoding` or `codingSubscription` true and `mustConnectGitHub` not true. Until then `read /` includes
-  `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
+  `## Connections for coding work` and its `nextStep`, or the Access section if only their own GitHub link is missing. `ready` is true even before
   setup: a thread can start. It changes code with the hosted model (`hostedCoding`) or the starter's coding subscription.
   Without the hosted model it waits until they connect one: do that with GitHub. Otherwise connect one only when the person asks. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
@@ -123,7 +123,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
   permission do not ask Chief: say they cannot edit knowledge here; in an active project a Contributor or an Admin can.
 - **Offer a way to get missing access.** Approval uses the person's own live permissions, not a separate bot scope.
-  For what only an admin of this instance can do, `access` in `read /` names who can: name them and offer to ask them.
+  Offer to ask only admins in `access.ask.to` (`access.admins`, at most ten, can include ones a message cannot reach);
+  without `ask`, say an admin of this instance must do it.
   A card's `canDecide: false` can mean its host cannot show trusted buttons; it is not proof of missing rights.
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
   Name the missing action and project. For `approve` or `git_merge`, read `teammates?grantors=<action>`.
