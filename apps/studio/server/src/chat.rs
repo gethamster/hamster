@@ -173,13 +173,6 @@ impl Provider {
         }
     }
 
-    /// Asks the provider to check the made app's request URL now that Studio can answer it.
-    async fn recheck(self, config_token: &str, app_id: &str, request_url: &str, redirect_url: &str) {
-        match self {
-            Provider::Slack => slack::recheck(config_token, app_id, request_url, redirect_url).await,
-        }
-    }
-
     async fn exchange(self, client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<(Credentials, Connected)> {
         match self {
             Provider::Slack => slack::exchange(client_id, client_secret, code, redirect_url).await,
@@ -187,9 +180,9 @@ impl Provider {
     }
 
     /// Where the admin confirms the app's request URL, when the provider needs that by hand.
-    fn verify_url(self, app_id: &str) -> Option<String> {
+    fn verify_url(self, workspace_id: &str, app_id: &str) -> Option<String> {
         match self {
-            Provider::Slack => Some(slack::verify_url(app_id)),
+            Provider::Slack => Some(slack::verify_url(workspace_id, app_id)),
         }
     }
 

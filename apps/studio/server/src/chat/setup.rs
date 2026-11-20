@@ -59,7 +59,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     let install = row.map(|r| {
         let app_id = r.get::<Option<String>, _>("app_id");
         json!({
-            "verifyUrl": app_id.as_deref().and_then(|app| provider.verify_url(app)),
+            "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Studio made can be updated by Studio.
             "updateAvailable": r.get::<Option<i32>, _>("app_version").is_some_and(|v| v < provider.app_version()),
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
