@@ -492,7 +492,7 @@ impl ChangeAction {
                 "Approve a submitted change at its exact commit for merging, as the person's own approval."
             }
             ChangeAction::AskForChanges => {
-                "Send the person's own message to a thread's delivery minion, as Supabuild's composer does."
+                "Send the person's own message to a thread's delivery sandbox, as Supabuild's composer does."
             }
         }
     }

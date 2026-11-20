@@ -347,7 +347,7 @@ validation runs, deliveries, open questions and respondents; `attention.waitingF
 says what the thread needs and whether a person must act. For proposals brought to the
 thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
-A delivery minion runs unattended, so it does not wait for a person at the harness's token
+A delivery sandbox runs unattended, so it does not wait for a person at the harness's token
 limit per session (1M input or 100k output tokens). System approves each new window until the
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
@@ -359,7 +359,7 @@ continues; nothing resumes on its own. When their connection itself ended (revok
 expired, or its home project archived), no retry can continue the thread: its progress says
 so, and new work starts as a new ask.
 
-`message threads/<threadId>?key=<key>` steers the thread's delivery minion with
+`message threads/<threadId>?key=<key>` steers the thread's delivery sandbox with
 the guidance in `body`. Finished, failed or blocked work takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
@@ -374,7 +374,7 @@ takes no more messages, answers or retries. It needs `execute` on the thread, no
 owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
 thread command does the same for a thread.
 
-In Studio, the thread's composer steers the delivery minion the same way while the minion
+In Studio, the thread's composer steers the delivery sandbox the same way while it
 can take a message: the delivery is queued, running or waiting for a message, and no
 question is open. The message goes to the agent as text. Only a member who may comment
 on and execute the thread can send it, and their `execute` authority is checked again

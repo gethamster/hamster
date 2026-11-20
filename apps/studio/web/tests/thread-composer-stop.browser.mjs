@@ -4,7 +4,7 @@ import { activeLabel, createActivityFixture, evidenceDirectory, evidenceThemes, 
 import { toastGone, toastWith } from './toasts.mjs';
 import { THREAD_WORDS } from '../src/mcp-apps-cards.mjs';
 
-const warning = 'Stop this work? Its delivery sandbox is deleted, unpushed changes are lost, and its delivery minion takes no more messages.';
+const warning = 'Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.';
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;

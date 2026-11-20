@@ -531,7 +531,7 @@ fn task(
         ""
     };
     format!(
-        "You are the coding session of System delivery thread {thread}. Deliver its accepted \
+        "You are the coding session in the delivery sandbox of System thread {thread}. Deliver its accepted \
          scope. First read {root}/{GUIDE_FILE}: it says how to branch, publish, check and \
          report, and System completes the thread from the report you write.\n\n\
          Scope (knowledge revision {revision}):\n{scope}\n\

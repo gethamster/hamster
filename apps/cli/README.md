@@ -8,7 +8,7 @@ Before the first run, make sure your Google account is a member of the
 `developers@tryhamster.com` group. The group grants the development access
 `cargo dev` needs: pulling the pinned Zitadel image from the `oss-foundry`
 `dashboard` repository, and Vertex AI in `oss-tenant-team-systems` for Chief and
-delivery minions. Then sign in as that account:
+delivery sandboxes. Then sign in as that account:
 
 ```sh
 gcloud auth login
@@ -55,8 +55,8 @@ private ingress. Local runs the cloud path: the owner, Studio and the agent reac
 OpenShell only through sandbox access, each with its own tenant Zitadel principal,
 and sandbox access asks Studio to authorize every operation. Only sandbox access
 holds the gateway's operator certificate; sandboxes are still local Docker containers. Chief serves members from
-its team workspace sandbox, and each started thread gets a delivery minion in
-its own sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
+its team workspace sandbox, and each started thread gets its own delivery
+sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
 in that project's workspace, so model access stays in the sandboxes. When ready it opens Studio and prints the local
 founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
 across runs.
@@ -118,7 +118,7 @@ it only proves the enrollment caller to local sandbox access.
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
-- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery minions
+- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery sandboxes
   (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes

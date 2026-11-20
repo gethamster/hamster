@@ -52,7 +52,7 @@ impl StudioAccess {
         // presents its binding and derived key, scoped by System to its project.
         anyhow::ensure!(
             !crate::minion::thread_minion(),
-            "Private Studio operations are unavailable to thread minions"
+            "Private Studio operations are unavailable in a delivery sandbox"
         );
         Self::new(
             &crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?,

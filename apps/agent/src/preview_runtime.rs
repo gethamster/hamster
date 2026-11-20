@@ -104,7 +104,7 @@ fn studio() -> Option<(StudioClient, &'static Binding)> {
         let Some(session) = crate::minion::session()? else {
             return Ok(None);
         };
-        let binding = crate::minion::binding()?.context("Thread minion binding unavailable")?;
+        let binding = crate::minion::binding()?.context("Delivery sandbox binding unavailable")?;
         Ok(Some((
             StudioClient::from_minion_session(&session)?,
             binding,

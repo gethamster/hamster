@@ -1013,7 +1013,7 @@ document.
 **Then** Discovery reads the knowledge context and the documents it names, starts
 one thread bound to the accepted revision, and replies with the thread and
 its observed state. It does not search or read the repository's code to plan the
-change first: the thread's delivery minion does that with the checkout in front of it. The
+change first: the thread's delivery sandbox does that with the checkout in front of it. The
 ask settles in a small, bounded number of model calls, and Ana is not asked to
 approve a token budget for it. No tool result that reaches the model is larger than
 the documented bound; a listing returns short rows, and detail is read for one item.

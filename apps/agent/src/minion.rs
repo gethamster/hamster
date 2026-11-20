@@ -63,11 +63,14 @@ fn loaded() -> anyhow::Result<Option<&'static Loaded>> {
 }
 
 fn read(path: &std::path::Path) -> anyhow::Result<Binding> {
-    ensure!(path.is_absolute(), "Minion binding path must be absolute");
+    ensure!(
+        path.is_absolute(),
+        "Delivery sandbox binding path must be absolute"
+    );
     let metadata = std::fs::symlink_metadata(path)?;
     ensure!(
         metadata.is_file() && metadata.len() <= 4096 && metadata.permissions().mode() & 0o077 == 0,
-        "Minion binding must be a small private file"
+        "Delivery sandbox binding must be a small private file"
     );
     let binding: Binding = serde_json::from_slice(&std::fs::read(path)?)?;
     ensure!(
@@ -78,7 +81,7 @@ fn read(path: &std::path::Path) -> anyhow::Result<Binding> {
             && [&binding.sandbox_id, &binding.sandbox_name]
                 .iter()
                 .all(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control)),
-        "Invalid minion binding"
+        "Invalid delivery sandbox binding"
     );
     Ok(binding)
 }
@@ -175,12 +178,12 @@ pub fn validate_startup() -> anyhow::Result<()> {
     for name in PROHIBITED_ENV {
         ensure!(
             std::env::var_os(name).is_none(),
-            "Thread minions must not receive {name}"
+            "A delivery sandbox must not receive {name}"
         );
     }
     ensure!(
         std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref() == Ok("process"),
-        "Thread minions use their own prepared environment as the working copy"
+        "A delivery sandbox uses its own prepared environment as the working copy"
     );
     gateway_relay(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)
 }
@@ -213,7 +216,7 @@ impl adam::sandbox::SandboxOperationLease for Lease {
 }
 
 pub fn operation_lease() -> anyhow::Result<Box<dyn adam::sandbox::SandboxOperationLease>> {
-    let loaded = loaded()?.context("Thread minion binding unavailable")?;
+    let loaded = loaded()?.context("Delivery sandbox binding unavailable")?;
     let lock = loaded.path.with_file_name("operation.lock");
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -225,7 +228,7 @@ pub fn operation_lease() -> anyhow::Result<Box<dyn adam::sandbox::SandboxOperati
         .map_err(|_| anyhow::anyhow!("Thread environment is transitioning"))?;
     ensure!(
         read(&loaded.path)? == loaded.binding,
-        "Stale minion generation is fenced"
+        "Stale delivery sandbox generation is fenced"
     );
     Ok(Box::new(Lease { _file: file }))
 }
