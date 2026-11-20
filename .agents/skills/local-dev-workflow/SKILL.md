@@ -109,9 +109,8 @@ one idea; its artifacts are what it produced, and its delivery sandboxes are sep
 resources" (document `6cbd22ee-6f6e-4f16-aa7b-637f4579647c`,
 `decisions/a-thread-is-a-record-and-artifacts-are-what-it-produced.md`) is current
 guidance; it replaces the earlier thread decision. A thread is a record of one idea,
-started from Chief; it is not an agent. A delivery minion exists only in a delivery
-sandbox, where it oversees the changes the coding sessions (Claude or Codex) make; it
-does not write code. Work done elsewhere links to the idea's thread as a change raised
+started from Chief; it is not an agent. Delivery runs in a delivery sandbox. Work done
+elsewhere links to the idea's thread as a change raised
 for merge. Opening a thread outside Chief is refused, and the refusal points to Chief.
 Until local sessions can join a thread, claims are notes.
 
