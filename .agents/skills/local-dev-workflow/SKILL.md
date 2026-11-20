@@ -109,7 +109,9 @@ Then:
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
   session on this repository and branch. Then find that thread with
-  `read threads?q=<words>`, join it as above and record it.
+  `read threads?q=<words>`, join it as above and record it. If Chief answers that it
+  can only start a thread with delivery, do not ask it to start delivery: offer a
+  claim note instead, as in the fallback below.
 
 Do not open a thread any other way. The accepted decision "A thread is a record of
 one idea; its artifacts are what it produced, and its delivery sandboxes are separate
