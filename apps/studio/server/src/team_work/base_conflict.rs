@@ -120,7 +120,7 @@ pub(crate) async fn ask(state: &AppState, conflict: &Conflict<'_>) -> AppResult<
             .await?;
     let Some((lifecycle, grant)) = work else {
         return Ok(Asked::Refused(format!(
-            "No delivery agent works on this thread. {START_AGAIN}"
+            "No delivery sandbox is working on this thread. {START_AGAIN}"
         )));
     };
     let key = operation(conflict);

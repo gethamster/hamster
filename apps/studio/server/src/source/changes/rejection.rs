@@ -70,7 +70,7 @@ pub(super) async fn reject_as(
         }
         _ => {
             return Err(AppError::Conflict(
-                "Only a delivery thread's change can be rejected here.".into(),
+                "Only a thread's change can be rejected here.".into(),
             ));
         }
     };

@@ -532,7 +532,7 @@ fn conflict_blocker(base_branch: &str, paths: &[String], next: &Next) -> String 
             "Open the thread and retry it. Then accept the change.".into()
         }
         Next::Accept(None) => format!(
-            "No delivery agent works on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
+            "No delivery sandbox is working on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
         ),
         Next::Accept(Some(_)) => format!(
             "Accept the change, and Studio starts the thread again to merge {base_branch} and resolve the conflicts."

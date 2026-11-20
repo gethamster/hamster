@@ -808,7 +808,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(conflict.held_reason.as_deref(), Some("conflict"));
     assert!(
         conflict.blockers[0].contains("conflicts with the current main in owner.rs")
-            && conflict.blockers[0].contains("No delivery agent works on this thread"),
+            && conflict.blockers[0].contains("No delivery sandbox is working on this thread"),
         "{:?}",
         conflict.blockers
     );

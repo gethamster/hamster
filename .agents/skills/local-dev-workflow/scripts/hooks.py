@@ -22,7 +22,7 @@ from oss-system's agent code (any one is enough):
 - `SYSTEM_AGENT_ROLE` set: the agent process's role, discovery or delivery
   (`apps/agent/src/main.rs`); cleared for the harness, kept as a second guard.
 - `/sandbox/.coding` or `/sandbox/.system-minion` exists: a thread sandbox's coding
-  state and minion state (`coding.rs` ROOT, `provider_environment.rs` PATH), next to its
+  state and delivery state (`coding.rs` ROOT, `provider_environment.rs` PATH), next to its
   checkouts in `/sandbox/app` and `/sandbox/repos`.
 - `/workspace/.system-template-ready` exists: Chief's team workspace sandbox
   (`apps/agent/src/ax/backend.rs`), whose files live under `/workspace`.
