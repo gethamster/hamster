@@ -163,6 +163,11 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 }
             }
         }
+        "threads.join" => {
+            if let Some(id) = uuid(&result["threadId"]) {
+                result["studioUrl"] = json!(thread(origin, &id));
+            }
+        }
         "threads.list" => {
             let items = match result {
                 Value::Array(items) => Some(items),

@@ -364,6 +364,8 @@ fn effect(operation: &str) -> Effect {
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
+        // Lists the member on a thread they can read and records their local session.
+        "threads.join" => Effect::Records,
         // A new proposed document: shared, but it adds and never changes or decides anything.
         "memory.remember"
         | "memory.forget"
@@ -495,6 +497,7 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.create",
             "members.groups.add",
             "variables.create",
+            "threads.join",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -1268,6 +1271,27 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("Use the staging bucket."),
             "team.answer",
             json!({"threadId":T,"questionId":Q,"operationId":"answer-1","answer":"Use the staging bucket."}),
+        ),
+        (
+            Verb::Read,
+            "threads?q=checkout%20retry&state=working&limit=5".into(),
+            None,
+            "threads.list",
+            json!({"q":"checkout retry","state":"working","limit":5}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/participants?key=join-1&repository=oss-system&branch=ada/checkout"),
+            Some("Fixing the retry copy."),
+            "threads.join",
+            json!({"threadId":T,"operationId":"join-1","repository":"oss-system","branch":"ada/checkout","note":"Fixing the retry copy."}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/participants?key=join-2"),
+            None,
+            "threads.join",
+            json!({"threadId":T,"operationId":"join-2"}),
         ),
         (
             Verb::Create,

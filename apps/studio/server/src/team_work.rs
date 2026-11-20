@@ -571,6 +571,8 @@ async fn admit_external(
             &mut status,
         )
         .await;
+        // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
+        status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
         return Ok(status);
     }
     // The owner's role is re-read before the transaction, which holds the organization row

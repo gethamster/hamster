@@ -341,11 +341,23 @@ people in Studio; it can't be changed here. See
 
 ## Threads
 
-Threads are started by asking Chief. `read threads` lists them.
+Threads are started by asking Chief. `read threads` lists them; `q=<words>` keeps only
+threads whose title or brief holds every word (ignoring case), and combines with `state`,
+`limit` and `offset`.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
 validation runs, deliveries, open questions and respondents; `attention.waitingFor`
 says what the thread needs and whether a person must act. For proposals brought to the
-thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
+thread (`kind: knowledge_acceptance`) it also lists their `documentIds`. `involved` lists
+the thread's members and the local sessions working on it.
+
+A local session (a member's own Claude Code or Codex) joins a thread record with
+`create threads/<threadId>/participants?key=<key>[&repository=<repository>][&branch=<branch>]`,
+with what it works on as an optional body. Joining needs only `read` on the thread: it
+lists the member as a participant with role `member` (an owner or reviewer keeps their
+role), writes no grant, and records "<name> is working on this from a local session on
+<repository> <branch>" as an audit event (`local_session`); the thread shows each
+member's newest one in `involved.localSessions` (and `localSessions` in Studio's thread
+detail). A retry with the same key applies once. Joining starts no agent work.
 
 A delivery sandbox runs unattended, so it does not wait for a person at the harness's token
 limit per session (1M input or 100k output tokens). System approves each new window until the

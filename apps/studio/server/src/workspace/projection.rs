@@ -146,6 +146,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);
+    // Who is working on it from a local session (`join.rs`), beside `members`.
+    result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
     let data: Value = row.get("data");
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
