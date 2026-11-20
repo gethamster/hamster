@@ -592,6 +592,15 @@ impl SystemMcp {
                         return Err(unavailable());
                     }
                 }
+                match agent_access::expires_at(&self.state, access.grant.id).await {
+                    Ok(Some(expires_at)) => {
+                        tools::with_connection(&mut result, expires_at, chrono::Utc::now())
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
+                    }
+                }
                 tools::with_suggestion(&mut result, &help["suggestion"]);
                 // Setup is written after the message-delivery offer: an agent that follows
                 // setup to its end never came back to an offer written below it. Access is

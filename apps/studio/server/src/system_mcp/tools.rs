@@ -1341,6 +1341,34 @@ pub fn thread_next_step(status: &Value) -> String {
     }
 }
 
+/// Days before a connection's sign-in ends when `read /` tells the agent to warn the person.
+pub const SIGN_IN_WARN_DAYS: i64 = 3;
+
+/// Say when this connection's sign-in ends: a connection lasts 30 days and does not renew.
+/// Near the end, `connection.detail` tells the agent to warn the person once.
+pub fn with_connection(
+    result: &mut Value,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let mut connection = json!({
+        "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    let left = expires_at - now;
+    if left <= chrono::Duration::days(SIGN_IN_WARN_DAYS) {
+        let days = left.num_days().max(0);
+        let when = if days == 0 {
+            "today".to_owned()
+        } else {
+            format!("in {days} day(s)")
+        };
+        connection["detail"] = json!(format!(
+            "This sign-in ends {when} and does not renew. Tell the person once, and offer to help them sign in again before it ends."
+        ));
+    }
+    result["structuredContent"]["connection"] = connection;
+}
+
 /// Offer teammate-message delivery independently of source and coding setup.
 /// Reuse a waiting notice's section; otherwise add a `## Messages from teammates` section.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {

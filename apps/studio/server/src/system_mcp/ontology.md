@@ -760,7 +760,10 @@ messages. `receiving` means a live `message.updated` subscription has no latest 
 error; `failing` means every such subscription has an error; `none` means none exists.
 These states do not prove that a person read a message. `read /` always returns
 `pendingMessages`, including zero, and returns `messageDeliveryNextStep` when this
-connection is not receiving messages.
+connection is not receiving messages. It also returns `connection.expiresAt`, when this
+connection's sign-in ends: a connection lasts 30 days and does not renew. Within 3 days of
+the end, `connection.detail` asks you to tell the person once and offer to help them sign
+in again. After the end, every call is refused with HTTP 401 `invalid_token`.
 For failing delivery, follow the returned repair action for the existing message route:
 `repair_webhook` uses the Studio webhook's signed test; `repair_message_subscription`
 uses the client's subscription challenge. Stop after successful repair. Do not add
@@ -958,5 +961,5 @@ before acting on an event. Supabuild does not follow redirects: give the final a
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: an operator must restore it, or they can ask again. |
 | `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
-| `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
+| `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew (`read /` gives `connection.expiresAt`): after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |

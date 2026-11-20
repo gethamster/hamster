@@ -104,7 +104,7 @@ fn service(state: AppState) -> StreamableHttpService<server::SystemMcp, NeverSes
 fn challenge(public_origin: &str, invalid_token: bool) -> String {
     let origin = public_origin.trim_end_matches('/');
     let error = if invalid_token {
-        ", error=\"invalid_token\""
+        ", error=\"invalid_token\", error_description=\"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\""
     } else {
         ""
     };

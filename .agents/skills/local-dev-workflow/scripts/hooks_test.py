@@ -77,6 +77,7 @@ class HooksTest(unittest.TestCase):
         text = self.context()
         self.assertIn("'foundry'", text)
         self.assertIn("teammate messages", text)
+        self.assertIn("instance root says when this sign-in ends", text)
         self.assertIn("overlap check", text)
 
     def test_codex_reads_its_config_toml(self):
@@ -93,6 +94,7 @@ class HooksTest(unittest.TestCase):
         record.parent.mkdir(parents=True)
         record.write_text(json.dumps({URL: "2026-10-01T00:00:00Z"}))
         self.assertIn("has expired", self.context())
+        self.assertIn("unless the instance root gives a later end", self.context())
         record.write_text(json.dumps({URL: "2026-10-23T00:00:00Z"}))
         self.assertIn("expires in about 2 day", self.context())
 

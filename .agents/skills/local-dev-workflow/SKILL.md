@@ -73,9 +73,12 @@ Tick items as they finish.
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
    do not open or answer them unasked.
-3. A refused call with `unauthorized` or `forbidden` on a path that worked before
-   means the sign-in expired (a connection lasts 30 days and does not renew). Help
-   them reconnect ([setup](references/setup.md#reconnect)) and continue.
+3. The instance root says when this sign-in ends (`connection.expiresAt`; a
+   connection lasts 30 days and does not renew). When it warns that the end is near
+   (`connection.detail`), tell the developer once and offer to reconnect. A refused
+   call with `unauthorized` or `forbidden` on a path that worked before means the
+   sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
+   continue.
 4. If a work file exists, resume it: check that the claim is still live, refresh it
    if it was last touched before today, and pick up any unsaved lessons ([claims](references/claims.md)).
 
