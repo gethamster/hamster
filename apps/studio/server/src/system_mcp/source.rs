@@ -1359,7 +1359,12 @@ mod tests {
             assert_eq!(step["tool"], "read", "{cell}: {step}");
             assert_eq!(step["path"], "source?wait=github", "{cell}: {step}");
             AuthorizationAction::Wait
-        } else if step["tool"] == "update" && step["path"] == "github/installations" {
+        } else if step["tool"] == "update"
+            && matches!(
+                step["path"].as_str(),
+                Some("github/installations" | "github/account")
+            )
+        {
             AuthorizationAction::Start
         } else if step["tool"] == "read"
             && matches!(
@@ -1384,10 +1389,12 @@ mod tests {
             assert!(!required, "{cell}: missing advice: {advice}");
             return;
         };
-        let lower = advice.to_ascii_lowercase();
+        // "A reply of done is not proof" follows a start; it asks for no retry.
+        let lower = advice
+            .to_ascii_lowercase()
+            .replace("a reply of done is not proof: read source again.", "");
         let starts = lower.contains("update github/installations")
-            || lower.contains("link_own_github_identity")
-            || lower.contains("personal github settings");
+            || lower.contains("update github/account");
         let waits = lower.contains("device approval is still pending")
             || lower.contains("wait for this attempt to finish or expire");
         let retries = lower.contains("retry read source")
@@ -1479,13 +1486,13 @@ mod tests {
                 } else {
                     holder.app(&api)
                 };
-                for status in ["none", "waiting", "expired", "failed"] {
+                for status in ["none", "waiting", "linking", "expired", "failed"] {
                     if only.is_some_and(|filter| filter != (authorization, status)) {
                         continue;
                     }
                     let progress = match status {
                         "none" => None,
-                        "waiting" | "expired" => Some(Progress::Waiting),
+                        "waiting" | "linking" | "expired" => Some(Progress::Waiting),
                         "failed" => Some(Progress::Failed("Matrix device approval failed.".into())),
                         _ => unreachable!(),
                     };
@@ -1494,19 +1501,46 @@ mod tests {
                         sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
                             .bind(org).bind(member).execute(&pool).await?;
                     }
-                    let expected = match (authorization, status) {
-                        ("unknown", _) => AuthorizationAction::Retry,
-                        (_, "waiting") => AuthorizationAction::Wait,
-                        ("good", _) => AuthorizationAction::None,
-                        ("missing", _) => AuthorizationAction::Start,
-                        _ => unreachable!(),
-                    };
-                    let read = readiness_as(&state, &grant, true, true, &Ok(&app), None).await;
+                    // An admin's own link code: the admin is offered the install. A member who is
+                    // not an admin starts no device code, so only an admin reads this cell.
+                    if status == "linking" {
+                        sqlx::query("UPDATE github_device_codes SET handle='link:'||handle WHERE org_id=$1 AND user_id=$2")
+                            .bind(org).bind(member).execute(&pool).await?;
+                    }
+                    let mut surfaces = Vec::new();
+                    for admin in [true, false] {
+                        if status == "linking" && !admin {
+                            continue;
+                        }
+                        let read = readiness_as(&state, &grant, admin, true, &Ok(&app), None).await;
+                        surfaces.push((admin, "readiness", read));
+                    }
                     let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
+                    surfaces.push((true, "list", listed));
                     set_progress_for_test(&pool, org, member, None).await?;
-                    for (surface, payload) in [("readiness", read?), ("list", listed?)] {
+                    for (admin, surface, payload) in surfaces {
+                        let payload = payload?;
                         cells += 1;
-                        let cell = format!("{authorization}/{status}/{surface}");
+                        let seen = if status == "linking" { "none" } else { status };
+                        let expected = match (authorization, seen) {
+                            ("unknown", _) => AuthorizationAction::Retry,
+                            (_, "waiting") => AuthorizationAction::Wait,
+                            ("good", _) => AuthorizationAction::None,
+                            ("missing", _) => AuthorizationAction::Start,
+                            _ => unreachable!(),
+                        };
+                        let who = if admin { "admin" } else { "member" };
+                        let cell = format!("{authorization}/{status}/{surface}/{who}");
+                        if expected == AuthorizationAction::Start {
+                            let path = if admin { "github/installations" } else { "github/account" };
+                            assert_eq!(payload["githubNextStep"]["path"], path, "{cell}: {payload}");
+                            if !admin {
+                                // A member's start is the browser link alone.
+                                assert_eq!(payload["githubNextStep"]["browserAction"], "redirectUrl", "{cell}: {payload}");
+                                let next = crate::source::readiness::without_subscription_sign_in(payload["nextStep"].as_str().unwrap_or_default());
+                                assert!(!next.contains("userCode"), "{cell}: {next}");
+                            }
+                        }
                         let authorized = match authorization {
                             "good" => json!(true),
                             "missing" => json!(false),
@@ -1518,7 +1552,7 @@ mod tests {
                             assert_ne!(payload["githubUnavailable"], true, "{cell}: {payload}");
                         }
                         assert_eq!(payload["mustConnectGitHub"], authorization == "missing", "{cell}: {payload}");
-                        assert_eq!(payload["githubDeviceCode"], status, "{cell}: {payload}");
+                        assert_eq!(payload["githubDeviceCode"], seen, "{cell}: {payload}");
                         assert_authorization_step(&payload["githubNextStep"], expected, &format!("{cell}/githubNextStep"));
                         assert_authorization_advice(
                             &payload["nextStep"], expected,
@@ -1548,7 +1582,7 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(cells, if only.is_some() { 2 } else { 24 });
+            assert_eq!(cells, if only.is_some() { 3 } else { 42 });
             assert!(github.calls("POST", "login/device/code").is_empty(),
                 "Readiness and LIST must never create a device authorization");
             let flows: i64 = sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")

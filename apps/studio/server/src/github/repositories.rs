@@ -393,8 +393,24 @@ async fn overview_scoped(
         .collect();
     let link_to_list = reached.must_link;
     let mut progress = json!({});
-    crate::source::readiness::with_device_progress(&state.pool, org, user.user_id, &mut progress)
+    // An admin's steps offer the install while only a personal code waits, as `read source` does.
+    if admin {
+        crate::source::readiness::with_install_progress(
+            &state.pool,
+            org,
+            user.user_id,
+            &mut progress,
+        )
         .await?;
+    } else {
+        crate::source::readiness::with_device_progress(
+            &state.pool,
+            org,
+            user.user_id,
+            &mut progress,
+        )
+        .await?;
+    }
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {

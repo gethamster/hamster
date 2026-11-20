@@ -561,7 +561,8 @@ async fn places<E: Effects>(
         if !first_turn {
             return Ok(Ok((existing, None)));
         }
-        // The check warns early; it never stops work that ran before it existed.
+        // The same check stops work on existing checkouts the starter cannot push to; only a
+        // list that fails skips it, and the work runs as before the check existed.
         let offered = match effects.repositories().await {
             Ok(offered) => offered,
             Err(error) => {
@@ -649,10 +650,19 @@ fn needs_write(names: &[&str]) -> String {
     )
 }
 
+/// The sentence that names the repositories the GitHub App's installation no longer includes.
+fn not_covered(names: &[&str]) -> String {
+    format!(
+        "The GitHub App's installation no longer includes {}.",
+        names.join(", ")
+    )
+}
+
 /// What GitHub's push answers mean for the work on `chosen`. `Err` is the stop when the
-/// starter can push to none of them because they lack write access or a linked account. `Ok`
-/// holds the task's lines naming each one they cannot push to, with GitHub's reason; one they
-/// can push to, or one without an answer, runs the work.
+/// starter can push to none of them: they lack write access or a linked account, or the
+/// GitHub App's installation no longer includes the repository, which GitHub's own listing of
+/// the installation says. `Ok` holds the task's lines naming each one they cannot push to,
+/// with GitHub's reason; one they can push to, or one without an answer, runs the work.
 fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
     const NEXT_WRITE: &str = "Ask the member with team_question and waitForAnswer true to get \
         write access to each named repository from someone who administers it on GitHub, and to \
@@ -660,6 +670,14 @@ fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
     const NEXT_LINK: &str = "Ask the member with team_question and waitForAnswer true to link \
         their GitHub account in Studio Settings, and to answer once it is linked, then end the \
         turn. Never simulate the work.";
+    const NEXT_COVER: &str = "Ask the member with team_question and waitForAnswer true to have \
+        an admin of this instance add each named repository to the GitHub App's installation on \
+        GitHub, and to answer once it is added, then end the turn. Never simulate the work.";
+    const NEXT_WRITE_AND_COVER: &str = "Ask the member with team_question and waitForAnswer true \
+        to get write access to each repository named as needing it from someone who administers \
+        it on GitHub, to have an admin of this instance add each repository the installation no \
+        longer includes to the GitHub App's installation on GitHub, and to answer once both are \
+        done, then end the turn. Never simulate the work.";
     let named = |reason: Push| -> Vec<&str> {
         chosen
             .iter()
@@ -670,15 +688,19 @@ fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
     let denied = named(Push::Denied);
     let unlinked = named(Push::NotLinked);
     let uncovered = named(Push::NotCovered);
-    if !chosen.is_empty() && denied.len() + unlinked.len() == chosen.len() {
-        return Err(if denied.is_empty() {
-            failed(
+    if !chosen.is_empty() && denied.len() + unlinked.len() + uncovered.len() == chosen.len() {
+        return Err(match (denied.is_empty(), uncovered.is_empty()) {
+            (true, true) => failed(
                 "The member who started this thread has no GitHub account linked. Branches and \
                 pull requests from threads they start use their GitHub account.",
                 NEXT_LINK,
-            )
-        } else {
-            failed(needs_write(&denied), NEXT_WRITE)
+            ),
+            (false, true) => failed(needs_write(&denied), NEXT_WRITE),
+            (true, false) => failed(not_covered(&uncovered), NEXT_COVER),
+            (false, false) => failed(
+                format!("{} {}", needs_write(&denied), not_covered(&uncovered)),
+                NEXT_WRITE_AND_COVER,
+            ),
         });
     }
     let mut lines = Vec::new();
@@ -692,10 +714,7 @@ fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
         ));
     }
     if !uncovered.is_empty() {
-        lines.push(format!(
-            "The GitHub App's installation no longer includes {}.",
-            uncovered.join(", ")
-        ));
+        lines.push(not_covered(&uncovered));
     }
     Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }

@@ -395,11 +395,7 @@ pub(crate) async fn save_with(
 
 /// The actor's linked GitHub account; none while they have not linked one.
 async fn linked_account(state: &AppState, actor: Uuid) -> AppResult<Option<GitHubAccount>> {
-    let linked: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&state.pool)
-            .await?;
+    let linked = crate::github::linked_account(&state.pool, actor).await?;
     Ok(linked.map(|(id, login)| GitHubAccount {
         github_user_id: id as u64,
         login,

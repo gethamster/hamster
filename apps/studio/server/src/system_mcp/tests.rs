@@ -600,13 +600,36 @@ async fn connect(
     Ok(grant)
 }
 
+/// Every text block of a result, joined: a message call's offer is a block of its own.
+fn all_text(result: &Value) -> String {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A message call's own result block stays its JSON; the offer comes as the next block.
+fn assert_json_then_offer(label: &str, response: &Value) -> String {
+    let content = &response["result"]["content"];
+    let first = content[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        serde_json::from_str::<Value>(first).is_ok(),
+        "{label}: {first}"
+    );
+    content[1]["text"].as_str().unwrap_or_default().to_owned()
+}
+
 /// Whether a result carries ChatGPT's message-delivery offer: the step names the one call and
 /// points at the suggestion in the same result, which is `help`'s and is asked once in the text.
 fn assert_chatgpt_offer(label: &str, response: &Value, help: &Value, offered: bool) {
     let result = &response["result"];
     assert_eq!(result["isError"], false, "{label}: {response}");
     let structured = &result["structuredContent"];
-    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    let text = all_text(result);
+    let text = text.as_str();
     if !offered {
         for field in ["suggestion", "messageDeliveryNextStep"] {
             assert!(structured.get(field).is_none(), "{label}: {structured}");
@@ -720,7 +743,7 @@ async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyho
 
             let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
             assert_chatgpt_offer(&format!("{role}: read messages"), &listed, &help, true);
-            let listed_text = listed["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let listed_text = assert_json_then_offer(&format!("{role}: read messages"), &listed);
             assert!(listed_text.contains(MAKE_IT_NOW), "{role}: {listed_text}");
             let message = listed["result"]["structuredContent"]["messages"][0]["messageId"]
                 .as_str()
@@ -728,20 +751,24 @@ async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyho
                 .to_owned();
             let one = call(chatgpt, "read", json!({"path": format!("messages/{message}")})).await?;
             assert_chatgpt_offer(&format!("{role}: read one message"), &one, &help, true);
+            assert_json_then_offer(&format!("{role}: read one message"), &one);
             let answered = call(chatgpt, "update", json!({
                 "path": format!("messages/{message}?key=reply-{letter}"), "body": "Thanks!",
             })).await?;
             assert_chatgpt_offer(&format!("{role}: answer a message"), &answered, &help, true);
+            assert_json_then_offer(&format!("{role}: answer a message"), &answered);
             let send = |key: String| call(chatgpt, "message", json!({
                 "path": format!("teammates/{}?key={key}", teammate.actor_id), "body": "Hi!",
             }));
             let sent = send(format!("hi-{letter}")).await?;
             assert_chatgpt_offer(&format!("{role}: message a teammate"), &sent, &help, true);
+            assert_json_then_offer(&format!("{role}: message a teammate"), &sent);
             let several = call(chatgpt, "message", json!({
                 "path": format!("teammates?key=all-{letter}&to={},{}", teammate.actor_id, third.actor_id),
                 "body": "Hi both!",
             })).await?;
             assert_chatgpt_offer(&format!("{role}: message several teammates"), &several, &help, true);
+            assert_json_then_offer(&format!("{role}: message several teammates"), &several);
             // A failed message call carries no offer.
             let missing = call(chatgpt, "read", json!({"path": format!("messages/{}", uuid::Uuid::new_v4())})).await?;
             assert_eq!(missing["result"]["isError"], true, "{role}: {missing}");
@@ -799,9 +826,9 @@ async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyho
                 }),
                 "{role}"
             );
-            let listed_text = listed["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let listed_text = assert_json_then_offer(&format!("{role}: failing read messages"), &listed);
             assert!(
-                listed_text.ends_with(&format!("\n## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {repair_ask}\n")),
+                listed_text.ends_with(&format!("## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {repair_ask}\n")),
                 "{role}: {listed_text}"
             );
             sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=NULL WHERE id=$1")
@@ -840,9 +867,9 @@ async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyho
                 assert_eq!(result["isError"], false, "{client} {label}: {response}");
                 assert_eq!(result["structuredContent"]["suggestion"], help["suggestion"], "{client} {label}");
                 assert_eq!(result["structuredContent"]["messageDeliveryNextStep"], step, "{client} {label}");
-                let text = result["content"][0]["text"].as_str().unwrap_or_default();
+                let text = assert_json_then_offer(&format!("{client} {label}"), response);
                 assert!(
-                    text.ends_with(&format!("\n## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {own_ask}\n")),
+                    text.ends_with(&format!("## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {own_ask}\n")),
                     "{client} {label}: {text}"
                 );
             };
@@ -872,7 +899,7 @@ async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyho
                 for field in ["suggestion", "messageDeliveryNextStep"] {
                     assert!(response["result"]["structuredContent"].get(field).is_none(), "{client} {label}: {response}");
                 }
-                let text = response["result"]["content"][0]["text"].as_str().unwrap_or_default();
+                let text = all_text(&response["result"]);
                 assert!(!text.contains(MAKE_IT_NOW), "{client} {label}: {text}");
             }
         }

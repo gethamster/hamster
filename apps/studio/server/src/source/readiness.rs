@@ -151,6 +151,16 @@ pub(crate) async fn with_connect_link(
             None => "none",
         });
     }
+    with_install_progress(pool, org, actor, readiness).await
+}
+
+/// Adds this member's install-code progress only: what an admin's guidance waits on.
+pub(crate) async fn with_install_progress(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+    readiness: &mut Value,
+) -> AppResult<()> {
     let progress = crate::github::device::install_authorization(pool, org, actor).await?;
     with_progress(progress, readiness);
     Ok(())
@@ -370,7 +380,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
             json!({
                 "actor": "member", "action": "link_own_github_identity",
                 "tool": "update", "path": "github/account", "toolAvailable": true,
-                "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+                "browserAction": "redirectUrl",
                 "page": "#settings/github", "readAfter": "source",
             }),
             format!(
@@ -495,20 +505,18 @@ pub(crate) const OWN_GITHUB_LINK: &str = concat!(
 );
 /// What the agent does with the answer to [`OWN_GITHUB_LINK`]; `read source` serves both.
 const OWN_GITHUB_LINK_STEPS: &str = concat!(
-    "When it returns userCode, send one short message: enter userCode at verificationUri and click Authorize, and you will continue once they approve. ",
-    "Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. ",
-    "If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. ",
-    "Supabuild links the account by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. ",
-    "If it still waits, end your turn and say you will continue when they are back. ",
-    "Once it is linked, tell the person which GitHub account (githubLogin, and githubPreviousLogin when it replaced another during read source?wait=github); if it is not their account, start this step again. ",
-    "Without userCode, send only redirectUrl in the same browser already signed in to this Supabuild. ",
+    "Send only redirectUrl, to open in the browser already signed in to this Supabuild; if you can run commands on the person's own machine, open it there. ",
+    "If the page asks them to sign in, they sign in to this Supabuild in that browser and you call update github/account again. ",
+    "The page opens Supabuild Settings: Supabuild posts setup.updated when it finishes; without a webhook or events subscription, they return and say what it showed. ",
+    "Once it is linked, tell the person which GitHub account (githubLogin); if it is not their account, start this step again. ",
     "A reply of done is not proof: read source again.",
 );
 /// The step for a member who is linked while no admin has connected the App.
-const ADMIN_CONNECTS_APP: &str =
+pub(crate) const ADMIN_CONNECTS_APP: &str =
     "Connecting the GitHub App is a step for an admin of this instance.";
-/// The member's own GitHub account, which their threads push with, is not linked: the
-/// words `delivery_run` uses for the member who started a thread.
+/// The member's own GitHub account, which their threads push with, is not linked. A copy,
+/// with its own subject, of the refusal in `apps/agent/src/delivery_run.rs` for the member
+/// who started a thread; nothing ties the two, so change both together.
 pub(crate) const NOT_LINKED: &str = "This member has no GitHub account linked. \
     Branches and pull requests from threads they start use their GitHub account.";
 /// Setup is finished: the project's repositories and this member's coding subscription.
@@ -861,6 +869,11 @@ mod tests {
                     status["githubNextStep"]["browserAction"],
                     "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
                 );
+            } else {
+                // A member who is not an admin links by the browser link alone.
+                assert_eq!(status["githubNextStep"]["browserAction"], "redirectUrl");
+                let advice = github_pending_step(&status, admin, "member_not_authorized").advice;
+                assert!(!advice.contains("userCode"), "{advice}");
             }
             assert!(status["nextStep"].as_str().unwrap().contains(if admin {
                 "redirectUrl"

@@ -1401,16 +1401,25 @@ pub const MESSAGE_OPERATIONS: [&str; 4] = [
 /// A [`MESSAGE_OPERATIONS`] result on a connection that does not receive teammates' messages:
 /// the offer `read /` gives this client. A routine this product set up makes a message call
 /// only after asking the person, and a Claude routine makes none, so the offer reaches a person.
+/// An automation a person built on such a connection gets the offer too, with nobody to ask.
+/// The offer is its own content block: the result's first block stays its JSON.
 pub fn with_message_offer(result: &mut Value, help: &Value) {
     if result["isError"] != false || help["suggestion"].is_null() {
         return;
     }
     with_message_delivery(result, help);
-    with_offer(
-        result,
-        &help["suggestion"],
-        "Unless you already made this offer in this conversation or the person answered it, make it now.",
-    );
+    if let Some(ask) = help["suggestion"]["ask"].as_str()
+        && let Some(content) = result["content"].as_array_mut()
+    {
+        let offer = offer_text(
+            "Unless you already made this offer in this conversation or the person answered it, make it now.",
+            ask,
+        );
+        content.push(
+            json!({"type": "text", "text": format!("## Messages from teammates\n\n{offer}")}),
+        );
+    }
+    result["structuredContent"]["suggestion"] = help["suggestion"].clone();
 }
 
 /// Work that goes on after this turn (a Discovery ask, a thread still running) while this
@@ -1466,11 +1475,16 @@ fn with_offer(result: &mut Value, suggestion: &Value, when: &str) {
             } else {
                 "\n## Messages from teammates\n"
             };
-        result["content"][0]["text"] = json!(format!(
-            "{text}{heading}\n{when} Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
-        ));
+        result["content"][0]["text"] = json!(format!("{text}{heading}\n{}", offer_text(when, ask)));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
+}
+
+/// The offer's words: when to make it, and `suggestion.ask` quoted.
+fn offer_text(when: &str, ask: &str) -> String {
+    format!(
+        "{when} Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
+    )
 }
 
 /// What ChatGPT's step says about the offer in `suggestion`, which ChatGPT answers itself.
@@ -1591,7 +1605,8 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
 /// Show the member's coding subscription setup before they ask for delivery.
 /// Whether the member's setup still lacks the code or their coding subscription. A third
 /// state is neither missing nor finished (`setup_finished`): the code and session are ready
-/// but the member's own GitHub account is not linked; `read /` says that in `access`.
+/// but the member's own GitHub account is not linked; `read /` says that in `access` when
+/// the link is the member's own step to take, and in the setup section otherwise.
 fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
@@ -1607,15 +1622,27 @@ fn subscription_missing(source: &Value) -> bool {
 /// covered (the hosted model, or the member's coding subscription), and the member's own
 /// GitHub account is linked where their threads push with it (`mustConnectGitHub`). It is
 /// meant to differ from `setup_missing` there: an unlinked member's code and session may be
-/// ready, and `read /` then gives the link step in `access`, not under the connections.
+/// ready, and `read /` then gives the link step in `access` when it is the person's own
+/// step, and under the connections otherwise ([`with_source`]).
 pub fn setup_finished(source: &Value) -> bool {
     source["sourceReady"] == true
         && !subscription_missing(source)
         && source["mustConnectGitHub"] != true
 }
 
+/// `read /`'s setup section, after [`with_access`]: while setup is missing, and while the
+/// member's own GitHub link is missing but `access` gives no step of the person's own for it
+/// (a device approval still waits, or `access` could not be read), so no state reads as silent.
 pub fn with_source(result: &mut Value, source: &Value) {
-    if !setup_missing(source) {
+    // `access::link_entry` gives the person's own link step, and only it, these words.
+    let own_step = result["structuredContent"]["access"]["blocked"]
+        .as_array()
+        .is_some_and(|blocked| {
+            blocked
+                .iter()
+                .any(|entry| entry["what"] == crate::source::readiness::NOT_LINKED)
+        });
+    if !setup_missing(source) && (source["mustConnectGitHub"] != true || own_step) {
         return;
     }
     if let Some(next) = source["nextStep"].as_str()

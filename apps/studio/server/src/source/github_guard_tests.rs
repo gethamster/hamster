@@ -185,7 +185,7 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
         let mut connection = pool.acquire().await?;
         let offered = project_selection(&mut connection, project, org).await?;
         let answered = starter_pushes(&state, fixture, org, project, starter, &offered).await;
-        for entry in listed(&offered, &answered, &serde_json::Map::new()) {
+        for entry in listed(&offered, &answered, &[], &serde_json::Map::new()) {
             assert_eq!(entry["push"], "write", "{entry}");
         }
 
@@ -207,7 +207,7 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
             .await,
         ];
         for pushes in unanswered {
-            let entries = listed(&offered, &pushes, &serde_json::Map::new());
+            let entries = listed(&offered, &pushes, &[], &serde_json::Map::new());
             assert_eq!(entries.len(), 2);
             assert!(entries.iter().all(|entry| entry.get("push").is_none()), "{entries:?}");
         }
@@ -215,6 +215,37 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
         Ok(())
     })
     .await
+}
+
+/// A repository the thread checked out before `checkout_paths` existed (migration 0126) has
+/// no recorded path: the list names its directory as Studio names that checkout, by its
+/// short name, and a recorded path wins. One the thread never checked out has none.
+#[test]
+fn a_checkout_without_a_recorded_path_is_listed_by_its_short_name() {
+    use super::super::bindings::listed;
+    use crate::source::{Provider, RepositoryBinding};
+    let binding = |id: &str, name: &str| RepositoryBinding {
+        provider: Provider::Github,
+        repository_id: id.into(),
+        full_name: name.into(),
+        base_branch: "main".into(),
+        remote: None,
+    };
+    let (old, new, never) = (
+        binding("1", "acme/old"),
+        binding("2", "acme/new"),
+        binding("3", "acme/never"),
+    );
+    let paths = serde_json::Map::from_iter([("2".to_owned(), json!("new-checkout"))]);
+    let entries = listed(
+        &[old.clone(), new.clone(), never],
+        &HashMap::new(),
+        &[old, new],
+        &paths,
+    );
+    assert_eq!(entries[0]["directory"], "old", "{entries:?}");
+    assert_eq!(entries[1]["directory"], "new-checkout", "{entries:?}");
+    assert!(entries[2].get("directory").is_none(), "{entries:?}");
 }
 
 /// A running thread in `project` that `starter` started, with an active environment at
@@ -474,8 +505,8 @@ async fn postgres_a_slow_github_leaves_push_out_and_the_list_in_time() -> anyhow
         let (github, api) = GitHub::serve().await?;
         link(&pool, starter, "writer").await?;
         save_with(&state, &GitHubApp::fixture(&api), starter, org, project, pick()).await?;
-        // Each request is answered inside its own 20 second timeout, but the three a list
-        // makes for one repository take longer together than the list waits.
+        // Each request is answered inside its own 20 second timeout, but later than the list
+        // waits for all of them: the list's own bound is what ends the wait.
         github.slow(PUSH_ANSWER_LIMIT + Duration::from_secs(1));
 
         let started = Instant::now();

@@ -9,7 +9,7 @@ use crate::{
     agent_access::Grant,
     authz::MEMBER_ACCESS,
     error::AppResult,
-    source::readiness::{NOT_LINKED, github_pending_step},
+    source::readiness::{ADMIN_CONNECTS_APP, NOT_LINKED, github_pending_step},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -18,10 +18,10 @@ use uuid::Uuid;
 #[path = "access_tests.rs"]
 mod tests;
 
-/// Most admins named; they are whom the person can ask.
-const ADMINS_SHOWN: i64 = 10;
+/// Most admins named in `admins`; `ask` is chosen from those named.
+const ADMINS_SHOWN: usize = 10;
 
-/// Something only an admin of this instance can do, and the sentence `read /` says it with.
+/// Something only an admin of this instance can do; `blocked[].what` carries its sentence.
 struct AdminOnly {
     what: &'static str,
     /// The operation an admin runs for it, as the route names it.
@@ -64,7 +64,7 @@ const ADMIN_ONLY: [AdminOnly; 5] = [
         connects_app: false,
     },
     AdminOnly {
-        what: "Connecting the GitHub App is a step for an admin of this instance.",
+        what: ADMIN_CONNECTS_APP,
         action: setup::GITHUB_CONNECT,
         invite: false,
         github: true,
@@ -146,11 +146,25 @@ pub(super) async fn situation(
         .filter(applies)
         .filter(|entry| !allowed(entry))
         .collect();
-    let ask = match missing.is_empty() {
-        true => None,
-        false => ask(state, grant, &admins).await?,
-    };
-    let admins: Vec<Value> = admins
+    // The admins a teammate message reaches are named first, so none of them is crowded out
+    // by admins it cannot reach; `ask` reaches those among the ones named.
+    let reached = reachable(state, grant, &admins).await?;
+    let (mut shown, others): (Vec<_>, Vec<_>) =
+        admins.into_iter().partition(|(id, _)| reached.contains(id));
+    shown.extend(others);
+    shown.truncate(ADMINS_SHOWN);
+    let to: Vec<Uuid> = shown
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| reached.contains(id))
+        .collect();
+    let ask = (!missing.is_empty() && !to.is_empty()).then(|| {
+        json!({
+            "actor": "agent", "tool": "message", "path": "teammates/<memberId>?key=<key>",
+            "to": to, "toolAvailable": true, "readAfter": "/",
+        })
+    });
+    let admins: Vec<Value> = shown
         .into_iter()
         .map(|(id, name)| json!({"memberId": id, "name": name}))
         .collect();
@@ -196,35 +210,20 @@ fn admin_entry(entry: &AdminOnly) -> Value {
     })
 }
 
-/// The teammate message that asks one of `admins` to do what the person needs
-/// (`message teammates/<memberId>`), to the admins it can reach: those who can read the
-/// project this connection works in (`team_messages::teammates_among`, the send's own
-/// check). None when it reaches nobody.
-async fn ask(
+/// Which of `admins` a teammate message (`message teammates/<memberId>`) reaches: those who
+/// can read the project this connection works in (`team_messages::teammates_among`, the
+/// send's own check).
+async fn reachable(
     state: &AppState,
     grant: &Grant,
     admins: &[(Uuid, String)],
-) -> AppResult<Option<Value>> {
+) -> AppResult<Vec<Uuid>> {
     let ids: Vec<Uuid> = admins.iter().map(|(id, _)| *id).collect();
     if ids.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let mut conn = state.pool.acquire().await?;
-    let reachable =
-        crate::team_messages::teammates_among(&mut conn, grant.org_id, grant.project_id, &ids)
-            .await?;
-    // In the order `admins` names them.
-    let to: Vec<Uuid> = ids
-        .into_iter()
-        .filter(|id| reachable.contains(id))
-        .collect();
-    if to.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(json!({
-        "actor": "agent", "tool": "message", "path": "teammates/<memberId>?key=<key>",
-        "to": to, "toolAvailable": true, "readAfter": "/",
-    })))
+    crate::team_messages::teammates_among(&mut conn, grant.org_id, grant.project_id, &ids).await
 }
 
 /// The instance's admins other than this member, by name: members who manage the
@@ -254,11 +253,10 @@ async fn admins(state: &AppState, grant: &Grant) -> AppResult<Vec<(Uuid, String)
          JOIN memberships ON memberships.org_id=$1 AND memberships.user_id=users.id
          WHERE users.id<>$2 AND memberships.active AND users.active
            AND authz_permission_valid($1,users.id,$1,'manage_org',false,ARRAY[]::uuid[])
-         ORDER BY users.name,users.id LIMIT $3",
+         ORDER BY users.name,users.id",
     )
     .bind(grant.org_id)
     .bind(grant.actor_id)
-    .bind(ADMINS_SHOWN)
     .fetch_all(&state.pool)
     .await?)
 }
