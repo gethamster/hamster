@@ -22,7 +22,10 @@ pub(super) fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
         .env("GIT_COMMITTER_NAME", "Source fixture")
         .env("GIT_COMMITTER_EMAIL", "source@localhost")
         .output()?;
-    anyhow::ensure!(output.status.success(), "fixture Git operation failed: {args:?}");
+    anyhow::ensure!(
+        output.status.success(),
+        "fixture Git operation failed: {args:?}"
+    );
     Ok(String::from_utf8(output.stdout)?.trim().into())
 }
 
