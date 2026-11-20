@@ -61,9 +61,11 @@ covers ambiguity. Existing-role cases belong to INV-24, with current source test
 `invitation_tool_existing_lower_roles_refuse_with_authorized_next_steps`,
 `invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers`
 and `invitation_tool_omitted_role_does_not_request_organization_upgrade`.
-`postgres_reinvite_returns_stored_id` proves private reinvite stored-ID reuse and
-revocation, not a complete private-link browser journey. Browser joining/signup
-remain in existing journeys, never invented chats here.
+`postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organization`,
+`postgres_standalone_private_invitation_issued_again_joins_with_the_new_link` and
+`postgres_standalone_private_invitation_withdrawn_then_invited_again_joins` prove
+private reinvite stored-ID reuse and revocation, not a complete private-link browser
+journey. Browser joining/signup remain in existing journeys, never invented chats here.
 
 Pinned invitation source: `oss-dashboard@cb271135dd4542cd4df8c2b5e1908c913fc40972`
 (fetched main). The contracts enumerate all **26** current person-facing variants,

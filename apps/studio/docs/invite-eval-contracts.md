@@ -72,8 +72,10 @@ names describe coverage read at the pin, not checks run or live evidence.
   `targeted_accept_rechecks_inviter_and_instance_authority` and
   `targeted_invitation_accepts_only_its_instance_and_repeat_is_harmless` in that file.
   Self-hosted private-link creation/authorization remains outside these bot Evals.
-  `apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs::postgres_reinvite_returns_stored_id`
-  proves stored-ID reuse and revocation, not new-identity private-link end-to-end
+  `apps/studio/server/crates/studio-identity/src/auth/identity_join_tests.rs::postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organization`,
+  `identity_local_tests.rs::postgres_standalone_private_invitation_issued_again_joins_with_the_new_link`
+  and `postgres_standalone_private_invitation_withdrawn_then_invited_again_joins`
+  prove stored-ID reuse and revocation, not new-identity private-link end-to-end
   joining; dedicated browser proof for that path is not established here.
 - Existing-local-identity organization boundaries belong to
   `cmd/dashboard/src/api_postgres_tests.rs::existing_other_organization_member_joins_invited_target_not_original_context`
