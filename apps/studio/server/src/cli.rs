@@ -13,7 +13,7 @@ use tracing_subscriber::{EnvFilter, prelude::*};
 /// so log filters and error telemetry operations do not change.
 const LOG_TARGET: &str = "studio";
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 /// Runs the `studio` command: the server, or one of its maintenance subcommands.
 ///
@@ -59,6 +59,9 @@ pub async fn main() -> anyhow::Result<()> {
         }
         ["transcripts", "backfill"] => backfill().await,
         ["memory", "reindex"] => reindex_memory().await,
+        ["threads", "create", org, project, actor, operation, idea] => {
+            create_thread(org, project, actor, operation, idea).await
+        }
         ["foundry", "cutover", org, actor] => foundry_cutover(org, actor, None, None).await,
         ["foundry", "cutover", org, actor, "--keep-extra", project] => {
             foundry_cutover(org, actor, Some(project), None).await
@@ -100,6 +103,47 @@ async fn foundry_cutover(
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+/// Creates a thread record as a member, with that member's own create permission, and prints
+/// it. An operator command for seeding fixtures (the permission eval): threads otherwise start
+/// only from Chief, and Studio has no HTTP route that creates one. The same operation ID
+/// returns the same thread.
+async fn create_thread(
+    org: &str,
+    project: &str,
+    actor: &str,
+    operation: &str,
+    idea: &str,
+) -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        actor.parse()?,
+        crate::workspace::CreateThread {
+            org_id: org.parse()?,
+            project_id: Some(project.parse()?),
+            idea: idea.into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: operation.into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("Studio did not create the thread: {error}"))?;
+    println!("{}", serde_json::to_string_pretty(&thread)?);
     Ok(())
 }
 

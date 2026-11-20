@@ -49,8 +49,8 @@ export const operationId = () => crypto.randomUUID();
 export function post<T = any>(path: string, body: unknown) {
   return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 }
-/** A file is uploaded to its thread, or on the new-thread page to the organization. */
-export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
+/** A file is uploaded to its thread. */
+export type AttachmentTarget = { threadId: string };
 /** Sends the file's bytes as the body. */
 export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<MessageAttachment> {
   const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });

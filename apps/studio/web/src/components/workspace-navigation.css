@@ -158,7 +158,6 @@
 }
 .workspace-nav.mobile-navigation-drawer .nav-brand { margin: 0; }
 .workspace-nav.mobile-navigation-drawer .nav-content { flex: 1; }
-.workspace-nav.mobile-navigation-drawer .nav-title-row .nav-new-thread { display: none; }
 @media (max-width: 800px) {
   .has-navigation:has(.workspace-nav) {
     padding-left: 0;

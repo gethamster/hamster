@@ -33,7 +33,7 @@
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
     "test:thread-list-paging": "node tests/thread-list-paging.browser.mjs",
-    "test:thread-create-retry": "node tests/thread-create-retry.browser.mjs",
+    "test:thread-start-chief": "node tests/thread-start-chief.browser.mjs",
     "test:thread-activity": "node tests/thread-activity.browser.mjs",
     "test:thread-activity-list": "node tests/thread-activity-list.browser.mjs",
     "test:thread-activity-chief": "node tests/thread-activity-chief.browser.mjs",

@@ -457,31 +457,11 @@ async fn execute_observed(
             .await?;
             workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
         }
-        "threads.create" => {
-            let parents = args
-                .get("parentThreadIds")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let parents: Vec<Uuid> = serde_json::from_value(parents)
-                .map_err(|_| AppError::Invalid("Provide parent thread IDs.".into()))?;
-            for parent in &parents {
-                scoped(state, grant, *parent).await?;
-            }
-            workspace::create_thread_as(
-                state,
-                grant.actor_id,
-                workspace::CreateThread {
-                    org_id: grant.org_id,
-                    project_id: Some(grant.project_id),
-                    idea: text(args, "idea")?.into(),
-                    thread_kind: args["threadKind"].as_str().unwrap_or("work").into(),
-                    parent_thread_ids: parents,
-                    operation_id: operation_id(args)?.into(),
-                    attachment_ids: vec![],
-                },
-            )
-            .await
-        }
+        // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
+        // where the idea goes instead of opening a bare thread record.
+        "threads.create" => Err(AppError::Invalid(
+            "Threads start from Chief. Send the idea with chief.start, and Chief decides whether to start a thread.".into(),
+        )),
         "threads.command" => {
             let thread = target(state, grant, args, "threadId").await?;
             let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
