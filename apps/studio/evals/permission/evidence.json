@@ -7599,7 +7599,7 @@
     },
     {
       "id": "PERM-02",
-      "status": "FAIL",
+      "status": "PENDING",
       "runs": [
         {
           "date": "2026-11-12T02:14:36.052936+00:00",

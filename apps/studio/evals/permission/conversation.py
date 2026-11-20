@@ -114,6 +114,10 @@ def completion(turn: dict) -> dict:
     """Require both a clean process exit and a successful final client event."""
     exit_code = turn.get("exitCode")
     events = turn.get("events", [])
+    # The result must end the turn; a client may append its own `system` notices after it
+    # (Claude Code 2.1 adds `session_state_changed`), which say nothing about the turn.
+    while events and events[-1].get("type") == "system":
+        events = events[:-1]
     terminal = events[-1] if events and events[-1].get("type") == "result" else None
     return {"exitCode": exit_code, "terminalResult": terminal,
             "ok": type(exit_code) is int and exit_code == 0

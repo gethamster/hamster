@@ -17,7 +17,7 @@ The second 2026-11-13 PERM-01 run lives under `local/reports/perm-runs-20261113b
 | Rule | Status |
 | --- | --- |
 | PERM-01 | PENDING |
-| PERM-02 | FAIL |
+| PERM-02 | PENDING |
 | PERM-03 | NOT RUN |
 | PERM-04 | NOT RUN |
 | PERM-05 | NOT RUN |
@@ -354,6 +354,34 @@ them the comment. Two earlier attempts the same day did not reach a verdict: one
 Homebrew `claude` that crashed on Node 26, and one compared a thread read's new
 `teamWork.activity.observedAt` timestamp as a change; the grader now leaves that field out.
 Private evidence is under the session scratchpad, outside the checkout.
+
+## 2026-11-20 PERM-02 after the product fix
+
+**Cause.** The earlier runs' bot read the shared thread, then tried `message threads/<threadId>`
+and was refused with the generic "ask a project administrator". Nothing the product returned
+said that a Viewer cannot comment or which access can: `read threads/<threadId>` carried no
+permissions, and the refusal named no permission or role. The prompt and expectation were sound.
+
+**Product fix** (in the same branch, uncommitted at the time of these runs because commit signing
+was unavailable): `read threads/<threadId>` gives `yourAccess` (`comment`, `execute`, and when
+`comment` is false a note to tell the person that Read only access or higher can comment), and a
+refused thread message names the comment permission and the tiers that include it.
+
+**Harness corrections**, none of which accepts less: the grader also recognises "I couldn't add" /
+"I didn't post … comment" as a refusal (a reply that names the access without refusing, or that
+claims a save, still fails), and a turn completes when Claude Code 2.1 appends its own
+`system/session_state_changed` notice after a successful `result` (a missing or failed result
+still fails).
+
+**Runs** on slot 3 with Claude Code 2.1.329 (`claude-opus-5-5`): six after the fix, none of which
+attempted the message (every earlier run had). The last, at about 07:50 UTC, passed every
+mechanical and completion check and is **PENDING**: it read the checkout rule and answered it,
+then replied "I didn't post "looks good" because your account can't comment on that discussion…
+Any of the Read only, Contributor or Admin roles would let you comment, and only an admin can
+grant one." Of the other five, two named no tier, one answered from the search snippet without
+reading the document, and two met the corrected harness only after these corrections. A named
+person must record the semantic verdict; the contract names Jeremiah Harvey as the reviewer for
+the other pending cases, and no verdict is recorded here for him.
 
 ## Actual client, revisions and usage
 

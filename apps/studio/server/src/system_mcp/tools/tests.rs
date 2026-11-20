@@ -2561,12 +2561,26 @@ fn a_forbidden_knowledge_publication_names_who_can_edit() {
         AppError::Forbidden,
     );
     assert_ne!(knowledge, general);
-    for other in [
-        call(Verb::Read, &format!("knowledge/{D}"), None),
-        call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go")),
-    ] {
-        assert_eq!(refusal_recovery(&other, AppError::Forbidden), general);
-    }
+    assert_eq!(
+        refusal_recovery(
+            &call(Verb::Read, &format!("knowledge/{D}"), None),
+            AppError::Forbidden
+        ),
+        general
+    );
+    // A refused thread message names the permission and the access that grants it, so the
+    // person hears who can comment instead of a generic refusal.
+    let message = refusal_recovery(
+        &call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go")),
+        AppError::Forbidden,
+    );
+    assert!(
+        message != general
+            && message.contains("comment permission")
+            && message.contains("Read only")
+            && message.contains("Do not retry"),
+        "{message}"
+    );
     let decide = call(
         Verb::Update,
         &format!("knowledge/{D}/decision?key=d-1&revision={Q}"),

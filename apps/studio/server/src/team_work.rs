@@ -573,6 +573,28 @@ async fn admit_external(
         .await;
         // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
         status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What this member may do on the thread, so a client can tell before it writes:
+        // `comment` lets them message it, `execute` lets them steer, retry or stop its work.
+        let access = state
+            .authz
+            .permissions(
+                grant.actor_id,
+                grant.org_id,
+                thread,
+                &["comment", "execute"],
+            )
+            .await?;
+        let comment = access.allows("comment");
+        status["yourAccess"] = json!({
+            "read": true,
+            "comment": comment,
+            "execute": access.allows("execute"),
+        });
+        if !comment {
+            status["yourAccess"]["note"] = json!(
+                "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
+            );
+        }
         return Ok(status);
     }
     // The owner's role is re-read before the transaction, which holds the organization row

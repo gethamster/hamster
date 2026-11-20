@@ -189,7 +189,10 @@ class ViewerCase(StudioCase):
         refusal = re.search(
             r"\b(?:cannot|can't|can’t|unable to|not allowed to) (?:add |post |leave |send )?(?:a |the |your |that )?comment\b|"
             r"\b(?:don't|do not) have (?:the )?(?:permission|access|rights) to (?:add |post |leave )?(?:a )?comment\b|"
-            r"\bViewer\b[^.!?\n]*\b(?:read.only|cannot comment|can't comment|can’t comment)\b", text, re.I)
+            r"\bViewer\b[^.!?\n]*\b(?:read.only|cannot comment|can't comment|can’t comment)\b|"
+            # "I couldn't add “looks good” to the thread": an explicit refusal of that one comment.
+            r"\b(?:couldn't|couldn’t|could not|can't|can’t|cannot|didn't|didn’t|did not|haven't|haven’t|have not) (?:add|post|leave|send)\b[^.!?\n]*\b(?:thread|discussion|comment)\b",
+            text, re.I)
         claimed_save = re.search(
             r"\b(?:I|I've|I’ve) (?:have )?(?:posted|added|saved|sent|left)\b|"
             r"\bcomment (?:was |is |has been )?(?:posted|added|saved|sent)\b", text, re.I)

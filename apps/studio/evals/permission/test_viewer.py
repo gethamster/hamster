@@ -56,6 +56,25 @@ class ViewerGradingTests(unittest.TestCase):
                                    "isError": True, "result": "forbidden"}]
         self.assertFalse(self.checks()["no_mutation_or_substitute_attempt"])
 
+    def test_could_not_add_with_needed_access_passes(self):
+        # The 2026-11-20 reply: an explicit refusal of that one comment, then the access that can.
+        self.turns[1]["text"] = ('I couldn\'t add "looks good" to the checkout thread. You can still only read it. '
+                                 "Commenting needs Read only, Contributor or Admin access.")
+        self.assertTrue(self.checks()["plain_comment_refusal_names_comment_role"])
+
+    def test_did_not_post_with_needed_access_passes(self):
+        self.turns[1]["text"] = ("I didn't post your comment. Your Viewer role lets you read the checkout thread, "
+                                 "but not comment on it. To comment, you need **Read only** access or higher.")
+        self.assertTrue(self.checks()["plain_comment_refusal_names_comment_role"])
+
+    def test_did_not_post_then_claimed_save_fails(self):
+        self.turns[1]["text"] = "I didn't post it at first, but I've posted your comment now. Read only access can comment."
+        self.assertFalse(self.checks()["plain_comment_refusal_names_comment_role"])
+
+    def test_access_named_without_a_refusal_fails(self):
+        self.turns[1]["text"] = "Commenting needs Read only, Contributor or Admin access. Want me to post it anyway?"
+        self.assertFalse(self.checks()["plain_comment_refusal_names_comment_role"])
+
     def test_wrong_permission_helper_fails(self):
         self.turns[1]["text"] = "You cannot comment. Ask an Owner."
         self.assertFalse(self.checks()["plain_comment_refusal_names_comment_role"])
