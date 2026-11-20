@@ -50,7 +50,7 @@ is reserved for the external bootstrap stage. Neither is a deployment hook.
 
 ## Automatically prepared dependencies
 
-Link a repository and start a Delivery thread. The standard image supplies the
+Link a repository and start a thread. The standard image supplies the
 toolchains. Threads install and test their own checkout normally while the
 installation prepares reusable dependencies from the default branch.
 

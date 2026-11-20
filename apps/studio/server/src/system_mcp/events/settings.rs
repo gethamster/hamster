@@ -490,7 +490,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "webhooks": webhooks,
         "messageDelivery": message_delivery,
         "events": {
-            "thread.updated": "A delivery thread started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held.",
+            "thread.updated": "A thread's delivery started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held.",
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
             "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
@@ -578,7 +578,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
     let routine = ROUTINE;
     if provider == "claude" {
         return json!({
-            "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine}? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"{routine}\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it."),
+            "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine}? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"{routine}\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it."),
             "onYes": [
                 format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab under Advanced settings; wait for them to confirm before you ask for the token."),
                 format!("Its webhook URL is {CLAUDE_ROUTINE_URL}: build it yourself from the routine's id. Do not ask the person for it."),
@@ -591,7 +591,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
     }
     if provider == "grok" {
         return json!({
-            "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine}? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. If this host supports it, I make a Grok automation named \"{routine}\" with a webhook trigger; each update runs as its own conversation in that automation's run history, not in this chat, and Grok notifies you as the automation's notification setting says."),
+            "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine}? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a thread needs your answer, reports progress, completes or fails. If this host supports it, I make a Grok automation named \"{routine}\" with a webhook trigger; each update runs as its own conversation in that automation's run history, not in this chat, and Grok notifies you as the automation's notification setting says."),
             "onYes": [
                 format!("Create a {receiver} with a Webhook trigger yourself, in grok.com's own Automations, named as the person said or \"{routine}\". Do not ask a Grok Bot to make it: a Grok Bot routine is a different receiver, and its runs land in that Bot's chat."),
                 format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
@@ -604,7 +604,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
         });
     }
     json!({
-        "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine} in this chat? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. If this host supports it, I make a webhook routine named \"{routine}\"."),
+        "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine} in this chat? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a thread needs your answer, reports progress, completes or fails. If this host supports it, I make a webhook routine named \"{routine}\"."),
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
@@ -621,14 +621,14 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision.requested event is told in text, and its card opens when the person asks to see
 /// it (with `show_decision`, as `onYes` says).
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Supabuild link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Supabuild link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a delivery thread completes, or its change is ready to submit for review, submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it. When a thread needs your answer, I tell you which work and the question, with its Supabuild link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Supabuild link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a thread's delivery completes, or its change is ready to submit for review, submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
 
 /// The once-per-conversation ChatGPT offer when this connection is not receiving messages.
 fn watch_suggestion() -> Value {
     json!({
         "ask": format!("Teammates' messages wait until you next use this bot. Do you want me to watch {PRODUCT} for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. {WATCH_INSTRUCTIONS}"),
         "onYes": [
-            "Only a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot can subscribe. In another chat, explain this once and offer to read pending messages on request; do not invent another delivery route. In a supported chat, subscribe with events/subscribe to message.updated for teammates' messages, decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks, and setup.updated for browser setup steps, unless the person chose a narrower watch. Message delivery needs message.updated.",
+            "Only a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot can subscribe. In another chat, explain this once and offer to read pending messages on request; do not invent another delivery route. In a supported chat, subscribe with events/subscribe to message.updated for teammates' messages, decision.requested for decisions, thread.updated for threads, discovery.updated for Discovery asks, and setup.updated for browser setup steps, unless the person chose a narrower watch. Message delivery needs message.updated.",
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
         ],
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),
@@ -671,7 +671,7 @@ mod repair_tests {
     #[test]
     fn claude_setup_suggestion_matches_expected() {
         let expected = json!({
-            "ask": "Teammates' messages wait until you next use this bot. Do you want Supabuild updates? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"Supabuild updates\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it.",
+            "ask": "Teammates' messages wait until you next use this bot. Do you want Supabuild updates? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"Supabuild updates\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it.",
             "onYes": [
                 format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"Supabuild updates\", with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Attach no connectors other than this Supabuild instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab under Advanced settings; wait for them to confirm before you ask for the token."),
                 "Its webhook URL is https://api.anthropic.com/v1/claude_code/routines/<routine id>/fire: build it yourself from the routine's id. Do not ask the person for it.",

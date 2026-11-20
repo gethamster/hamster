@@ -230,7 +230,7 @@ its context. `agent.json` and `environments.json` name their recipe JSON,
 (`main.py` imports every module in it) instead of all of `.dagger`, so edits to
 other recipes' JSON no longer rebuild them.
 
-## Delivery thread environment images
+## Delivery sandbox images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
 `sandboxes/environments/Dockerfile` with the verified `source` bundle. The images

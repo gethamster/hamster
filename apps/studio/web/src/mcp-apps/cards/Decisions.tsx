@@ -25,7 +25,7 @@ function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(decision => row(decision, true))}</Rows></Section>)}</>;
 }
 
-/** Fullscreen home: the decisions the server sent (capped, with the total), a selected decision in place, and the delivery threads.
+/** Fullscreen home: the decisions the server sent (capped, with the total), a selected decision in place, and the threads.
  * Each decision the home reads again (on opening it, or after deciding it) updates its row, so going back shows its new standing. */
 function DecisionsHome({ card }: { card: DecisionsCard }) {
   const [detail, setDetail] = useState<Card | null>(null);
@@ -60,11 +60,11 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
     {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
-    <Section label="Delivery threads">
+    <Section label="Threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
         : threads.kind === "threads" && threads.threads.length ? <ThreadRows card={threads} limit={THREAD_ROWS} />
-        : <EmptyList message="No delivery threads yet. Ask for a change in this chat to start one." />}
+        : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
     </Section>
   </CardFrame>;
 }

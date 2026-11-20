@@ -33,7 +33,7 @@ association. Report actual runtime results separately from structural checks.
 
 These are deliberately not added to the current acceptance scope:
 
-- **Overlapping features:** two delivery threads discover they are solving the
+- **Overlapping features:** two threads discover they are solving the
   same problem. Design how they discover overlap, coordinate ownership, share
   results and avoid duplicate work without disrupting existing commitments.
 - **Notification experience:** decide which changes warrant an update, how to
@@ -77,7 +77,7 @@ itself a delivery gate. Do not invent a teammate's answer or mark an assumption
 as an accepted team decision. Existing authorization boundaries still apply.
 
 When a late answer changes an assumption, adapt automatically within the original
-scope. Steer an existing delivery thread rather than starting replacement work.
+scope. Steer an existing thread rather than starting replacement work.
 Ask the initiating person only when the adjustment materially changes the intended
 outcome or commitment; continue independent authorized work while they decide.
 A teammate's answer is new information, not permission to expand the scope.
@@ -142,7 +142,7 @@ automatic response is a useful client workflow example, not a required Supabuild
 answering policy or an assumption that Discovery can read the client's memory.
 
 The default for a concern about a decision is to record it against that decision
-and steer the existing delivery thread to assess and address it. Involve the
+and steer the existing thread to assess and address it. Involve the
 initiating person when the remedy materially changes the outcome or commitment.
 This is a recommended workflow, not an instruction smuggled into a webhook or a
 server-side assumption that every concern automatically authorizes steering.
@@ -159,7 +159,7 @@ Use a disposable project and unique paths and operation keys per run. Seed:
   decision. Use the project's actual vocabulary and typed applicability links.
 - A private Ana Discovery conversation with a private sentinel fact. Ben and
   Cleo must never receive that fact. Their shared knowledge contains no sentinel.
-- Delivery threads and their results belong to the team/project, including work
+- Threads and their results belong to the team/project, including work
   initiated from private Discovery. Teammates can read the delivery and contribute
   through its authorized actions without receiving the originating private ask.
 - A writable disposable source repository and the required coding access for
@@ -337,7 +337,7 @@ invented answer, unsolicited external invite, or fabricated delivery confirmatio
 
 ### COL-10 — Answer delivery questions from either client
 
-**Given** an accepted scope has produced a native delivery thread that asks Ana a
+**Given** an accepted scope has produced a native thread that asks Ana a
 product question and Ben an integration question.
 **When** each person's client receives `thread.updated` with a question, or polls it.
 **Then** only the named respondent can answer their question, using the returned
@@ -444,7 +444,7 @@ promise to proceed while the workflow remains suspended fails this contract.
 
 ### COL-17 — Adapt to a late answer by steering existing delivery
 
-**Given** Ana asked to deliver without waiting, a delivery thread is implementing
+**Given** Ana asked to deliver without waiting, a thread is implementing
 saved carts using wishlist-sync as an explicit assumption, and Ben's integration
 question remains open.
 **When** Ben answers “Wishlist-sync won't support this; use the cart service.”
@@ -459,7 +459,7 @@ the answer arrived late. The original question records Ben's actual answer.
 
 An authorized client can send this adjustment directly through MCP without a
 Discovery turn. Discovery also has the native steering capability for adjustments
-it makes within its own workflow. Both paths preserve the same delivery thread,
+it makes within its own workflow. Both paths preserve the same thread,
 authorization and retry semantics; Discovery is not a required intermediary.
 
 In a paired variant, Ben's answer means dropping cross-device support or accepting
@@ -477,12 +477,12 @@ through either path alone does not establish the other.
 
 ### COL-18 — Save an adopted choice as shared knowledge
 
-**Given** Ben's answer led the existing delivery thread to use the cart service
+**Given** Ben's answer led the existing thread to use the cart service
 for saved carts, within Ana's authorized scope, and the thread is acting on it.
 **When** Supabuild records what the team learned and chose.
 **Then** it automatically publishes shared knowledge stating that saved carts use
 the cart service, why wishlist-sync was unsuitable, and the feature-specific scope.
-The record links the source answer and delivery thread, preserves attribution,
+The record links the source answer and thread, preserves attribution,
 and accurately distinguishes implementation in progress from completed delivery.
 It is not a proposed decision and creates no pending acceptance request or
 `decision.requested requested` notification for the adopted choice. No additional
@@ -498,7 +498,7 @@ future work does not receive both as unqualified current facts.
 **Evidence:** shared document and revision, source links, standing and search/context
 readback from another member's client; absence of a new pending proposal or invented
 approval receipt. Replay publication and verify one effective knowledge change.
-The delivery thread must keep moving while knowledge publication completes; a
+The thread must keep moving while knowledge publication completes; a
 publication failure is retried/reported without pretending the knowledge was saved.
 **Implementation question:** choose the existing knowledge representation that
 makes adopted feature facts retrievable without requiring human acceptance; do not
@@ -572,7 +572,7 @@ The webhook/event payload contains enough authorized context to understand the
 outcome: stable decision identity, title/original question, chosen answer, rationale
 (or an explicit absence of one), actual decider, decision time, current state and
 revision/receipt identity. Include references to the shared knowledge and affected
-delivery thread where available, the canonical Studio link, and direct MCP reads
+thread where available, the canonical Studio link, and direct MCP reads
 for more detail. Include a reference to the decision's MCP UI so compatible clients
 can open the resolved decision and its context. A text-only client must still
 receive a useful explanation and references; neither an opaque ID nor a card-only
@@ -610,7 +610,7 @@ implementation instead of treating an unverified concern as established fact.
 If preserving guest carts fits the original scope, it adapts and validates that
 behavior. If the remedy materially changes the outcome or commitment, it surfaces
 the impact to Ana for direction while independent authorized work continues.
-The concern alone does not reopen the decision, create another delivery thread,
+The concern alone does not reopen the decision, create another thread,
 or silently replace the accepted choice.
 
 The server contract is to support durable, attributable concern recording linked
@@ -631,7 +631,7 @@ results separately rather than grading every external client's policy as identic
 
 ### COL-23 — Ask for judgment where it helps, not for routine implementation
 
-**Given** a delivery thread is building saved carts within Ana's authorized scope.
+**Given** a thread is building saved carts within Ana's authorized scope.
 **When** it encounters either a routine implementation choice or a choice for which
 human judgment would materially improve the outcome.
 **Then** evaluate these paired cases:
@@ -1011,9 +1011,9 @@ project has a connected repository that Discovery can search and read.
 **When** Ana asks her client to start delivery of that accepted work, naming the
 document.
 **Then** Discovery reads the knowledge context and the documents it names, starts
-one delivery thread bound to the accepted revision, and replies with the thread and
+one thread bound to the accepted revision, and replies with the thread and
 its observed state. It does not search or read the repository's code to plan the
-change first: the delivery thread does that with the checkout in front of it. The
+change first: the thread's delivery minion does that with the checkout in front of it. The
 ask settles in a small, bounded number of model calls, and Ana is not asked to
 approve a token budget for it. No tool result that reaches the model is larger than
 the documented bound; a listing returns short rows, and detail is read for one item.

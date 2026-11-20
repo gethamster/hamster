@@ -486,13 +486,13 @@ impl ChangeAction {
     fn description(self) -> &'static str {
         match self {
             ChangeAction::Submit => {
-                "Submit a delivery thread's change for approval at its exact commit, as the person's own review."
+                "Submit a thread's change for approval at its exact commit, as the person's own review."
             }
             ChangeAction::Approve => {
                 "Approve a submitted change at its exact commit for merging, as the person's own approval."
             }
             ChangeAction::AskForChanges => {
-                "Send the person's own message to a delivery thread, as Supabuild's composer does."
+                "Send the person's own message to a thread's delivery minion, as Supabuild's composer does."
             }
         }
     }
@@ -524,7 +524,7 @@ impl ChangeAction {
             ),
             ChangeAction::AskForChanges => (
                 json!({
-                    "thread_id": uuid("The delivery thread's id"),
+                    "thread_id": uuid("The thread's id"),
                     "message": {"type":"string","minLength":1,"maxLength":4000,"description":"The person's message, in their words"},
                     "operation_id": operation, "approval": approval,
                 }),
@@ -995,7 +995,7 @@ impl Card {
             Card::FindDecisions => "Find decisions",
             Card::ShowDecision => "Decision",
             Card::Capture => "Capture",
-            Card::ShowThread => "Delivery thread",
+            Card::ShowThread => "Thread",
             Card::GetGuidance => "Guidance",
             Card::ShowMessage => "Message",
         }
@@ -1035,7 +1035,7 @@ impl Card {
                 "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
             }
             Card::ShowThread => {
-                "Returns a delivery thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
+                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
             }
             Card::GetGuidance => {
                 "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
@@ -1106,7 +1106,7 @@ impl Card {
                 &["kind", "title", "statement"],
             ),
             Card::ShowThread => object(
-                json!({"thread_id": uuid("The delivery thread's id; omit it to list threads")}),
+                json!({"thread_id": uuid("The thread's id; omit it to list threads")}),
                 &[],
             ),
             Card::GetGuidance => object(

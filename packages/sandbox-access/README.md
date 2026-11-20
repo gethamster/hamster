@@ -249,7 +249,7 @@ provisioner. Runtime and Studio callers are refused.
 
 A hosted operator may set `owner_image_repository` (`host/project/repository`).
 The provisioner can then give an enrolled tenant its own owner images, the
-delivery thread images of the release track the tenant follows:
+delivery sandbox images of the release track the tenant follows:
 `PUT /v1/tenants/{tenant}/workspace/owner-images` with
 `{"docker": {"thread-minion": ..., "team-workspace": ...}, "standard": {...}}`
 (`standard` exactly when the normal runtime is configured). Every image must be
@@ -627,7 +627,7 @@ Studio as `providers` for authorization against the requesting actor.
 
 ### Dependency preparation images
 
-Every Delivery thread uses its runtime's pinned `thread-minion` placement. Access
+Every delivery sandbox uses its runtime's pinned `thread-minion` placement. Access
 reports that exact image in the `x-system-start-image` header on admitted
 `CreateSandbox` responses as `{"source":"thread-image","image":"...","reason":"standard-image"}`.
 The lifecycle owner records it with the thread and uses it to match prepared

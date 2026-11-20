@@ -8,7 +8,7 @@ Before the first run, make sure your Google account is a member of the
 `developers@tryhamster.com` group. The group grants the development access
 `cargo dev` needs: pulling the pinned Zitadel image from the `oss-foundry`
 `dashboard` repository, and Vertex AI in `oss-tenant-team-systems` for Chief and
-thread minions. Then sign in as that account:
+delivery minions. Then sign in as that account:
 
 ```sh
 gcloud auth login
@@ -118,7 +118,7 @@ it only proves the enrollment caller to local sandbox access.
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
-- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
+- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery minions
   (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes

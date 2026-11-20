@@ -37,9 +37,9 @@ test("decisions keep the server's order; a result without a query is open_decisi
 });
 
 test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
-  const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Delivery thread" } } });
+  const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Thread" } } });
   assert.equal(cardKind(declared("threads"), ""), "threads");
-  assert.deepEqual(cardMeta(declared("threads")), { kind: "threads", title: "Delivery thread" });
+  assert.deepEqual(cardMeta(declared("threads")), { kind: "threads", title: "Thread" });
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
@@ -749,7 +749,7 @@ test("a poll or answer result keeps the card's kind and Studio link, without too
 
 test("a card from a named project sends that project back on every follow-up call", () => {
   const project = { id: PROJECT, slug: "api", name: "API", home: false, path: "projects/api/" };
-  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Delivery thread", project } } };
+  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Thread", project } } };
   assert.equal(cardProject(card), "api");
   // A host that drops `_meta` still leaves the project in the structured content.
   assert.equal(cardProject(ok({ threadId: "t-1", project })), "api");

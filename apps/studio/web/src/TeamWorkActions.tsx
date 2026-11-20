@@ -82,7 +82,7 @@ export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface 
  * Stop work is the retry; an outcome not known closes it (`stop`). */
 export function WorkStopConfirmation({ actions }: { actions: TeamWorkActions }) {
   return <>
-    <ConfirmInline label="Stop this work" message="Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages."
+    <ConfirmInline label="Stop this work" message="Stop this work? Its delivery sandbox is deleted, unpushed changes are lost, and its delivery minion takes no more messages."
       confirmLabel="Stop work" busy={actions.stopping} onConfirm={() => void actions.stop()} onCancel={actions.cancelStop} />
   </>;
 }
