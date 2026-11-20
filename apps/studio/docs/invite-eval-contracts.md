@@ -189,7 +189,7 @@ not full evidence-section mappings or completed live Evals.
 - Today’s hosted verification, second sign-in and explicit Accept invitation path
   contradicts the intent of [3-teammate](../web/src/flows/3-teammate.json), step
   `marcus-creates-an-account-and-joins`; this records the discrepancy, not a new policy.
-- Hosted Member access grants the Contributor role at the Studio organization root, matching self-hosted invited contributors: everything except managing access and the workspace.
+- Hosted Member access grants the Contributor role at the Studio organization root, matching self-hosted invited contributors: everything except managing access, managing the organization and delegating their access to others.
 - Self-hosted private-link joining and login-page signup are existing Studio/browser
   facts, not new Evals or another browser copy in the invitation flow.
 - Missing, insufficient or expired account authorization belongs to INV-34's

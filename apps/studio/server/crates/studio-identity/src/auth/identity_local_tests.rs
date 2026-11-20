@@ -2562,7 +2562,7 @@ async fn postgres_signup_name_limit_counts_characters() -> anyhow::Result<()> {
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         let refusal = private_invitation_json(refused).await?;
         assert_eq!(
-            refusal["error"], "Enter an email and password.",
+            refusal["error"], "Enter a name of at most 200 characters.",
             "{refusal}"
         );
         Ok(())

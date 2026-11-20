@@ -635,7 +635,7 @@ Settings > Access show them. Only admins of this instance.
 Each member has one role across this instance: Admin, Contributor or Read only (`tiers`
 from `read members`). A role granted on a project replaces it on that project, higher or
 lower. Read only can read, comment and read Git. Contributor can do everything except manage
-access, manage the organization and delegate. Admin can do everything. Custom roles add
+access, manage the organization and delegate their access to others. Admin can do everything. Custom roles add
 actions on top and never include admin rights. To change a member's role, grant the new tier;
 it replaces the earlier one on that resource. On a hosted instance the account site sets the
 highest role: Studio can lower a member, across this instance or on a project, but not raise them
