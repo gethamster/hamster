@@ -4,11 +4,14 @@
 //! Every provider goes through the same stages, which the core runs. A provider supplies only
 //! its conventions for each stage, as the `Provider` arms below:
 //!
-//! 1. **Connect** (`setup`): an organization admin connects the organization's own app. The
-//!    provider says what to paste into it (`setup`), reads the pasted credentials
-//!    (`credentials`) and proves them with the provider (`check`). The core stores them in the
-//!    secret store, keeps one active install per organization and provider, and on replace keeps
-//!    the project, links and open asks when the workspace is the same.
+//! 1. **Connect** (`setup`): an organization admin connects the organization's own app, in
+//!    one of two ways. Usually Studio makes the app: the admin gives a one-time provider token,
+//!    the provider makes the app (`create_app`), the admin allows it on the provider's consent
+//!    page, and the provider's redirect carries a code Studio trades for the app's credential
+//!    (`exchange`). By hand, the provider says what to paste into it (`setup`), reads the pasted
+//!    credentials (`credentials`) and proves them (`check`). Either way the core stores the
+//!    credentials in the secret store, keeps one active install per organization and provider,
+//!    and on replace keeps the project, links and open asks when the workspace is the same.
 //! 2. **Choose the project** (`setup`): the admin picks the one project asks run in. Nothing is
 //!    answered until there is one.
 //! 3. **Receive** (`ingress`): a public route per provider and organization. The provider proves
@@ -29,6 +32,7 @@
 //!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
 //! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
+pub mod app;
 pub mod ingress;
 pub mod link;
 pub mod setup;
@@ -62,6 +66,17 @@ pub struct Connected {
     /// The workspace's name, for people to recognize it.
     pub workspace_name: String,
     pub app_user_id: String,
+}
+
+/// Connect: an app the provider made for the organization, waiting for an admin to allow it.
+pub struct Created {
+    pub app_id: String,
+    pub client_id: String,
+    pub client_secret: String,
+    /// As in [`Credentials::verification`].
+    pub verification: Option<String>,
+    /// The provider's consent page, without Studio's state.
+    pub authorize_url: String,
 }
 
 /// Receive: what a verified request carries.
@@ -114,9 +129,35 @@ impl Provider {
         }
     }
 
-    fn setup(self, request_url: &str) -> Value {
+    fn setup(self, request_url: &str, redirect_url: &str) -> Value {
         match self {
-            Provider::Slack => slack::setup(request_url),
+            Provider::Slack => slack::setup(request_url, redirect_url),
+        }
+    }
+
+    async fn create_app(self, config_token: &str, request_url: &str, redirect_url: &str) -> AppResult<Created> {
+        match self {
+            Provider::Slack => slack::create_app(config_token, request_url, redirect_url).await,
+        }
+    }
+
+    /// Removes an app `create_app` made, when the rest of the setup failed. Best effort.
+    async fn delete_app(self, config_token: &str, app_id: &str) {
+        match self {
+            Provider::Slack => slack::delete_app(config_token, app_id).await,
+        }
+    }
+
+    async fn exchange(self, client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<(Credentials, Connected)> {
+        match self {
+            Provider::Slack => slack::exchange(client_id, client_secret, code, redirect_url).await,
+        }
+    }
+
+    /// Where the admin confirms the app's request URL, when the provider needs that by hand.
+    fn verify_url(self, app_id: &str) -> Option<String> {
+        match self {
+            Provider::Slack => Some(slack::verify_url(app_id)),
         }
     }
 
@@ -215,8 +256,17 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
     }))
 }
 
+/// The origin providers reach: the instance's own, or `STUDIO_CHAT_PUBLIC_ORIGIN` where the
+/// instance is not public (a local stack behind a tunnel).
+pub(crate) fn public_origin(state: &AppState) -> String {
+    studio_core::env::var("STUDIO_CHAT_PUBLIC_ORIGIN")
+        .unwrap_or_else(|_| state.config.origin().to_owned())
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 pub fn router() -> axum::Router<AppState> {
-    ingress::router().merge(setup::router()).merge(link::router())
+    ingress::router().merge(setup::router()).merge(app::router()).merge(link::router())
 }
 
 #[cfg(test)]

@@ -27,8 +27,16 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/api/v1/chat/links/{token}", get(show).post(confirm))
 }
 
-fn digest(token: &str) -> String {
+pub(super) fn digest(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+/// A one-time token: 32 random bytes, URL-safe. Only its [`digest`] is stored.
+pub(super) fn one_time_token() -> AppResult<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| AppError::Unavailable("Studio could not make a one-time link.".into()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// A new offer for `chat_user`, as the Studio URL to send privately. `None` when an offer
@@ -38,10 +46,7 @@ pub(crate) async fn offer(
     install: Uuid,
     chat_user: &str,
 ) -> AppResult<Option<String>> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Studio could not make a link.".into()))?;
-    let token = URL_SAFE_NO_PAD.encode(bytes);
+    let token = one_time_token()?;
     let inserted = sqlx::query(
         "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at) SELECT $1,$2,$3,now()+make_interval(mins=>$4) WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes')",
     )

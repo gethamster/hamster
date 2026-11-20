@@ -68,24 +68,19 @@ async fn handle(
     body: &[u8],
 ) -> AppResult<Response> {
     // No active install looks the same as a failed proof to the caller.
-    let Some((install, reference)) = sqlx::query_as::<_, (Uuid, Option<String>)>(
+    let active = sqlx::query_as::<_, (Uuid, Option<String>)>(
         "SELECT id,verification_reference FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
-    .await?
-    else {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    .await?;
+    let install = match active {
+        Some((install, reference)) if proven(provider, install, reference.as_deref(), headers, body).await? => install,
+        // An app Studio made that waits to be allowed may already check its request URL. It
+        // gets the handshake answer only; it has no install for events yet.
+        _ => return handshake_for_waiting_app(state, provider, org, headers, body).await,
     };
-    let secret = match &reference {
-        Some(reference) => Some(verification_secret(install, reference).await?),
-        None => None,
-    };
-    if !provider.verify(secret.as_deref(), headers, body) {
-        tracing::warn!(%install, provider = provider.as_str(), "chat request refused");
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
-    }
     match provider.inbound(body) {
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
         Some(Inbound::Handshake(answer)) => {
@@ -109,6 +104,42 @@ async fn handle(
             Ok(StatusCode::OK.into_response())
         }
         Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+async fn proven(provider: Provider, owner: Uuid, reference: Option<&str>, headers: &HeaderMap, body: &[u8]) -> AppResult<bool> {
+    let secret = match reference {
+        Some(reference) => Some(verification_secret(owner, reference).await?),
+        None => None,
+    };
+    Ok(provider.verify(secret.as_deref(), headers, body))
+}
+
+async fn handshake_for_waiting_app(state: &AppState, provider: Provider, org: Uuid, headers: &HeaderMap, body: &[u8]) -> AppResult<Response> {
+    let waiting = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT install_id,verification_reference FROM chat_setups WHERE org_id=$1 AND provider=$2 AND expires_at>now()",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((owner, reference)) = waiting else {
+        tracing::warn!(%org, provider = provider.as_str(), "chat request refused");
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !proven(provider, owner, reference.as_deref(), headers, body).await? {
+        tracing::warn!(%org, provider = provider.as_str(), "chat request refused");
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    match provider.inbound(body) {
+        Some(Inbound::Handshake(answer)) => {
+            sqlx::query("UPDATE chat_setups SET verified_at=now() WHERE install_id=$1")
+                .bind(owner)
+                .execute(&state.pool)
+                .await?;
+            Ok(Json(answer).into_response())
+        }
+        _ => Ok(StatusCode::OK.into_response()),
     }
 }
 

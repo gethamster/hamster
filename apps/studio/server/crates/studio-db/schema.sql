@@ -919,6 +919,36 @@ CREATE TABLE public.chat_links (
 );
 
 --
+-- Name: chat_setups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_setups (
+    install_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    provider text NOT NULL,
+    app_id text NOT NULL,
+    client_id text NOT NULL,
+    client_reference text NOT NULL,
+    verification_reference text,
+    authorize_url text NOT NULL,
+    state_hash text NOT NULL,
+    project_id uuid,
+    created_by uuid NOT NULL,
+    verified_at timestamp with time zone,
+    failure text,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_setups_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 128))),
+    CONSTRAINT chat_setups_authorize_url_check CHECK (((char_length(authorize_url) >= 1) AND (char_length(authorize_url) <= 2048))),
+    CONSTRAINT chat_setups_client_id_check CHECK (((char_length(client_id) >= 1) AND (char_length(client_id) <= 256))),
+    CONSTRAINT chat_setups_client_reference_check CHECK (((char_length(client_reference) >= 1) AND (char_length(client_reference) <= 256))),
+    CONSTRAINT chat_setups_failure_check CHECK ((char_length(failure) <= 512)),
+    CONSTRAINT chat_setups_provider_check CHECK ((provider = 'slack'::text)),
+    CONSTRAINT chat_setups_state_hash_check CHECK ((char_length(state_hash) = 64)),
+    CONSTRAINT chat_setups_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
+);
+
+--
 -- Name: commands; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3883,6 +3913,20 @@ ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_setups chat_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_pkey PRIMARY KEY (install_id);
+
+--
+-- Name: chat_setups chat_setups_state_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_state_hash_key UNIQUE (state_hash);
+
+--
 -- Name: commands commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5595,6 +5639,12 @@ CREATE INDEX chat_link_offers_user ON public.chat_link_offers USING btree (insta
 CREATE UNIQUE INDEX chat_links_one_active ON public.chat_links USING btree (install_id, external_user_id) WHERE (revoked_at IS NULL);
 
 --
+-- Name: chat_setups_one; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_setups_one ON public.chat_setups USING btree (org_id, provider);
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6511,6 +6561,27 @@ ALTER TABLE ONLY public.chat_links
 
 ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_setups chat_setups_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_setups chat_setups_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_setups chat_setups_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 --
 -- Name: commands commands_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

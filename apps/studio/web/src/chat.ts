@@ -4,12 +4,14 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`).
  */
-export type ChatSettings<Setup = unknown> = { provider: ChatProvider; available: boolean; requestUrl: string; setup: Setup; install: ChatInstall | null };
+export type ChatSettings<Setup = unknown> = { provider: ChatProvider; available: boolean; requestUrl: string; setup: Setup; install: ChatInstall | null; pending: ChatPending | null };
+/** An app Studio made in the provider that waits for an admin to allow it. `failure` says why the last try did not finish. */
+export type ChatPending = { appId: string; failure: string | null; createdAt: string };
 
 const settingsPath = (org: string, provider: ChatProvider) => `/api/v1/admin/organizations/${org}/chat/${provider}`;
 export const loadChat = <Setup,>(org: string, provider: ChatProvider, signal?: AbortSignal) =>
@@ -21,6 +23,14 @@ export const disconnectChat = (org: string, provider: ChatProvider) => request<v
 /** The project asks from this provider's app run in. */
 export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, projectId: string) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) });
+
+/** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
+export const startChatApp = (org: string, provider: ChatProvider, configToken: string, projectId?: string) =>
+  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ configToken, projectId }) });
+export const resumeChatApp = (org: string, provider: ChatProvider) =>
+  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app/authorize`, { method: 'POST' });
+export const cancelChatApp = <Setup,>(org: string, provider: ChatProvider) =>
+  request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/app`, { method: 'DELETE' });
 
 /** A one-time link offer a chat app sent a person, as the signed-in member sees it. */
 export type ChatLinkOffer = { provider: string; externalUserId: string; workspaceId: string | null; projectName: string };

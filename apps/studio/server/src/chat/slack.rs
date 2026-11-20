@@ -3,18 +3,20 @@
 pub mod api;
 pub mod verify;
 
-use super::{Connected, Credentials, Inbound, Message};
+use super::{Connected, Created, Credentials, Inbound, Message};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Connect: what the admin pastes into Slack ("Create an app" → "From a manifest").
-pub(crate) fn setup(request_url: &str) -> Value {
-    json!({ "manifest": manifest(request_url) })
+/// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
+pub(crate) fn setup(request_url: &str, redirect_url: &str) -> Value {
+    json!({ "manifest": manifest(request_url, redirect_url) })
 }
 
-fn manifest(request_url: &str) -> Value {
+fn manifest(request_url: &str, redirect_url: &str) -> Value {
+    // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
+    let redirects: Vec<&str> = redirect_url.starts_with("https://").then_some(redirect_url).into_iter().collect();
     json!({
         "display_information": {
             "name": "Hamster OSS",
@@ -24,7 +26,7 @@ fn manifest(request_url: &str) -> Value {
             "bot_user": {"display_name": "Hamster OSS", "always_online": true},
             "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
         },
-        "oauth_config": {"scopes": {"bot": [
+        "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": [
             "app_mentions:read", "chat:write", "im:history", "im:read", "im:write",
             "channels:history", "groups:history", "users:read"
         ]}},
@@ -70,6 +72,80 @@ pub(crate) fn credentials(input: &Value) -> AppResult<Credentials> {
         token: token.to_owned(),
         verification: Some(secret.to_owned()),
     })
+}
+
+/// Connect: the app configuration token an admin pasted. It is used once and never stored.
+fn configuration_token(token: &str) -> AppResult<&str> {
+    let token = token.trim();
+    if token.starts_with("xoxe-") {
+        return Err(AppError::Invalid(
+            "That is the refresh token. Paste the Access Token, which starts with xoxe.xoxp-.".into(),
+        ));
+    }
+    if !token.starts_with("xoxe.xoxp-") || token.len() > 512 || token.contains(char::is_whitespace) {
+        return Err(AppError::Invalid(
+            "Paste the Access Token from Your App Configuration Tokens in Slack. It starts with xoxe.xoxp-.".into(),
+        ));
+    }
+    Ok(token)
+}
+
+/// Connect: makes the organization's app in Slack with the configuration token.
+pub(crate) async fn create_app(config_token: &str, request_url: &str, redirect_url: &str) -> AppResult<Created> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(request_url, redirect_url).to_string();
+    let response = api::request(token, "apps.manifest.create", json!({ "manifest": manifest })).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], "slack apps.manifest.create refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            _ => format!("Slack did not create the app ({code}). Try again, or set the app up by hand."),
+        }));
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let credentials = &response["credentials"];
+    match (text(&response["app_id"]), text(&credentials["client_id"]), text(&credentials["client_secret"]), text(&credentials["signing_secret"]), text(&response["oauth_authorize_url"])) {
+        (Some(app_id), Some(client_id), Some(client_secret), Some(signing), Some(authorize_url)) => Ok(Created {
+            app_id, client_id, client_secret, verification: Some(signing), authorize_url,
+        }),
+        _ => Err(AppError::Unavailable("Slack created the app but did not send its credentials. Delete it in Slack and try again.".into())),
+    }
+}
+
+/// Connect: removes an app Studio made when the rest of the setup failed.
+pub(crate) async fn delete_app(config_token: &str, app_id: &str) {
+    if let Err(error) = api::call(config_token.trim(), "apps.manifest.delete", json!({ "app_id": app_id })).await {
+        tracing::warn!(%error, app_id, "could not delete the slack app of a failed setup");
+    }
+}
+
+/// Connect: trades the code from Slack's consent page for the bot token.
+pub(crate) async fn exchange(client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<(Credentials, Connected)> {
+    let response = api::oauth_access(client_id, client_secret, code, redirect_url).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, "slack oauth.v2.access refused");
+        return Err(AppError::Invalid(format!("Slack did not finish the install ({code}). Choose Continue in Slack to try again.")));
+    }
+    let token = response["access_token"].as_str().unwrap_or_default();
+    if !token.starts_with("xoxb-") {
+        return Err(AppError::Invalid("Slack did not give the app a bot token. Choose Continue in Slack to try again.".into()));
+    }
+    Ok((
+        Credentials { token: token.to_owned(), verification: None },
+        Connected {
+            workspace_id: response["team"]["id"].as_str().unwrap_or_default().to_owned(),
+            workspace_name: response["team"]["name"].as_str().unwrap_or_default().chars().take(256).collect(),
+            app_user_id: response["bot_user_id"].as_str().unwrap_or_default().to_owned(),
+        },
+    ))
+}
+
+/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
+/// from a manifest through the API; the admin chooses Verify once.
+pub(crate) fn verify_url(app_id: &str) -> String {
+    format!("https://api.slack.com/apps/{app_id}/event-subscriptions")
 }
 
 /// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.
@@ -224,8 +300,19 @@ mod tests {
 
     #[test]
     fn manifest_points_slack_at_this_instance() {
-        let m = setup("https://team.example.dev/api/v1/chat/slack/events/x")["manifest"].clone();
+        let m = setup("https://team.example.dev/api/v1/chat/slack/events/x", "https://team.example.dev/api/v1/chat/slack/authorized")["manifest"].clone();
         assert_eq!(m["settings"]["event_subscriptions"]["request_url"], "https://team.example.dev/api/v1/chat/slack/events/x");
         assert_eq!(m["settings"]["socket_mode_enabled"], false);
+        assert_eq!(m["oauth_config"]["redirect_urls"], json!(["https://team.example.dev/api/v1/chat/slack/authorized"]));
+        // Slack refuses a plain-HTTP redirect URL, so a local stack leaves it out.
+        let local = setup("http://localhost/e", "http://localhost/a")["manifest"].clone();
+        assert_eq!(local["oauth_config"]["redirect_urls"], json!([]));
+    }
+
+    #[test]
+    fn configuration_token_is_told_apart_from_its_refresh_token() {
+        assert!(configuration_token("xoxe.xoxp-1-abc").is_ok());
+        assert!(matches!(configuration_token("xoxe-1-abc"), Err(AppError::Invalid(m)) if m.contains("refresh")));
+        assert!(configuration_token("xoxb-1").is_err());
     }
 }

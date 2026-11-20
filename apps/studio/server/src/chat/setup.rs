@@ -1,7 +1,7 @@
 //! Connect, choose the project, disconnect: an organization admin manages the organization's
 //! own app for each provider (Settings → Integrations). Credentials are taken once, proved with
 //! the provider, and kept in the secret store. Reads only say that they are set.
-use super::{Provider, ingress::request_url};
+use super::{Connected, Provider, ingress::request_url};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -32,7 +32,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
-async fn admin(state: &AppState, user: &CurrentUser, org: Uuid, provider: &str) -> AppResult<Provider> {
+pub(super) async fn admin(state: &AppState, user: &CurrentUser, org: Uuid, provider: &str) -> AppResult<Provider> {
     state.authz.check(user.user_id, org, org, "manage_org").await?;
     Provider::parse(provider).ok_or(AppError::NotFound)
 }
@@ -46,17 +46,20 @@ async fn status(
     view(&state, org, provider).await.map(Json)
 }
 
-async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Value> {
-    let url = request_url(state.config.origin(), provider, org);
+pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Value> {
+    let origin = super::public_origin(state);
+    let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.app_id,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
     let install = row.map(|r| {
+        let app_id = r.get::<Option<String>, _>("app_id");
         json!({
+            "verifyUrl": app_id.as_deref().and_then(|app| provider.verify_url(app)),
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
@@ -70,8 +73,9 @@ async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Valu
         "provider": provider.as_str(),
         "available": secret_store::available(),
         "requestUrl": url,
-        "setup": provider.setup(&url),
+        "setup": provider.setup(&url, &super::app::redirect_url(&origin, provider)),
         "install": install,
+        "pending": super::app::pending(state, org, provider).await?,
     }))
 }
 
@@ -99,6 +103,31 @@ async fn connect(
         None => None,
     };
     let mut tx = state.pool.begin().await?;
+    let replaced = swap(&mut *tx, Swap { org, provider, user: user.user_id, install, token_ref, verification_ref, connected: &connected, app_id: None, project: None }).await?;
+    tx.commit().await?;
+    revoke_secrets(replaced).await;
+    view(&state, org, provider).await.map(Json)
+}
+
+/// A new active install, as `swap` saves it.
+pub(super) struct Swap<'a> {
+    pub org: Uuid,
+    pub provider: Provider,
+    pub user: Uuid,
+    pub install: Uuid,
+    pub token_ref: String,
+    pub verification_ref: Option<String>,
+    pub connected: &'a Connected,
+    pub app_id: Option<&'a str>,
+    /// The project chosen while connecting; otherwise the replaced install's project is kept.
+    pub project: Option<Uuid>,
+}
+
+/// Saves a new active install in place of the old one. A replaced install for the same
+/// workspace keeps its project, links and open asks; another workspace's links end. Returns
+/// the replaced installs, whose secrets the caller revokes after commit.
+pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResult<Vec<(Uuid, String, Option<String>)>> {
+    let Swap { org, provider, user, install, token_ref, verification_ref, connected, app_id, project } = new;
     let replaced: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
         "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,token_reference,verification_reference",
     )
@@ -108,7 +137,7 @@ async fn connect(
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,project_id) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,app_id,project_id) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,$11,COALESCE($12,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1))",
     )
     .bind(install)
     .bind(org)
@@ -117,9 +146,11 @@ async fn connect(
     .bind(&connected.app_user_id)
     .bind(&verification_ref)
     .bind(&token_ref)
-    .bind(user.user_id)
+    .bind(user)
     .bind(&earlier)
     .bind(&connected.workspace_name)
+    .bind(app_id)
+    .bind(project)
     .execute(&mut *tx)
     .await?;
     // The same app's people and threads move to the new install; another workspace's do not.
@@ -133,11 +164,9 @@ async fn connect(
         .execute(&mut *tx)
         .await?;
     }
-    let ended = end_links(&mut tx, &earlier).await?;
-    tx.commit().await?;
-    revoke_secrets(replaced).await;
+    let ended = end_links(&mut *tx, &earlier).await?;
     tracing::info!(%org, %install, provider = provider.as_str(), workspace = %connected.workspace_id, ended, "chat app connected");
-    view(&state, org, provider).await.map(Json)
+    Ok(replaced)
 }
 
 /// Removing the app ends everything it allowed: its links, the members' connections made by
@@ -174,7 +203,7 @@ async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<
 }
 
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.
-async fn revoke_secrets(installs: Vec<(Uuid, String, Option<String>)>) {
+pub(super) async fn revoke_secrets(installs: Vec<(Uuid, String, Option<String>)>) {
     for (install, token, verification) in installs {
         for reference in std::iter::once(token).chain(verification) {
             if let Err(error) = secret_store::revoke(install, &reference).await {

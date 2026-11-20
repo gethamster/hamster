@@ -35,6 +35,22 @@ pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult
         .map_err(|_| AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into()))
 }
 
+/// `oauth.v2.access`: the app's client credentials (HTTP Basic, as Slack recommends) and the
+/// code from the consent page, form-encoded.
+pub(crate) async fn oauth_access(client_id: &str, client_secret: &str, code: &str, redirect_url: &str) -> AppResult<Value> {
+    reqwest::Client::new()
+        .post(format!("{}/oauth.v2.access", base()))
+        .basic_auth(client_id, Some(client_secret))
+        .form(&[("code", code), ("redirect_uri", redirect_url)])
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into()))?
+        .json()
+        .await
+        .map_err(|_| AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into()))
+}
+
 /// One Web API call that must succeed. A refusal returns Slack's error code, never the token.
 pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Value> {
     let response = request(token, method, body).await?;

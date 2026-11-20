@@ -86,3 +86,28 @@ CREATE TABLE chat_asks (
     PRIMARY KEY (install_id, conversation_id, thread_id)
 );
 CREATE INDEX chat_asks_due ON chat_asks (next_check_at) WHERE state IN ('working', 'waiting');
+
+-- An app Studio created for the organization that waits for an admin to allow it in the
+-- provider (OAuth). Finishing it makes the install, with `install_id` as its id; the secrets
+-- are stored under that id from the start. The one-time state is kept only as its hash.
+CREATE TABLE chat_setups (
+    install_id uuid PRIMARY KEY,
+    org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    provider text NOT NULL CHECK (provider IN ('slack')),
+    app_id text NOT NULL CHECK (char_length(app_id) BETWEEN 1 AND 128),
+    client_id text NOT NULL CHECK (char_length(client_id) BETWEEN 1 AND 256),
+    client_reference text NOT NULL CHECK (char_length(client_reference) BETWEEN 1 AND 256),
+    verification_reference text CHECK (char_length(verification_reference) BETWEEN 1 AND 256),
+    -- The provider's consent page, without the state.
+    authorize_url text NOT NULL CHECK (char_length(authorize_url) BETWEEN 1 AND 2048),
+    state_hash text NOT NULL UNIQUE CHECK (char_length(state_hash) = 64),
+    project_id uuid REFERENCES projects(id) ON DELETE SET NULL,
+    created_by uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    verified_at timestamptz,
+    -- Why the last attempt to finish failed, for the admin to read.
+    failure text CHECK (char_length(failure) <= 512),
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+-- One waiting app per organization and provider; starting again replaces it.
+CREATE UNIQUE INDEX chat_setups_one ON chat_setups (org_id, provider);
