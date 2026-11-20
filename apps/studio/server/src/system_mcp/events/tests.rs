@@ -1303,7 +1303,9 @@ pub(in crate::system_mcp) async fn grant_test_role(
 
 /// A project whose owner may decide (Admin of the org) on ChatGPT, and an invited
 /// Editor who may not, each with an agent connection.
-async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> {
+pub(in crate::system_mcp) async fn decider_and_editor(
+    state: &AppState,
+) -> anyhow::Result<(Grant, Grant)> {
     let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
     let mut tx = state.pool.begin().await?;
     for (user, name) in [(owner, "Decider"), (editor, "Editor")] {

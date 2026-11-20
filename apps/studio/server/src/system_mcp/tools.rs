@@ -93,7 +93,7 @@ impl Verb {
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in Supabuild, or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in Supabuild, or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
@@ -384,6 +384,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
                 &["operationId", "path", "content"],
+            ),
+        ),
+        (
+            "knowledge.revise",
+            object(
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                &["operationId", "id", "revision", "content"],
             ),
         ),
         (
@@ -1154,7 +1161,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this instance's members, roles, groups, grants and pending invitations are visible.".into(),
-        ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "Approval was refused under the person's own permissions. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
+        ("forbidden", _) if route.operation == "knowledge.revise" => "Only the person who wrote this document's current text can change it here, and only with their edit permission. Change it through Chief instead: create discovery?key=<key> with the change in body. Nothing changed.".into(),
+        ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "The decision was refused under the person's own permissions. Retiring needs no approve permission only on a reference document the person wrote. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
         }

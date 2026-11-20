@@ -334,6 +334,7 @@ async fn execute_observed(
         }
         "knowledge.publish"
         | "knowledge.create"
+        | "knowledge.revise"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"

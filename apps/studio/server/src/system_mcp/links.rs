@@ -107,7 +107,7 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
         }
     };
     match operation {
-        "knowledge.create" => {
+        "knowledge.create" | "knowledge.revise" => {
             if let Some(id) = uuid(&result["documentId"]) {
                 result["studioUrl"] = json!(document(origin, project, &id, revision.as_deref()));
             }
