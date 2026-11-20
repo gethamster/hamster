@@ -44,6 +44,7 @@ export type MessageOutbox = {
   settleFromRead(scope: string, messages: readonly ReadMessage[], authorId: string): void;
   forgetShown(scope: string, messages: readonly ReadMessage[], authorId: string, answeredThrough: (ticket: number) => boolean): void;
   takeReturned(scope: string): ReturnedMessage | null;
+  reset(): void;
 };
 export function reservationName(threadId: string, conversationId: string): string;
 export function messageValue(message: {

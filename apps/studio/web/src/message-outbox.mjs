@@ -148,6 +148,13 @@ export function createMessageOutbox(reservations, lastIssued) {
       const kept = accepted.filter(message => !copied(message, messages, authorId) || !answeredThrough(message.issuedBefore));
       if (kept.length !== accepted.length) write(scope, { accepted: kept });
     },
+    /** Forgets every conversation's messages held in memory, for the next person to use the tab:
+     * the reservation store keeps each person's own reservations under their ID. */
+    reset() {
+      const names = [...scopes.keys()];
+      scopes.clear();
+      names.forEach(name => listeners.get(name)?.forEach(listener => listener()));
+    },
     /** The refused message's text and files, once; its reason stays as `refusal`, for every visit
      * to the conversation, until the next message is reserved. */
     takeReturned(scope) {
