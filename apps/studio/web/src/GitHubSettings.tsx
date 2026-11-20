@@ -354,7 +354,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
     {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
-    {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}
+    {!canConnect && <p className="text-sm text-muted-foreground">An admin of this instance connects GitHub installations.</p>}
   </div>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />

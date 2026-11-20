@@ -457,12 +457,12 @@ pub(crate) fn github_repository_recovery(
     use crate::github::repositories::Waiting;
     match why {
         Waiting::BinderGone => {
-            let advice = "The member who chose it is no longer in Supabuild; an admin of this instance who can push to it names the repository again with update source/repositories.";
+            let advice = "The member who chose it is no longer in Supabuild; an authorized member names the repository again with update source/repositories.";
             GitHubRecovery {
                 advice: advice.to_owned(),
                 instruction: advice.to_owned(),
                 step: json!({
-                    "actor": "organization_admin_with_push_access",
+                    "actor": "member",
                     "tool": "update", "path": "source/repositories",
                     "action": "name_repository_again",
                 }),

@@ -202,7 +202,7 @@ async fn act(
     }
     let Some(project) = install.project_id else {
         tell(&install, &message, &format!(
-            "{} is not set up for a project yet. Ask an organization admin to choose one in Studio under Settings → Integrations.",
+            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
             install.provider.label()
         )).await?;
         return Ok(true);
@@ -329,7 +329,7 @@ async fn linked(
                         return Ok(Some((link, grant)));
                     }
                     Err(AppError::Forbidden | AppError::NotFound) => {
-                        tell(install, message, "You cannot read the project this app is set up for. Ask an organization admin for access.").await?;
+                        tell(install, message, "You cannot read the project this app is set up for. Ask an admin of this instance for access.").await?;
                         return Ok(None);
                     }
                     Err(error) => return Err(error),

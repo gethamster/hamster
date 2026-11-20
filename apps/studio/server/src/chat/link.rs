@@ -96,7 +96,7 @@ async fn live_offer(
     }
     if row.get::<Option<String>, _>("project_name").is_none() {
         return Err(AppError::Conflict(
-            "This chat app is not set up for a project yet. Ask an organization admin to choose one in Settings → Integrations.".into(),
+            "This chat app is not set up for a project yet. Ask an admin of this instance to choose one in Settings → Integrations.".into(),
         ));
     }
     Ok(row)

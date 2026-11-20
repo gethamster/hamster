@@ -911,6 +911,9 @@ mod tests {
             true,
         );
         assert!(gone.advice.contains("names the repository again"));
+        assert!(gone.advice.contains("an authorized member names"));
+        assert!(!gone.advice.contains("admin"), "{}", gone.advice);
+        assert_eq!(gone.step["actor"], "member");
         assert_eq!(gone.step["tool"], "update");
         assert_eq!(gone.step["path"], "source/repositories");
         assert_eq!(gone.step["action"], "name_repository_again");
