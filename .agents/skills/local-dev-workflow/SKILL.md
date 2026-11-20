@@ -106,8 +106,8 @@ from discovery through delivery, and its sandboxes are separate resources"
 (`decisions/a-thread-is-one-idea-sandboxes-are-separate-resources.md`) is current
 guidance: a thread is one idea's lifecycle with its own agent, there is no thread
 without an agent, and work done elsewhere links to the idea's thread as a change
-raised for merge. The tool guide may still list opening a thread with no agent;
-do not use it. Until local sessions can join a thread, claims are notes.
+raised for merge. The tool guide offers no way to open a thread directly: threads
+start through Discovery. Until local sessions can join a thread, claims are notes.
 
 ## 2. Discover
 
