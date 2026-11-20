@@ -12,6 +12,9 @@
 //!    credentials (`credentials`) and proves them (`check`). Either way the core stores the
 //!    credentials in the secret store, keeps one active install per organization and provider,
 //!    and on replace keeps the project, links and open asks when the workspace is the same.
+//!    Studio keeps a made app current: when this Studio's manifest is newer, the admin gives a
+//!    fresh provider token and Studio saves it to the app (`update_app`); permissions it adds
+//!    go through the consent page again.
 //! 2. **Choose the project** (`setup`): the admin picks the one project asks run in. Nothing is
 //!    answered until there is one.
 //! 3. **Receive** (`ingress`): a public route per provider and organization. The provider proves
@@ -37,6 +40,7 @@ pub mod ingress;
 pub mod link;
 pub mod setup;
 pub mod slack;
+pub mod update;
 pub mod worker;
 
 use crate::{AppState, error::AppResult};
@@ -145,6 +149,27 @@ impl Provider {
     async fn delete_app(self, config_token: &str, app_id: &str) {
         match self {
             Provider::Slack => slack::delete_app(config_token, app_id).await,
+        }
+    }
+
+    /// The version of the app manifest this Studio makes; an older made app is offered the update.
+    pub fn app_version(self) -> i32 {
+        match self {
+            Provider::Slack => slack::MANIFEST_VERSION,
+        }
+    }
+
+    /// Saves the current manifest to a made app. Returns whether it added permissions.
+    async fn update_app(self, config_token: &str, app_id: &str, request_url: &str, redirect_url: &str) -> AppResult<bool> {
+        match self {
+            Provider::Slack => slack::update_app(config_token, app_id, request_url, redirect_url).await,
+        }
+    }
+
+    /// The consent page for a made app's current permissions.
+    fn authorize_url(self, client_id: &str) -> String {
+        match self {
+            Provider::Slack => slack::authorize_url(client_id),
         }
     }
 
@@ -273,7 +298,7 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 }
 
 pub fn router() -> axum::Router<AppState> {
-    ingress::router().merge(setup::router()).merge(app::router()).merge(link::router())
+    ingress::router().merge(setup::router()).merge(app::router()).merge(update::router()).merge(link::router())
 }
 
 #[cfg(test)]

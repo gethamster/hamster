@@ -4,7 +4,7 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; updateAvailable: boolean; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`).
@@ -27,6 +27,9 @@ export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, p
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, configToken: string, projectId?: string) =>
   request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ configToken, projectId }) });
+/** Saves this Studio's manifest to the app Studio made. `authorizeUrl` is set when the update added permissions to allow. */
+export const updateChatApp = (org: string, provider: ChatProvider, configToken: string) =>
+  request<{ authorizeUrl: string | null }>(`${settingsPath(org, provider)}/app/update`, { method: 'PUT', body: JSON.stringify({ configToken }) });
 export const resumeChatApp = (org: string, provider: ChatProvider) =>
   request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app/authorize`, { method: 'POST' });
 export const cancelChatApp = <Setup,>(org: string, provider: ChatProvider) =>

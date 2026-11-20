@@ -9,6 +9,15 @@ use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
+/// offered the update (`chat::update`).
+pub(crate) const MANIFEST_VERSION: i32 = 1;
+
+const BOT_SCOPES: [&str; 8] = [
+    "app_mentions:read", "chat:write", "im:history", "im:read", "im:write",
+    "channels:history", "groups:history", "users:read",
+];
+
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
 pub(crate) fn setup(request_url: &str, redirect_url: &str) -> Value {
     json!({ "manifest": manifest(request_url, redirect_url) })
@@ -26,10 +35,7 @@ fn manifest(request_url: &str, redirect_url: &str) -> Value {
             "bot_user": {"display_name": "Supabuild", "always_online": true},
             "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
         },
-        "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": [
-            "app_mentions:read", "chat:write", "im:history", "im:read", "im:write",
-            "channels:history", "groups:history", "users:read"
-        ]}},
+        "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": BOT_SCOPES}},
         "settings": {
             "event_subscriptions": {
                 "request_url": request_url,
@@ -123,6 +129,31 @@ pub(crate) async fn recheck(config_token: &str, app_id: &str, request_url: &str,
         Ok(response) => tracing::warn!(app_id, slack_error = %response["error"], details = %response["errors"], "slack apps.manifest.update refused"),
         Err(error) => tracing::warn!(app_id, %error, "slack apps.manifest.update failed"),
     }
+}
+
+/// Update: saves the current manifest to the app. Returns whether it added permissions, which
+/// the workspace must allow again.
+pub(crate) async fn update_app(config_token: &str, app_id: &str, request_url: &str, redirect_url: &str) -> AppResult<bool> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(request_url, redirect_url).to_string();
+    let response = api::request(token, "apps.manifest.update", json!({ "app_id": app_id, "manifest": manifest })).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], app_id, "slack apps.manifest.update refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            "app_not_found" | "invalid_app_id" => "Slack cannot find the app, or the token belongs to someone who cannot change it. Use a token from a collaborator on the app.".into(),
+            _ => format!("Slack did not update the app ({code}). Try again."),
+        }));
+    }
+    Ok(response["permissions_updated"] == json!(true))
+}
+
+/// Update: the consent page for the app's current permissions.
+pub(crate) fn authorize_url(client_id: &str) -> String {
+    let mut url = reqwest::Url::parse("https://slack.com/oauth/v2/authorize").expect("static URL");
+    url.query_pairs_mut().append_pair("client_id", client_id).append_pair("scope", &BOT_SCOPES.join(","));
+    url.into()
 }
 
 /// Connect: removes an app Studio made when the rest of the setup failed.

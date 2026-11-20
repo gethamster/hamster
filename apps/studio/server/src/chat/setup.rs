@@ -50,7 +50,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     let origin = super::public_origin(state);
     let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.app_id,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -60,6 +60,8 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         let app_id = r.get::<Option<String>, _>("app_id");
         json!({
             "verifyUrl": app_id.as_deref().and_then(|app| provider.verify_url(app)),
+            // Only an app Studio made can be updated by Studio.
+            "updateAvailable": r.get::<Option<i32>, _>("app_version").is_some_and(|v| v < provider.app_version()),
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
@@ -103,10 +105,23 @@ async fn connect(
         None => None,
     };
     let mut tx = state.pool.begin().await?;
-    let replaced = swap(&mut *tx, Swap { org, provider, user: user.user_id, install, token_ref, verification_ref, connected: &connected, app_id: None, project: None }).await?;
+    let replaced = swap(&mut *tx, Swap { org, provider, user: user.user_id, install, token_ref, verification_ref, connected: &connected, app: None, project: None }).await?;
     tx.commit().await?;
     revoke_secrets(replaced).await;
     view(&state, org, provider).await.map(Json)
+}
+
+/// Secret references by their owner (an install's id), to revoke after a commit.
+pub(super) type Secrets = Vec<(Uuid, Vec<String>)>;
+
+/// An app Studio made in the provider (`app`), as the install keeps it for later updates.
+pub(super) struct MadeApp<'a> {
+    pub id: &'a str,
+    /// The manifest version the app was made or last updated with.
+    pub version: i32,
+    pub client_id: &'a str,
+    /// The client secret, kept to ask the workspace again when an update adds permissions.
+    pub client_ref: &'a str,
 }
 
 /// A new active install, as `swap` saves it.
@@ -118,7 +133,7 @@ pub(super) struct Swap<'a> {
     pub token_ref: String,
     pub verification_ref: Option<String>,
     pub connected: &'a Connected,
-    pub app_id: Option<&'a str>,
+    pub app: Option<MadeApp<'a>>,
     /// The project chosen while connecting; otherwise the replaced install's project is kept.
     pub project: Option<Uuid>,
 }
@@ -126,18 +141,18 @@ pub(super) struct Swap<'a> {
 /// Saves a new active install in place of the old one. A replaced install for the same
 /// workspace keeps its project, links and open asks; another workspace's links end. Returns
 /// the replaced installs, whose secrets the caller revokes after commit.
-pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResult<Vec<(Uuid, String, Option<String>)>> {
-    let Swap { org, provider, user, install, token_ref, verification_ref, connected, app_id, project } = new;
-    let replaced: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,token_reference,verification_reference",
+pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResult<Secrets> {
+    let Swap { org, provider, user, install, token_ref, verification_ref, connected, app, project } = new;
+    let replaced: Secrets = sqlx::query_as(
+        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,array_remove(ARRAY[token_reference,verification_reference,client_reference],NULL)",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_all(&mut *tx)
     .await?;
-    let earlier: Vec<Uuid> = replaced.iter().map(|(id, _, _)| *id).collect();
+    let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,app_id,project_id) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,$11,COALESCE($12,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1))",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,app_id,project_id,app_version,client_id,client_reference) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,$11,COALESCE($12,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)),$13,$14,$15",
     )
     .bind(install)
     .bind(org)
@@ -149,8 +164,11 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(user)
     .bind(&earlier)
     .bind(&connected.workspace_name)
-    .bind(app_id)
+    .bind(app.as_ref().map(|a| a.id))
     .bind(project)
+    .bind(app.as_ref().map(|a| a.version))
+    .bind(app.as_ref().map(|a| a.client_id))
+    .bind(app.as_ref().map(|a| a.client_ref))
     .execute(&mut *tx)
     .await?;
     // The same app's people and threads move to the new install; another workspace's do not.
@@ -178,14 +196,14 @@ async fn disconnect(
 ) -> AppResult<StatusCode> {
     let provider = admin(&state, &user, org, &provider).await?;
     let mut tx = state.pool.begin().await?;
-    let removed: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,token_reference,verification_reference",
+    let removed: Secrets = sqlx::query_as(
+        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,array_remove(ARRAY[token_reference,verification_reference,client_reference],NULL)",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_all(&mut *tx)
     .await?;
-    let ids: Vec<Uuid> = removed.iter().map(|(id, _, _)| *id).collect();
+    let ids: Vec<Uuid> = removed.iter().map(|(id, _)| *id).collect();
     let ended = end_links(&mut tx, &ids).await?;
     tx.commit().await?;
     revoke_secrets(removed).await;
@@ -203,9 +221,9 @@ async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<
 }
 
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.
-pub(super) async fn revoke_secrets(installs: Vec<(Uuid, String, Option<String>)>) {
-    for (install, token, verification) in installs {
-        for reference in std::iter::once(token).chain(verification) {
+pub(super) async fn revoke_secrets(installs: Secrets) {
+    for (install, references) in installs {
+        for reference in references {
             if let Err(error) = secret_store::revoke(install, &reference).await {
                 tracing::warn!(%install, %error, "could not delete a replaced chat app secret");
             }

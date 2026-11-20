@@ -12,10 +12,10 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
-import { cancelChatApp, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, type ChatSettings } from './chat';
+import { cancelChatApp, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
-type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | null;
+type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
@@ -78,6 +78,17 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       window.location.assign(authorizeUrl);
     });
   };
+  const update = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
+    void act(async () => {
+      const { authorizeUrl } = await updateChatApp(orgId, 'slack', token);
+      if (authorizeUrl) { window.location.assign(authorizeUrl); return; }
+      toast.success('Slack app updated.', { id: 'slack:update' });
+      if (mounted.current) setMode(null);
+      await load();
+    });
+  };
   const resume = () => void act(async () => { window.location.assign((await resumeChatApp(orgId, 'slack')).authorizeUrl); }, 'slack:resume');
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -122,14 +133,17 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <li className="grid gap-2"><b>3. Paste them here.</b>{credentials}</li>
   </ol>;
 
+  const tokenSteps = <>Open <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>. Below your apps, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and does not keep it.</>;
+  const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
+
   const guided = <div className="grid gap-4">
     {unavailable}
     <div className="grid gap-2">
       <b>1. Copy a token from Slack.</b>
-      <span className="text-sm text-muted-foreground">Open <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>. Below your apps, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and does not keep it.</span>
+      <span className="text-sm text-muted-foreground">{tokenSteps}</span>
     </div>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
-      <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>
+      {tokenField}
       {projects.length > 1 && <Field label="Project asks run in"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
       <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Slack asks you to allow it, then sends you back here.</span></div>
@@ -158,7 +172,11 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const manage = <div className="grid gap-4">
     <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-sm text-muted-foreground">In your Slack app, under <b>Event Subscriptions</b>.</span>{requestUrl}</div>
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
-    {mode === 'replace' ? <div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or regenerate its signing secret. Linked people and open asks stay.</span>{credentials}</div>
+    {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><span className="text-sm text-muted-foreground">{tokenSteps} If the update adds permissions, Slack asks you to allow the app again.</span>
+      <form className="grid gap-3" aria-label="Update the Slack app" onSubmit={update}>{tokenField}{formError}
+        <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy ? 'Updating…' : 'Update'}</Button><Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open('manage')}>Cancel</Button></div>
+      </form></div>
+      : mode === 'replace' ?<div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or regenerate its signing secret. Linked people and open asks stay.</span>{credentials}</div>
       : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering, everyone's Slack link ends, and Studio deletes the token and signing secret." confirmLabel="Disconnect" busy={busy}
         onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
       : <div className="flex flex-wrap gap-2">
@@ -173,6 +191,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         meta={install.verifiedAt ? `Connected · ${linked}` : 'One more step in Slack'}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
+        {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
         {!install.verifiedAt && !mode && <div role="status" className="grid gap-2 text-sm">
           {install.verifyUrl
             ? <><span>In your Slack app, choose <b>Verify</b> next to the Request URL. Then messages start to arrive.</span><div>{external(install.verifyUrl, 'Open in Slack', 'default')}</div></>

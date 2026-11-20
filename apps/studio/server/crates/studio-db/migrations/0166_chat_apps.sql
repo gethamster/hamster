@@ -12,6 +12,11 @@ CREATE TABLE chat_installs (
     workspace_name text CHECK (char_length(workspace_name) <= 256),
     app_id text,
     app_user_id text,
+    -- For an app Studio made: the manifest version it has, and its OAuth client, kept so an
+    -- update that adds permissions can ask the workspace again. Empty for an app made by hand.
+    app_version integer,
+    client_id text CHECK (char_length(client_id) BETWEEN 1 AND 256),
+    client_reference text CHECK (char_length(client_reference) BETWEEN 1 AND 256),
     -- The shared secret that proves a request came from the provider (Slack's signing secret);
     -- empty for a provider that proves requests another way.
     verification_reference text CHECK (char_length(verification_reference) BETWEEN 1 AND 256),
@@ -100,6 +105,7 @@ CREATE TABLE chat_setups (
     verification_reference text CHECK (char_length(verification_reference) BETWEEN 1 AND 256),
     -- The provider's consent page, without the state.
     authorize_url text NOT NULL CHECK (char_length(authorize_url) BETWEEN 1 AND 2048),
+    app_version integer NOT NULL,
     state_hash text NOT NULL UNIQUE CHECK (char_length(state_hash) = 64),
     project_id uuid REFERENCES projects(id) ON DELETE SET NULL,
     created_by uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

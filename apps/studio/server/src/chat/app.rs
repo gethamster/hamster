@@ -3,6 +3,9 @@
 //! it on the provider's consent page. The provider's redirect brings a code back, which Studio
 //! trades for the app's credential and saves as the install (`setup::swap`).
 //!
+//! The install keeps the app's client secret, so an update that adds permissions (`update`)
+//! can send the admin to the consent page again.
+//!
 //! The redirect carries no Studio session: on a local stack it arrives through a public tunnel,
 //! not the browser's Studio origin. A one-time state proves it instead. Only the state's hash is
 //! stored, it expires, and finishing consumes it in the same transaction as the install swap.
@@ -11,7 +14,7 @@ use super::{
     ingress::request_url,
     link::{digest, one_time_token},
     public_origin,
-    setup::{Swap, admin, revoke_secrets, swap, view},
+    setup::{MadeApp, Secrets, Swap, admin, revoke_secrets, swap, view},
 };
 use crate::{
     AppState,
@@ -139,36 +142,67 @@ async fn save(
         Some(secret) => Some(secret_store::store(install, Uuid::new_v4(), secret).await?),
         None => None,
     };
+    let waiting = Waiting {
+        install,
+        app_id: &created.app_id,
+        client_id: &created.client_id,
+        client_ref: &client_ref,
+        verification_ref: verification_ref.as_deref(),
+        authorize_url: &created.authorize_url,
+        project,
+        verified: false,
+    };
+    wait(state, org, provider, user, waiting, redirect).await
+}
+
+/// An app that waits for an admin to allow it: a new one, or an existing one whose update
+/// added permissions. Its secrets are already stored under `install`.
+pub(super) struct Waiting<'a> {
+    pub install: Uuid,
+    pub app_id: &'a str,
+    pub client_id: &'a str,
+    pub client_ref: &'a str,
+    pub verification_ref: Option<&'a str>,
+    pub authorize_url: &'a str,
+    pub project: Option<Uuid>,
+    /// The provider already checked the app's request URL.
+    pub verified: bool,
+}
+
+/// Saves the waiting row, in place of an earlier one, and returns the consent link.
+pub(super) async fn wait(state: &AppState, org: Uuid, provider: Provider, user: Uuid, app: Waiting<'_>, redirect: &str) -> AppResult<String> {
     let token = one_time_token()?;
     let mut tx = state.pool.begin().await?;
     let earlier = drop_pending(&mut tx, org, provider).await?;
     sqlx::query(
-        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,authorize_url,state_hash,project_id,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(days=>$12))",
+        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,authorize_url,state_hash,project_id,created_by,expires_at,app_version,verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(days=>$12),$13,CASE WHEN $14 THEN now() END)",
     )
-    .bind(install)
+    .bind(app.install)
     .bind(org)
     .bind(provider.as_str())
-    .bind(&created.app_id)
-    .bind(&created.client_id)
-    .bind(&client_ref)
-    .bind(&verification_ref)
-    .bind(&created.authorize_url)
+    .bind(app.app_id)
+    .bind(app.client_id)
+    .bind(app.client_ref)
+    .bind(app.verification_ref)
+    .bind(app.authorize_url)
     .bind(digest(&token))
-    .bind(project)
+    .bind(app.project)
     .bind(user)
     .bind(PENDING_DAYS)
+    .bind(provider.app_version())
+    .bind(app.verified)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     revoke_secrets(earlier).await;
-    tracing::info!(%org, %install, provider = provider.as_str(), app = %created.app_id, "chat app made; waiting to be allowed");
-    consent_url(&created.authorize_url, redirect, &token)
+    tracing::info!(%org, install = %app.install, provider = provider.as_str(), app = %app.app_id, "chat app waiting to be allowed");
+    consent_url(app.authorize_url, redirect, &token)
 }
 
 /// Removes the waiting app's row. Returns its secrets for the caller to revoke after commit.
-async fn drop_pending(tx: &mut sqlx::PgConnection, org: Uuid, provider: Provider) -> AppResult<Vec<(Uuid, String, Option<String>)>> {
+async fn drop_pending(tx: &mut sqlx::PgConnection, org: Uuid, provider: Provider) -> AppResult<Secrets> {
     Ok(sqlx::query_as(
-        "DELETE FROM chat_setups WHERE org_id=$1 AND provider=$2 RETURNING install_id,client_reference,verification_reference",
+        "DELETE FROM chat_setups WHERE org_id=$1 AND provider=$2 RETURNING install_id,array_remove(ARRAY[client_reference,verification_reference],NULL)",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -244,7 +278,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
     };
     // An unknown or expired state finds nothing; there is nothing to show anyone.
     let Some(row) = sqlx::query(
-        "SELECT install_id,org_id,app_id,client_id,client_reference,verification_reference,project_id,created_by,verified_at FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
+        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,created_by,verified_at FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
     )
     .bind(digest(&token))
     .bind(provider.as_str())
@@ -286,6 +320,7 @@ async fn connect(state: &AppState, provider: Provider, row: &sqlx::postgres::PgR
     let (credentials, connected) = provider.exchange(row.get("client_id"), &client_secret, code, &redirect).await?;
     let token_ref = secret_store::store(install, Uuid::new_v4(), &credentials.token).await?;
     let app_id: String = row.get("app_id");
+    let client_id: String = row.get("client_id");
     let mut tx = state.pool.begin().await?;
     // Consumes the state; a second redirect with the same state finds nothing.
     let consumed = sqlx::query("DELETE FROM chat_setups WHERE install_id=$1")
@@ -306,7 +341,7 @@ async fn connect(state: &AppState, provider: Provider, row: &sqlx::postgres::PgR
         token_ref,
         verification_ref: row.get("verification_reference"),
         connected: &connected,
-        app_id: Some(&app_id),
+        app: Some(MadeApp { id: &app_id, version: row.get("app_version"), client_id: &client_id, client_ref: &client_ref }),
         project: row.get("project_id"),
     })
     .await?;
@@ -318,9 +353,6 @@ async fn connect(state: &AppState, provider: Provider, row: &sqlx::postgres::PgR
         .await?;
     tx.commit().await?;
     revoke_secrets(replaced).await;
-    if let Err(error) = secret_store::revoke(install, &client_ref).await {
-        tracing::warn!(%install, %error, "could not delete the client secret of a finished chat setup");
-    }
     Ok(())
 }
 
