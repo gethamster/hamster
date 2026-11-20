@@ -1,0 +1,80 @@
+//! The few Slack Web API calls Studio makes with an install's bot token.
+use crate::error::{AppError, AppResult};
+use serde_json::{Value, json};
+
+/// Slack's Web API; a live eval points it at a stub.
+pub(crate) fn base() -> String {
+    studio_core::env::var("STUDIO_SLACK_API_URL").unwrap_or_else(|_| "https://slack.com/api".into())
+}
+
+/// Slack refuses a message text above 40 000 characters; long answers are cut with a note.
+const MAX_TEXT: usize = 39_000;
+
+fn bounded(text: &str) -> String {
+    if text.chars().count() <= MAX_TEXT {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(MAX_TEXT).collect();
+    format!("{cut}\n\n_The answer is longer than Slack allows. Open it in Studio to read the rest._")
+}
+
+/// One Web API call, as Slack answered it. Slack answers 200 with `ok:false` for refusals.
+pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult<Value> {
+    reqwest::Client::new()
+        .post(format!("{}/{method}", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into()))?
+        .json()
+        .await
+        .map_err(|_| AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into()))
+}
+
+/// One Web API call that must succeed. A refusal returns Slack's error code, never the token.
+pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Value> {
+    let response = request(token, method, body).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        return Err(AppError::Unavailable(format!("Slack refused {method} ({code}).")));
+    }
+    Ok(response)
+}
+
+/// A message in `channel`, in the thread `thread_ts` when given.
+pub(crate) async fn post(token: &str, channel: &str, thread_ts: Option<&str>, text: &str) -> AppResult<()> {
+    let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false});
+    if let Some(ts) = thread_ts {
+        body["thread_ts"] = json!(ts);
+    }
+    call(token, "chat.postMessage", body).await.map(drop)
+}
+
+/// A message only `user` sees, in `channel` (for a link offer made in a shared channel).
+pub(crate) async fn post_private(
+    token: &str,
+    channel: &str,
+    user: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<()> {
+    let mut body = json!({"channel": channel, "user": user, "text": text});
+    if let Some(ts) = thread_ts {
+        body["thread_ts"] = json!(ts);
+    }
+    call(token, "chat.postEphemeral", body).await.map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_answers_are_cut_below_slacks_limit() {
+        let long = "a".repeat(50_000);
+        let cut = super::bounded(&long);
+        assert!(cut.chars().count() < 40_000);
+        assert!(cut.ends_with("read the rest._"));
+        assert_eq!(super::bounded("short"), "short");
+    }
+}

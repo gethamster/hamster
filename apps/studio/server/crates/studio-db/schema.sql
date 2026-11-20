@@ -823,6 +823,98 @@ CREATE TABLE public.business_units (
 );
 
 --
+-- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_asks (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    link_id uuid NOT NULL,
+    invocation_id uuid NOT NULL,
+    state text DEFAULT 'working'::text NOT NULL,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_asks_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 256))),
+    CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
+    CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 256)))
+);
+
+--
+-- Name: chat_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_events (
+    install_id uuid NOT NULL,
+    event_id text NOT NULL,
+    envelope jsonb NOT NULL,
+    state text DEFAULT 'queued'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    failure_code text,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_events_attempts_check CHECK (((attempts >= 0) AND (attempts <= 10))),
+    CONSTRAINT chat_events_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 128))),
+    CONSTRAINT chat_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'done'::text, 'failed'::text, 'ignored'::text])))
+);
+
+--
+-- Name: chat_installs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_installs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    provider text NOT NULL,
+    workspace_id text,
+    app_id text,
+    app_user_id text,
+    verification_reference text,
+    token_reference text NOT NULL,
+    project_id uuid,
+    created_by uuid,
+    verified_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_installs_provider_check CHECK ((provider = 'slack'::text)),
+    CONSTRAINT chat_installs_token_reference_check CHECK (((char_length(token_reference) >= 1) AND (char_length(token_reference) <= 256))),
+    CONSTRAINT chat_installs_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
+);
+
+--
+-- Name: chat_link_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_link_offers (
+    token_hash text NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_link_offers_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 128))),
+    CONSTRAINT chat_link_offers_token_hash_check CHECK ((char_length(token_hash) = 64))
+);
+
+--
+-- Name: chat_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_links (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    actor_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 128)))
+);
+
+--
 -- Name: commands; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2597,46 +2689,6 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
--- Name: slack_events; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.slack_events (
-    install_id uuid NOT NULL,
-    event_id text NOT NULL,
-    envelope jsonb NOT NULL,
-    state text DEFAULT 'queued'::text NOT NULL,
-    attempts integer DEFAULT 0 NOT NULL,
-    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
-    failure_code text,
-    received_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT slack_events_attempts_check CHECK (((attempts >= 0) AND (attempts <= 10))),
-    CONSTRAINT slack_events_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 128))),
-    CONSTRAINT slack_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'done'::text, 'failed'::text, 'ignored'::text])))
-);
-
---
--- Name: slack_installs; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.slack_installs (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    slack_team_id text,
-    slack_app_id text,
-    bot_user_id text,
-    signing_secret_reference text NOT NULL,
-    bot_token_reference text NOT NULL,
-    created_by uuid,
-    verified_at timestamp with time zone,
-    revoked_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT slack_installs_bot_token_reference_check CHECK (((char_length(bot_token_reference) >= 1) AND (char_length(bot_token_reference) <= 256))),
-    CONSTRAINT slack_installs_signing_secret_reference_check CHECK (((char_length(signing_secret_reference) >= 1) AND (char_length(signing_secret_reference) <= 256)))
-);
-
---
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3792,6 +3844,41 @@ ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_events chat_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_events
+    ADD CONSTRAINT chat_events_pkey PRIMARY KEY (install_id, event_id);
+
+--
+-- Name: chat_installs chat_installs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_link_offers chat_link_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_link_offers
+    ADD CONSTRAINT chat_link_offers_pkey PRIMARY KEY (token_hash);
+
+--
+-- Name: chat_links chat_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_pkey PRIMARY KEY (id);
+
+--
 -- Name: commands commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4062,7 +4149,7 @@ ALTER TABLE ONLY public.intelligence_channel_bindings
 --
 
 ALTER TABLE public.intelligence_channel_bindings
-    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['email'::text, 'slack'::text]))) NOT VALID;
+    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = 'email'::text)) NOT VALID;
 
 --
 -- Name: intelligence_channel_cursors intelligence_channel_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4097,7 +4184,7 @@ ALTER TABLE ONLY public.intelligence_connection_requests
 --
 
 ALTER TABLE public.intelligence_connection_requests
-    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text, 'slack'::text]))) NOT VALID;
+    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text]))) NOT VALID;
 
 --
 -- Name: intelligence_context_sources intelligence_context_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4923,20 +5010,6 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
 
 --
--- Name: slack_events slack_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.slack_events
-    ADD CONSTRAINT slack_events_pkey PRIMARY KEY (install_id, event_id);
-
---
--- Name: slack_installs slack_installs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.slack_installs
-    ADD CONSTRAINT slack_installs_pkey PRIMARY KEY (id);
-
---
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5488,6 +5561,36 @@ CREATE INDEX browser_sessions_expiry ON public.browser_sessions USING btree (exp
 CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_id);
 
 --
+-- Name: chat_asks_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
+
+--
+-- Name: chat_events_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_due ON public.chat_events USING btree (next_attempt_at) WHERE (state = ANY (ARRAY['queued'::text, 'processing'::text]));
+
+--
+-- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_installs_one_active ON public.chat_installs USING btree (org_id, provider) WHERE (revoked_at IS NULL);
+
+--
+-- Name: chat_link_offers_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_link_offers_user ON public.chat_link_offers USING btree (install_id, external_user_id, created_at);
+
+--
+-- Name: chat_links_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_links_one_active ON public.chat_links USING btree (install_id, external_user_id) WHERE (revoked_at IS NULL);
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5768,18 +5871,6 @@ CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING b
 --
 
 CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
-
---
--- Name: slack_events_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX slack_events_due ON public.slack_events USING btree (next_attempt_at) WHERE (state = 'queued'::text);
-
---
--- Name: slack_installs_one_active; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX slack_installs_one_active ON public.slack_installs USING btree (org_id) WHERE (revoked_at IS NULL);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
@@ -6346,6 +6437,76 @@ ALTER TABLE ONLY public.business_units
 
 ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_org_id_parent_id_fkey FOREIGN KEY (org_id, parent_id) REFERENCES public.business_units(org_id, id);
+
+--
+-- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_asks chat_asks_link_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.chat_links(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_events chat_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_events
+    ADD CONSTRAINT chat_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_installs chat_installs_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: chat_installs chat_installs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_installs chat_installs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_link_offers chat_link_offers_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_link_offers
+    ADD CONSTRAINT chat_link_offers_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: commands commands_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7753,27 +7914,6 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
-
---
--- Name: slack_events slack_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.slack_events
-    ADD CONSTRAINT slack_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.slack_installs(id) ON DELETE CASCADE;
-
---
--- Name: slack_installs slack_installs_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.slack_installs
-    ADD CONSTRAINT slack_installs_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
-
---
--- Name: slack_installs slack_installs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.slack_installs
-    ADD CONSTRAINT slack_installs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

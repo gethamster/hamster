@@ -1,0 +1,143 @@
+//! Receive: the public route each provider posts events to. It is a path on the existing public
+//! host and needs no Studio session: the provider's own proof (`Provider::verify`) authenticates
+//! every request, and the route does one thing, turn a verified event into a queued
+//! `chat_events` row. It reads no Studio resource and returns no Studio data.
+use super::{Inbound, Provider};
+use crate::{AppState, error::AppResult};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+/// Chat event envelopes are small; this leaves room for long messages and rich blocks.
+const BODY_LIMIT: usize = 256 * 1024;
+/// How long a verification secret read from the secret store is reused, so an acknowledgement
+/// does not wait on the secret store for every event.
+const SECRET_TTL: Duration = Duration::from_secs(300);
+
+pub fn router() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/chat/{provider}/events/{org}",
+        post(receive).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+    )
+}
+
+/// The URL a provider posts events to for this organization. It stays the same when an admin
+/// replaces the app's credentials.
+pub(crate) fn request_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/events/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
+}
+
+async fn receive(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match handle(&state, provider, org, &headers, &body).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat event not accepted");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn handle(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    // No active install looks the same as a failed proof to the caller.
+    let Some((install, reference)) = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT id,verification_reference FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    let secret = match &reference {
+        Some(reference) => Some(verification_secret(install, reference).await?),
+        None => None,
+    };
+    if !provider.verify(secret.as_deref(), headers, body) {
+        tracing::warn!(%install, provider = provider.as_str(), "chat request refused");
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    match provider.inbound(body) {
+        None => Ok(StatusCode::BAD_REQUEST.into_response()),
+        Some(Inbound::Handshake(answer)) => {
+            sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1")
+                .bind(install)
+                .execute(&state.pool)
+                .await?;
+            Ok(Json(answer).into_response())
+        }
+        Some(Inbound::Event { event_id, envelope }) => {
+            // Saved before the provider gets its answer; its retry of the same event changes nothing.
+            let queued = sqlx::query(
+                "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+            )
+            .bind(install)
+            .bind(&event_id)
+            .bind(&envelope)
+            .execute(&state.pool)
+            .await?;
+            tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat event queued");
+            Ok(StatusCode::OK.into_response())
+        }
+        Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+/// The install's verification secret, reused for [`SECRET_TTL`].
+// ponytail: process-local cache; one Studio process per instance today. A replaced secret is a
+// new reference, so it is read fresh at once.
+async fn verification_secret(install: Uuid, reference: &str) -> AppResult<String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, secret)) = cache.lock().expect("cache lock").get(reference)
+        && at.elapsed() < SECRET_TTL
+    {
+        return Ok(secret.clone());
+    }
+    let secret = crate::variables::secret_store::read(install, reference).await?;
+    cache
+        .lock()
+        .expect("cache lock")
+        .insert(reference.to_owned(), (Instant::now(), secret.clone()));
+    Ok(secret)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn request_url_names_provider_and_organization() {
+        assert_eq!(
+            super::request_url("https://team.example.dev/", super::Provider::Slack, uuid::Uuid::nil()),
+            "https://team.example.dev/api/v1/chat/slack/events/00000000-0000-0000-0000-000000000000"
+        );
+    }
+}

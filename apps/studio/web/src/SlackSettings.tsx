@@ -5,9 +5,12 @@ import { Field, formClass } from './admin/AdminControls';
 import { SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { ConfirmInline } from './components/ConfirmInline';
 import { LoadingPulse } from './components/LoadingPulse';
-import { loadSlack, removeSlack, saveSlack, type SlackSettings as Settings } from './slack';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+import { PillPicker } from './components/PillPicker';
+import { chooseChatProject, connectChat, disconnectChat, loadChat, type ChatSettings } from './chat';
+
+type Settings = ChatSettings<{ manifest: unknown }>;
 
 /** Copies `text`; when the browser refuses, the visible field stays selectable. */
 async function copy(text: string) {
@@ -18,7 +21,7 @@ async function copy(text: string) {
  * The organization's own internal Slack app: the manifest and Request URL to paste into Slack, then the bot token
  * and signing secret, taken once and never shown again (scopes/slack-direct-path-v1.md).
  */
-export function SlackSettings({ orgId }: { orgId: string }) {
+export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState('');
   const [botToken, setBotToken] = useState('');
@@ -32,7 +35,7 @@ export function SlackSettings({ orgId }: { orgId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    loadSlack(orgId, controller.signal)
+    loadChat<{ manifest: unknown }>(orgId, 'slack', controller.signal)
       .then(data => { if (mounted.current) setSettings(data); })
       .catch(err => { if (mounted.current && !controller.signal.aborted) setLoadError(userMessage(err)); });
     return () => { mounted.current = false; controller.abort(); };
@@ -48,24 +51,33 @@ export function SlackSettings({ orgId }: { orgId: string }) {
   if (!settings) return <SettingsSection label="Slack"><LoadingPulse label="Loading Slack settings" /></SettingsSection>;
 
   const install = settings.install;
-  const manifest = JSON.stringify(settings.manifest, null, 2);
+  const manifest = JSON.stringify(settings.setup.manifest, null, 2);
   const showForm = !install || editing;
 
   return <SettingsSection label="Slack" description="People mention or message your team's agent in Slack, and updates about that work come back in the same Slack thread. Your organization uses its own Slack app.">
     {install && <SettingsStatus
-      label={`Connected to Slack workspace ${install.slackTeamId ?? ''}`.trim()}
+      label={`Connected to Slack workspace ${install.workspaceId ?? ''}`.trim()}
       description={install.verifiedAt ? `Slack confirmed the Request URL on ${new Date(install.verifiedAt).toLocaleString()}.` : `Slack has not checked the Request URL yet. Save ${settings.requestUrl} under Event Subscriptions in your Slack app.`}
       action={<div className="settings-form-actions">
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(!editing)}>Replace credentials</Button>
         <Button size="sm" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Disconnect</Button>
       </div>}
     />}
-    {install && removing && <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The bot stops answering and Studio deletes its token and signing secret. You can connect again later." confirmLabel="Disconnect" busy={busy}
-      onConfirm={() => void act(async () => { await removeSlack(orgId); setSettings({ ...settings, install: null }); setRemoving(false); }, 'slack:remove')} onCancel={() => setRemoving(false)} />}
+    {install && <Field label="Project">
+      <PillPicker ariaLabel="Project Slack asks act in" variant="field" placeholder="Choose a project" disabled={busy}
+        value={install.projectId ?? undefined} options={projects.map(project => ({ value: project.id, label: project.name }))}
+        onChange={projectId => void act(async () => {
+          const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', projectId);
+          if (mounted.current) setSettings(saved);
+        }, 'slack:project')} />
+      <p className="text-sm text-muted-foreground">{install.projectId ? 'Asks from Slack run in this project, as the person who asks. Each person links their Slack account once.' : 'Choose the project Slack asks run in. Slack does not answer anyone until you choose one.'}</p>
+    </Field>}
+    {install && removing && <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The bot stops answering, everyone's Slack link ends, and Studio deletes the token and signing secret. You can connect again later." confirmLabel="Disconnect" busy={busy}
+      onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); setSettings({ ...settings, install: null }); setRemoving(false); }, 'slack:remove')} onCancel={() => setRemoving(false)} />}
     {showForm && <form className={formClass} aria-label="Connect a Slack app" onSubmit={event => {
       event.preventDefault();
       void act(async () => {
-        const saved = await saveSlack(orgId, botToken.trim(), signingSecret.trim());
+        const saved = await connectChat<{ manifest: unknown }>(orgId, 'slack', { botToken: botToken.trim(), signingSecret: signingSecret.trim() });
         if (!mounted.current) return;
         setSettings(saved); setBotToken(''); setSigningSecret(''); setEditing(false);
       });

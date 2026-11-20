@@ -55,6 +55,7 @@ import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
+import { ChatLink } from "./ChatLink";
 import { HostedDashboard } from "./auth/HostedDashboard";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
@@ -82,6 +83,7 @@ export default function App() {
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   const [emails, setEmails] = useState(() => window.location.hash === "#email");
+  const [chatLink, setChatLink] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("chatLink"));
   const [designIndex, setDesignIndex] = useState(() => isIndexHash(window.location.hash));
   useEffect(() => {
     const route = () => {
@@ -89,12 +91,14 @@ export default function App() {
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
       setEmails(window.location.hash === "#email");
+      setChatLink(parameters.get("chatLink"));
       setDesignIndex(isIndexHash(window.location.hash));
     };
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (emails) return <EmailConfirmations />;
+  if (chatLink) return <ChatLink key={chatLink} token={chatLink} />;
   if (designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;

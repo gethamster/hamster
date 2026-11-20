@@ -1,0 +1,215 @@
+//! Connect, choose the project, disconnect: an organization admin manages the organization's
+//! own app for each provider (Settings → Integrations). Credentials are taken once, proved with
+//! the provider, and kept in the secret store. Reads only say that they are set.
+use super::{Provider, ingress::request_url};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+    variables::secret_store,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, put},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use studio_identity::auth::CurrentUser;
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/chat/{provider}",
+            get(status).put(connect).delete(disconnect),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/chat/{provider}/project",
+            put(choose_project),
+        )
+}
+
+/// Checks the caller manages `org` and names a provider Studio has.
+async fn admin(state: &AppState, user: &CurrentUser, org: Uuid, provider: &str) -> AppResult<Provider> {
+    state.authz.check(user.user_id, org, org, "manage_org").await?;
+    Provider::parse(provider).ok_or(AppError::NotFound)
+}
+
+async fn status(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, provider)): Path<(Uuid, String)>,
+) -> AppResult<Json<Value>> {
+    let provider = admin(&state, &user, org, &provider).await?;
+    view(&state, org, provider).await.map(Json)
+}
+
+async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Value> {
+    let url = request_url(state.config.origin(), provider, org);
+    let row = sqlx::query(
+        "SELECT workspace_id,app_user_id,project_id,verified_at,created_at FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let install = row.map(|r| {
+        json!({
+            "workspaceId": r.get::<Option<String>, _>("workspace_id"),
+            "appUserId": r.get::<Option<String>, _>("app_user_id"),
+            "projectId": r.get::<Option<Uuid>, _>("project_id"),
+            "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
+            "connectedAt": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        })
+    });
+    Ok(json!({
+        "provider": provider.as_str(),
+        "available": secret_store::available(),
+        "requestUrl": url,
+        "setup": provider.setup(&url),
+        "install": install,
+    }))
+}
+
+/// Takes the pasted credentials, proves them with the provider, then stores them. A replaced
+/// install for the same workspace keeps its project, links and open asks.
+async fn connect(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, provider)): Path<(Uuid, String)>,
+    Json(input): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let provider = admin(&state, &user, org, &provider).await?;
+    let credentials = provider.credentials(&input)?;
+    if !secret_store::available() {
+        return Err(AppError::Unavailable(format!(
+            "Credential storage is not set up on this instance, so the {} app cannot be saved.",
+            provider.label()
+        )));
+    }
+    let connected = provider.check(&credentials).await?;
+    let install = Uuid::new_v4();
+    let token_ref = secret_store::store(install, Uuid::new_v4(), &credentials.token).await?;
+    let verification_ref = match &credentials.verification {
+        Some(secret) => Some(secret_store::store(install, Uuid::new_v4(), secret).await?),
+        None => None,
+    };
+    let mut tx = state.pool.begin().await?;
+    let replaced: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,token_reference,verification_reference",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+    let earlier: Vec<Uuid> = replaced.iter().map(|(id, _, _)| *id).collect();
+    sqlx::query(
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,verification_reference,token_reference,created_by,project_id) SELECT $1,$2,$3,$4,$5,$6,$7,$8,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)",
+    )
+    .bind(install)
+    .bind(org)
+    .bind(provider.as_str())
+    .bind(&connected.workspace_id)
+    .bind(&connected.app_user_id)
+    .bind(&verification_ref)
+    .bind(&token_ref)
+    .bind(user.user_id)
+    .bind(&earlier)
+    .execute(&mut *tx)
+    .await?;
+    // The same app's people and threads move to the new install; another workspace's do not.
+    for table in ["chat_links", "chat_asks", "chat_link_offers"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
+        ))
+        .bind(install)
+        .bind(&earlier)
+        .bind(&connected.workspace_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let ended = end_links(&mut tx, &earlier).await?;
+    tx.commit().await?;
+    revoke_secrets(replaced).await;
+    tracing::info!(%org, %install, provider = provider.as_str(), workspace = %connected.workspace_id, ended, "chat app connected");
+    view(&state, org, provider).await.map(Json)
+}
+
+/// Removing the app ends everything it allowed: its links, the members' connections made by
+/// linking, and its stored credentials.
+async fn disconnect(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, provider)): Path<(Uuid, String)>,
+) -> AppResult<StatusCode> {
+    let provider = admin(&state, &user, org, &provider).await?;
+    let mut tx = state.pool.begin().await?;
+    let removed: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,token_reference,verification_reference",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+    let ids: Vec<Uuid> = removed.iter().map(|(id, _, _)| *id).collect();
+    let ended = end_links(&mut tx, &ids).await?;
+    tx.commit().await?;
+    revoke_secrets(removed).await;
+    tracing::info!(%org, provider = provider.as_str(), ended, "chat app disconnected");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ends the links still on `installs` and the agent connections they made. Returns how many.
+async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<u64> {
+    Ok(sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=ANY($1) AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
+        .bind(installs)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected())
+}
+
+/// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.
+async fn revoke_secrets(installs: Vec<(Uuid, String, Option<String>)>) {
+    for (install, token, verification) in installs {
+        for reference in std::iter::once(token).chain(verification) {
+            if let Err(error) = secret_store::revoke(install, &reference).await {
+                tracing::warn!(%install, %error, "could not delete a replaced chat app secret");
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectChoice {
+    project_id: Uuid,
+}
+
+/// The project asks from this provider run in. Each linked member must also be able to read
+/// it; a member who cannot is told so on their next message.
+async fn choose_project(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, provider)): Path<(Uuid, String)>,
+    Json(input): Json<ProjectChoice>,
+) -> AppResult<Json<Value>> {
+    let provider = admin(&state, &user, org, &provider).await?;
+    let changed = sqlx::query(
+        "UPDATE chat_installs i SET project_id=p.id, updated_at=now() FROM projects p WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL AND p.id=$3 AND p.org_id=$1 AND p.archived_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .bind(input.project_id)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(AppError::Invalid(format!(
+            "Connect a {} app first, then choose an active project of this organization.",
+            provider.label()
+        )));
+    }
+    view(&state, org, provider).await.map(Json)
+}

@@ -358,3 +358,31 @@ pub(super) async fn reconnect(
         json!({"connection":projection(&state,grant.id,user.user_id).await?,"token":token}),
     ))
 }
+
+/// A connection Studio itself holds for a member, such as the Slack direct path's: it acts in
+/// `project` as the member, as an MCP client would, and lists and revokes like any connection.
+/// Its token is never shown, so it authenticates no client. Checks `read` on the project now.
+pub async fn create_internal(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    client_id: &str,
+    label: &str,
+) -> AppResult<Grant> {
+    let org = super::project(state, actor, project).await?;
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: client_id.to_owned(),
+    };
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, project, "read")
+        .await?;
+    insert(&mut tx, &grant, &valid_label(label)?, Some(&random()?)).await?;
+    tx.commit().await?;
+    Ok(grant)
+}

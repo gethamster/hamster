@@ -1,0 +1,216 @@
+//! Chat apps: people ask the team's agent from a chat app (Slack first; Teams, Discord next)
+//! and get answers in the same thread (scopes/slack-direct-path-v1.md).
+//!
+//! Every provider goes through the same stages, which the core runs. A provider supplies only
+//! its conventions for each stage, as the `Provider` arms below:
+//!
+//! 1. **Connect** (`setup`): an organization admin connects the organization's own app. The
+//!    provider says what to paste into it (`setup`), reads the pasted credentials
+//!    (`credentials`) and proves them with the provider (`check`). The core stores them in the
+//!    secret store, keeps one active install per organization and provider, and on replace keeps
+//!    the project, links and open asks when the workspace is the same.
+//! 2. **Choose the project** (`setup`): the admin picks the one project asks run in. Nothing is
+//!    answered until there is one.
+//! 3. **Receive** (`ingress`): a public route per provider and organization. The provider proves
+//!    the request came from it (`verify`) and reads it (`inbound`); the core refuses anything
+//!    unproven, answers handshakes, and saves each event once by the provider's event id before
+//!    it acknowledges, so retries change nothing. The route reads and returns no Studio data.
+//! 4. **Link** (`link`): a chat user is nobody in Studio until a member confirms a one-time link,
+//!    sent to that chat user privately, while signed in to Studio. Confirming gives the member
+//!    an agent connection for the provider on the install's project.
+//! 5. **Ask** (`worker`): the provider reads its event into a `Message` (`message`). The core
+//!    acts on direct messages, mentions and replies in a thread that holds an ask, and starts or
+//!    continues a Discovery ask as the linked member, through the same operations and checks an
+//!    MCP client gets. Only the person who started a thread's ask continues it.
+//! 6. **Answer** (`worker`): the core reads each open ask and posts its answer, failure or
+//!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
+//! 7. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
+//!    members' connections; a member revoking their connection ends their link.
+pub mod ingress;
+pub mod link;
+pub mod setup;
+pub mod slack;
+pub mod worker;
+
+use crate::{AppState, error::AppResult};
+use axum::http::HeaderMap;
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// The chat providers Studio has an adapter for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Slack,
+}
+
+/// Connect: what an admin pasted, as the core stores it.
+pub struct Credentials {
+    /// What the app posts with (Slack: the bot token).
+    pub token: String,
+    /// What proves a request came from the provider (Slack: the signing secret), when the
+    /// provider uses a shared secret.
+    pub verification: Option<String>,
+}
+
+/// Connect: who the credentials belong to, as the provider names them.
+pub struct Connected {
+    pub workspace_id: String,
+    pub app_user_id: String,
+}
+
+/// Receive: what a verified request carries.
+#[derive(Debug, PartialEq)]
+pub enum Inbound {
+    /// The provider checks the endpoint; the value is the answer it expects.
+    Handshake(Value),
+    /// One event to save, keyed by the provider's own id.
+    Event { event_id: String, envelope: Value },
+    /// Anything else; acknowledged, not saved.
+    Other,
+}
+
+/// Ask: one message a chat user sent the app.
+#[derive(Debug, PartialEq)]
+pub struct Message {
+    /// The provider's id of the person who sent it.
+    pub user: String,
+    /// The provider's id of the conversation (Slack channel or DM).
+    pub conversation: String,
+    /// The thread it belongs to: the thread it was sent in, or itself for a new message.
+    pub thread: String,
+    /// Whether it was sent inside an existing thread.
+    pub in_thread: bool,
+    /// The text, without the mention of the app.
+    pub text: String,
+    /// A direct conversation between the person and the app.
+    pub direct: bool,
+    /// A message that mentions the app.
+    pub mention: bool,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 1] = [Provider::Slack];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Slack => "slack",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == name)
+    }
+
+    /// The name people see, in messages and on the member's agent connection.
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Slack => "Slack",
+        }
+    }
+
+    fn setup(self, request_url: &str) -> Value {
+        match self {
+            Provider::Slack => slack::setup(request_url),
+        }
+    }
+
+    fn credentials(self, input: &Value) -> AppResult<Credentials> {
+        match self {
+            Provider::Slack => slack::credentials(input),
+        }
+    }
+
+    async fn check(self, credentials: &Credentials) -> AppResult<Connected> {
+        match self {
+            Provider::Slack => slack::check(credentials).await,
+        }
+    }
+
+    fn verify(self, verification: Option<&str>, headers: &HeaderMap, body: &[u8]) -> bool {
+        match self {
+            Provider::Slack => slack::verify(verification, headers, body),
+        }
+    }
+
+    fn inbound(self, body: &[u8]) -> Option<Inbound> {
+        match self {
+            Provider::Slack => slack::inbound(body),
+        }
+    }
+
+    fn message(self, envelope: &Value, app_user: &str) -> Option<Message> {
+        match self {
+            Provider::Slack => slack::message(envelope, app_user),
+        }
+    }
+
+    /// Posts `text` where everyone in the conversation sees it, in `thread` when given.
+    async fn post(self, install: &Install, conversation: &str, thread: Option<&str>, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::post(&install.token, conversation, thread, text).await,
+        }
+    }
+
+    /// Posts `text` that only `user` sees, in `conversation` and `thread`.
+    async fn post_private(self, install: &Install, conversation: &str, user: &str, thread: Option<&str>, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::post_private(&install.token, conversation, user, thread, text).await,
+        }
+    }
+
+    /// Posts `text` to `user` in their direct conversation with the app.
+    async fn post_direct(self, install: &Install, user: &str, text: &str) -> AppResult<()> {
+        match self {
+            // Slack opens the app's DM with a user when posted to the user's id.
+            Provider::Slack => slack::api::post(&install.token, user, None, text).await,
+        }
+    }
+}
+
+/// An active install and its posting credential.
+pub(crate) struct Install {
+    pub id: Uuid,
+    pub provider: Provider,
+    pub app_user_id: String,
+    pub token: String,
+    pub project_id: Option<Uuid>,
+}
+
+pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(provider) = Provider::parse(row.get("provider")) else {
+        return Ok(None);
+    };
+    let reference: String = row.get("token_reference");
+    Ok(Some(Install {
+        id,
+        provider,
+        app_user_id: row.get::<Option<String>, _>("app_user_id").unwrap_or_default(),
+        token: crate::variables::secret_store::read(id, &reference).await?,
+        project_id: row.get("project_id"),
+    }))
+}
+
+pub fn router() -> axum::Router<AppState> {
+    ingress::router().merge(setup::router()).merge(link::router())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Provider;
+
+    #[test]
+    fn provider_names_round_trip() {
+        for provider in Provider::ALL {
+            assert_eq!(Provider::parse(provider.as_str()), Some(provider));
+        }
+        assert_eq!(Provider::parse("irc"), None);
+    }
+}
