@@ -1875,7 +1875,7 @@ pub(crate) async fn delegate(
         return receipt(state, row.get("thread_id"), true).await;
     }
     if !start_delivery {
-        return record_only(state, &grant, conversation, op, title, &fingerprint).await;
+        return record_only(state, &grant, op, title).await;
     }
     // A small, clear request is its own scope: System publishes it as the
     // member's proposal and accepts it with their approve authority, keeping the
@@ -1987,14 +1987,13 @@ pub(crate) async fn delegate(
 }
 
 /// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the
-/// member's own client would, and records the delegation so a retry returns the same thread.
+/// member's own client would. `team_delegations` names delivery work, so nothing is recorded
+/// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
 async fn record_only(
     state: &AppState,
     grant: &agent_access::Grant,
-    conversation: Uuid,
     op: &str,
     title: &str,
-    fingerprint: &str,
 ) -> AppResult<Value> {
     let created = crate::workspace::create_thread_in_context(
         state,
@@ -2014,8 +2013,6 @@ async fn record_only(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(fingerprint).bind(thread).execute(&state.pool).await?;
     receipt(state, thread, false).await
 }
 
