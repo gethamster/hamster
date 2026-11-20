@@ -11,7 +11,6 @@
 //! stored, it expires, and finishing consumes it in the same transaction as the install swap.
 use super::{
     Provider,
-    ingress::request_url,
     link::{digest, one_time_token},
     public_origin,
     setup::{MadeApp, Secrets, Swap, admin, revoke_secrets, swap, view},
@@ -115,19 +114,24 @@ async fn start(
             ));
         }
     }
-    let origin = public_origin(&state);
-    let redirect = redirect_url(&origin, provider);
-    if !redirect.starts_with("https://") {
+    let address = super::AppAddress::of(&state, provider, org);
+    if !address.redirect_url.starts_with("https://") {
         return Err(AppError::Invalid(format!(
             "{} can reach this instance only over HTTPS, so Studio cannot make the app. Set it up by hand.",
             provider.label()
         )));
     }
-    let events = request_url(&origin, provider, org);
-    let created = provider
-        .create_app(&input.provider_token, &events, &redirect)
-        .await?;
-    match save(&state, org, provider, input.project_id, &created, &redirect).await {
+    let created = provider.create_app(&input.provider_token, &address).await?;
+    match save(
+        &state,
+        org,
+        provider,
+        input.project_id,
+        &created,
+        &address.redirect_url,
+    )
+    .await
+    {
         Ok(url) => Ok(Json(json!({ "authorizeUrl": url }))),
         Err(error) => {
             provider

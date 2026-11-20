@@ -3,9 +3,7 @@
 //! admin gives a fresh one-time provider token (never stored), Studio saves the new manifest,
 //! and when it added permissions the admin allows the app again on the consent page.
 use super::{
-    app::{Waiting, redirect_url, wait},
-    ingress::request_url,
-    public_origin,
+    app::{Waiting, wait},
     setup::{admin, revoke_secrets},
 };
 use crate::{
@@ -58,8 +56,8 @@ async fn update(
         "Studio can update only a {} app it made. Connect again to let Studio make it.",
         provider.label()
     )))?;
-    let origin = public_origin(&state);
-    let redirect = redirect_url(&origin, provider);
+    let address = super::AppAddress::of(&state, provider, org);
+    let redirect = address.redirect_url.clone();
     if !redirect.starts_with("https://") {
         return Err(AppError::Invalid(format!(
             "{} can reach this instance only over HTTPS, so Studio cannot update the app.",
@@ -68,12 +66,7 @@ async fn update(
     }
     let app_id: String = row.get("app_id");
     let added_permissions = provider
-        .update_app(
-            &input.provider_token,
-            &app_id,
-            &request_url(&origin, provider, org),
-            &redirect,
-        )
+        .update_app(&input.provider_token, &app_id, &address)
         .await?;
     let install: Uuid = row.get("id");
     if !added_permissions {

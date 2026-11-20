@@ -83,7 +83,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         "provider": provider.as_str(),
         "available": secret_store::available(),
         "requestUrl": url,
-        "setup": provider.setup(&url, &super::app::redirect_url(&origin, provider)),
+        "setup": provider.setup(&super::AppAddress::of(state, provider, org)),
         "install": install,
         "pending": super::app::pending(state, org, provider).await?,
     }))

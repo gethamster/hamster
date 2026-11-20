@@ -131,20 +131,15 @@ impl Provider {
         }
     }
 
-    fn setup(self, request_url: &str, redirect_url: &str) -> Value {
+    fn setup(self, app: &AppAddress) -> Value {
         match self {
-            Provider::Slack => slack::setup(request_url, redirect_url),
+            Provider::Slack => slack::setup(app),
         }
     }
 
-    async fn create_app(
-        self,
-        config_token: &str,
-        request_url: &str,
-        redirect_url: &str,
-    ) -> AppResult<Created> {
+    async fn create_app(self, config_token: &str, app: &AppAddress) -> AppResult<Created> {
         match self {
-            Provider::Slack => slack::create_app(config_token, request_url, redirect_url).await,
+            Provider::Slack => slack::create_app(config_token, app).await,
         }
     }
 
@@ -167,13 +162,10 @@ impl Provider {
         self,
         config_token: &str,
         app_id: &str,
-        request_url: &str,
-        redirect_url: &str,
+        app: &AppAddress,
     ) -> AppResult<bool> {
         match self {
-            Provider::Slack => {
-                slack::update_app(config_token, app_id, request_url, redirect_url).await
-            }
+            Provider::Slack => slack::update_app(config_token, app_id, app).await,
         }
     }
 
@@ -334,6 +326,40 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
 
 /// The origin providers reach: the instance's own, or `STUDIO_CHAT_PUBLIC_ORIGIN` where the
 /// instance is not public (a local stack behind a tunnel).
+/// What an organization's app is called and where the provider reaches it.
+pub(crate) struct AppAddress {
+    /// "Supabuild <instance>", so a workspace with apps from several instances tells them apart.
+    pub name: String,
+    pub request_url: String,
+    pub redirect_url: String,
+}
+
+impl AppAddress {
+    pub(crate) fn of(state: &AppState, provider: Provider, org: uuid::Uuid) -> Self {
+        let origin = public_origin(state);
+        Self {
+            name: app_name(state.config.origin()),
+            request_url: ingress::request_url(&origin, provider, org),
+            redirect_url: app::redirect_url(&origin, provider),
+        }
+    }
+}
+
+/// The app's name from the instance's own address, as the GitHub App's is.
+fn app_name(origin: &str) -> String {
+    let host = url::Url::parse(origin)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    let label: String = host
+        .as_deref()
+        .and_then(|host| host.split('.').next())
+        .unwrap_or("studio")
+        .chars()
+        .take(20)
+        .collect();
+    format!("Supabuild {label}")
+}
+
 pub(crate) fn public_origin(state: &AppState) -> String {
     studio_core::env::var("STUDIO_CHAT_PUBLIC_ORIGIN")
         .unwrap_or_else(|_| state.config.origin().to_owned())

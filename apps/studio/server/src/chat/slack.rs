@@ -3,7 +3,7 @@
 pub mod api;
 pub mod verify;
 
-use super::{Connected, Created, Credentials, Inbound, Message};
+use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 1;
+pub(crate) const MANIFEST_VERSION: i64 = 2;
 
 const BOT_SCOPES: [&str; 8] = [
     "app_mentions:read",
@@ -25,11 +25,12 @@ const BOT_SCOPES: [&str; 8] = [
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
-pub(crate) fn setup(request_url: &str, redirect_url: &str) -> Value {
-    json!({ "manifest": manifest(request_url, redirect_url) })
+pub(crate) fn setup(app: &AppAddress) -> Value {
+    json!({ "manifest": manifest(app) })
 }
 
-fn manifest(request_url: &str, redirect_url: &str) -> Value {
+fn manifest(app: &AppAddress) -> Value {
+    let (request_url, redirect_url) = (app.request_url.as_str(), app.redirect_url.as_str());
     // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
     let redirects: Vec<&str> = redirect_url
         .starts_with("https://")
@@ -38,11 +39,11 @@ fn manifest(request_url: &str, redirect_url: &str) -> Value {
         .collect();
     json!({
         "display_information": {
-            "name": "Supabuild",
+            "name": app.name,
             "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
         },
         "features": {
-            "bot_user": {"display_name": "Supabuild", "always_online": true},
+            "bot_user": {"display_name": app.name, "always_online": true},
             "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
         },
         "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": BOT_SCOPES}},
@@ -109,13 +110,9 @@ fn configuration_token(token: &str) -> AppResult<&str> {
 }
 
 /// Connect: makes the organization's app in Slack with the configuration token.
-pub(crate) async fn create_app(
-    config_token: &str,
-    request_url: &str,
-    redirect_url: &str,
-) -> AppResult<Created> {
+pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResult<Created> {
     let token = configuration_token(config_token)?;
-    let manifest = manifest(request_url, redirect_url).to_string();
+    let manifest = manifest(app).to_string();
     let response = api::request(
         token,
         "apps.manifest.create",
@@ -145,11 +142,10 @@ pub(crate) async fn create_app(
 pub(crate) async fn update_app(
     config_token: &str,
     app_id: &str,
-    request_url: &str,
-    redirect_url: &str,
+    app: &AppAddress,
 ) -> AppResult<bool> {
     let token = configuration_token(config_token)?;
-    let manifest = manifest(request_url, redirect_url).to_string();
+    let manifest = manifest(app).to_string();
     let response = api::request(
         token,
         "apps.manifest.update",
@@ -445,11 +441,22 @@ mod tests {
 
     #[test]
     fn manifest_points_slack_at_this_instance() {
-        let m = setup(
+        let address = |request: &str, redirect: &str| AppAddress {
+            name: super::super::app_name("https://edwin-org.tryhamster.dev"),
+            request_url: request.into(),
+            redirect_url: redirect.into(),
+        };
+        let m = setup(&address(
             "https://team.example.dev/api/v1/chat/slack/events/x",
             "https://team.example.dev/api/v1/chat/slack/authorized",
-        )["manifest"]
+        ))["manifest"]
             .clone();
+        // Named after its instance, so several instances' apps in one workspace are told apart.
+        assert_eq!(m["display_information"]["name"], "Supabuild edwin-org");
+        assert_eq!(
+            m["features"]["bot_user"]["display_name"],
+            "Supabuild edwin-org"
+        );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/events/x"
@@ -460,7 +467,7 @@ mod tests {
             json!(["https://team.example.dev/api/v1/chat/slack/authorized"])
         );
         // Slack refuses a plain-HTTP redirect URL, so a local stack leaves it out.
-        let local = setup("http://localhost/e", "http://localhost/a")["manifest"].clone();
+        let local = setup(&address("http://localhost/e", "http://localhost/a"))["manifest"].clone();
         assert_eq!(local["oauth_config"]["redirect_urls"], json!([]));
     }
 
