@@ -84,6 +84,7 @@ pub(crate) async fn check(credentials: &Credentials) -> AppResult<Connected> {
     }
     Ok(Connected {
         workspace_id: response["team_id"].as_str().unwrap_or_default().to_owned(),
+        workspace_name: response["team"].as_str().unwrap_or_default().chars().take(256).collect(),
         app_user_id: response["user_id"].as_str().unwrap_or_default().to_owned(),
     })
 }

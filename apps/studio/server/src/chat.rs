@@ -59,6 +59,8 @@ pub struct Credentials {
 /// Connect: who the credentials belong to, as the provider names them.
 pub struct Connected {
     pub workspace_id: String,
+    /// The workspace's name, for people to recognize it.
+    pub workspace_name: String,
     pub app_user_id: String,
 }
 

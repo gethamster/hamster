@@ -871,6 +871,7 @@ CREATE TABLE public.chat_installs (
     org_id uuid NOT NULL,
     provider text NOT NULL,
     workspace_id text,
+    workspace_name text,
     app_id text,
     app_user_id text,
     verification_reference text,
@@ -883,7 +884,8 @@ CREATE TABLE public.chat_installs (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_installs_provider_check CHECK ((provider = 'slack'::text)),
     CONSTRAINT chat_installs_token_reference_check CHECK (((char_length(token_reference) >= 1) AND (char_length(token_reference) <= 256))),
-    CONSTRAINT chat_installs_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
+    CONSTRAINT chat_installs_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256))),
+    CONSTRAINT chat_installs_workspace_name_check CHECK ((char_length(workspace_name) <= 256))
 );
 
 --

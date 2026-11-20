@@ -9,6 +9,7 @@ CREATE TABLE chat_installs (
     provider text NOT NULL CHECK (provider IN ('slack')),
     -- The provider's workspace (Slack team), app and bot user, as the provider names them.
     workspace_id text,
+    workspace_name text CHECK (char_length(workspace_name) <= 256),
     app_id text,
     app_user_id text,
     -- The shared secret that proves a request came from the provider (Slack's signing secret);

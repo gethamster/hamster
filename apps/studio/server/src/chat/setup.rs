@@ -49,7 +49,7 @@ async fn status(
 async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Value> {
     let url = request_url(state.config.origin(), provider, org);
     let row = sqlx::query(
-        "SELECT workspace_id,app_user_id,project_id,verified_at,created_at FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+        "SELECT i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -58,6 +58,8 @@ async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Valu
     let install = row.map(|r| {
         json!({
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
+            "workspaceName": r.get::<Option<String>, _>("workspace_name"),
+            "linkedPeople": r.get::<i64, _>("linked"),
             "appUserId": r.get::<Option<String>, _>("app_user_id"),
             "projectId": r.get::<Option<Uuid>, _>("project_id"),
             "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
@@ -106,7 +108,7 @@ async fn connect(
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,verification_reference,token_reference,created_by,project_id) SELECT $1,$2,$3,$4,$5,$6,$7,$8,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,created_by,project_id) SELECT $1,$2,$3,$4,NULLIF($10,''),$5,$6,$7,$8,(SELECT project_id FROM chat_installs WHERE id=ANY($9) LIMIT 1)",
     )
     .bind(install)
     .bind(org)
@@ -117,6 +119,7 @@ async fn connect(
     .bind(&token_ref)
     .bind(user.user_id)
     .bind(&earlier)
+    .bind(&connected.workspace_name)
     .execute(&mut *tx)
     .await?;
     // The same app's people and threads move to the new install; another workspace's do not.

@@ -4,7 +4,7 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { workspaceId: string | null; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`).
