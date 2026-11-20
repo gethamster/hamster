@@ -111,7 +111,7 @@ actively on it, and otherwise offer a claim note. Follow the guidance and terms 
 knowledge context returns, and stop before coding against an accepted decision. Save
 each lesson as its own note, raise real design choices as decision proposals, and close
 out with the change raised through Our Git (never GitHub), a short result and the claim
-released. Never open a thread with no agent to mark local work. Talk to the developer in
+released. Do not open a thread to mark local work. Talk to the developer in
 plain words, never naming tools, paths or ids, and publish nothing without their
 go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt these
 steps and stay quiet when Supabuild is not connected.
