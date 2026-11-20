@@ -295,7 +295,9 @@ pub(crate) async fn request_suspension(
         )));
     }
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let checkpoint = match args.get("draftCheckpoint") {
         Some(_) => text(args, "draftCheckpoint", 64)?.to_owned(),
@@ -415,7 +417,9 @@ pub(crate) async fn record_coding(
         ));
     }
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let turn = args["turn"]
         .as_i64()

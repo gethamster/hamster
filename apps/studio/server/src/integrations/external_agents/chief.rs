@@ -411,8 +411,8 @@ fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
     let started = started_threads(turn, origin);
     let threads = match started.len() {
         0 => String::new(),
-        1 => " It had started 1 delivery thread.".to_owned(),
-        count => format!(" It had started {count} delivery threads."),
+        1 => " It had started 1 thread.".to_owned(),
+        count => format!(" It had started {count} threads."),
     };
     report["summary"] = json!(match (
         steps,
@@ -994,7 +994,7 @@ mod tests {
         assert_eq!(report["stepsCompleted"], 2);
         assert_eq!(
             report["summary"],
-            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 delivery thread."
+            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 thread."
         );
         assert_eq!(
             started,

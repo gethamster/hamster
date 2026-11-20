@@ -132,7 +132,7 @@ variable it does not know. On hosted Kubernetes the origin is the `studio-proxy`
 sidecar, so Studio's token checks do not leave its pod's network path to the tenant's
 identity service.
 
-The agent binary (the delivery thread owner, the native runtime and their OpenShell
+The agent binary (the thread owner, the native runtime and their OpenShell
 calls) reads the origin from `SYSTEM_ISSUER_TRANSPORT_ORIGIN`, under the same rules,
 when its identity file names none. `SYSTEM_ISSUER_TRANSPORT_CA_FILE` names the PEM CA
 certificate for an HTTPS origin. The CA file is public, so it may be a shared,

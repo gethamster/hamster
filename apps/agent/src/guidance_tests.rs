@@ -168,11 +168,11 @@ fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
     // delivery step that does not exist, reading a delivered message as delivered work.
     let chief = flat("agent/instructions.md");
     assert!(chief.contains(
-        "In a project whose repositories are on GitHub, the thread's minion pushes the branch and opens the pull request as the GitHub account of the member who started the thread."
+        "In a project whose repositories are on GitHub, the thread's delivery sandbox pushes the branch and opens the pull request as the GitHub account of the member who started the thread."
     ));
     assert!(!chief.contains("nothing in Studio pushes for it"));
     assert!(source("src/capabilities.rs").contains(
-        "A thread's deliveries are messages to its minion: delivered means the minion received the message. Pushed or completed work shows in the thread's status."
+        "A thread's deliveries are messages to its delivery sandbox: delivered means the delivery sandbox received the message. Pushed or completed work shows in the thread's status."
     ));
 }
 

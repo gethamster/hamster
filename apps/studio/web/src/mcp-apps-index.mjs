@@ -82,7 +82,7 @@ export const SURFACES = [
     ],
   },
   {
-    id: "thread", name: "Delivery thread", tool: "show_thread",
+    id: "thread", name: "Thread", tool: "show_thread",
     states: [
       { id: "working", label: "Working", result: "thread-working.shaped" },
       { id: "question", label: "Needs input", result: "thread-question.shaped" },
@@ -101,7 +101,7 @@ export const SURFACES = [
     ],
   },
   {
-    id: "threads", name: "Delivery threads", tool: "show_thread",
+    id: "threads", name: "Threads", tool: "show_thread",
     states: [
       { id: "list", label: "Threads", result: "threads-list.shaped" },
       { id: "empty", label: "Empty", result: "threads-empty.shaped" },

@@ -402,7 +402,7 @@ and crash-after-send recovery, external channels and Studio acceptance are unrun
 Minions journal no committed-runtime observations and have no observation spool:
 they hold no broker authority, so Studio reads their committed inputs from the session.
 
-The Discovery workspace and delivery thread images use the same `system-agent`
+The Discovery workspace and delivery sandbox images use the same `system-agent`
 executable. Its prepared binding selects the corresponding isolated authored
 role: `workspace` uses Discovery and `thread` uses Delivery. For offline
 compilation or inspection, set `SYSTEM_AGENT_ROLE=delivery`; runtime selection

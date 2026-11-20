@@ -26,7 +26,7 @@ try {
   await panel('failed').getByText(/An authorized teammate can retry it/).first().waitFor();
   assert.equal(await panel('failed').getByText(/^Waiting for/).count(), 0, 'Failed work waits for a retry, not an answer');
 
-  await panel('spend').getByText('Cost on your bill: about $0.51 · models about $0.03 (184k tokens) · environment about $0.48 (3.0 h) · estimate', { exact: true }).waitFor();
+  await panel('spend').getByText('Cost on your bill: about $0.51 · models about $0.03 (184k tokens) · delivery sandbox about $0.48 (3.0 h) · estimate', { exact: true }).waitFor();
   assert.equal(await panel('waiting').getByText(/^Cost on your bill:/).count(), 0, 'Work without metered calls shows no cost');
 
   // The status line lives above the thread composer, not here.

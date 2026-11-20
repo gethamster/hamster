@@ -445,7 +445,7 @@ async fn the_task_names_knowledge_files_and_code_by_path_and_carries_the_request
         .find(|call| call.starts_with("start:"))
         .unwrap();
     for needle in [
-        "delivery thread 0c69d7a4",
+        "System thread 0c69d7a4",
         "/sandbox/.coding/delivery.md",
         "- Fix the Release tabs: /sandbox/knowledge/scopes/fix-release-tabs.md",
         "- Reuse routing: /sandbox/knowledge/decisions/reuse-routing.md",

@@ -5,7 +5,7 @@ attempts, and pending questions. Preserve the exact artifact and review referenc
 returned by owning operations.
 
 When a follow-up needs unpublished code from a prior delivery, preserve its exact
-checkpoint instead of recreating the implementation. In the delivery thread,
+checkpoint instead of recreating the implementation. In the delivery sandbox,
 check out the required repositories, then use `restore_code_checkpoint` with the
 recorded checkpoint ID before editing. Inspect every repository's restore status;
 `kept_existing` does not mean the saved code was restored. Validate the restored

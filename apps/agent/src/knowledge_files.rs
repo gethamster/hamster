@@ -511,7 +511,7 @@ pub async fn execute(
                     | Input::Accepted { .. }
                     | Input::Suspend {}
             ),
-        "Thread minions have a read-only knowledge copy; ask Chief to change scope"
+        "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
     let authority = client.context().await?;
     let drafts = authority

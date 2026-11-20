@@ -113,7 +113,9 @@ pub(crate) async fn save(
     args: &Value,
 ) -> AppResult<Value> {
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let digest = hex64(args, "digest")?;
     let storage = Storage::configured()?;

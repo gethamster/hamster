@@ -215,7 +215,7 @@ instead of a path is refused and pointed at `search knowledge?q=<words>`, and `f
 `read knowledge/<documentId>`.
 
 Results that name a knowledge document (`read knowledge`, `search knowledge?q=`,
-`read knowledge/<documentId>`) or a delivery thread (`read threads`,
+`read knowledge/<documentId>`) or a thread (`read threads`,
 `read threads/<threadId>`) carry a `studioUrl` on Studio's public origin. Some steps are
 a person's, such as accepting a proposal; a client hands them that link. It grants
 nothing by itself.
@@ -339,7 +339,7 @@ learned and reviewed by Studio from the team's conversations and code and change
 people in Studio; it can't be changed here. See
 [ADR 0012](../../../docs/adr/0012-product-vocabulary.md).
 
-## Delivery threads
+## Threads
 
 Threads are started by asking Chief. `read threads` lists them.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
@@ -347,7 +347,7 @@ validation runs, deliveries, open questions and respondents; `attention.waitingF
 says what the thread needs and whether a person must act. For proposals brought to the
 thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
-A delivery agent runs unattended, so it does not wait for a person at the harness's token
+A delivery sandbox runs unattended, so it does not wait for a person at the harness's token
 limit per session (1M input or 100k output tokens). System approves each new window until the
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
@@ -359,7 +359,7 @@ continues; nothing resumes on its own. When their connection itself ended (revok
 expired, or its home project archived), no retry can continue the thread: its progress says
 so, and new work starts as a new ask.
 
-`message threads/<threadId>?key=<key>` steers the thread's delivery agent with
+`message threads/<threadId>?key=<key>` steers the thread's delivery sandbox with
 the guidance in `body`. Finished, failed or blocked work takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
@@ -369,12 +369,12 @@ that the thread cannot continue. `create threads/<threadId>/deliveries/<delivery
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
-the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
+the delivery sandbox's bindings are revoked and the lifecycle owner deletes it, and it
 takes no more messages, answers or retries. It needs `execute` on the thread, not the
 owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
-thread command does the same for a delivery thread.
+thread command does the same for a thread.
 
-In Studio, the thread's composer steers the delivery agent the same way while the agent
+In Studio, the thread's composer steers the delivery sandbox the same way while it
 can take a message: the delivery is queued, running or waiting for a message, and no
 question is open. The message goes to the agent as text. Only a member who may comment
 on and execute the thread can send it, and their `execute` authority is checked again

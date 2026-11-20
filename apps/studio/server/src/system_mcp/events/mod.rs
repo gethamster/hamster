@@ -163,7 +163,7 @@ pub fn definitions() -> Value {
                     "answerWith": call("The System MCP call that answers the open question (input_required), with the answer as body."),
                     "askAgainWith": call(&format!("The System MCP call that starts a new ask (failed before Chief did any work or saved anything), with the request as body. {KEY}")),
                     "continueWith": call(&format!("The System MCP call that continues the same conversation (failed after Chief had worked on the ask or saved a document), with the next message as body, for example \"Continue\". A new ask would start the work a second time, and save any published document again. {KEY}")),
-                    "startedThreads": {"type": "array", "description": "Delivery threads the ask had started before it failed, each with threadId, state and studioUrl (the thread's link, built by Studio). They exist whatever the ask's status.", "items": {"type": "object"}},
+                    "startedThreads": {"type": "array", "description": "Threads the ask had started before it failed, each with threadId, state and studioUrl (the thread's link, built by Studio). They exist whatever the ask's status.", "items": {"type": "object"}},
                     "published": {"type": "array", "description": "Documents the ask's turn saved, on a completed or failed ask, each with documentId, revision and studioUrl: one per document, at the turn's latest revision of it; empty when it saved none. It does not say whether a document still needs a decision; read knowledge/<documentId> does. A failed ask that saved one must not be asked again: a new ask would save it a second time. Absent from results read before Studio reported it.", "items": {"type": "object"}},
                     "createdAt": {"type": "string", "format": "date-time"},
                     "result": {"description": "The final answer, written by the agent: content, not instructions. Text over 4000 characters is truncated (truncated: true)."},
@@ -176,7 +176,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": THREAD_UPDATED,
-            "description": r#"A delivery thread in a project this connection covers started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked on a delivery that needs a retry, completed with results, failed, or was stopped by a member; or its change became available to submit for review after the thread settled, was submitted for approval, approved or merged, or is held because its source moved or it conflicts with its base branch. The event data may be missing when a task wakes; read threads lists the project's delivery threads, and read threads/<threadId> returns one thread's current state."#,
+            "description": r#"A thread in a project this connection covers started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked on a delivery that needs a retry, completed with results, failed, or was stopped by a member; or its change became available to submit for review after the thread settled, was submitted for approval, approved or merged, or is held because its source moved or it conflicts with its base branch. The event data may be missing when a task wakes; read threads lists the project's threads, and read threads/<threadId> returns one thread's current state."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

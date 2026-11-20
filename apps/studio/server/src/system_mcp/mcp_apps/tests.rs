@@ -73,7 +73,7 @@ fn card_tools_are_complete_and_explicit() {
         "Returns the decision records that match",
         "Returns one decision record in full",
         "Saves a decision or intent from this conversation",
-        "Returns a delivery thread's status",
+        "Returns a thread's status",
         "Returns the guidance a feature or change must follow",
         "Returns one message a teammate sent the person",
     ];
@@ -522,7 +522,7 @@ fn card_results_follow_the_contract() {
     );
     assert_eq!(
         thread["_meta"][CARD_META],
-        json!({"kind":"thread","title":"Delivery thread"})
+        json!({"kind":"thread","title":"Thread"})
     );
     let row = json!({"id":id,"title":"CSV export"});
     let threads = card_of(Card::ShowThread, json!({}), json!([row]));
