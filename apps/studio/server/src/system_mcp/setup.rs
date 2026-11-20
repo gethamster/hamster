@@ -19,17 +19,14 @@ pub const SUBSCRIPTION_START: &str = "providers.subscription.start";
 pub const SUBSCRIPTION_CODE: &str = "providers.subscription.code";
 pub const SUBSCRIPTION_STATUS: &str = "providers.subscription.status";
 pub const PROJECT_CREATE: &str = "projects.create";
-/// A member opens a thread for work done outside Supabuild; no agent starts.
-pub const THREAD_CREATE: &str = "threads.create";
 /// The operations [`execute`] runs: the server's dispatch and the setup eval share this list.
-pub const OPERATIONS: [&str; 7] = [
+pub const OPERATIONS: [&str; 6] = [
     GITHUB_CONNECT,
     GITHUB_LINK,
     SUBSCRIPTION_START,
     SUBSCRIPTION_CODE,
     SUBSCRIPTION_STATUS,
     PROJECT_CREATE,
-    THREAD_CREATE,
 ];
 
 pub(super) async fn execute(
@@ -64,7 +61,6 @@ pub(super) async fn execute(
         PROJECT_CREATE => {
             create_project(state, grant, args["body"].as_str().unwrap_or_default()).await
         }
-        THREAD_CREATE => create_thread(state, grant, args).await,
         op if super::models::OPERATIONS.contains(&op) => {
             super::models::execute(state, grant, op, args).await
         }
@@ -82,38 +78,6 @@ fn attempt_id(args: &Value) -> AppResult<Uuid> {
         .ok_or_else(|| {
             AppError::Invalid("The attempt id must be the attemptId from the sign-in.".into())
         })
-}
-
-/// `create threads`: the same thread the Studio new-thread page opens, under the member's own
-/// `create` permission on the grant's project. It starts no agent, so work done elsewhere (a
-/// branch built locally) gets a thread to push to and review in. The key makes a retry
-/// return the same thread.
-async fn create_thread(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
-    let key = args["operationId"].as_str().unwrap_or_default();
-    let operation = super::tools::change_operation(THREAD_CREATE, grant, key);
-    let thread = crate::workspace::create_thread_as(
-        state,
-        grant.actor_id,
-        crate::workspace::CreateThread {
-            org_id: grant.org_id,
-            project_id: Some(grant.project_id),
-            idea: args["idea"].as_str().unwrap_or_default().to_owned(),
-            thread_kind: "work".into(),
-            parent_thread_ids: Vec::new(),
-            operation_id: operation.to_string(),
-            attachment_ids: Vec::new(),
-        },
-    )
-    .await?;
-    let id = thread["id"].as_str().unwrap_or_default();
-    let branch = format!("threads/{id}");
-    Ok(json!({
-        "threadId": id,
-        "title": thread["title"],
-        "branch": branch,
-        "studioUrl": super::links::thread(state.config.origin(), id),
-        "next": format!("No agent works on this thread. Push the work to the branch {branch} of the project's Our Git repository; it then shows as this thread's Source change, which read changes lists for review. To have an agent do the work instead, create discovery with the request."),
-    }))
 }
 
 async fn require_admin(state: &AppState, grant: &Grant) -> AppResult<()> {

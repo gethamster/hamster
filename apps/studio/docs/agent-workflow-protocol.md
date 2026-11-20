@@ -176,8 +176,7 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief. `create threads` only opens a thread with no agent, for work
-done elsewhere (a branch pushed to `threads/<threadId>`); it starts no delivery. A whole new document or
+Work starts through Chief: there is no way to create a thread. A whole new document or
 rule the person gives is published directly with `create knowledge/<document path>`, as a
 proposal when it is a decision; Chief drafts or checks what the person asks it to and
 changes existing knowledge. Both paths need the person's edit permission. A person's
