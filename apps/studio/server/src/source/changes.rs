@@ -932,6 +932,9 @@ struct ThreadSubmission {
     head_sha: String,
     repository_id: Option<Uuid>,
     operation_id: Option<Uuid>,
+    // The intelligence relay inserts this field; team_work verifies it before dispatch.
+    #[serde(rename = "_minionBinding")]
+    _minion_binding: Option<Uuid>,
 }
 
 /// A delivery thread's own pushed head, submitted for review from its sandbox. The change is
@@ -1074,6 +1077,20 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_submission_accepts_verified_relay_metadata() {
+        let head = "d1705b233cc16578a39da53e0598871c66c5931b";
+        let mut args = json!({"headSha": head, "_minionBinding": Uuid::new_v4()});
+        let input: ThreadSubmission = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(input.head_sha, head);
+        assert!(input.repository_id.is_none());
+        assert!(input.operation_id.is_none());
+
+        // Transport metadata must not turn off strict validation of model arguments.
+        args["threadId"] = json!(Uuid::new_v4());
+        assert!(serde_json::from_value::<ThreadSubmission>(args).is_err());
+    }
 
     /// A thread that pushed again (it merged the base branch to resolve conflicts) resubmits
     /// the new head as its own submission; a retry of one head is the same submission.

@@ -327,7 +327,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 101] = [
+pub(super) static ROUTES: [Route; 102] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -443,6 +443,16 @@ pub(super) static ROUTES: [Route; 101] = [
             Query::Int("offset", "offset"),
         ],
         ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // A thread with no agent run, for work done elsewhere; the key replays the same thread.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("idea"),
+        ..base(
+            &[Seg::Lit("threads")],
+            crate::system_mcp::setup::THREAD_CREATE,
+        )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -1528,7 +1538,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
-            ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
+            ("threads", Verb::Create) => "Open a thread with no agent with create threads?key=<key> and the idea as body; to have an agent do the work, create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
             ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),

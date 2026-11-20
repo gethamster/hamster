@@ -53,7 +53,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
       {decidable && <div className="document-history-notice" role="status"><span>Proposal waiting for your decision</span><Button variant="secondary" size="sm" onClick={() => setSection("review")}>Review and decide</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
-        readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />
+        readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} omitTitle={draft.title} />} />
       <details className="knowledge-document-details"><summary>Document details</summary>
         <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
         <Button variant="ghost" size="sm" onClick={() => void copyId()}><Copy size={16} />Copy document ID</Button>
@@ -76,7 +76,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     </ul></>}
     {section === "review" && <>
       <PanelContentHeader title={view.document.title || (decidable ? "Review proposal" : "Agent guidance")} />
-      <MarkdownView content={splitFrontmatter(view.document.content).body} frontmatter={false} />
+      <MarkdownView content={splitFrontmatter(view.document.content).body} frontmatter={false} omitTitle={view.document.title ?? undefined} />
       <p className="document-review-prompt">{decidable
         ? "Use this version as guidance for agents working on this project?"
         : "Agents follow this version as project guidance. You can stop using it while keeping its history."}</p>
