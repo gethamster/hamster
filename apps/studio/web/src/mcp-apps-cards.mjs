@@ -931,6 +931,20 @@ export function rereadOutcome(outcome, card) {
     : { done: false, message: CARD_WORDS.changed, retry: true, refresh: false, calm: true };
 }
 
+/** The states a change reaches by passing the step the person clicked: Submit sends it for approval, Approve merges it. */
+const PAST_STEP = { submit: ["pending", "approved", "merging", "merged"], approve: ["approved", "merging", "merged"] };
+
+/** A refused Submit or Approve after the card re-read the thread (`read`, null when it couldn't be read). Studio refuses
+ * a click made at an earlier head, so a change still at the clicked step is offered again under a new operation. One
+ * past it (an earlier attempt of this click landed, or someone else acted) is done. Any other re-read (a blocker
+ * appeared, the person lost access, the change is held or gone) means the step did not happen: the refusal stands, and
+ * the card says what Studio said. */
+export function settleChangeOutcome(outcome, read, action) {
+  if (outcome.done || !read) return outcome;
+  if (changeStep(read.change).act === action) return { ...outcome, retry: true, calm: true, studioUrl: undefined };
+  return PAST_STEP[action].includes(read.change?.state) ? { done: true, message: "", retry: false, refresh: false } : outcome;
+}
+
 /** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so
  * a decision that landed but whose answer was lost replays instead of conflicting; the other action starts a new one. */
 export function operationFor(pending, action, mint) {

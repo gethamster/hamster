@@ -7,7 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl,
+  captureStudioUrl, settleChangeOutcome,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -554,6 +554,41 @@ test("a change action's refusal reads in the thread card's words", () => {
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
   assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
   assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
+});
+
+test("a refused Submit or Approve is done only when the re-read shows the change past that step", () => {
+  const refusal = (code, recovery) => decideOutcome({ structuredContent: { error: { code, recovery } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
+  const conflict = refusal("conflict", "This change moved since you looked. Review it again.");
+  const gone = refusal("not_found", "This change is gone or already handled.");
+  const done = { done: true, message: "", retry: false, refresh: false };
+  const read = (state, extra) => delivered(change(state, extra));
+  // The refusal stands when the re-read still offers nothing to settle: a blocker, lost access, a held or missing change.
+  const blocked = read("pending", { canApprove: false, blockers: ["Checks have not passed."] });
+  const lostApprove = read("pending", { canApprove: false, access: { review: true, approve: false } });
+  const lostReview = read("available", { canReview: false, access: { review: false, approve: false } });
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostApprove, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("held"), "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostReview, "submit"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("rejected"), "submit"), conflict);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "approve"), gone);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "submit"), gone);
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve").message, "This change moved since you looked. Review it again.");
+  // A host refusal keeps its flag, so the same click replays.
+  const host = decideOutcome(hostRefused(), CHANGE_URL("x"), THREAD_WORDS);
+  assert.equal(settleChangeOutcome(host, blocked, "approve"), host);
+  assert.equal(settleChangeOutcome(host, read("held"), "approve").host, true);
+  // A change past the clicked step is done, as the earlier attempt or someone else's action left it.
+  for (const state of ["pending", "approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state, { canApprove: false }), "submit"), done, `submit, now ${state}`);
+  for (const state of ["approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state), "approve"), done, `approve, now ${state}`);
+  assert.deepEqual(settleChangeOutcome(gone, read("merged"), "approve"), done);
+  // Still at the clicked step (it moved to a new head): offered again, calmly, under a new operation.
+  const again = settleChangeOutcome(conflict, read("pending"), "approve");
+  assert.deepEqual([again.done, again.retry, again.calm, again.studioUrl, again.message], [false, true, true, undefined, conflict.message]);
+  assert.deepEqual([settleChangeOutcome(conflict, read("available"), "submit").retry, settleChangeOutcome(conflict, read("available"), "submit").calm], [true, true]);
+  // No usable re-read, or a success: nothing to settle.
+  assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
+  assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {
