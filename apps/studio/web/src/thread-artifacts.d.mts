@@ -1,0 +1,24 @@
+import type { KnowledgeProposal, LocalSession, ThreadDetail } from './thread-shapes';
+
+export type KnowledgeStanding = 'proposed' | 'accepted' | 'rejected' | 'superseded' | 'retired' | 'reference';
+
+export type ChangeOrigin =
+  | { from: 'sandbox'; branch: null; raisedBy: null; words: string }
+  | { from: 'branch'; branch: string; raisedBy: string | null; words: string };
+
+export type KnowledgeArtifact = {
+  kind: 'knowledge'; key: string; title: string; path: string | null; standing: KnowledgeStanding; label: string;
+  /** Opens in the thread's document view; null for a proposal no artifact shows. */
+  artifactId: string | null;
+  /** The Knowledge page at the proposed revision, for a proposal. */
+  href: string | null;
+  proposal: KnowledgeProposal | null;
+};
+export type ChangeArtifact = { kind: 'change'; key: string; title: string; state: string; label: string; origin: ChangeOrigin; href: string };
+export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; progress: string | null; workspace: string | null; href: string | null; linkLabel: string | null };
+export type ThreadArtifact = KnowledgeArtifact | ChangeArtifact | SandboxArtifact;
+
+export function changeOrigin(change: { sourceBranch?: string | null; branch?: string | null; raisedBy?: string | null; requestedBy?: string | null }): ChangeOrigin;
+export function threadArtifacts(thread: Pick<ThreadDetail, 'id' | 'projectId' | 'records' | 'knowledgeProposals' | 'teamWork'>): ThreadArtifact[];
+export function roleWords(role: string): string;
+export function involvedPeople(thread: Pick<ThreadDetail, 'members'> & { localSessions?: LocalSession[] | unknown }): { id: string; name: string; detail: string }[];
