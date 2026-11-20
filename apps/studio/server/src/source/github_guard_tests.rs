@@ -37,6 +37,7 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
             .bind(org)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,404,'stale','Organization')").bind(org).execute(&pool).await?;
         let (_, api) = GitHub::serve().await?;
@@ -117,6 +118,7 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
             .bind(org)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
         let (github, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
@@ -508,6 +510,7 @@ async fn postgres_a_replace_whose_write_fails_changes_nothing() -> anyhow::Resul
             .bind(org)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
         link(&pool, actor, "writer").await?;
         let (_, api) = GitHub::serve().await?;
@@ -576,6 +579,7 @@ async fn postgres_a_member_lists_and_binds_only_what_they_reach() -> anyhow::Res
             .bind(org)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
@@ -624,6 +628,7 @@ async fn postgres_in_access_mode_only_a_member_linked_there_who_can_push_binds()
             .bind(org)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'owner-7','Organization')").bind(org).execute(&pool).await?;
         let (_, api) = GitHub::serve().await?;
         let stand_in = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
@@ -681,6 +686,7 @@ async fn two_members(
         .bind(name)
         .execute(pool)
         .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(pool).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(pool).await?;
     Ok((state, manager, other, org, project))
 }

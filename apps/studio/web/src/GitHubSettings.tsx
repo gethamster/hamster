@@ -15,7 +15,7 @@ import { Field, FormSection, formValue, reloadWarning } from './admin/AdminContr
 import { useMountEffect } from './hooks/useMountEffect';
 import {
   connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
-  linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, returnToHamsterGitHubApp, saveOwnGitHubApp,
+  linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, loadGitHubProject, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
 } from './github';
@@ -156,8 +156,9 @@ export function GitHubOrganization({ orgId, manageApp = false }: { orgId: string
 }
 
 /** Project: select repositories from the organization's connected installations. `onSaved` gets whether the GitHub reload after a save loaded. */
-export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: (github: Promise<boolean>) => Promise<unknown> }) {
-  return <GitHubSettings key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} onSaved={onSaved} />;
+/** `canConnect`: the member administers the organization, so may connect GitHub installations. Choosing repositories needs only the project. */
+export function GitHubProject({ orgId, projectId, onSaved, canConnect = true }: { orgId: string; projectId: string; onSaved?: (github: Promise<boolean>) => Promise<unknown>; canConnect?: boolean }) {
+  return <GitHubSettings key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} onSaved={onSaved} canConnect={canConnect} />;
 }
 
 const switchedNotice = 'Every member must connect GitHub again.';
@@ -280,7 +281,7 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
   </section>;
 }
 
-function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgId: string; projectId?: string; manageApp?: boolean; onSaved?: (github: Promise<boolean>) => Promise<unknown> }) {
+function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConnect = true }: { orgId: string; projectId?: string; manageApp?: boolean; onSaved?: (github: Promise<boolean>) => Promise<unknown>; canConnect?: boolean }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [appData, setAppData] = useState<GitHubAppData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -300,7 +301,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
     loading.current = controller;
     const signal = controller.signal;
     const [organization, app] = await Promise.all([
-      settleRead({ load: loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: setData, setError: setLoadError, report }),
+      settleRead({ load: projectId ? loadGitHubProject(orgId, projectId, signal) : loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: setData, setError: setLoadError, report }),
       !projectId && manageApp ? settleRead({ load: loadGitHubApp(signal), signal, mounted, loaded: appLoaded, apply: setAppData, setError: setAppError, report }) : true,
     ]);
     return organization && app;
@@ -352,7 +353,8 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
-    {!waiting && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
+    {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
+    {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}
   </div>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />

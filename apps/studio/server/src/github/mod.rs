@@ -68,6 +68,10 @@ pub fn router() -> Router<AppState> {
             get(repositories::overview),
         )
         .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            get(repositories::project_overview),
+        )
+        .route(
             "/api/v1/admin/organizations/{org}/github/installations",
             post(flows::install),
         )

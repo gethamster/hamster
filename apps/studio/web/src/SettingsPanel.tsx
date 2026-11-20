@@ -142,9 +142,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
   const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
   const canManageAccess = !!projects.find(project => project.id === activeProjectId)?.canManageAccess;
+  const canManageSource = !!projects.find(project => project.id === activeProjectId)?.canManageSource;
   const orgPages = orgId ? organizationPages.filter(item => item.id === "access" ? canManageAccess : managesOrg) : [];
-  // Every project member reads Dependencies and Telemetry; their actions check project permissions.
-  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry");
+  // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
+  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry" || (p.id === "source" && canManageSource));
   const instPages = instancePages.filter(p => ["updates", "networks", "build-providers"].includes(p.id) ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);

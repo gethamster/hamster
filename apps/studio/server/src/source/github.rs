@@ -69,7 +69,7 @@ pub(super) async fn select(
     Ok(Json(saved))
 }
 
-/// Set a project's repositories, as `actor` with `manage_org`. Existing binders
+/// Set a project's repositories, as `actor` with `git_merge` on the project. Existing binders
 /// stay unchanged; a new repository or one whose binder was deleted binds to the
 /// actor, who must reach it and be able to push to it now. A repository left out
 /// is removed. Every choice comes from one installation this organization connected.
@@ -80,7 +80,7 @@ pub(crate) async fn save(
     project: Uuid,
     repositories: Vec<Selected>,
 ) -> AppResult<Value> {
-    state.authz.check(actor, org, org, "manage_org").await?;
+    state.authz.check(actor, org, project, "git_merge").await?;
     let app = GitHubApp::configured().await?;
     save_with(state, &app, actor, org, project, repositories).await
 }
@@ -106,7 +106,7 @@ struct Bind {
     moved: bool,
 }
 
-/// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
+/// [`save`] once `actor` passed the outer `git_merge` check, against `app`.
 pub(crate) async fn save_with(
     state: &AppState,
     app: &GitHubApp,
@@ -295,7 +295,7 @@ pub(crate) async fn save_with(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, actor, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
     let exists: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM projects WHERE org_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE",

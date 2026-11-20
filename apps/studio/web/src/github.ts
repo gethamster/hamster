@@ -31,6 +31,8 @@ export const loadGitHubAccount = (signal?: AbortSignal) => request<GitHubAccount
 export const linkGitHubAccount = () => request<{ redirectUrl: string }>('/api/v1/github/account/link', { method: 'POST' });
 export const unlinkGitHubAccount = () => request<void>('/api/v1/github/account', { method: 'DELETE' });
 export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/github`, { signal });
+/** What a member who manages one project's repositories may choose from, with only that project's selection. */
+export const loadGitHubProject = (org: string, project: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/projects/${project}/github`, { signal });
 export const connectGitHubInstallations = (org: string) => request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
 export const disconnectGitHubInstallation = (org: string, installation: number) => request<void>(`${admin(org)}/github/installations/${installation}`, { method: 'DELETE' });
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>

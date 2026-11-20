@@ -59,6 +59,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(slug)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(id).bind(org).execute(&pool).await?;
     }
     let user = CurrentUser {
         user_id: actor,
@@ -80,7 +81,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Json(input("main"))
         )
         .await,
-        Err(AppError::NotFound)
+        // A project that does not exist has no Git permission to check.
+        Err(AppError::NotFound | AppError::Forbidden)
     ));
     assert!(matches!(
         enroll(

@@ -89,7 +89,7 @@ async function run(theme) {
       return reply(route, { projectId: 'project-1', repositories: projectRepositories.map(repository => repository.fullName) });
     }
     if (path.startsWith('/api/v1/admin/github/app')) return reply(route, { ...app, connected });
-    if (path === '/api/v1/admin/organizations/org-1/github') {
+    if (path === '/api/v1/admin/organizations/org-1/github' || path === '/api/v1/admin/organizations/org-1/projects/project-1/github') {
       organizationLoads++;
       if (organizationFailure) return reply(route, { error: organizationFailure.error }, organizationFailure.status);
       if (failNextOrganizationLoad) {

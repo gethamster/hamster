@@ -44,7 +44,7 @@ pub(crate) async fn create_repository(
     operation: Uuid,
     name: &str,
 ) -> AppResult<Value> {
-    require_admin(state, actor, org).await?;
+    state.authz.check(actor, org, project, "git_merge").await?;
     if !create::available() {
         return Err(AppError::NotConfigured(
             "Our Git is not available on this installation, so Supabuild cannot create a repository there. Ask an installation administrator to set it up.".into(),

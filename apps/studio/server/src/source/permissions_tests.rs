@@ -1,4 +1,7 @@
 use super::*;
+use crate::source::{
+    agent, catalog, create, github, our_git, revisions as source_revisions, status,
+};
 use sqlx::PgPool;
 
 async fn member(pool: &PgPool, org: Uuid, actions: &[&str]) -> anyhow::Result<CurrentUser> {
@@ -28,6 +31,74 @@ async fn member(pool: &PgPool, org: Uuid, actions: &[&str]) -> anyhow::Result<Cu
     })
 }
 
+fn refused<T>(result: &AppResult<T>) -> bool {
+    matches!(result, Err(AppError::Forbidden))
+}
+
+/// Whether `user` is refused each project repository operation: creating, choosing
+/// GitHub repositories, the source status, the selectable list and merged revisions.
+async fn project_repositories_refused(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    user: CurrentUser,
+) -> [bool; 5] {
+    let path = || Path((org, project));
+    [
+        refused(
+            &create::create_in(
+                state,
+                user,
+                org,
+                project,
+                create::Creation::named(Uuid::nil(), "fixture"),
+            )
+            .await,
+        ),
+        refused(&github::save(state, user.user_id, org, project, Vec::new()).await),
+        refused(&status::get(State(state.clone()), user, path()).await),
+        refused(&catalog::list(State(state.clone()), user, path()).await),
+        refused(&source_revisions::recent(State(state.clone()), user, path()).await),
+    ]
+}
+
+/// Whether `user` is refused what stays with the organization's administrators:
+/// enrolling with an installation or a pasted token, and exporting to another host.
+async fn administration_refused(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    user: CurrentUser,
+) -> anyhow::Result<[bool; 3]> {
+    let enrollment = serde_json::from_value(
+        json!({"operationId": Uuid::new_v4(), "fullName": "fixture/permissions", "baseBranch": "main"}),
+    )?;
+    let pasted = serde_json::from_value(
+        json!({"operationId": Uuid::new_v4(), "fullName": "fixture/permissions", "baseBranch": "main", "token": "fixture"}),
+    )?;
+    Ok([
+        refused(
+            &our_git::enroll_installation(
+                State(state.clone()),
+                user,
+                Path((org, project)),
+                Json(enrollment),
+            )
+            .await,
+        ),
+        refused(
+            &our_git::enroll(
+                State(state.clone()),
+                user,
+                Path((org, project)),
+                Json(pasted),
+            )
+            .await,
+        ),
+        refused(&agent::export_remove(state, user.user_id, org, project).await),
+    ])
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_git_source_roles_enforce_read_write_merge_and_denials() -> anyhow::Result<()> {
@@ -48,6 +119,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let writer = member(&pool, org, &["git_read", "git_write"]).await?;
     let merger = member(&pool, org, &["git_read", "git_write", "git_merge"]).await?;
     let administrator = member(&pool, org, &["manage_org"]).await?;
+    let admin = member(&pool, org, &["manage_org", "git_merge"]).await?;
 
     let repository = Uuid::new_v4();
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
@@ -217,6 +289,31 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(approved, "approved");
 
+    // Managing a project's repositories takes Merge Git on the project, not organization
+    // administration; exporting and enrolling stay with administrators.
+    for user in [reader, writer] {
+        assert_eq!(
+            project_repositories_refused(&state, org, project, user).await,
+            [true; 5]
+        );
+    }
+    assert_eq!(
+        project_repositories_refused(&state, org, project, merger).await,
+        [false; 5]
+    );
+    assert_eq!(
+        project_repositories_refused(&state, org, project, admin).await,
+        [false; 5]
+    );
+    assert_eq!(
+        administration_refused(&state, org, project, merger).await?,
+        [true; 3]
+    );
+    assert_eq!(
+        administration_refused(&state, org, project, admin).await?,
+        [false; 3]
+    );
+
     // An explicit project denial overrides inherited Git permission and organization administration.
     let deny_role = Uuid::new_v4();
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Deny merging',ARRAY['git_merge'])")
@@ -235,6 +332,12 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .await,
         Err(AppError::Forbidden)
     ));
+    // A project-level denial of Merge Git also ends repository management, though the
+    // member is an Admin of the organization.
+    assert_eq!(
+        project_repositories_refused(&state, org, project, merger).await,
+        [true; 5]
+    );
     sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
         .bind(org)
         .bind(reader.user_id)

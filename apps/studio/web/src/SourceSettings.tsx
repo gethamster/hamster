@@ -2,6 +2,7 @@ import {repositoryLabel} from './repository-label.mjs';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
+import {useAuth} from './auth/AuthBoundary';
 import {GitHubProject} from './GitHubSettings';
 import {Button} from './components/ui/button';
 import {Input} from './components/ui/input';
@@ -36,13 +37,16 @@ const firstView=(source:Source):Provider=>source.provider==='github'&&!source.re
 
 /** A project uses one source provider. Open on its current provider. */
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
+ // Contributors choose and create the project's repositories. Tokens, installation names and exports stay with the organization's admins.
+ const {session}=useAuth();
+ const canAdminister=!!session.organizations.find(org=>org.id===orgId)?.canManageOrganization;
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
  const refresh=async(report?:(failure:unknown)=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.(e);return false}};
  useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
- if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
+ if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister}/></div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
  return <div className="grid gap-5">
@@ -50,11 +54,11 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   {(source.ourGitAvailable||active==='our_git')&&<div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>}
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,ourGitEnrollmentAvailable:false,exportAvailable:false,exports:[]}} canAdminister={canAdminister} refresh={refresh}/>}
  </div>;
 }
 
-function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
+function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;project:string;source:Source;canAdminister:boolean;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|'import'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [installationAccess,setInstallationAccess]=useState(false);
@@ -129,8 +133,8 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
   {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
-  {data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
-  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
+  {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
+  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}{canAdminister&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button>}</div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>

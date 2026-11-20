@@ -435,7 +435,7 @@ pub(super) async fn create_in(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     if input.operation_id.is_nil() {
         return Err(AppError::Invalid("Provide a creation operation ID.".into()));

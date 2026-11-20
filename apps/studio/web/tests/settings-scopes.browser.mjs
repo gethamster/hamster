@@ -86,7 +86,7 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route
       : project.id === 'project-1' ? ['read'] : ['manage_access'],
   });
 });
-await page.route('**/api/v1/admin/organizations/org-1/github', route => reply(route, {
+await page.route('**/api/v1/admin/organizations/org-1/{,projects/*/}github', route => reply(route, {
   configured: true, appSlug: 'fixture', installations: [], repositories: [], projects, projectRepositories: [],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases', route => {

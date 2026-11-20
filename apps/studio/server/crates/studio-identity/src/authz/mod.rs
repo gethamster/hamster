@@ -1096,12 +1096,13 @@ impl Authorization {
             let id = r.get::<Uuid, _>("id");
             let org = r.get::<Uuid, _>("org_id");
             let permissions = self
-                .permissions(user, org, id, &["read", "manage_access"])
+                .permissions(user, org, id, &["read", "manage_access", "git_merge"])
                 .await?;
             if permissions.allows("read") {
                 let backend_project: Option<String> = r.get("backend_project_id");
                 let can_manage_access = permissions.allows("manage_access");
-                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git"),"canManageAccess":can_manage_access,"archived":r.get::<bool,_>("archived")}))
+                let can_manage_source = permissions.allows("git_merge");
+                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git"),"canManageAccess":can_manage_access,"canManageSource":can_manage_source,"archived":r.get::<bool,_>("archived")}))
             }
         }
         Ok(values)

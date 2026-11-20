@@ -64,7 +64,7 @@ pub(super) async fn select_in(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let project_exists: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL FOR UPDATE",

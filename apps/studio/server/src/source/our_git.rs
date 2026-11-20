@@ -316,6 +316,13 @@ pub(super) async fn enroll(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Enrollment>,
 ) -> AppResult<Json<Value>> {
+    // A caller-supplied token reads and writes a repository Studio did not create, so it
+    // stays with the organization administrator; `reserve` and `activate` only check the
+    // project, because creating a repository there is a project contributor's work.
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
     let prepared = reserve(
         &state,
         user,
@@ -341,7 +348,7 @@ pub(super) async fn reserve(
 ) -> AppResult<Prepared> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     let public = configuration(input)?;
     let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
@@ -361,7 +368,7 @@ pub(super) async fn reserve(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
@@ -419,7 +426,7 @@ pub(super) async fn activate(
     // the organization's mutation lock while waiting for that read callback.
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     let mut tx = state.pool.begin().await?;
     let row=sqlx::query("SELECT p.state,r.selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
@@ -474,7 +481,7 @@ pub(super) async fn activate(
     // Selection is a separate operation: enrollment alone cannot retarget threads.
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     sqlx::query("UPDATE provider_connections SET state='active',updated_at=now() WHERE id=$1 AND state='pending'").bind(id).execute(&mut *tx).await?;
     Authorization::bump_in_tx(

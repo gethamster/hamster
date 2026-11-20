@@ -704,6 +704,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Browser recovery','browser-recovery')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,expires_at) VALUES($1,$2,$3,'install',now()+interval '5 minutes')")
                 .bind("a".repeat(64)).bind(member).bind(org).execute(&pool).await?;
             let (_, api) = GitHub::serve().await?;
@@ -1056,6 +1057,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Selection correction','selection-correction')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"1\":[2,3]}')")
@@ -1122,6 +1124,7 @@ mod tests {
                 .bind(org).bind(binder).execute(&pool).await?;
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Foreign binder','foreign-binder')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'acme/two','main',$3)")
@@ -1187,6 +1190,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own binder','own-binder')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'acme/two','main',$3)")
@@ -1421,6 +1425,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Authorization matrix','authorization-matrix')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             let grant = Grant {
@@ -1571,6 +1576,7 @@ mod tests {
                 .bind(other).bind(system_github_authority::fake::USER_ID as i64).execute(&pool).await?;
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Device progress','device-progress')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
                 .bind(org).execute(&pool).await?;
             let (_, api) = GitHub::serve().await?;
@@ -1660,6 +1666,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Connection state','connection-state')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             let grant = Grant {
                 id: Uuid::new_v4(),
                 actor_id: member,
@@ -1778,6 +1785,7 @@ mod tests {
             let project = Uuid::new_v4();
             sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Lookup recovery','lookup-recovery')")
                 .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,10,'writer','{}')")
                 .bind(member).execute(&pool).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
@@ -1857,6 +1865,7 @@ mod tests {
                 .bind(org)
                 .execute(&pool)
                 .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(project).bind(org).execute(&pool).await?;
             for (member, login) in [(admin, "writer"), (elsewhere, "two-only")] {
                 sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,'{}')")
                     .bind(member)
