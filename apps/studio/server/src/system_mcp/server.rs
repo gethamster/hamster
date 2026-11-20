@@ -674,19 +674,14 @@ impl SystemMcp {
                 .contains(&call.operation()) =>
             {
                 let outcome = self.project_repositories(&call, access).await?;
-                match async {
-                    let admin = source::is_admin(&self.state, &access.grant).await?;
-                    source::with_recovery(
-                        &call,
-                        outcome,
-                        &self.state.pool,
-                        (access.grant.org_id, access.grant.actor_id),
-                        admin,
-                    )
-                    .await
-                }
+                match source::settled(
+                    &call,
+                    outcome,
+                    &self.state.pool,
+                    (access.grant.org_id, access.grant.actor_id),
+                    || source::is_admin(&self.state, &access.grant),
+                )
                 .await
-                .unwrap_or_else(|error| tools::settle(&call, Err(error)))
                 {
                     Ok(body) => {
                         let finished = call.operation() == source::READINESS_OPERATION
