@@ -673,12 +673,18 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                match source::with_recovery(
-                    &call,
-                    self.project_repositories(&call, access).await?,
-                    &self.state.pool,
-                    (access.grant.org_id, access.grant.actor_id),
-                )
+                let outcome = self.project_repositories(&call, access).await?;
+                match async {
+                    let admin = source::is_admin(&self.state, &access.grant).await?;
+                    source::with_recovery(
+                        &call,
+                        outcome,
+                        &self.state.pool,
+                        (access.grant.org_id, access.grant.actor_id),
+                        admin,
+                    )
+                    .await
+                }
                 .await
                 .unwrap_or_else(|error| tools::settle(&call, Err(error)))
                 {

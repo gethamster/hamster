@@ -21,12 +21,15 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
-/// Observe the same browser and device authorization owner as Source reads.
+/// Observe the same browser and device authorization owner as Source reads. `admin` is the
+/// caller's own `manage_org`, as in [`readiness_as`]: a member who is not an admin is given
+/// their own steps, never an admin's.
 pub(super) async fn with_recovery(
     call: &super::tools::Call,
     outcome: AppResult<Value>,
     pool: &sqlx::PgPool,
     member: (uuid::Uuid, uuid::Uuid),
+    admin: bool,
 ) -> AppResult<Result<Value, Value>> {
     let mut progress = json!({});
     if matches!(&outcome, Err(AppError::SourceGitHubReach(_))) {
@@ -36,10 +39,15 @@ pub(super) async fn with_recovery(
                 .fetch_one(pool)
                 .await?;
         progress = json!({"provider": "github", "githubConnected": connected});
-        crate::source::readiness::with_connect_link(pool, member.0, member.1, &mut progress)
-            .await?;
+        if admin {
+            crate::source::readiness::with_connect_link(pool, member.0, member.1, &mut progress)
+                .await?;
+        } else {
+            crate::source::readiness::with_device_progress(pool, member.0, member.1, &mut progress)
+                .await?;
+        }
     }
-    Ok(settle_with_recovery(call, outcome, &progress))
+    Ok(settle_with_recovery(call, outcome, &progress, admin))
 }
 
 /// Settle the Source result before its typed refusal cause is lost to serialization.
@@ -47,6 +55,7 @@ fn settle_with_recovery(
     call: &super::tools::Call,
     outcome: AppResult<Value>,
     progress: &Value,
+    admin: bool,
 ) -> Result<Value, Value> {
     let reach_reason = match &outcome {
         Err(AppError::SourceGitHubReach(reason)) => Some(reason.clone()),
@@ -59,7 +68,7 @@ fn settle_with_recovery(
             });
             if let Some(reason) = &reach_reason {
                 let recovery =
-                    crate::source::readiness::github_pending_step(progress, true, reason);
+                    crate::source::readiness::github_pending_step(progress, admin, reason);
                 refused["error"]["refreshStep"] = recovery.step;
                 refused["error"]["message"] = json!(recovery.advice);
                 for field in [
@@ -687,10 +696,14 @@ mod tests {
     }
 
     fn selection_refusal(outcome: AppResult<Value>) -> Value {
-        selection_refusal_with_progress(outcome, &json!({}))
+        selection_refusal_with_progress(outcome, &json!({}), true)
     }
 
-    fn selection_refusal_with_progress(outcome: AppResult<Value>, progress: &Value) -> Value {
+    fn selection_refusal_with_progress(
+        outcome: AppResult<Value>,
+        progress: &Value,
+        admin: bool,
+    ) -> Value {
         use super::super::tools::{self, Resolved, Verb};
         let Ok(Resolved::Call(call)) = tools::route(
             Verb::Update,
@@ -698,7 +711,7 @@ mod tests {
         ) else {
             panic!("Source selection route must exist");
         };
-        settle_with_recovery(&call, outcome, progress).unwrap_err()
+        settle_with_recovery(&call, outcome, progress, admin).unwrap_err()
     }
 
     async fn selection_refusal_for(
@@ -709,7 +722,7 @@ mod tests {
         let mut progress = json!({});
         crate::source::readiness::with_device_progress(pool, member.0, member.1, &mut progress)
             .await?;
-        Ok(selection_refusal_with_progress(outcome, &progress))
+        Ok(selection_refusal_with_progress(outcome, &progress, true))
     }
 
     #[tokio::test]
@@ -745,7 +758,7 @@ mod tests {
                 }
                 let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
                 let outcome = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &args).await;
-                let refused = with_recovery(&call, outcome, &pool, (org, member)).await?.unwrap_err();
+                let refused = with_recovery(&call, outcome, &pool, (org, member), true).await?.unwrap_err();
                 assert_eq!(read["githubConnectLink"], status);
                 assert_eq!(refused["error"]["githubConnectLink"], status);
                 assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"]);
@@ -1006,6 +1019,91 @@ mod tests {
         assert_eq!(
             result["error"]["refreshStep"]["path"],
             "github/installations"
+        );
+    }
+
+    /// Every refusal that reaches the recovery gives a contributor, who holds Merge Git on the
+    /// project and is not an admin, the step `read source` gives that member: the one they can
+    /// call, not an admin's.
+    #[test]
+    fn a_contributor_who_is_not_an_admin_gets_their_own_step_for_every_refusal() {
+        let unlinked =
+            json!({"provider": "github", "githubConnected": true, "githubDeviceCode": "none"});
+        let mut read = json!({
+            "provider": "github", "appConfigured": true, "githubConnected": true,
+            "githubMemberAuthorized": false, "githubDeviceCode": "none",
+        });
+        crate::source::readiness::for_manager(&mut read, false, true);
+        let own = read["githubNextStep"].clone();
+        assert_eq!(own["actor"], "member", "{own}");
+        assert_eq!(own["path"], "github/account", "{own}");
+        let refusals = [
+            "This member has not authorized GitHub.".to_owned(),
+            "Your GitHub authorization is unavailable.".to_owned(),
+            "That repository isn't in your last recorded GitHub push-access snapshot.".to_owned(),
+            match resolve(&[("acme/missing".into(), None)], &[], false, &[]).err() {
+                Some(AppError::SourceGitHubReach(message)) => message,
+                other => panic!("An unshared repository must be refused: {other:?}"),
+            },
+        ];
+        for reason in refusals {
+            let member = selection_refusal_with_progress(
+                Err(AppError::SourceGitHubReach(reason.clone())),
+                &unlinked,
+                false,
+            );
+            let advice = member["error"]["message"].as_str().unwrap();
+            assert_eq!(member["error"]["refreshStep"], own, "{reason}: {member}");
+            assert!(
+                advice.contains("update github/account"),
+                "{reason}: {advice}"
+            );
+            assert!(
+                !advice.contains("github/installations"),
+                "{reason}: {advice}"
+            );
+            assert!(
+                !member.to_string().contains("organization_admin"),
+                "{reason}: {member}"
+            );
+            // An admin's result keeps the install step.
+            let admin = selection_refusal_with_progress(
+                Err(AppError::SourceGitHubReach(reason.clone())),
+                &unlinked,
+                true,
+            );
+            assert_eq!(
+                admin["error"]["refreshStep"]["actor"], "organization_admin",
+                "{reason}: {admin}"
+            );
+            assert_eq!(
+                admin["error"]["refreshStep"]["path"], "github/installations",
+                "{reason}: {admin}"
+            );
+        }
+        // A device code the member already started is awaited, as in `read source`.
+        let waiting = json!({
+            "provider": "github", "githubConnected": true, "githubDeviceCode": "waiting",
+            "codeExpiresAt": "2026-11-20T12:00:00Z",
+        });
+        let mut read = waiting.clone();
+        read["appConfigured"] = json!(true);
+        read["githubMemberAuthorized"] = json!(false);
+        crate::source::readiness::for_manager(&mut read, false, true);
+        let held = selection_refusal_with_progress(
+            Err(AppError::SourceGitHubReach(
+                "This member has not authorized GitHub.".into(),
+            )),
+            &waiting,
+            false,
+        );
+        assert_eq!(
+            held["error"]["refreshStep"], read["githubNextStep"],
+            "{held}"
+        );
+        assert_eq!(
+            held["error"]["refreshStep"]["action"],
+            "wait_for_device_approval"
         );
     }
 
