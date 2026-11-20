@@ -1807,3 +1807,34 @@ async fn postgres_an_ended_session_and_a_recovery_continue_the_work_once() -> an
     }
     Ok(())
 }
+
+/// A thread page whose starter's role cannot be read because the identity service is down
+/// still answers: the declared previews show, none of them opens, as for a thread whose
+/// starter's grant ended.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_thread_page_reads_through_an_identity_outage() -> anyhow::Result<()> {
+    probe("team_preview_identity_outage", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,'thread.preview',$3)")
+            .bind(f.org)
+            .bind(f.thread)
+            .bind(json!({"port":3000,"name":"web","operationId":"p-1","start":"npm run dev","sandboxId":"tm-contract","generation":1}))
+            .execute(&pool)
+            .await?;
+        let (_environment, _token, identity) = role_provider(&f, OwnerRole::Member).await?;
+        // The identity service stops answering: its port refuses the connection.
+        identity.abort();
+        let _ = identity.await;
+        let previews = preview::list(&f.state, f.admin, f.org, f.thread).await?;
+        let shown: Vec<_> = previews
+            .iter()
+            .map(|p| (p["port"].as_i64(), &p["active"], &p["canOpen"]))
+            .collect();
+        assert_eq!(shown, [(Some(3000), &json!(false), &json!(false))]);
+        let page = status(&f.state, f.admin, f.org, f.thread).await?;
+        assert_eq!(page["previews"].as_array().map(Vec::len), Some(1));
+        Ok(())
+    })
+    .await
+}
