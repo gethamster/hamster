@@ -28,7 +28,7 @@ const SECRET_TTL: Duration = Duration::from_secs(300);
 
 pub fn router() -> Router<AppState> {
     Router::new().route(
-        "/api/v1/slack/events/{install}",
+        "/api/v1/slack/events/{org}",
         post(receive).layer(DefaultBodyLimit::max(BODY_LIMIT)),
     )
 }
@@ -63,25 +63,32 @@ pub(crate) fn classify(body: &[u8]) -> Option<Envelope> {
 
 async fn receive(
     State(state): State<AppState>,
-    Path(install): Path<Uuid>,
+    Path(org): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    match handle(&state, install, &headers, &body).await {
+    match handle(&state, org, &headers, &body).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::warn!(%install, error = %error, "slack event not accepted");
+            tracing::warn!(%org, error = %error, "slack event not accepted");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
 }
 
-async fn handle(state: &AppState, install: Uuid, headers: &HeaderMap, body: &[u8]) -> AppResult<Response> {
-    // An unknown or revoked install looks the same as a wrong signature to the caller.
-    let Some(reference) = sqlx::query_scalar::<_, String>(
-        "SELECT signing_secret_reference FROM slack_installs WHERE id=$1 AND revoked_at IS NULL",
+/// `org` names the organization whose active install's signing secret checks the request, so
+/// the URL in the manifest stays the same when an admin replaces the app's credentials.
+async fn handle(
+    state: &AppState,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    // No active install looks the same as a wrong signature to the caller.
+    let Some((install, reference)) = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,signing_secret_reference FROM slack_installs WHERE org_id=$1 AND revoked_at IS NULL",
     )
-    .bind(install)
+    .bind(org)
     .fetch_optional(&state.pool)
     .await?
     else {
@@ -102,10 +109,12 @@ async fn handle(state: &AppState, install: Uuid, headers: &HeaderMap, body: &[u8
     match classify(body) {
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
         Some(Envelope::UrlVerification { challenge }) => {
-            sqlx::query("UPDATE slack_installs SET verified_at=now(), updated_at=now() WHERE id=$1")
-                .bind(install)
-                .execute(&state.pool)
-                .await?;
+            sqlx::query(
+                "UPDATE slack_installs SET verified_at=now(), updated_at=now() WHERE id=$1",
+            )
+            .bind(install)
+            .execute(&state.pool)
+            .await?;
             Ok(Json(json!({ "challenge": challenge })).into_response())
         }
         Some(Envelope::Event { event_id, envelope }) => {
@@ -131,10 +140,10 @@ async fn handle(state: &AppState, install: Uuid, headers: &HeaderMap, body: &[u8
 async fn signing_secret(install: Uuid, reference: &str) -> AppResult<String> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((at, secret)) = cache.lock().expect("cache lock").get(reference) {
-        if at.elapsed() < SECRET_TTL {
-            return Ok(secret.clone());
-        }
+    if let Some((at, secret)) = cache.lock().expect("cache lock").get(reference)
+        && at.elapsed() < SECRET_TTL
+    {
+        return Ok(secret.clone());
     }
     let secret = crate::variables::secret_store::read(install, reference).await?;
     cache
@@ -152,7 +161,9 @@ mod tests {
     fn classifies_slack_envelopes() {
         assert_eq!(
             classify(br#"{"type":"url_verification","challenge":"abc","token":"x"}"#),
-            Some(Envelope::UrlVerification { challenge: "abc".into() })
+            Some(Envelope::UrlVerification {
+                challenge: "abc".into()
+            })
         );
         let event = br#"{"type":"event_callback","event_id":"Ev123","event":{"type":"app_mention","text":"hi"}}"#;
         match classify(event) {
@@ -162,9 +173,15 @@ mod tests {
             }
             other => panic!("expected an event, got {other:?}"),
         }
-        assert_eq!(classify(br#"{"type":"app_rate_limited"}"#), Some(Envelope::Other));
+        assert_eq!(
+            classify(br#"{"type":"app_rate_limited"}"#),
+            Some(Envelope::Other)
+        );
         assert_eq!(classify(br#"{"type":"event_callback"}"#), None);
-        assert_eq!(classify(br#"{"type":"event_callback","event_id":""}"#), None);
+        assert_eq!(
+            classify(br#"{"type":"event_callback","event_id":""}"#),
+            None
+        );
         assert_eq!(classify(b"not json"), None);
     }
 }
