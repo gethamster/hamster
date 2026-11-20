@@ -99,6 +99,23 @@ whenever a change alters what one released component sends to or accepts from an
 remove one release later: `contracts/interfaces.json` never raises a `min` and a `max` in one change,
 and a `speaks` rises only after its provider's `max` is published.
 
+## Local sessions and the team's Supabuild
+
+A developer's own agent session (Claude Code, Codex or another client) on an oss-system
+branch applies [local-dev-workflow](.agents/skills/local-dev-workflow/SKILL.md), which
+is repository-local. At session start, read the team's Supabuild over MCP and say how
+many teammate messages wait; help connect it when it is missing, without blocking other
+work. Before writing code for a larger feature, check threads, open proposals, open
+changes and claim notes for the same idea; stop and tell the developer when someone is
+actively on it, and otherwise offer a claim note. Follow the guidance and terms the
+knowledge context returns, and stop before coding against an accepted decision. Keep a
+brief and checklist, save each lesson as its own note, raise real design choices as
+decision proposals, and close out with the change raised through Our Git (never GitHub),
+a short result and the claim released. Never open a thread with no agent to mark local
+work. Talk to the developer in plain words, never naming tools, paths or ids, and
+publish nothing without their go-ahead. Session hooks in `.claude/settings.json` and
+`.codex/hooks.json` prompt these steps and stay quiet when Supabuild is not connected.
+
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
 change, and use the affected local checks. Follow the user's authorized workflow
 and enforced repository protections. Commit to canonical `main` through Foundry's

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Run: python3 -I .agents/skills/local-dev-workflow/scripts/hooks_test.py"""
+
+import datetime as dt
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hooks  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+URL = "https://foundry.tryhamster.dev/mcp"
+
+
+def sh(cwd, *args):
+    subprocess.run(args, cwd=cwd, check=True, capture_output=True)
+
+
+class HooksTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.home = base / "home"
+        self.home.mkdir()
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "git", "init", "-q", "-b", "main")
+        sh(self.repo, "git", "config", "user.email", "t@example.com")
+        sh(self.repo, "git", "config", "user.name", "t")
+        sh(self.repo, "git", "commit", "-q", "--allow-empty", "-m", "init")
+        sh(self.repo, "git", "checkout", "-q", "-b", "feature")
+        os.environ.pop("SUPABUILD_LOCAL_DEV", None)
+        os.environ.pop("SUPABUILD_MCP_URL", None)
+        os.environ.pop("IS_SANDBOX", None)
+        os.environ["XDG_CONFIG_HOME"] = str(base / "config")
+        os.environ["CODEX_HOME"] = str(self.home / ".codex")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_hook(self, event, client="claude", session="s1", **extra):
+        payload = json.dumps({"cwd": str(self.repo), "session_id": session, **extra})
+        return hooks.main(
+            [event, "--client", client], io.StringIO(payload), self.home, NOW
+        )
+
+    def connect_claude(self):
+        (self.home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"foundry": {"type": "http", "url": URL}}})
+        )
+
+    def write(self, name, text="x"):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def context(self, **kw):
+        return self.run_hook("start", **kw)["hookSpecificOutput"]["additionalContext"]
+
+    def test_start_without_connection_suggests_setup_and_never_blocks(self):
+        text = self.context()
+        self.assertIn("not connected", text)
+        self.assertIn("Never block", text)
+        self.write("a.rs"), self.write("b.rs"), self.write("c.rs")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_start_with_claude_connection_asks_for_overlap_check(self):
+        self.connect_claude()
+        text = self.context()
+        self.assertIn("'foundry'", text)
+        self.assertIn("teammate messages", text)
+        self.assertIn("overlap check", text)
+
+    def test_codex_reads_its_config_toml(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
+        self.assertIn("'foundry'", self.context(client="codex"))
+        self.assertEqual(hooks._toml_servers(f'[mcp_servers.x]\nurl = "{URL}"\n'),
+                         [("x", URL)])
+
+    def test_expired_signin_is_spotted(self):
+        self.connect_claude()
+        record = Path(os.environ["XDG_CONFIG_HOME"]) / "supabuild" / "signins.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({URL: "2026-10-01T00:00:00Z"}))
+        self.assertIn("has expired", self.context())
+        record.write_text(json.dumps({URL: "2026-10-23T00:00:00Z"}))
+        self.assertIn("expires in about 2 day", self.context())
+
+    def test_signed_in_records_the_connection(self):
+        self.connect_claude()
+        later = NOW - dt.timedelta(days=29)
+        hooks.main(["signed-in", "--url", URL + "/"], io.StringIO(""), self.home, later)
+        self.assertIn("expires in about 1 day", self.context())
+
+    def test_main_branch_skips_claim(self):
+        self.connect_claude()
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.assertIn("skip the claim", self.context())
+
+    def test_stop_nags_once_for_a_feature_without_brief(self):
+        self.connect_claude()
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        first = self.run_hook("stop")
+        self.assertEqual(first["decision"], "block")
+        self.assertIn("no brief", first["reason"])
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertEqual((self.repo / ".supabuild" / ".gitignore").read_text(), "*\n")
+        self.assertIsNone(self.run_hook("stop", session="s2", stop_hook_active=True))
+        self.assertIsNotNone(self.run_hook("stop", session="s3"))
+
+    def test_small_fix_is_silent(self):
+        self.connect_claude()
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        self.write(".supabuild/work.md", "# Fix\nscale: small\n")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_stop_asks_for_lessons_and_close_out(self):
+        self.connect_claude()
+        self.write("a.rs")
+        work = self.write(
+            ".supabuild/work.md",
+            "# Idea\nscale: feature\nclaim: none\n\n## Checklist\n- [x] build it\n\n"
+            "## Lessons\n- [ ] unsaved: cargo dev needs a pool checkout\n\n"
+            "## Close-out\n- [ ] Change raised for merge\n- [x] Result published\n",
+        )
+        later = time.time() + 3600
+        os.utime(work, (later, later))
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("1 lesson(s)", reason)
+        self.assertIn("Change raised for merge", reason)
+        self.assertNotIn("Result published", reason)
+        self.assertNotIn("checklist was last updated", reason)
+
+    def test_stale_checklist(self):
+        self.connect_claude()
+        work = self.write(".supabuild/work.md", "# Idea\n\n## Checklist\n- [ ] a\n")
+        earlier = time.time() - 3600
+        os.utime(work, (earlier, earlier))
+        self.write("a.rs")
+        self.assertIn("checklist was last updated", self.run_hook("stop")["reason"])
+
+    def test_opt_out(self):
+        os.environ["SUPABUILD_LOCAL_DEV"] = "off"
+        self.assertIsNone(self.run_hook("start"))
+
+    def test_delivery_sandbox_is_silent(self):
+        self.connect_claude()
+        os.environ["IS_SANDBOX"] = "1"
+        self.assertIsNone(self.run_hook("start"))
+
+    def test_hook_command_exits_zero_outside_git(self):
+        script = Path(hooks.__file__)
+        done = subprocess.run(
+            [sys.executable, str(script), "stop"],
+            input=json.dumps({"cwd": self.tmp.name}), text=True,
+            capture_output=True, cwd=self.tmp.name,
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

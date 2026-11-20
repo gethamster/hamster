@@ -1,0 +1,5 @@
+interface:
+  display_name: "Local-dev workflow"
+  short_description: "Work with the team's Supabuild from a local session"
+policy:
+  allow_implicit_invocation: true

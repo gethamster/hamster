@@ -32,6 +32,28 @@ operator-selected host or tenant catalog with its matching artifacts and private
 configuration. See [deployment profiles](docs/deployment-profiles.md) and
 [local operations](docs/local.md).
 
+### Agent sessions on your machine
+
+Claude Code and Codex sessions in this checkout work with your team's Supabuild as they
+go: they check for overlapping work and claim the idea before coding, follow the team's
+decisions and terms, and save lessons and a result. Connect once (about two minutes):
+
+```sh
+# Claude Code: then run /mcp in Claude Code, pick the server, choose Authenticate
+claude mcp add --transport http --scope user foundry https://foundry.tryhamster.dev/mcp
+# Codex: the login opens the browser sign-in
+codex mcp add foundry --url https://foundry.tryhamster.dev/mcp && codex mcp login foundry
+```
+
+Replace `foundry` with your instance name. Claude Code runs this repository's session
+hooks as is. Codex reads the same steps from `AGENTS.md`; its project hooks are in
+`.codex/hooks.json`, but Codex 0.163 did not load them in testing, so check `/hooks`
+in Codex. The sign-in lasts 30 days; the session tells you when to
+reconnect. Without a connection the hooks only suggest setup and never block; set
+`SUPABUILD_LOCAL_DEV=off` to silence them. Details are in the
+[local-dev workflow skill](.agents/skills/local-dev-workflow/SKILL.md) and its
+[setup guide](.agents/skills/local-dev-workflow/references/setup.md).
+
 The portable `system install` path uses complete catalogs; its `native` default
 describes process packaging. Releases after v0.1.37 no longer ship the older
 Discovery/Run composition (Runs, Horde and its bridge, the Adam Discovery host
