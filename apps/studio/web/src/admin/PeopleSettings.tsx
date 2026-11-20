@@ -83,9 +83,13 @@ export function PeopleSettings({
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const emailInvitations = data?.capabilities?.emailInvitations === true;
   const canInvite = manageIdentity || data?.capabilities?.inviteMembers === true;
+  // A link ends with its invitation only after a loaded list showed that invitation pending and a
+  // later one omits it; a reload that failed or was refused says nothing, so the once-shown link stays.
   const linkInvitation = privateLink?.invitationId;
   const linkPending = data?.invitations.some(invitation => invitation.id === linkInvitation) === true;
-  const linkShown = !linkInvitation || linkPending;
+  const [linkListed, setLinkListed] = useState<string | undefined>();
+  if (linkPending && linkListed !== linkInvitation) setLinkListed(linkInvitation);
+  const linkShown = !linkInvitation || !data || linkPending || linkListed !== linkInvitation;
 
   async function changeTab(value: typeof tab) {
     setTab(value); setPrivateLink(null);
