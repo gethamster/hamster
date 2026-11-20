@@ -126,8 +126,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     {unavailable}
     <div className="grid gap-2">
       <b>1. Copy a token from Slack.</b>
-      <span className="text-sm text-muted-foreground">On Slack's app page, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b>, pick your workspace and copy the <b>Access Token</b>. Studio uses it once to make the app and does not keep it.</span>
-      <div>{external(SLACK_APPS, 'Open Slack')}</div>
+      <span className="text-sm text-muted-foreground">Open <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>. Below your apps, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and does not keep it.</span>
     </div>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
       <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>

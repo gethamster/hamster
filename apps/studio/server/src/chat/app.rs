@@ -109,9 +109,13 @@ async fn start(
             provider.label()
         )));
     }
-    let created = provider.create_app(&input.config_token, &request_url(&origin, provider, org), &redirect).await?;
+    let events = request_url(&origin, provider, org);
+    let created = provider.create_app(&input.config_token, &events, &redirect).await?;
     match save(&state, org, provider, user.user_id, input.project_id, &created, &redirect).await {
-        Ok(url) => Ok(Json(json!({ "authorizeUrl": url }))),
+        Ok(url) => {
+            provider.recheck(&input.config_token, &created.app_id, &events, &redirect).await;
+            Ok(Json(json!({ "authorizeUrl": url })))
+        }
         Err(error) => {
             provider.delete_app(&input.config_token, &created.app_id).await;
             Err(error)

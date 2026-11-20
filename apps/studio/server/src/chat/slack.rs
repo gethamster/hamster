@@ -113,6 +113,18 @@ pub(crate) async fn create_app(config_token: &str, request_url: &str, redirect_u
     }
 }
 
+/// Connect: saves the made app's manifest again once Studio can answer the request URL check
+/// (its signing secret is stored), so Slack may check the URL now instead of waiting for the
+/// admin's Verify click. Best effort: when Slack does not check, the admin verifies by hand.
+pub(crate) async fn recheck(config_token: &str, app_id: &str, request_url: &str, redirect_url: &str) {
+    let manifest = manifest(request_url, redirect_url).to_string();
+    match api::request(config_token.trim(), "apps.manifest.update", json!({ "app_id": app_id, "manifest": manifest })).await {
+        Ok(response) if response["ok"] == json!(true) => tracing::info!(app_id, "slack app manifest saved again for the request URL check"),
+        Ok(response) => tracing::warn!(app_id, slack_error = %response["error"], details = %response["errors"], "slack apps.manifest.update refused"),
+        Err(error) => tracing::warn!(app_id, %error, "slack apps.manifest.update failed"),
+    }
+}
+
 /// Connect: removes an app Studio made when the rest of the setup failed.
 pub(crate) async fn delete_app(config_token: &str, app_id: &str) {
     if let Err(error) = api::call(config_token.trim(), "apps.manifest.delete", json!({ "app_id": app_id })).await {
@@ -143,9 +155,10 @@ pub(crate) async fn exchange(client_id: &str, client_secret: &str, code: &str, r
 }
 
 /// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
-/// from a manifest through the API; the admin chooses Verify once.
+/// from a manifest through the API (confirmed live 2026-11-20); the admin chooses Verify once,
+/// in the app's App Manifest page.
 pub(crate) fn verify_url(app_id: &str) -> String {
-    format!("https://api.slack.com/apps/{app_id}/event-subscriptions")
+    format!("https://api.slack.com/apps/{app_id}/app-manifest")
 }
 
 /// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.
