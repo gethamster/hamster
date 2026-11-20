@@ -101,6 +101,9 @@ and a `speaks` rises only after its provider's `max` is published.
 
 ## Local sessions and the team's Supabuild
 
+Inside a Supabuild delivery sandbox or Chief's workspace, ignore this section and the
+local-dev-workflow skill: Supabuild already runs this loop there.
+
 A developer's own agent session (Claude Code, Codex or another client) on an oss-system
 branch applies [local-dev-workflow](.agents/skills/local-dev-workflow/SKILL.md), which
 is repository-local. At session start, read the team's Supabuild over MCP and say how

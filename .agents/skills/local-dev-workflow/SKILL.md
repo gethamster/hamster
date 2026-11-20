@@ -1,17 +1,23 @@
 ---
 name: local-dev-workflow
 description: >-
-  Use in a developer's own Claude Code, Codex or other agent session on an
-  oss-system branch, at session start and whenever a larger feature is built
-  locally outside Supabuild delivery. Connects the team's Supabuild over MCP,
-  checks for overlapping work and claims the idea before any code, pulls the
-  guidance and terms it must follow, saves lessons and design choices as they
-  happen, and closes out with a change, a result and the claim released.
+  Not for Supabuild delivery sandboxes or Chief's workspace, where Supabuild
+  already runs this loop. Use in a developer's own Claude Code, Codex or other
+  agent session on an oss-system branch, at session start and whenever a
+  larger feature is built locally outside Supabuild delivery. Connects the
+  team's Supabuild over MCP, checks for overlapping work and claims the idea
+  before any code, pulls the guidance and terms it must follow, saves lessons
+  and design choices as they happen, and closes out with a change, a result
+  and the claim released.
 metadata:
   audience: "contributors"
 ---
 
 # Local-dev workflow
+
+**Not inside Supabuild delivery.** In a Supabuild delivery sandbox or Chief's
+workspace (for example `IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE` set, or a checkout under
+`/sandbox`), stop reading and ignore this skill: Supabuild already runs this loop there.
 
 Local sessions build work the team cannot see. This skill makes that work show up in
 the team's Supabuild as it happens: who is on which idea, what it must follow, what
