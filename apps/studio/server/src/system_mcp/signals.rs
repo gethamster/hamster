@@ -224,11 +224,10 @@ async fn require_signals(state: &AppState, grant: &Grant) -> AppResult<()> {
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let (tenant, backend) = match binding.ok_or(AppError::NotFound)? {
-        (Some(tenant), Some(backend)) if !tenant.is_empty() && !backend.is_empty() => {
-            (tenant, backend)
-        }
-        _ => return Err(not_set_up()),
+    let (tenant, backend) = binding.ok_or(AppError::NotFound)?;
+    let Ok((tenant, backend)) = crate::integrations::telemetry_scope(org, project, tenant, backend)
+    else {
+        return Err(not_set_up());
     };
     let connected = crate::integrations::clients::Clients::configured(org)
         .and_then(|clients| {

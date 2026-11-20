@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 mod browse;
 mod installation;
+#[cfg(test)]
+mod instance_scope_tests;
 mod signal_releases;
 
 pub(crate) use browse::{
@@ -76,7 +78,9 @@ pub(crate) async fn scope(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(
+    crate::integrations::telemetry_scope(
+        org,
+        project,
         row.get("backend_tenant_id"),
         row.get("backend_project_id"),
     )

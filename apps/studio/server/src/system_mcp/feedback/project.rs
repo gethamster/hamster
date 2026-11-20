@@ -5,7 +5,7 @@ use crate::{
     AppState,
     agent_access::Grant,
     error::{AppError, AppResult},
-    integrations::{clients::Clients, required_project_binding},
+    integrations::{clients::Clients, telemetry_scope},
     intelligence::events::{Envelope, enqueue_in_tx},
 };
 use chrono::Utc;
@@ -168,7 +168,8 @@ async fn trace_link(state: &AppState, grant: &Grant, id: &str) -> Option<Value> 
     .fetch_one(&state.pool)
     .await
     .ok()?;
-    let (tenant, project) = required_project_binding(tenant, project).ok()?;
+    let (tenant, project) =
+        telemetry_scope(grant.org_id, grant.project_id, tenant, project).ok()?;
     let client = Clients::configured(grant.org_id)
         .ok()?
         .within_signals_project(grant.project_id);

@@ -89,6 +89,57 @@ pub fn required(tenant: Option<String>, project: Option<String>) -> AppResult<(S
     }
 }
 
+/// The key of this instance's own Signals operator connection in
+/// `STUDIO_BACKEND_CREDENTIALS_JSON`, written by the installer or the tenant manager.
+pub const INSTANCE_SIGNALS: &str = "system-operations";
+
+/// This instance's own Signals connection: the organization it serves and its tenant.
+pub struct InstanceSignals {
+    organization: Uuid,
+    tenant: String,
+}
+
+impl InstanceSignals {
+    pub fn configured() -> AppResult<Option<Self>> {
+        Ok(configured()?.remove(INSTANCE_SIGNALS).and_then(|grant| {
+            (!grant.tenant_id.trim().is_empty()).then_some(Self {
+                organization: grant.organization_id,
+                tenant: grant.tenant_id,
+            })
+        }))
+    }
+
+    /// A project's telemetry scope: its explicit binding when it has one; otherwise, for a
+    /// project of the instance's organization, the instance's tenant and the project's own
+    /// UUID, so each project is its own Signals project. With neither, `required`'s refusal.
+    pub fn scope(
+        instance: Option<&Self>,
+        organization: Uuid,
+        project: Uuid,
+        tenant: Option<String>,
+        backend: Option<String>,
+    ) -> AppResult<(String, String)> {
+        let derived = instance.filter(|instance| {
+            tenant.is_none() && backend.is_none() && instance.organization == organization
+        });
+        match derived {
+            Some(instance) => Ok((instance.tenant.clone(), project.to_string())),
+            None => required(tenant, backend),
+        }
+    }
+}
+
+/// `InstanceSignals::scope` with the instance's configured connection.
+pub fn telemetry_scope(
+    organization: Uuid,
+    project: Uuid,
+    tenant: Option<String>,
+    backend: Option<String>,
+) -> AppResult<(String, String)> {
+    let instance = InstanceSignals::configured()?;
+    InstanceSignals::scope(instance.as_ref(), organization, project, tenant, backend)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +171,34 @@ mod tests {
         assert!(resolve(Uuid::new_v4(), &project, entries, true).is_err());
         assert!(required(None, None).is_err());
         assert!(required(Some("tenant".into()), None).is_err());
+    }
+
+    #[test]
+    fn a_project_without_a_binding_is_its_own_project_in_the_instance_signals() {
+        let (organization, project) = (Uuid::new_v4(), Uuid::new_v4());
+        let instance = InstanceSignals {
+            organization,
+            tenant: "workspace".into(),
+        };
+        let scope = |instance: Option<&InstanceSignals>, organization, binding: (_, _)| {
+            InstanceSignals::scope(instance, organization, project, binding.0, binding.1)
+        };
+        let unbound = (None, None);
+        assert_eq!(
+            scope(Some(&instance), organization, unbound).unwrap(),
+            ("workspace".into(), project.to_string())
+        );
+        let explicit = (Some("tenant".to_owned()), Some("repository".to_owned()));
+        assert_eq!(
+            scope(Some(&instance), organization, explicit).unwrap(),
+            ("tenant".into(), "repository".into())
+        );
+        let refused = required(None, None).unwrap_err().to_string();
+        for (instance, organization) in [(Some(&instance), Uuid::new_v4()), (None, organization)] {
+            let error = scope(instance, organization, (None, None)).unwrap_err();
+            assert_eq!(error.to_string(), refused);
+        }
+        let partial = (Some("tenant".to_owned()), None);
+        assert!(scope(Some(&instance), organization, partial).is_err());
     }
 }

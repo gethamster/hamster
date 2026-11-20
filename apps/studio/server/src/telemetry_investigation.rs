@@ -54,7 +54,9 @@ pub async fn execute(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::Forbidden)?;
-    let (tenant, backend) = crate::integrations::required_project_binding(
+    let (tenant, backend) = crate::integrations::telemetry_scope(
+        context.organization_id,
+        project,
         row.get("backend_tenant_id"),
         row.get("backend_project_id"),
     )?;

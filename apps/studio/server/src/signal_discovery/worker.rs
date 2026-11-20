@@ -474,7 +474,7 @@ pub(super) async fn project_binding(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(binding.0, binding.1)
+    crate::integrations::telemetry_scope(org, project, binding.0, binding.1)
 }
 
 async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
