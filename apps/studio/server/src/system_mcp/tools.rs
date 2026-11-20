@@ -475,7 +475,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
-        (CHANGES_LIST, object(json!({}), &[])),
+        (
+            CHANGES_LIST,
+            object(
+                json!({"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                &[],
+            ),
+        ),
         (
             CHANGES_GET,
             object(json!({"changeId":change()}), &["changeId"]),

@@ -1333,7 +1333,13 @@ impl SystemMcp {
             change["studioUrl"] = serde_json::json!(links::change(origin, grant.project_id, id));
         };
         if call.operation() == tools::CHANGES_LIST {
-            let mut listed = crate::source::changes_as_member(&self.state, grant).await?;
+            let states: Vec<String> =
+                serde_json::from_value(call.arguments["states"].clone()).unwrap_or_default();
+            let limit = call.arguments["limit"]
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok());
+            let mut listed =
+                crate::source::changes_as_member(&self.state, grant, &states, limit).await?;
             for change in listed["changes"].as_array_mut().into_iter().flatten() {
                 let id = change["id"].as_str().unwrap_or_default().to_owned();
                 linked(change, &id);

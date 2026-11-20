@@ -3216,6 +3216,24 @@ fn teammate_grantors_query_routes_to_the_live_project_read() {
 }
 
 #[test]
+fn changes_take_a_state_filter_and_a_limit() {
+    let open = call(
+        Verb::Read,
+        "changes?state=available,pending,held&limit=20",
+        None,
+    );
+    assert_eq!(open.operation(), CHANGES_LIST);
+    assert_eq!(
+        open.arguments,
+        json!({"states": ["available", "pending", "held"], "limit": 20})
+    );
+    for wrong in ["changes?state=open", "changes?limit=0", "changes?limit=201"] {
+        let refusal = refused(Verb::Read, wrong, None);
+        assert_eq!(refusal["code"], "invalid_input", "{wrong}: {refusal}");
+    }
+}
+
+#[test]
 fn approval_refusals_offer_a_permission_message_without_reconnecting() {
     for (path, body, action) in [
         (

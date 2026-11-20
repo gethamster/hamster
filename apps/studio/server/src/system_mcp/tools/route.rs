@@ -748,7 +748,10 @@ pub(super) static ROUTES: [Route; 101] = [
     // The project's Source changes. Any connection holding the member's grant reads them and,
     // at the exact head it read, submits, approves or rejects one under the member's own Git
     // permissions: no card and no further consent, including for a change this agent wrote.
-    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    Route {
+        query: &[Query::List("state", "states"), LIMIT],
+        ..base(&[Seg::Lit("changes")], CHANGES_LIST)
+    },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
     Route {
         verb: Verb::Update,

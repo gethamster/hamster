@@ -81,7 +81,7 @@ terms for it:
 - **Threads:** `read threads` (and `read threads/<threadId>` for a likely match).
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
-- **Open changes:** `read changes`, keeping `available`, `pending` and `held` ones.
+- **Open changes:** `read changes?state=available,pending,held`.
 - **Live claims:** live claim notes, as [claims](references/claims.md#find) says.
 
 Then:

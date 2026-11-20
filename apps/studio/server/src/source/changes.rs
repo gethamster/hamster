@@ -866,8 +866,14 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
 
 /// The project's changes as the grant's member sees them from their agent, on their own
 /// policy: open and recent changes with what the member may do to each, without files or
-/// patches.
-pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppResult<Value> {
+/// patches. A non-empty `states` keeps only changes in one of those states, and `limit`
+/// keeps the first that many.
+pub(crate) async fn changes_as_member(
+    state: &AppState,
+    grant: &Grant,
+    states: &[String],
+    limit: Option<usize>,
+) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let (changes, errors) = list_as(
         &member,
@@ -879,6 +885,8 @@ pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppRes
     .await?;
     let changes: Vec<Change> = changes
         .into_iter()
+        .filter(|change| states.is_empty() || states.contains(&change.state))
+        .take(limit.unwrap_or(usize::MAX))
         .map(|change| Change {
             files: None,
             diff: None,
