@@ -427,3 +427,34 @@ async fn postgres_a_project_without_a_connection_has_telemetry_through_the_insta
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_unreadable_backend_credentials_never_stop_sign_in() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{not json") };
+    studio_db::test_util::isolated("instance_telemetry_unreadable", move |pool| async move {
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let browser = Browser::sign_in(crate::router(state(pool, url, authz))).await?;
+        let (_, session) = browser.get("/auth/session").await?;
+        let org = session["organizations"][0]["id"]
+            .as_str()
+            .expect("an organization");
+        let admin = format!("/api/v1/admin/organizations/{org}/projects");
+        let (status, created) = browser
+            .send("POST", &admin, Some(json!({"name":"First"})))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let project = created["id"].as_str().expect("a project");
+
+        let (status, _) = browser.get("/auth/session").await?;
+        assert_eq!(status, StatusCode::OK);
+        let entry = browser.session_project(project).await?;
+        assert_eq!(entry["telemetryConfigured"], false);
+        assert_eq!(entry["executionConfigured"], false);
+        Ok(())
+    })
+    .await
+}

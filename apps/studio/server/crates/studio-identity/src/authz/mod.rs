@@ -1092,7 +1092,12 @@ impl Authorization {
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
         let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_tenant_id,p.backend_project_id,p.archived_at IS NOT NULL AS archived,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
-        let instance = InstanceSignals::configured()?;
+        // Sign-in never depends on telemetry configuration: an unreadable value only leaves
+        // projects without a telemetry scope from the instance.
+        let instance = InstanceSignals::configured().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Studio could not read this instance's Signals connection");
+            None
+        });
         let mut values = Vec::new();
         for r in rows {
             let id = r.get::<Uuid, _>("id");
