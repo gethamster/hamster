@@ -121,6 +121,17 @@ impl Api {
         route: &str,
         query: &[(&str, String)],
     ) -> AppResult<T> {
+        self.find(route, query)
+            .await?
+            .ok_or_else(|| invalid(status_reason(reqwest::StatusCode::NOT_FOUND)))
+    }
+
+    /// `get`, where a 404 answers that nothing is there.
+    async fn find<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        query: &[(&str, String)],
+    ) -> AppResult<Option<T>> {
         let url = self.base.join(route).map_err(|_| invalid("api url"))?;
         let client = HTTP.as_ref().map_err(|_| invalid("http client"))?;
         let mut response = client
@@ -131,6 +142,9 @@ impl Api {
             .send()
             .await
             .map_err(transport)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         if !response.status().is_success() {
             return Err(invalid(status_reason(response.status())));
         }
@@ -147,7 +161,9 @@ impl Api {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| invalid("parse"))
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| invalid("parse"))
     }
 
     async fn thread_heads(&self, threads: &[Uuid]) -> AppResult<HashMap<Uuid, String>> {
@@ -407,6 +423,34 @@ impl Graph {
         }
         Ok(Reach { found, missing })
     }
+}
+
+/// The commits `branches` point at, by branch name: one request per branch, all at once, so
+/// the answer takes one round trip where `ls-remote` takes two. A branch that does not exist
+/// is absent.
+pub(super) async fn heads(
+    binding: &RepositoryBinding,
+    branches: &[&str],
+) -> AppResult<HashMap<String, String>> {
+    let api = Api::new(binding)?;
+    let found = futures::future::try_join_all(branches.iter().map(|branch| {
+        let api = &api;
+        async move {
+            let history: Option<History> = api
+                .find(
+                    "commits",
+                    &[("ref", format!("refs/heads/{branch}")), ("n", "1".into())],
+                )
+                .await?;
+            match history {
+                None => Ok(None),
+                Some(history) if oid(&history.sha) => Ok(Some(((*branch).to_owned(), history.sha))),
+                Some(_) => Err(invalid("history shape")),
+            }
+        }
+    }))
+    .await?;
+    Ok(found.into_iter().flatten().collect())
 }
 
 pub(super) async fn branches(
