@@ -10,6 +10,13 @@ const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTA
 const page = await browser.newPage({viewport:{width:1280,height:920}});
 await page.context().grantPermissions(['clipboard-read','clipboard-write']);
 page.setDefaultTimeout(10000);
+// iOS Safari zooms into a focused field under 16px; touch emulation makes the pointer coarse, as on a phone.
+const touch=await page.context().newCDPSession(page);
+const touchFieldSizes=async selector=>{
+  await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  try{return await page.locator(selector).evaluateAll(fields=>fields.map(field=>getComputedStyle(field).fontSize))}
+  finally{await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false})}
+};
 const project='11111111-1111-4111-8111-111111111111';
 const revision='22222222-2222-4222-8222-222222222222';
 const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
@@ -145,6 +152,7 @@ try{
   await page.getByRole('button',{name:'Review proposal',exact:true}).click();
   // A reason over the limit is reported at the Reason field.
   const reason=page.getByRole('textbox',{name:'Reason (optional)'});
+  assert.deepEqual(await touchFieldSizes('.document-review-note textarea'),['16px'],'the decision note is 16px on a touch screen');
   await reason.fill('é'.repeat(2001));
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
   const reasonAlert=page.getByRole('alert').filter({hasText:'Keep the reason to 4,000 bytes or fewer.'});
@@ -276,6 +284,7 @@ try{
   assert.equal(await page.getByRole('alert').count(),0,'an action failure is a toast only');
   // A correction the server refuses is reported at its form.
   await feed.getByRole('button',{name:'Correct',exact:true}).click();
+  assert.deepEqual(await touchFieldSizes('form.vocabulary-correct input, form.vocabulary-correct textarea'),['16px','16px','16px','16px'],'the correction form is 16px on a touch screen');
   await feed.getByRole('button',{name:'Save correction',exact:true}).click();
   const correctAlert=feed.getByRole('alert').filter({hasText:'This term changed since you opened it. Refresh the page.'});
   await correctAlert.waitFor();

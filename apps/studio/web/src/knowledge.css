@@ -25,7 +25,7 @@
 .document-save-error button { margin-inline-end: var(--space-2); }
 .document-review-prompt { margin: var(--space-6) 0 var(--space-4); font-size: var(--text-body); line-height: var(--text-body--line-height); }
 .document-review-note { display: grid; gap: var(--space-2); font-size: var(--text-body); }
-.document-review-note textarea { min-height: 100px; padding: var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--surface-control); font: inherit; }
+.document-review-note textarea { min-height: 100px; padding: var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--surface-control); }
 .document-review-note textarea:focus { border-color: var(--stroke-hover); }
 .document-review-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
 
