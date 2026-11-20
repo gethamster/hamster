@@ -21,12 +21,15 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
-/// Observe the same browser and device authorization owner as Source reads.
+/// Observe the same browser and device authorization owner as Source reads. `admin` is the
+/// caller's own `manage_org`, as in [`readiness_as`]: a member who is not an admin is given
+/// their own steps, never an admin's.
 pub(super) async fn with_recovery(
     call: &super::tools::Call,
     outcome: AppResult<Value>,
     pool: &sqlx::PgPool,
     member: (uuid::Uuid, uuid::Uuid),
+    admin: bool,
 ) -> AppResult<Result<Value, Value>> {
     let mut progress = json!({});
     if matches!(&outcome, Err(AppError::SourceGitHubReach(_))) {
@@ -36,10 +39,15 @@ pub(super) async fn with_recovery(
                 .fetch_one(pool)
                 .await?;
         progress = json!({"provider": "github", "githubConnected": connected});
-        crate::source::readiness::with_connect_link(pool, member.0, member.1, &mut progress)
-            .await?;
+        if admin {
+            crate::source::readiness::with_connect_link(pool, member.0, member.1, &mut progress)
+                .await?;
+        } else {
+            crate::source::readiness::with_device_progress(pool, member.0, member.1, &mut progress)
+                .await?;
+        }
     }
-    Ok(settle_with_recovery(call, outcome, &progress))
+    Ok(settle_with_recovery(call, outcome, &progress, admin))
 }
 
 /// Settle the Source result before its typed refusal cause is lost to serialization.
@@ -47,6 +55,7 @@ fn settle_with_recovery(
     call: &super::tools::Call,
     outcome: AppResult<Value>,
     progress: &Value,
+    admin: bool,
 ) -> Result<Value, Value> {
     let reach_reason = match &outcome {
         Err(AppError::SourceGitHubReach(reason)) => Some(reason.clone()),
@@ -59,7 +68,7 @@ fn settle_with_recovery(
             });
             if let Some(reason) = &reach_reason {
                 let recovery =
-                    crate::source::readiness::github_pending_step(progress, true, reason);
+                    crate::source::readiness::github_pending_step(progress, admin, reason);
                 refused["error"]["refreshStep"] = recovery.step;
                 refused["error"]["message"] = json!(recovery.advice);
                 for field in [
@@ -687,10 +696,14 @@ mod tests {
     }
 
     fn selection_refusal(outcome: AppResult<Value>) -> Value {
-        selection_refusal_with_progress(outcome, &json!({}))
+        selection_refusal_with_progress(outcome, &json!({}), true)
     }
 
-    fn selection_refusal_with_progress(outcome: AppResult<Value>, progress: &Value) -> Value {
+    fn selection_refusal_with_progress(
+        outcome: AppResult<Value>,
+        progress: &Value,
+        admin: bool,
+    ) -> Value {
         use super::super::tools::{self, Resolved, Verb};
         let Ok(Resolved::Call(call)) = tools::route(
             Verb::Update,
@@ -698,7 +711,7 @@ mod tests {
         ) else {
             panic!("Source selection route must exist");
         };
-        settle_with_recovery(&call, outcome, progress).unwrap_err()
+        settle_with_recovery(&call, outcome, progress, admin).unwrap_err()
     }
 
     async fn selection_refusal_for(
@@ -709,7 +722,7 @@ mod tests {
         let mut progress = json!({});
         crate::source::readiness::with_device_progress(pool, member.0, member.1, &mut progress)
             .await?;
-        Ok(selection_refusal_with_progress(outcome, &progress))
+        Ok(selection_refusal_with_progress(outcome, &progress, true))
     }
 
     #[tokio::test]
@@ -745,7 +758,7 @@ mod tests {
                 }
                 let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
                 let outcome = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &args).await;
-                let refused = with_recovery(&call, outcome, &pool, (org, member)).await?.unwrap_err();
+                let refused = with_recovery(&call, outcome, &pool, (org, member), true).await?.unwrap_err();
                 assert_eq!(read["githubConnectLink"], status);
                 assert_eq!(refused["error"]["githubConnectLink"], status);
                 assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"]);
@@ -756,6 +769,62 @@ mod tests {
                     assert_eq!(refused["error"]["refreshStep"]["path"], "github/installations");
                 }
             }
+            Ok(())
+        }).await
+    }
+
+    /// A member who holds Merge Git on the project and is not an admin, with GitHub connected
+    /// for the organization and no link of their own, is refused a save with the step
+    /// `read source` gives them, and sees no install link: that is the admin's.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_a_contributor_refused_a_save_gets_the_step_read_source_gives_them()
+    -> anyhow::Result<()> {
+        use super::super::tools::{self, Resolved, Verb};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_contributor_recovery", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Contributor recovery','contributor-recovery')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,7,'acme','Organization',$2)")
+                .bind(org).bind(owner).execute(&pool).await?;
+            let (member, role) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture contributor')").bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+                .bind(role).bind(org).bind(format!("Fixture {role}")).bind(vec!["git_read", "git_write", "git_merge"]).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+                .bind(Uuid::new_v4()).bind(org).bind(member).bind(role).execute(&pool).await?;
+            // An install link the member opened would show on an admin's refusal.
+            sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,expires_at) VALUES($1,$2,$3,'install',now()+interval '5 minutes')")
+                .bind("b".repeat(64)).bind(member).bind(org).execute(&pool).await?;
+            let (_, api) = GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            assert!(!is_admin(&state, &grant).await?);
+            assert!(manages_source(&state, &grant).await?);
+            let args = json!({"path": "source/repositories", "body": "acme/missing"});
+            let Ok(Resolved::Call(call)) = tools::route(Verb::Update, &args) else {
+                panic!("Source selection route must exist");
+            };
+            let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
+            let outcome = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &args).await;
+            assert!(matches!(outcome, Err(AppError::SourceGitHubReach(_))), "{outcome:?}");
+            let refused = with_recovery(&call, outcome, &pool, (org, member), false).await?.unwrap_err();
+            assert_eq!(read["canConfigure"], true);
+            assert_eq!(read["githubNextStep"]["action"], "link_own_github_identity", "{read}");
+            assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"], "{refused}");
+            assert!(refused["error"].get("githubConnectLink").is_none(), "{refused}");
+            assert!(!refused.to_string().contains("github/installations"), "{refused}");
             Ok(())
         }).await
     }
@@ -898,6 +967,9 @@ mod tests {
             true,
         );
         assert!(gone.advice.contains("names the repository again"));
+        assert!(gone.advice.contains("an authorized member names"));
+        assert!(!gone.advice.contains("admin"), "{}", gone.advice);
+        assert_eq!(gone.step["actor"], "member");
         assert_eq!(gone.step["tool"], "update");
         assert_eq!(gone.step["path"], "source/repositories");
         assert_eq!(gone.step["action"], "name_repository_again");
@@ -1006,6 +1078,91 @@ mod tests {
         assert_eq!(
             result["error"]["refreshStep"]["path"],
             "github/installations"
+        );
+    }
+
+    /// Every refusal that reaches the recovery gives a contributor, who holds Merge Git on the
+    /// project and is not an admin, the step `read source` gives that member: the one they can
+    /// call, not an admin's.
+    #[test]
+    fn a_contributor_who_is_not_an_admin_gets_their_own_step_for_every_refusal() {
+        let unlinked =
+            json!({"provider": "github", "githubConnected": true, "githubDeviceCode": "none"});
+        let mut read = json!({
+            "provider": "github", "appConfigured": true, "githubConnected": true,
+            "githubMemberAuthorized": false, "githubDeviceCode": "none",
+        });
+        crate::source::readiness::for_manager(&mut read, false, true);
+        let own = read["githubNextStep"].clone();
+        assert_eq!(own["actor"], "member", "{own}");
+        assert_eq!(own["path"], "github/account", "{own}");
+        let refusals = [
+            "This member has not authorized GitHub.".to_owned(),
+            "Your GitHub authorization is unavailable.".to_owned(),
+            "That repository isn't in your last recorded GitHub push-access snapshot.".to_owned(),
+            match resolve(&[("acme/missing".into(), None)], &[], false, &[]).err() {
+                Some(AppError::SourceGitHubReach(message)) => message,
+                other => panic!("An unshared repository must be refused: {other:?}"),
+            },
+        ];
+        for reason in refusals {
+            let member = selection_refusal_with_progress(
+                Err(AppError::SourceGitHubReach(reason.clone())),
+                &unlinked,
+                false,
+            );
+            let advice = member["error"]["message"].as_str().unwrap();
+            assert_eq!(member["error"]["refreshStep"], own, "{reason}: {member}");
+            assert!(
+                advice.contains("update github/account"),
+                "{reason}: {advice}"
+            );
+            assert!(
+                !advice.contains("github/installations"),
+                "{reason}: {advice}"
+            );
+            assert!(
+                !member.to_string().contains("organization_admin"),
+                "{reason}: {member}"
+            );
+            // An admin's result keeps the install step.
+            let admin = selection_refusal_with_progress(
+                Err(AppError::SourceGitHubReach(reason.clone())),
+                &unlinked,
+                true,
+            );
+            assert_eq!(
+                admin["error"]["refreshStep"]["actor"], "organization_admin",
+                "{reason}: {admin}"
+            );
+            assert_eq!(
+                admin["error"]["refreshStep"]["path"], "github/installations",
+                "{reason}: {admin}"
+            );
+        }
+        // A device code the member already started is awaited, as in `read source`.
+        let waiting = json!({
+            "provider": "github", "githubConnected": true, "githubDeviceCode": "waiting",
+            "codeExpiresAt": "2026-11-20T12:00:00Z",
+        });
+        let mut read = waiting.clone();
+        read["appConfigured"] = json!(true);
+        read["githubMemberAuthorized"] = json!(false);
+        crate::source::readiness::for_manager(&mut read, false, true);
+        let held = selection_refusal_with_progress(
+            Err(AppError::SourceGitHubReach(
+                "This member has not authorized GitHub.".into(),
+            )),
+            &waiting,
+            false,
+        );
+        assert_eq!(
+            held["error"]["refreshStep"], read["githubNextStep"],
+            "{held}"
+        );
+        assert_eq!(
+            held["error"]["refreshStep"]["action"],
+            "wait_for_device_approval"
         );
     }
 

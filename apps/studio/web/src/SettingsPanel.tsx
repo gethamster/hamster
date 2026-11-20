@@ -21,6 +21,7 @@ import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
 import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
+import { SlackSettings } from "./SlackSettings";
 import { SourceSettings } from "./SourceSettings";
 import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
@@ -216,11 +217,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /></section>}
+            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /><SlackSettings orgId={orgId} projects={projects} /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
               <SettingsSection>

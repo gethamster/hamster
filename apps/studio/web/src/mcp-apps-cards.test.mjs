@@ -7,6 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
+  captureStudioUrl, settleChangeOutcome, commentPosted,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -262,6 +263,19 @@ test("a completed capture says saved only when Studio lists a published document
   assert.equal(older.proposed, null);
   assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
+});
+
+test("a capture that saved a document opens that document, else the Knowledge list", () => {
+  const base = { invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved it." } };
+  const doc = docUrl(DOC);
+  const saved = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { documentId: OTHER, revision: "r1", studioUrl: docUrl(OTHER) }] }));
+  assert.equal(captureStudioUrl(saved), doc);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "failed", error: { message: "The ask failed." }, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }))), doc);
+  // A saved document with no link of its own, nothing saved, an older result and a working capture keep the list.
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1" }] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok(base))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "working" }))), KNOWLEDGE);
 });
 
 test("a failed capture that had published says what was saved and not to capture again", () => {
@@ -521,11 +535,79 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
 });
 });
 
+test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
+  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." };
+  const merged = { mode: "closed", note: "This change is merged." };
+  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
+  assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
+  assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
+  assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
+  assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
+  // A change still waiting, two repositories with one unmerged, or no change at all: the member's stop.
+  assert.deepEqual(at([change("pending")]), stopped);
+  assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), stopped);
+  assert.deepEqual(at([]), stopped);
+});
+
 test("a change action's refusal reads in the thread card's words", () => {
   const refused = decideOutcome({ structuredContent: { error: { code: "forbidden", recovery: "You need merge access to Git on this project to approve it." } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
   assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
   assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
+});
+
+test("a refused Submit or Approve is done only when the re-read shows the change past that step", () => {
+  const refusal = (code, recovery) => decideOutcome({ structuredContent: { error: { code, recovery } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
+  const conflict = refusal("conflict", "This change moved since you looked. Review it again.");
+  const gone = refusal("not_found", "This change is gone or already handled.");
+  const done = { done: true, message: "", retry: false, refresh: false };
+  const read = (state, extra) => delivered(change(state, extra));
+  // The refusal stands when the re-read still offers nothing to settle: a blocker, lost access, a held or missing change.
+  const blocked = read("pending", { canApprove: false, blockers: ["Checks have not passed."] });
+  const lostApprove = read("pending", { canApprove: false, access: { review: true, approve: false } });
+  const lostReview = read("available", { canReview: false, access: { review: false, approve: false } });
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostApprove, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("held"), "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostReview, "submit"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("rejected"), "submit"), conflict);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "approve"), gone);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "submit"), gone);
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve").message, "This change moved since you looked. Review it again.");
+  // A host refusal keeps its flag, so the same click replays.
+  const host = decideOutcome(hostRefused(), CHANGE_URL("x"), THREAD_WORDS);
+  assert.equal(settleChangeOutcome(host, blocked, "approve"), host);
+  assert.equal(settleChangeOutcome(host, read("held"), "approve").host, true);
+  // A change past the clicked step is done, as the earlier attempt or someone else's action left it.
+  for (const state of ["pending", "approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state, { canApprove: false }), "submit"), done, `submit, now ${state}`);
+  for (const state of ["approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state), "approve"), done, `approve, now ${state}`);
+  assert.deepEqual(settleChangeOutcome(gone, read("merged"), "approve"), done);
+  // Still at the clicked step (it moved to a new head): offered again, calmly, under a new operation.
+  const again = settleChangeOutcome(conflict, read("pending"), "approve");
+  assert.deepEqual([again.done, again.retry, again.calm, again.studioUrl, again.message], [false, true, true, undefined, conflict.message]);
+  assert.deepEqual([settleChangeOutcome(conflict, read("available"), "submit").retry, settleChangeOutcome(conflict, read("available"), "submit").calm], [true, true]);
+  // No usable re-read, or a success: nothing to settle.
+  assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
+  assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
+});
+
+test("a refused message that Studio says was posted as a comment is told apart from one that posted nothing", () => {
+  const ask = recovery => decideOutcome({ structuredContent: { error: { code: "forbidden", recovery } }, isError: false }, CHANGE_URL("x"), { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
+  const server = readFileSync(new URL("../../server/src/system_mcp/mcp_apps.rs", import.meta.url), "utf8");
+  for (const posted of [
+    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
+  ]) {
+    assert.ok(server.includes(posted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(posted)), true);
+    assert.equal(ask(posted).message, posted, "the card shows Studio's own sentence");
+  }
+  for (const unposted of ["You need comment access on this thread.", "You need execute access on this thread.", "You do not have access to send this message."]) {
+    assert.ok(server.includes(unposted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(unposted)), false);
+  }
+  assert.equal(commentPosted(decideOutcome({ isError: false, structuredContent: {} }, "", THREAD_WORDS)), false);
+  assert.equal(commentPosted(decideOutcome(hostRefused(), "", THREAD_WORDS)), false);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {

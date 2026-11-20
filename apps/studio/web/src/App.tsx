@@ -5,7 +5,7 @@ import { toast } from "./components/ui/sonner";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
-import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
+import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
@@ -46,12 +46,14 @@ import { releasesRoute } from "./managed-releases";
 import { navigateReleases } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
-import { isKnowledgeHash } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
+import { projectOrganization } from "./project-selection.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
+import { ChatLink } from "./ChatLink";
 import { HostedDashboard } from "./auth/HostedDashboard";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
@@ -67,18 +69,12 @@ function RetainedPage({ active, children }: { active: boolean; children: ReactNo
     : null;
 }
 
-function conversationResource(node: ConversationNode | undefined): string {
-  if (!node) throw new Error("This thread is no longer available. Choose another thread.");
-  if (node.object?.kind === "artifact") return node.object.recordId;
-  if (node.object) return node.ownerId;
-  return node.id;
-}
-
 export default function App() {
   const { session } = useAuth();
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   const [emails, setEmails] = useState(() => window.location.hash === "#email");
+  const [chatLink, setChatLink] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("chatLink"));
   const [designIndex, setDesignIndex] = useState(() => isIndexHash(window.location.hash));
   useEffect(() => {
     const route = () => {
@@ -86,12 +82,14 @@ export default function App() {
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
       setEmails(window.location.hash === "#email");
+      setChatLink(parameters.get("chatLink"));
       setDesignIndex(isIndexHash(window.location.hash));
     };
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (emails) return <EmailConfirmations />;
+  if (chatLink) return <ChatLink key={chatLink} token={chatLink} />;
   if (designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
@@ -106,7 +104,7 @@ function WorkspaceApp() {
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === (releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash()))?.orgId || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project) || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   // The tab's saved first page is read here, not in an effect: the first render then already knows the
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
@@ -281,8 +279,8 @@ function WorkspaceApp() {
     const route=(event:HashChangeEvent)=>{
       const releases = releasesRoute(window.location.hash);
       if (releases) {
-        const target = session.projects.find(project => project.id === releases.projectId);
-        if (target) setOrgId(target.orgId);
+        const targetOrganization = projectOrganization(session.projects, releases.projectId);
+        if (targetOrganization) setOrgId(targetOrganization);
         setSettingsOpen(false); setSection("Releases"); setSelected(null); setNativeRecordId(null);
         return;
       }
@@ -290,12 +288,13 @@ function WorkspaceApp() {
       const settings=settingsPageFromHash();
       if(settings!==null){
         const targetProject = settingsProjectFromHash();
-        const targetOrganization = session.projects.find(project => project.id === targetProject)?.orgId;
+        const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
         setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
       }
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
+      if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);

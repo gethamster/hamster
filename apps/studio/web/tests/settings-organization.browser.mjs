@@ -551,6 +551,24 @@ try {
     await page.getByText('No pending invitations', { exact: true }).waitFor();
     assert.equal(await shownLink.count(), 0, 'an accepted invitation takes its link with it');
     assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
+
+    // An identity reload that fails after the invitation was created keeps its once-shown link.
+    identityReloadFailsAfterWrite = true;
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Sam Private');
+    await invite.getByLabel('Email', { exact: true }).fill('sam@example.test');
+    await invite.getByRole('button', { name: 'Create', exact: true }).click();
+    await toastWith(page, 'Changes saved, but the latest identity settings could not be loaded. Refresh the page.').waitFor();
+    assert.equal(await pendingRow('Sam Private').count(), 0, 'the failed reload did not list the invitation');
+    assert.equal(await shownLink.inputValue(), linkFor('private-4'), 'a failed reload keeps the once-shown link');
+    await page.getByRole('status').getByText(shareNotice, { exact: true }).waitFor();
+    identityReloadFailsAfterWrite = false; identityUnavailable = false;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await pendingRow('Sam Private').waitFor();
+    assert.equal(await shownLink.inputValue(), linkFor('private-4'), 'the link stays once its invitation is listed');
+    invitations.splice(invitations.findIndex(invitation => invitation.id === 'private-4'), 1);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByText('No pending invitations', { exact: true }).waitFor();
+    assert.equal(await shownLink.count(), 0, 'a listed invitation that is gone takes its link with it');
     await page.getByRole('tab', { name: 'Members', exact: true }).click();
     await page.getByRole('button', { name: 'Suspend Rae Private', exact: true }).waitFor();
     members.pop();

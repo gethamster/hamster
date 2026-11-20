@@ -7,6 +7,7 @@ import {
   conversationContent,
   decodeConversations,
   conversationMessages,
+  conversationResource,
 } from "./conversations.mjs";
 // A list summary (`workspace/list.rs`): rows are built from summaries only.
 const item = {
@@ -313,4 +314,13 @@ test("a list summary's forwarded latest message still marks its root and discuss
     assert.equal(row.stage, "New message");
   }
   assert.deepEqual(conversationMessages({ id: "quiet", lastMessage: null }), []);
+});
+test("a message is sent to the resource its conversation is about: the thread for its own, prototype and release conversations", () => {
+  const node = (id, object) => ({ id, ownerId: "t1", parentId: id === "t1" ? null : "t1", object });
+  assert.equal(conversationResource(node("t1", null)), "t1");
+  assert.equal(conversationResource(node("d1", null)), "d1");
+  assert.equal(conversationResource(node("p1", { kind: "prototype", key: "prototype", recordId: "x" })), "t1");
+  assert.equal(conversationResource(node("r1", { kind: "release", key: "release", recordId: "x" })), "t1");
+  assert.equal(conversationResource(node("a1", { kind: "artifact", key: "a", recordId: "doc9" })), "doc9");
+  assert.throws(() => conversationResource(undefined), /no longer available/);
 });

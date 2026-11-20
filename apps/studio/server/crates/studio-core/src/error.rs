@@ -28,7 +28,7 @@ impl std::fmt::Display for BinderWait {
                 "The member who added this repository is not authorized with GitHub where the App's key is held."
             }
             Self::Gone => {
-                "The member who added this repository is no longer in Studio; an admin of this instance who can push to it can name the selected repository again to bind it."
+                "The member who added this repository is no longer in Studio; an authorized member can name the selected repository again to bind it."
             }
         })
     }

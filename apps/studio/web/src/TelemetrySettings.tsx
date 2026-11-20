@@ -19,7 +19,8 @@ import { runAction } from './run-action';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
-export function TelemetrySettings({ orgId, projectId }: { orgId: string; projectId: string }) {
+/** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */
+export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
   const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.backendProjectId;
   const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
@@ -82,7 +83,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
     {loading && <div className="telemetry-feedback"><LoadingPulse label="Loading…" /></div>}
     {data && <>
       <div className={formClass}><Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field></div>
-      {!adding && !!data.items.length && <Button className="self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
+      {canManageAccess && !adding && !!data.items.length && <Button className="self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
       {adding && <form className={formClass} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
         const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
         if (current !== generation.current) return;
@@ -96,9 +97,9 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
       </form>}
     </>}
     {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => { setCopied(true); toast.dismiss('telemetry:copy'); }, () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
-    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={canManageAccess && <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
-      actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
+      actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });

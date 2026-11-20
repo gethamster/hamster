@@ -70,3 +70,18 @@ export function canSend(text, chips) {
   if (chips.some((chip) => chip.status !== "ready")) return false;
   return text.trim().length > 0 || chips.length > 0;
 }
+
+/** The finished uploads among a composer's chips, as the server's references to them: what a
+ * message sends, and what a draft keeps. A chip still uploading or failed is not one. */
+export function readyFiles(chips) {
+  return chips.flatMap(({ status, id, name, mediaType, size }) => (status === "ready" && id ? [{ id, name, mediaType, size }] : []));
+}
+
+/** Files kept with a draft, read back from storage: the references, or none when what was
+ * stored is not a list of at most MAX_FILES well-formed ones. */
+export function keptFiles(value) {
+  const valid = Array.isArray(value) && value.length <= MAX_FILES && value.every((file) => file
+    && typeof file.id === "string" && typeof file.name === "string" && typeof file.mediaType === "string"
+    && Number.isSafeInteger(file.size));
+  return valid ? value.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size })) : [];
+}

@@ -252,6 +252,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",
+        "STUDIO_SLACK_API_URL",
+        "STUDIO_CHAT_PUBLIC_ORIGIN",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",

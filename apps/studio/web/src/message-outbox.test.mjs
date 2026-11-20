@@ -192,3 +192,29 @@ test('every change to a scope notifies its subscribers, a release included; snap
   outbox.forgetShown(scope, [copy('op-1')], 'u1', answered);
   assert.equal(heard, 4);
 });
+
+test('reset forgets every message the outbox holds, so the next person in the tab starts with none of the last one’s', () => {
+  const { outbox, store } = outboxOver();
+  const other = reservationName('thread', 'discussion');
+  // One conversation holds an unconfirmed message; another a refusal and the refused message.
+  outbox.reserve(scope, value());
+  outbox.begin(scope);
+  outbox.finish(scope, { status: 504 });
+  outbox.reserve(other, value('Too long'));
+  outbox.begin(other);
+  outbox.finish(other, failure('The message is longer than this thread accepts. Shorten it.', 400));
+  assert.deepEqual(states(outbox), ['unconfirmed']);
+  let heard = 0;
+  outbox.subscribe(scope, () => { heard += 1; });
+  // The reservation store is keyed by user (`reserveOperation`), so the next person reads none of theirs.
+  store.clear();
+  outbox.reset();
+  assert.equal(heard, 1, 'a view of the conversation hears it');
+  assert.deepEqual(states(outbox), []);
+  assert.equal(outbox.snapshot(scope).reserved, null);
+  assert.equal(outbox.takeReturned(other), null);
+  assert.equal(outbox.snapshot(other).refusal, null);
+  assert.deepEqual(outbox.snapshot(other).accepted, []);
+  // The next message reserves as on a fresh tab.
+  assert.ok(outbox.reserve(scope, value('Mine')));
+});

@@ -1,4 +1,6 @@
 import { apiSession } from "../api";
+import { keptFiles } from "../attachments.mjs";
+import type { MessageAttachment } from "./MessageAttachments";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type ViewState = {
@@ -6,6 +8,8 @@ type ViewState = {
   draft: string;
   scroll: number;
   recordId?: string;
+  /** The draft's finished uploads: the server's references, as the composer holds them. */
+  files?: MessageAttachment[];
 };
 const sessions = new Map<string, ViewState>();
 const userScrollIntents = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
@@ -27,7 +31,7 @@ export function useThreadViewState<T extends string>(
         typeof stored.draft === "string" &&
         Number.isFinite(stored.scroll)
       )
-        return stored;
+        return { ...stored, files: keptFiles(stored.files) };
     } catch {
       /* UI state is optional; conversation data is stored separately. */
     }
@@ -39,7 +43,7 @@ export function useThreadViewState<T extends string>(
     initial.recordId,
   );
   const scrollRef = useRef<HTMLDivElement>(null);
-  const latest = useRef({ view, draft, recordId, scroll: initial.scroll });
+  const latest = useRef({ view, draft, recordId, scroll: initial.scroll, files: initial.files });
   latest.current = { ...latest.current, view, draft, recordId };
   const pendingScroll = useRef<number | null>(null);
   const hidden = useRef(false);
@@ -98,5 +102,11 @@ export function useThreadViewState<T extends string>(
       window.removeEventListener("pagehide", save);
     };
   }, [id, key, view, draft, recordId]);
-  return { view, setView, draft, setDraft, scrollRef, recordId, setRecordId };
+  return {
+    view, setView, draft, setDraft, scrollRef, recordId, setRecordId,
+    /** The draft's files when the conversation was last left. */
+    initialFiles: initial.files ?? [],
+    /** Keeps the draft's files with its text; saved when the conversation is left or the page hides. */
+    keepFiles: (files: MessageAttachment[]) => { latest.current.files = files; },
+  };
 }

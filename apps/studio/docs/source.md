@@ -27,8 +27,9 @@ broker provider names. The endpoint requires Merge Git in the project.
 
 ## GitHub setup from chat
 
-An organization administrator can connect GitHub with `update github/installations`,
-then choose repositories with `update source/repositories`. Each member authorizes
+An organization administrator can connect GitHub with `update github/installations`.
+A member who can merge Git changes in the project then chooses repositories with
+`update source/repositories`. Each member authorizes
 their own GitHub identity even when another member has already connected the
 organization's installation. Any member links their own account with
 `update github/account` by browser link, which finishes only in a browser signed in to
@@ -117,8 +118,8 @@ account, asks to call again when GitHub was unavailable or else to follow that
 account's step in `unreachableAccounts`, and asks for no new authorization.
 
 If the member who bound a selected repository was deleted, an authorized
-organization administrator can claim that repository by naming it again in one
-`update source/repositories` call. Studio checks that administrator's current
+member can claim that repository by naming it again in one
+`update source/repositories` call. Studio checks that member's current
 GitHub access before changing the binding. A surviving binder is never replaced
 by repeating the selection, and the bot still requires a nonempty selection.
 

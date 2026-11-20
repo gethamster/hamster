@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { CARD_WORDS, cancelledCaptureContext, captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
+import { CARD_WORDS, cancelledCaptureContext, captureContext, captureStudioUrl, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
 import { bridge } from "./bridge";
 import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
@@ -12,6 +12,7 @@ import { Thread, Threads } from "./cards/Thread";
 
 function mainStudioUrl(card: Card): string {
   if (card.kind === "decision") return card.document.studioUrl;
+  if (card.kind === "capture") return captureStudioUrl(card);
   return "studioUrl" in card ? card.studioUrl : "";
 }
 

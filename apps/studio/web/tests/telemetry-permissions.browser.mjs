@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
+const credential = { id: 'credential-1', name: 'web', scope: 'product', environment: 'development' };
+const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' };
+
+// What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
+async function open(canManageAccess, items) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/auth/session', route => reply(route, {
+    user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: 'backend-1', canManageAccess }],
+  }));
+  await page.route('**/api/**', route => reply(route, []));
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
+  await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
+  await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  return { page, errors, telemetry: page.getByRole('region', { name: 'Telemetry', exact: true }) };
+}
+try {
+  for (const [who, canManageAccess] of [['A member who manages access', true], ['A member who does not', false]]) {
+    const listed = await open(canManageAccess, [credential]);
+    await listed.telemetry.getByText('web', { exact: true }).waitFor();
+    assert.equal(await listed.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application`);
+    assert.equal(await listed.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke`);
+    assert.deepEqual(listed.errors, []);
+    await listed.page.close();
+    const empty = await open(canManageAccess, []);
+    await empty.telemetry.getByText('No application credentials', { exact: true }).waitFor();
+    assert.equal(await empty.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application when nothing is listed`);
+    assert.deepEqual(empty.errors, []);
+    await empty.page.close();
+  }
+  console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access.');
+} finally {
+  await browser.close();
+  await server.close();
+}

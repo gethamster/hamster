@@ -6,6 +6,7 @@ import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
+import { projectOrganization } from "./project-selection.mjs";
 import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
@@ -91,11 +92,13 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       });
     return () => controller.abort();
   }, [orgId, active, client]);
+  // A link for another organization's project is the workspace's to open: it switches organization, which remounts this page.
+  const isInOtherOrganization = (project: string | null) => { const organization = projectOrganization(apiSession()?.projects ?? [], project); return !!organization && organization !== orgId; };
   useEffect(() => {
     if (!active || !isKnowledgeHash(window.location.hash) || knowledgeRoute(window.location.hash).project !== route.project || !projects.length) return;
     if (route.project && allowed) {
       if (lastRouteProject.current !== route.project) { lastRouteProject.current = route.project; selectProject(route.project); }
-    } else if (selectedProject) {
+    } else if (selectedProject && !isInOtherOrganization(route.project)) {
       lastRouteProject.current = null; window.location.hash = knowledgeHash({ project: selectedProject, filters });
     }
   }, [active, route.project, projects, selectedProject, selectProject, allowed, filters]);

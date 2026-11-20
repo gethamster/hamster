@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { FileText, X } from "lucide-react";
 import { uploadAttachment, type AttachmentTarget } from "../api";
 import type { MessageAttachment } from "./MessageAttachments";
-import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, typeLabel } from "../attachments.mjs";
+import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, readyFiles, typeLabel } from "../attachments.mjs";
 import "./composer-attachments.css";
 import { userMessage } from "../api-errors.mjs";
 
@@ -74,16 +74,20 @@ async function prepare(file: File): Promise<File | string> {
 }
 
 /** Pending files for one composer target (a thread) and `scope` (the conversation being
- * written in): each is prepared and uploaded as
- * soon as it is attached. Another target or scope shows its own (empty) set. */
-export function useComposerAttachments(target: AttachmentTarget | null, scope = "") {
+ * written in): each is prepared and uploaded as soon as it is attached. Another target or
+ * scope shows its own (empty) set. `kept` are uploaded files the composer starts with: the
+ * ones a draft kept (`readyFiles`). */
+export function useComposerAttachments(target: AttachmentTarget | null, scope = "", kept: MessageAttachment[] = []) {
   const targetKey = target ? JSON.stringify([target, scope]) : "";
-  const [state, setState] = useState<{ key: string; items: ComposerAttachment[] }>({ key: targetKey, items: [] });
+  const [state, setState] = useState<{ key: string; items: ComposerAttachment[] }>(() => ({
+    key: targetKey,
+    items: kept.map((file): ComposerAttachment => ({ ...file, key: crypto.randomUUID(), status: "ready" })),
+  }));
   const items = state.key === targetKey ? state.items : [];
   const latest = useRef(state); latest.current = state;
   // Bytes each accepted file adds to the message, kept outside render so files prepared
   // at the same time are checked against each other's final, resized size.
-  const budget = useRef({ key: targetKey, sizes: new Map<string, number>() });
+  const budget = useRef({ key: targetKey, sizes: new Map<string, number>(state.items.map(item => [item.key, item.size])) });
   const committed = (key: string) => {
     if (budget.current.key !== key) budget.current = { key, sizes: new Map() };
     return budget.current.sizes;
@@ -131,7 +135,7 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
   }
 
   /** The uploaded files, in attach order. */
-  const uploaded: MessageAttachment[] = items.flatMap(({ status, id, name, mediaType, size }) => status === "ready" && id ? [{ id, name, mediaType, size }] : []);
+  const uploaded: MessageAttachment[] = readyFiles(items);
   return {
     items,
     attach,

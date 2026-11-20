@@ -271,6 +271,7 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    let chat_worker = crate::chat::worker::start(state.clone());
     let chief_state = state.clone();
     let chief_dispatch = tokio::spawn(async move {
         loop {
@@ -402,6 +403,7 @@ async fn serve() -> anyhow::Result<()> {
     }
     team_dispatch.abort();
     chief_dispatch.abort();
+    chat_worker.abort();
     transcript_sync.abort();
     dreaming.abort();
     alerts.abort();

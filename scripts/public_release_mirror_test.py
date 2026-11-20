@@ -566,12 +566,12 @@ class InstallScriptTests(unittest.TestCase):
         (archive_root / "bin").mkdir(parents=True)
         (archive_root / "bin/system").write_bytes(payload)
         subprocess.run(["tar", "-czf", str(self.archive), "-C", str(archive_root), "bin"], check=True)
-        archive = artifact("gs://private/system.tar.gz", self.archive.read_bytes())
+        content = self.archive.read_bytes()
         self.catalog.write_text(json.dumps({"tracks": {
             "general-release": {"release_id": "general-v1", "components": {"system-helper": {"artifacts": {
-                "local-linux-x86_64": archive}}}},
+                "local-linux-x86_64": artifact(OSS + "v1.0.0/system.tar.gz", content)}}}},
             "early-release": {"release_id": "early-v2", "components": {"system-helper": {"artifacts": {
-                "local-linux-x86_64": archive}}}},
+                "local-linux-x86_64": artifact(OSS + "v2.0.0/system.tar.gz", content)}}}},
         }}))
         self.command("uname", """#!/bin/sh
 if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
@@ -619,14 +619,14 @@ esac
     def test_track_selects_its_exact_release(self):
         result = self.run_install("--track", "early-release")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
+        self.assertIn("/releases/v2.0.0/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
 
     def test_environment_selects_track_and_prefix_and_names_the_product(self):
         prefix = self.root / "prefix"
         result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
+        self.assertIn("/releases/v2.0.0/system.tar.gz", self.log.read_text())
         self.assertTrue((prefix / "bin/system").is_file())
         self.assertIn(f"Installed the system CLI for linux-amd64 at {prefix}/bin/system", result.stdout)
         self.assertIn(f"Added {prefix}/bin to your PATH in ", result.stdout)
@@ -711,6 +711,40 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has no build for linux-arm64", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
+
+    def mac_catalog(self, uri):
+        value = json.loads(self.catalog.read_bytes())
+        value["tracks"]["general-release"]["release_id"] = "system-0df8d4a747cfbd8127617d12"
+        value["tracks"]["general-release"]["components"]["system-helper"]["artifacts"] = {
+            "local-darwin-arm64": artifact(uri, self.archive.read_bytes())}
+        self.catalog.write_text(json.dumps(value))
+
+    def test_a_mac_github_release_asset_is_read_at_its_tag_on_the_public_origin(self):
+        for repository in (OSS, RETIRED):
+            with self.subTest(repository=repository):
+                self.log.write_text("")
+                self.mac_catalog(repository + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
+                result = self.run_install(system="Darwin", machine="arm64")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                requests = self.log.read_text().split()
+                self.assertIn("https://dl.tryhamster.dev/releases/v0.1.44-update-poll.1/"
+                              "system-native-local-darwin-arm64-system-helper-b390.tar.gz", requests)
+                self.assertEqual([url for url in requests if "system-0df8d4a747cfbd8127617d12" in url], [])
+                self.assertTrue((self.root / "home/.local/bin/system").is_file())
+
+    def test_a_mac_artifact_at_any_other_address_stops_before_a_download(self):
+        for uri in ("gs://private/system.tar.gz",
+                    "https://github.com/someone-else/system/releases/download/v1/system.tar.gz",
+                    "https://github.com/gethamster/oss-system/releases/download/v1/extra/system.tar.gz",
+                    "https://github.com/gethamster/oss-system/releases/download/-v1/system.tar.gz",
+                    "https://github.com/gethamster/oss-system/releases/download/" + "v" * 129 + "/system.tar.gz"):
+            with self.subTest(uri=uri):
+                self.log.write_text("")
+                self.mac_catalog(uri)
+                result = self.run_install(system="Darwin", machine="arm64")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("install: artifact escaped the public release origin", result.stderr)
+                self.assertNotIn("/releases/", self.log.read_text())
 
 
 if __name__ == "__main__":

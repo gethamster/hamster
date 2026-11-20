@@ -238,16 +238,6 @@ try {
   await expectStop();
   assert.equal(await confirmation.count(), 0, 'Emptying the draft does not reopen the confirmation');
 
-  // A file added is an edit too.
-  await intoDraftFromConfirmation();
-  await page.route('**/api/v1/attachments?**', route => route.fulfill({ json: { id: 'closing-upload', name: 'notes.md', mediaType: 'text/markdown', size: 5 } }));
-  await form.locator('input[type="file"]').setInputFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('notes') });
-  await confirmation.waitFor({ state: 'detached' }); // Adding a file closes the confirmation
-  await send.waitFor();
-  await form.getByRole('button', { name: /^Remove notes\.md/ }).click();
-  await page.unroute('**/api/v1/attachments?**');
-  await expectStop();
-
   // With a message already in flight: typing closes the confirmation and the button reads
   // Sending…; Enter does nothing until the message is answered, then sends.
   fixture.command(snapshot(), { hold: true });
@@ -294,13 +284,16 @@ try {
   await expectStop();
   assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu: its stop is the composer button');
 
-  // An attachment is a message too: it shows Send; removing it brings Stop back.
+  // An attachment is a message too: it shows Send; removing it brings Stop back. No file is offered
+  // while the work takes the message, so it is attached before the work moves and stays when it does.
   let uploadRoute;
   await page.route('**/api/v1/attachments?**', route => { uploadRoute = route; });
   await input.fill('');
+  await refresh({ delegated: false });
   await form.locator('input[type="file"]').setInputFiles({ name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('pending upload') });
   await until(() => Boolean(uploadRoute), 'The real attachment upload is held');
   await page.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await refresh();
   await send.waitFor();
   assert.equal(await stop.count(), 0, 'An uploading attachment shows Send');
   await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });

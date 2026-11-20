@@ -1,0 +1,475 @@
+//! The Slack adapter: Slack's conventions for each stage the chat core runs (see `chat`).
+//! Each organization uses its own internal Slack app, made from the manifest below.
+pub mod api;
+pub mod verify;
+
+use super::{Connected, Created, Credentials, Inbound, Message};
+use crate::error::{AppError, AppResult};
+use axum::http::HeaderMap;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
+/// offered the update (`chat::update`).
+pub(crate) const MANIFEST_VERSION: i64 = 1;
+
+const BOT_SCOPES: [&str; 8] = [
+    "app_mentions:read",
+    "chat:write",
+    "im:history",
+    "im:read",
+    "im:write",
+    "channels:history",
+    "groups:history",
+    "users:read",
+];
+
+/// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
+pub(crate) fn setup(request_url: &str, redirect_url: &str) -> Value {
+    json!({ "manifest": manifest(request_url, redirect_url) })
+}
+
+fn manifest(request_url: &str, redirect_url: &str) -> Value {
+    // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
+    let redirects: Vec<&str> = redirect_url
+        .starts_with("https://")
+        .then_some(redirect_url)
+        .into_iter()
+        .collect();
+    json!({
+        "display_information": {
+            "name": "Supabuild",
+            "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
+        },
+        "features": {
+            "bot_user": {"display_name": "Supabuild", "always_online": true},
+            "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
+        },
+        "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": BOT_SCOPES}},
+        "settings": {
+            "event_subscriptions": {
+                "request_url": request_url,
+                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups"]
+            },
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": false,
+            "token_rotation_enabled": false
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Pasted {
+    bot_token: String,
+    signing_secret: String,
+}
+
+/// Connect: the bot token and signing secret an admin pasted, checked for shape without
+/// echoing either value.
+pub(crate) fn credentials(input: &Value) -> AppResult<Credentials> {
+    let pasted: Pasted = serde_json::from_value(input.clone()).map_err(|_| {
+        AppError::Invalid("Paste the Bot User OAuth Token and the Signing Secret.".into())
+    })?;
+    let token = pasted.bot_token.trim();
+    if !token.starts_with("xoxb-") || token.len() > 256 || token.contains(char::is_whitespace) {
+        return Err(AppError::Invalid(
+            "The bot token must be the Bot User OAuth Token, which starts with xoxb-. Find it under OAuth & Permissions in your Slack app.".into(),
+        ));
+    }
+    let secret = pasted.signing_secret.trim();
+    if secret.len() < 16 || secret.len() > 128 || !secret.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(AppError::Invalid(
+            "The signing secret is not valid. Copy it from Basic Information → App Credentials in your Slack app.".into(),
+        ));
+    }
+    Ok(Credentials {
+        token: token.to_owned(),
+        verification: Some(secret.to_owned()),
+    })
+}
+
+/// Connect: the app configuration token an admin pasted. It is used once and never stored.
+fn configuration_token(token: &str) -> AppResult<&str> {
+    let token = token.trim();
+    if token.starts_with("xoxe-") {
+        return Err(AppError::Invalid(
+            "That is the refresh token. Paste the Access Token, which starts with xoxe.xoxp-."
+                .into(),
+        ));
+    }
+    if !token.starts_with("xoxe.xoxp-") || token.len() > 512 || token.contains(char::is_whitespace)
+    {
+        return Err(AppError::Invalid(
+            "Paste the Access Token from Your App Configuration Tokens in Slack. It starts with xoxe.xoxp-.".into(),
+        ));
+    }
+    Ok(token)
+}
+
+/// Connect: makes the organization's app in Slack with the configuration token.
+pub(crate) async fn create_app(
+    config_token: &str,
+    request_url: &str,
+    redirect_url: &str,
+) -> AppResult<Created> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(request_url, redirect_url).to_string();
+    let response = api::request(
+        token,
+        "apps.manifest.create",
+        json!({ "manifest": manifest }),
+    )
+    .await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], "slack apps.manifest.create refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            _ => format!("Slack did not create the app ({code}). Try again, or set the app up by hand."),
+        }));
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let credentials = &response["credentials"];
+    match (text(&response["app_id"]), text(&credentials["client_id"]), text(&credentials["client_secret"]), text(&credentials["signing_secret"])) {
+        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => Ok(Created {
+            app_id, client_id, client_secret, verification: Some(signing),
+        }),
+        _ => Err(AppError::Unavailable("Slack created the app but did not send its credentials. Delete it in Slack and try again.".into())),
+    }
+}
+
+/// Update: saves the current manifest to the app. Returns whether it added permissions, which
+/// the workspace must allow again.
+pub(crate) async fn update_app(
+    config_token: &str,
+    app_id: &str,
+    request_url: &str,
+    redirect_url: &str,
+) -> AppResult<bool> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(request_url, redirect_url).to_string();
+    let response = api::request(
+        token,
+        "apps.manifest.update",
+        json!({ "app_id": app_id, "manifest": manifest }),
+    )
+    .await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], app_id, "slack apps.manifest.update refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            "app_not_found" | "invalid_app_id" => "Slack cannot find the app, or the token belongs to someone who cannot change it. Use a token from a collaborator on the app.".into(),
+            _ => format!("Slack did not update the app ({code}). Try again."),
+        }));
+    }
+    Ok(response["permissions_updated"] == json!(true))
+}
+
+/// Show working: Slack's loading status ("<App> is thinking…" with a shimmer). It clears on
+/// the app's reply and after two minutes without one, so a long ask refreshes it.
+pub(crate) async fn show_working(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    status: &str,
+) -> AppResult<()> {
+    api::call(
+        token,
+        "assistant.threads.setStatus",
+        json!({"channel_id": channel, "thread_ts": thread_ts, "status": status}),
+    )
+    .await
+    .map(drop)
+}
+
+/// Slack opens the app's DM with a user when posted to the user's id.
+pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResult<()> {
+    api::post(token, user, None, text).await
+}
+
+/// Link: the person's display name (`users:read`), or `None` when Slack does not say.
+pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
+    let response = api::read(token, "users.info", &[("user", user)]).await?;
+    let profile = &response["user"]["profile"];
+    Ok(["display_name", "real_name"]
+        .iter()
+        .filter_map(|k| profile[*k].as_str())
+        .find(|v| !v.trim().is_empty())
+        .map(|v| v.chars().take(128).collect()))
+}
+
+/// Update: the consent page for the app's current permissions.
+pub(crate) fn authorize_url(client_id: &str) -> String {
+    let mut url = reqwest::Url::parse("https://slack.com/oauth/v2/authorize").expect("static URL");
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("scope", &BOT_SCOPES.join(","));
+    url.into()
+}
+
+/// Connect: removes an app Studio made when the rest of the setup failed.
+pub(crate) async fn delete_app(config_token: &str, app_id: &str) {
+    if let Err(error) = api::call(
+        config_token.trim(),
+        "apps.manifest.delete",
+        json!({ "app_id": app_id }),
+    )
+    .await
+    {
+        tracing::warn!(%error, app_id, "could not delete the slack app of a failed setup");
+    }
+}
+
+/// Connect: trades the code from Slack's consent page for the bot token.
+pub(crate) async fn exchange(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_url: &str,
+) -> AppResult<(Credentials, Connected)> {
+    let response = api::oauth_access(client_id, client_secret, code, redirect_url).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, "slack oauth.v2.access refused");
+        return Err(AppError::Invalid(format!(
+            "Slack did not finish the install ({code}). Choose Continue in Slack to try again."
+        )));
+    }
+    let token = response["access_token"].as_str().unwrap_or_default();
+    if !token.starts_with("xoxb-") {
+        return Err(AppError::Invalid(
+            "Slack did not give the app a bot token. Choose Continue in Slack to try again.".into(),
+        ));
+    }
+    Ok((
+        Credentials {
+            token: token.to_owned(),
+            verification: None,
+        },
+        Connected {
+            workspace_id: response["team"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            workspace_name: response["team"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(256)
+                .collect(),
+            app_user_id: response["bot_user_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        },
+    ))
+}
+
+/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
+/// from a manifest through the API, even when the manifest is saved again (both confirmed live
+/// 2026-11-20); the admin verifies it once, on the app's App Manifest page in the workspace.
+pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
+    format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
+}
+
+/// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.
+pub(crate) async fn check(credentials: &Credentials) -> AppResult<Connected> {
+    let response = api::request(&credentials.token, "auth.test", json!({})).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, "slack auth.test refused the bot token");
+        return Err(AppError::Invalid(format!(
+            "Slack did not accept the bot token ({code}). Install the app to your workspace, then copy its Bot User OAuth Token again."
+        )));
+    }
+    Ok(Connected {
+        workspace_id: response["team_id"].as_str().unwrap_or_default().to_owned(),
+        workspace_name: response["team"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(256)
+            .collect(),
+        app_user_id: response["user_id"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// Ingress: Slack signs each request with the app's signing secret (`v0=` HMAC, 5-minute window).
+pub(crate) fn verify(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(secret) = secret else {
+        return false;
+    };
+    verify::check(
+        secret.as_bytes(),
+        header("x-slack-request-timestamp"),
+        header("x-slack-signature"),
+        body,
+        chrono::Utc::now().timestamp(),
+    )
+    .inspect_err(|refused| tracing::warn!(?refused, "slack request refused"))
+    .is_ok()
+}
+
+/// Ingress: what a verified Slack request carries. `None` for a request Studio cannot read.
+pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
+    let envelope: Value = serde_json::from_slice(body).ok()?;
+    Some(match envelope["type"].as_str()? {
+        // Slack checks the Request URL when an admin saves it.
+        "url_verification" => Inbound::Handshake(json!({
+            "challenge": envelope["challenge"].as_str()?
+        })),
+        "event_callback" => {
+            let event_id = envelope["event_id"].as_str()?.to_owned();
+            if event_id.is_empty() || event_id.len() > 128 {
+                return None;
+            }
+            Inbound::Event { event_id, envelope }
+        }
+        // For example `app_rate_limited`: acknowledged, not queued.
+        _ => Inbound::Other,
+    })
+}
+
+/// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
+/// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
+/// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
+/// acted on).
+pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
+    let e = &envelope["event"];
+    let kind = e["type"].as_str()?;
+    if e.get("bot_id").is_some_and(|v| !v.is_null())
+        || e.get("subtype").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let user = e["user"]
+        .as_str()
+        .filter(|u| !u.is_empty() && *u != bot_user)?;
+    let mention_tag = format!("<@{bot_user}>");
+    let raw = e["text"].as_str().unwrap_or_default();
+    let direct = kind == "message" && e["channel_type"] == "im";
+    let mention = kind == "app_mention";
+    let thread_ts = e["thread_ts"].as_str();
+    let threaded_reply =
+        kind == "message" && !direct && thread_ts.is_some() && !raw.contains(&mention_tag);
+    if !(direct || mention || threaded_reply) {
+        return None;
+    }
+    let ts = e["ts"].as_str()?;
+    Some(Message {
+        user: user.to_owned(),
+        conversation: e["channel"].as_str()?.to_owned(),
+        thread: thread_ts.unwrap_or(ts).to_owned(),
+        in_thread: thread_ts.is_some(),
+        text: unescape(&raw.replace(&mention_tag, "")).trim().to_owned(),
+        direct,
+        mention,
+    })
+}
+
+/// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(event: Value) -> Option<Message> {
+        message(&json!({ "event": event }), "UBOT")
+    }
+
+    #[test]
+    fn acts_on_dms_mentions_and_thread_replies_only() {
+        let dm = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.1","text":"hi"})).unwrap();
+        assert!(dm.direct && dm.thread == "1.1" && !dm.in_thread && dm.text == "hi");
+        let mention = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.2","text":"<@UBOT> what is X?"})).unwrap();
+        assert!(mention.mention && mention.text == "what is X?");
+        let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
+        assert_eq!(quoted.text, "> a & b <3");
+        let reply = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.3","thread_ts":"2.2","text":"more"})).unwrap();
+        assert!(reply.in_thread && reply.thread == "2.2");
+        // Channel chatter, the reply copy of a mention, bots, the app itself and edits are ignored.
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"chatter"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"5.5","thread_ts":"2.2","text":"<@UBOT> again"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"U1","bot_id":"B1","channel":"D1","ts":"6.6","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"UBOT","channel":"D1","ts":"7.7","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","subtype":"message_changed","user":"U1","channel":"D1","ts":"8.8"})).is_none());
+    }
+
+    #[test]
+    fn reads_slack_requests() {
+        assert_eq!(
+            inbound(br#"{"type":"url_verification","challenge":"abc","token":"x"}"#),
+            Some(Inbound::Handshake(json!({"challenge":"abc"})))
+        );
+        match inbound(
+            br#"{"type":"event_callback","event_id":"Ev123","event":{"type":"app_mention"}}"#,
+        ) {
+            Some(Inbound::Event { event_id, envelope }) => {
+                assert_eq!(event_id, "Ev123");
+                assert_eq!(envelope["event"]["type"], "app_mention");
+            }
+            other => panic!("expected an event, got {other:?}"),
+        }
+        assert_eq!(
+            inbound(br#"{"type":"app_rate_limited"}"#),
+            Some(Inbound::Other)
+        );
+        assert_eq!(inbound(br#"{"type":"event_callback"}"#), None);
+        assert_eq!(inbound(br#"{"type":"event_callback","event_id":""}"#), None);
+        assert_eq!(inbound(b"not json"), None);
+    }
+
+    #[test]
+    fn refuses_pasted_values_of_the_wrong_kind() {
+        let ok =
+            json!({"botToken":"xoxb-1-2-abc","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"});
+        assert!(credentials(&ok).is_ok());
+        assert!(
+            credentials(
+                &json!({"botToken":"xoxp-1-2","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"})
+            )
+            .is_err()
+        );
+        assert!(credentials(&json!({"botToken":"xoxb-1","signingSecret":"abc"})).is_err());
+        assert!(credentials(&json!({"botToken":"xoxb-1"})).is_err());
+    }
+
+    #[test]
+    fn manifest_points_slack_at_this_instance() {
+        let m = setup(
+            "https://team.example.dev/api/v1/chat/slack/events/x",
+            "https://team.example.dev/api/v1/chat/slack/authorized",
+        )["manifest"]
+            .clone();
+        assert_eq!(
+            m["settings"]["event_subscriptions"]["request_url"],
+            "https://team.example.dev/api/v1/chat/slack/events/x"
+        );
+        assert_eq!(m["settings"]["socket_mode_enabled"], false);
+        assert_eq!(
+            m["oauth_config"]["redirect_urls"],
+            json!(["https://team.example.dev/api/v1/chat/slack/authorized"])
+        );
+        // Slack refuses a plain-HTTP redirect URL, so a local stack leaves it out.
+        let local = setup("http://localhost/e", "http://localhost/a")["manifest"].clone();
+        assert_eq!(local["oauth_config"]["redirect_urls"], json!([]));
+    }
+
+    #[test]
+    fn configuration_token_is_told_apart_from_its_refresh_token() {
+        assert!(configuration_token("xoxe.xoxp-1-abc").is_ok());
+        assert!(
+            matches!(configuration_token("xoxe-1-abc"), Err(AppError::Invalid(m)) if m.contains("refresh"))
+        );
+        assert!(configuration_token("xoxb-1").is_err());
+    }
+}

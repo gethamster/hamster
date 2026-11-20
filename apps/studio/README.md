@@ -17,8 +17,4 @@ Subscription sign-in (Settings → Providers) sends the providers' own OAuth req
 
 Error telemetry reports the source revision Studio was built from. The image build writes it to `/usr/local/bin/studio.revision` after compiling, so a commit that changes no backend input reuses the cached compile, and the `build_studio` native payload carries it as `studio/bin/studio.revision`. The Standalone root (oss-sre `scripts/release-system-components.py`) and the distribution archive (`scripts/package-distribution.py`) write `bin/studio.revision` from their qualified source commit. Studio reads that file beside its executable once at startup, and it takes precedence over a compile-time stamp; builds that compile Studio directly (`scripts/native-local-darwin-build.py`, `scripts/native-host-amd64-build.py`) stamp `GIT_SHA` at compile time instead.
 
-Claude's client returns a sign-in to a loopback listener on the Studio host, which only a browser on that host can reach. When Studio's public origin is not loopback, Studio sends the member to the client's paste-code sign-in instead, and the member pastes the code from Claude's page into Settings → Providers. Local installations keep the loopback sign-in.
-
-
-
 Managed build setup and private service wiring: [Managed Releases](docs/managed-releases.md).

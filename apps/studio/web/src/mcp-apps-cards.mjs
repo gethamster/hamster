@@ -386,6 +386,11 @@ export function captureCard(data, input) {
   };
 }
 
+/** The Studio page a capture card opens: the document its turn saved, else the project's Knowledge list. */
+export function captureStudioUrl(card) {
+  return card.proposed?.[0]?.studioUrl || card.studioUrl;
+}
+
 const MESSAGE_STATES = ["pending", "replied", "acknowledged"];
 const messageState = value => MESSAGE_STATES.includes(value) ? value : "";
 
@@ -697,12 +702,12 @@ export function changesMerged(card) {
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
  * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped or failed thread's open
  * question waits for nobody: Studio refuses its answer (`team_work.rs` team.answer), for good once stopped and until a
- * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed thread whose change is
- * merged says so and asks for no retry: a member may approve a change whose session failed. Studio has no retry
+ * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed or stopped thread whose
+ * change is merged says so and asks for no retry: a member may approve a change whose session failed, and a merge ends
+ * the work of the thread that made it (`team_work.rs` `end_merged_in_tx`, which stops it). Studio has no retry
  * control for a failed thread; the chat's agent retries it (`create threads/<id>/deliveries/<id>/retries`). */
 export function threadComposer(card) {
-  if (card.work === "failed") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed.failed };
-  if (card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed.stopped };
+  if (card.work === "failed" || card.work === "stopped") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed[card.work] };
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
   if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
@@ -924,6 +929,30 @@ export function rereadOutcome(outcome, card) {
   return outcome.host
     ? { done: false, message: CARD_WORDS.nothingDecided, retry: true, refresh: false }
     : { done: false, message: CARD_WORDS.changed, retry: true, refresh: false, calm: true };
+}
+
+/** The states a change reaches by passing the step the person clicked: Submit sends it for approval, Approve merges it. */
+const PAST_STEP = { submit: ["pending", "approved", "merging", "merged"], approve: ["approved", "merging", "merged"] };
+
+/** A refused Submit or Approve after the card re-read the thread (`read`, null when it couldn't be read). Studio refuses
+ * a click made at an earlier head, so a change still at the clicked step is offered again under a new operation. One
+ * past it (an earlier attempt of this click landed, or someone else acted) is done. Any other re-read (a blocker
+ * appeared, the person lost access, the change is held or gone) means the step did not happen: the refusal stands, and
+ * the card says what Studio said. */
+export function settleChangeOutcome(outcome, read, action) {
+  if (outcome.done || !read) return outcome;
+  if (changeStep(read.change).act === action) return { ...outcome, retry: true, calm: true, studioUrl: undefined };
+  return PAST_STEP[action].includes(read.change?.state) ? { done: true, message: "", retry: false, refresh: false } : outcome;
+}
+
+/** The start of Studio's refusal of `ask_for_changes` when the message was already posted as the person's comment
+ * (`system_mcp/mcp_apps.rs` `ChangeAction::outcome`). The refusal carries no flag for it, so its sentence tells. The
+ * thread page gets the same fact as `stored` on its command answer, and takes the message as sent. */
+const COMMENT_POSTED = "Your message was posted on the thread as your comment.";
+
+/** Whether a refused ask says its message was posted anyway: sending it again would post it twice. */
+export function commentPosted(outcome) {
+  return !outcome.done && outcome.message.startsWith(COMMENT_POSTED);
 }
 
 /** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so

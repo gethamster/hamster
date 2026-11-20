@@ -5,6 +5,7 @@ pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
 pub mod alerts;
+pub mod chat;
 pub mod cli;
 pub mod dependency_preparations;
 pub mod evidence_support;
@@ -203,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
         .merge(system_mcp::hosted_feedback::router())
+        .merge(chat::router())
         .merge(system_mcp::events::settings::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())

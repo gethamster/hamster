@@ -183,6 +183,17 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    // As `studio serve`: Discovery asks kept while Chief's workspace started are sent once it
+    // is up. Without this loop, an ask queued during startup stays queued for good.
+    let chief_state = state.clone();
+    let _chief_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = studio::integrations::dispatch_chief_message(&chief_state).await {
+                tracing::warn!(%error, "Chief message delivery awaits reconciliation");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
     // As `studio serve`: every project gets its Chief workspace, or Chief has
     // nowhere to reason and falls back to the credential-free host bridge.
     let workspace_state = state.clone();
@@ -206,6 +217,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: finish the GitHub device codes members approve.
     tokio::spawn(studio::github::run_device_codes(state.clone()));
+    // As `studio serve`: chat apps' events become asks, and answers go back to the chat.
+    let _chat_worker = studio::chat::worker::start(state.clone());
     // As `studio serve`: project snapshot rebuild triggers.
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.

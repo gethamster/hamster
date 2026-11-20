@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createActivityFixture, evidenceThemes, settle as settleFrames, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
 import { linkedAlertText, noToast, toastWith } from './toasts.mjs';
+import { AGENT_TAKES_TEXT_ONLY } from '../src/work-summary-text.mjs';
 
 // The thread composer sends optimistically: the message joins the list and the field empties at
 // the click, and the server's answer alone decides what happens next.
@@ -199,6 +200,62 @@ try {
   await settle();
   assert.deepEqual(await stopWatchingEarly(), { min: 1, max: 1 }, 'The early copy takes over without a second row');
 
+  // The delivery agent takes text only (Studio stores a message with files, then refuses it), so
+  // while a message would reach that agent the composer offers no files: not in the field, not in the add menu.
+  const addMenu = form.getByRole('button', { name: 'Add to thread' });
+  const menuItems = async () => {
+    await addMenu.click();
+    await page.getByRole('menuitem').first().waitFor();
+    const names = await page.getByRole('menuitem').allTextContents();
+    await page.keyboard.press('Escape');
+    return names;
+  };
+  assert.equal(await form.locator('input[type="file"]').count(), 0, 'No file input while the delivery agent takes the message');
+  assert.deepEqual(await menuItems(), ['Add people', 'Add link'], 'The add menu offers no upload');
+  // A thread whose message goes to Chief (it has no work) takes files.
+  const toChief = (extra = settled) => snapshot({ delegated: false }, extra);
+  await read(toChief());
+  await form.locator('input[type="file"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await menuItems(), ['Upload files', 'Add people', 'Add link'], 'The add menu offers the upload');
+  // Files attached before the work took messages again are not sent: they stay, with the sentence
+  // Studio would refuse them with, and the person can remove them.
+  fixture.holdUploads();
+  await form.locator('input[type="file"]').setInputFiles({ name: 'screenshot.txt', mimeType: 'text/plain', buffer: Buffer.from('Screenshot') });
+  fixture.releaseUploads();
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'screenshot.txt' }).waitFor();
+  await input.fill('See the screenshot');
+  await read(snapshot({}, settled));
+  await noCommandsDuring(() => input.press('Enter'), 'A message with files is not sent to the delivery agent');
+  await composerError.filter({ hasText: AGENT_TAKES_TEXT_ONLY }).waitFor();
+  assert.equal(await input.inputValue(), 'See the screenshot', 'The text stays in the field');
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'screenshot.txt' }).waitFor();
+  assert.equal(await rows('See the screenshot').count(), 0, 'Nothing was posted');
+  await form.getByRole('button', { name: /Remove screenshot\.txt/ }).click();
+  assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the files are removed');
+  await input.fill('');
+
+  // The rest of the file cases run where files are taken.
+  await read(toChief());
+
+  // Leaving the conversation keeps the draft's finished files with its text, as it keeps the text; an upload still going is not kept.
+  await form.locator('input[type="file"]').setInputFiles({ name: 'kept.txt', mimeType: 'text/plain', buffer: Buffer.from('Kept') });
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'kept.txt' }).waitFor();
+  fixture.holdUploads();
+  await form.locator('input[type="file"]').setInputFiles({ name: 'going.txt', mimeType: 'text/plain', buffer: Buffer.from('Going') });
+  await form.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await input.fill('Draft with a file');
+  await page.evaluate(() => { window.location.hash = ''; });
+  await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+  fixture.releaseUploads();
+  await page.evaluate(id => { window.location.hash = `thread=${id}`; }, threadId);
+  await pane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+  await input.waitFor();
+  await page.waitForFunction(text => document.querySelector('.detail-pane form.chat-composer textarea')?.value === text, 'Draft with a file');
+  await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'kept.txt' }).waitFor();
+  assert.equal(await form.locator('.composer-attachment').count(), 1, 'Only the finished file came back');
+  await form.getByRole('button', { name: /Remove kept\.txt/ }).click();
+  await input.fill('');
+
   // An attachment still uploading: Send is not offered until the upload finishes.
   const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Export columns') };
   fixture.holdUploads();
@@ -227,6 +284,7 @@ try {
   assert.equal(await rows(refused).count(), 0, 'The refused message leaves the list');
   await capture('refused');
   await form.getByRole('button', { name: /Remove notes\.txt/ }).click();
+  await read(snapshot({}, settled));
 
   // A version conflict is a refusal too: the thread is read again and the next send expects its version.
   const conflicted = snapshot({}, settled);
@@ -366,6 +424,8 @@ try {
   await input.fill('');
   fixture.release();
 
+  await read(toChief());
+
   // Files that come back with a refused message pass the limits an attached file passes: past
   // eight files, a returned file comes back as a failed chip that says why, and Send is not offered.
   const filesNamed = names => names.map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) }));
@@ -389,6 +449,7 @@ try {
   await noCommandsDuring(() => input.press('Enter'), 'Enter sends nothing past the limit');
   await form.locator('.composer-attachment[data-status="error"]').getByRole('button', { name: /^Remove / }).click();
   assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the extra file is removed');
+  await read(snapshot({}, settled));
 
   // Orderings. Each case opens its own tab (so its own sessionStorage), where every read of the
   // thread and every command is held until the case answers it, in the order and with the body the
@@ -911,7 +972,8 @@ try {
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
     const at = `At ${viewport.width} px`;
-    const t = await orderedTab(detailAt(50), viewport);
+    // No work, so the message goes to Chief and the composer takes files.
+    const t = await orderedTab(detailAt(50, [], { delegated: false }), viewport);
     await showToast(t);
     const shown = toastWith(t.tab, longToast);
     await shown.evaluate(toast => { toast.dataset.geometry = 'first'; });
