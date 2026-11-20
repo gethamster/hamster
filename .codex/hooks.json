@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" start --client codex || true",
+            "timeout": 10,
+            "statusMessage": "Checking Supabuild work"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" stop --client codex || true",
+            "timeout": 10,
+            "statusMessage": "Checking Supabuild work"
+          }
+        ]
+      }
+    ]
+  }
+}

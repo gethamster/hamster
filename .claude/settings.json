@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" start --client claude || true",
+            "timeout": 10
+          }
+        ],
+        "matcher": "startup|resume|clear|compact"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" stop --client claude || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

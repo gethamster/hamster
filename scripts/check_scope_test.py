@@ -58,6 +58,12 @@ class CheckScopeTest(unittest.TestCase):
             selected, _ = jobs([path])
             self.assertEqual(selected, {'agent_runtime'}, path)
 
+    def test_contributor_agent_files_run_no_job(self):
+        selected, flags = jobs(['.agents/skills/local-dev-workflow/scripts/hooks.py',
+                                '.claude/settings.json', '.codex/hooks.json'])
+        self.assertEqual(selected, set())
+        self.assertFalse(flags['application'])
+
     def test_markdown_studio_embeds_runs_studio(self):
         selected, _ = jobs(['apps/studio/server/src/system_mcp/ontology.md'])
         self.assertEqual(selected, {'studio_runtime', 'studio_database'})

@@ -135,7 +135,7 @@ def ignored(path):
     """Paths this workflow does not compile or execute."""
     if compiled_markdown(path):
         return False
-    if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/skills/')):
+    if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/', '.codex/')):
         return True
     return path.startswith('.github/') and path != '.github/workflows/check.yml'
 
