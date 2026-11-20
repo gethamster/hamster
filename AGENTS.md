@@ -114,8 +114,10 @@ actively on it, and otherwise offer a claim note. Follow the guidance and terms 
 knowledge context returns, and stop before coding against an accepted decision. Save
 each lesson as its own note, raise real design choices as decision proposals, and close
 out with the change raised through Our Git (never GitHub), a short result and the claim
-released. Do not open a thread to mark local work. Talk to the developer in
-plain words, never naming tools, paths or ids, and publish nothing without their
+released. Do not open a thread to mark local work: a thread is a record of one idea
+started from Chief, not an agent (accepted decision `6cbd22ee`), and a delivery minion
+exists only in a delivery sandbox, where it oversees the changes Claude or Codex coding
+sessions make and writes no code. Talk to the developer in plain words, never naming tools, paths or ids, and publish nothing without their
 go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt these
 steps and stay quiet when Supabuild is not connected.
 

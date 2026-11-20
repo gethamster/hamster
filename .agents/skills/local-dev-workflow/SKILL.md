@@ -21,8 +21,8 @@ workspace (for example `IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE` set, or a checkout un
 
 Local sessions build work the team cannot see. This skill makes that work show up in
 the team's Supabuild as it happens: who is on which idea, what it must follow, what
-cost time, and what came of it. It adds no review or approval round. Delivery threads
-run this loop themselves; use it for work built on a developer's machine.
+cost time, and what came of it. It adds no review or approval round. Supabuild delivery
+runs this loop itself; use it for work built on a developer's machine.
 
 **Talk to the developer in plain words.** Never name tools, paths, fields or ids to
 them. Say "I'm checking the team's current work", not the call you make. Follow the
@@ -104,13 +104,16 @@ Then:
   after the developer confirms ([claims](references/claims.md#shape)). Record its
   link and path in the work file.
 
-Do not open a thread to mark the work. The accepted decision "A thread is one idea
-from discovery through delivery, and its sandboxes are separate resources"
-(`decisions/a-thread-is-one-idea-sandboxes-are-separate-resources.md`) is current
-guidance: a thread is one idea's lifecycle with its own agent, there is no thread
-without an agent, and work done elsewhere links to the idea's thread as a change
-raised for merge. The tool guide offers no way to open a thread directly: threads
-start through Discovery. Until local sessions can join a thread, claims are notes.
+Do not open a thread to mark the work. The accepted decision "A thread is a record of
+one idea; its artifacts are what it produced, and its delivery sandboxes are separate
+resources" (document `6cbd22ee-6f6e-4f16-aa7b-637f4579647c`,
+`decisions/a-thread-is-a-record-and-artifacts-are-what-it-produced.md`) is current
+guidance; it replaces the earlier thread decision. A thread is a record of one idea,
+started from Chief; it is not an agent. A delivery minion exists only in a delivery
+sandbox, where it oversees the changes the coding sessions (Claude or Codex) make; it
+does not write code. Work done elsewhere links to the idea's thread as a change raised
+for merge. Opening a thread outside Chief is refused, and the refusal points to Chief.
+Until local sessions can join a thread, claims are notes.
 
 ## 2. Discover
 
@@ -158,6 +161,6 @@ start through Discovery. Until local sessions can join a thread, claims are note
 
 Claims are a stop-gap until a local session can join an idea's thread and link its
 change to it, as the accepted thread decision above leaves open. When that ships,
-step 1 joins or starts the thread instead of publishing a claim, and step 4 links the
+step 1 joins the idea's thread (or asks Chief to start one) instead of publishing a claim, and step 4 links the
 change to it. Only
 [claims](references/claims.md) and those two steps change.
