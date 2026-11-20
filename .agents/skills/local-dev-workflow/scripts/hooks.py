@@ -9,8 +9,22 @@ once per reason and session, to claim larger work and keep lessons and close-out
 can say when the 30-day connection is about to expire.
 
 Both read the hook's JSON on stdin and never fail the session: any error, a missing
-Supabuild connection, `SUPABUILD_LOCAL_DEV=off` or a delivery sandbox (`IS_SANDBOX=1`)
+Supabuild connection, `SUPABUILD_LOCAL_DEV=off` or a Supabuild delivery environment
 makes them exit 0 quietly.
+
+Supabuild delivery runs this loop natively, so the hooks stay silent inside it. Signals,
+from oss-system's agent code (any one is enough):
+- `IS_SANDBOX=1`: set on every coding harness a delivery thread starts (Claude Code,
+  Codex, Cursor, built-in) in `apps/agent/src/coding.rs` (`command_with`), and passed on
+  to its shell commands by `apps/agent/src/native_coding/tools.rs` (`PASSED_ON`).
+- `SYSTEM_AGENT_ROLE` set: the agent process's role, discovery or delivery
+  (`apps/agent/src/main.rs`); cleared for the harness, kept as a second guard.
+- `/sandbox/.coding` or `/sandbox/.system-minion` exists: a thread sandbox's coding
+  state and minion state (`coding.rs` ROOT, `provider_environment.rs` PATH), next to its
+  checkouts in `/sandbox/app` and `/sandbox/repos`.
+- `/workspace/.system-template-ready` exists: Chief's team workspace sandbox
+  (`apps/agent/src/ax/backend.rs`), whose files live under `/workspace`.
+Paths alone (`/workspace`, `/workspaces`) are not used: dev containers use them too.
 Standard library only, so they run on any machine with Python 3.9 or newer.
 """
 
@@ -173,6 +187,20 @@ def record_signin(url, home, now):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({**records, url: now.isoformat()}, indent=2) + "\n")
     return {"recorded": url, "expires": (now + dt.timedelta(days=SIGNIN_DAYS)).date().isoformat()}
+
+
+DELIVERY_MARKERS = (
+    "/sandbox/.coding",
+    "/sandbox/.system-minion",
+    "/workspace/.system-template-ready",
+)
+
+
+def in_delivery(environ, exists):
+    """True inside a Supabuild delivery thread sandbox or Chief's workspace."""
+    if environ.get("IS_SANDBOX") == "1" or environ.get("SYSTEM_AGENT_ROLE"):
+        return True
+    return any(exists(marker) for marker in DELIVERY_MARKERS)
 
 
 # ------------------------------------------------------------------ work file
@@ -411,8 +439,7 @@ def main(argv=None, stdin=None, home=None, now=None):
         return record_signin(args.url or "", home, now)
     if os.environ.get("SUPABUILD_LOCAL_DEV", "").lower() in {"off", "0", "false"}:
         return None
-    if os.environ.get("IS_SANDBOX") == "1":
-        # A delivery thread's coding session: the thread already reports to Supabuild.
+    if in_delivery(os.environ, os.path.exists):
         return None
     raw = (stdin or sys.stdin).read()
     try:

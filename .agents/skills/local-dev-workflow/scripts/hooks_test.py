@@ -38,6 +38,7 @@ class HooksTest(unittest.TestCase):
         os.environ.pop("SUPABUILD_LOCAL_DEV", None)
         os.environ.pop("SUPABUILD_MCP_URL", None)
         os.environ.pop("IS_SANDBOX", None)
+        os.environ.pop("SYSTEM_AGENT_ROLE", None)
         os.environ["XDG_CONFIG_HOME"] = str(base / "config")
         os.environ["CODEX_HOME"] = str(self.home / ".codex")
 
@@ -167,10 +168,22 @@ class HooksTest(unittest.TestCase):
         os.environ["SUPABUILD_LOCAL_DEV"] = "off"
         self.assertIsNone(self.run_hook("start"))
 
-    def test_delivery_sandbox_is_silent(self):
+    def test_delivery_signals_silence_both_hooks(self):
         self.connect_claude()
-        os.environ["IS_SANDBOX"] = "1"
-        self.assertIsNone(self.run_hook("start"))
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        for key, value in (("IS_SANDBOX", "1"), ("SYSTEM_AGENT_ROLE", "delivery")):
+            os.environ[key] = value
+            self.assertIsNone(self.run_hook("start"), key)
+            self.assertIsNone(self.run_hook("stop", session=key), key)
+            del os.environ[key]
+        self.assertIsNotNone(self.run_hook("start"))
+
+    def test_delivery_markers(self):
+        for marker in hooks.DELIVERY_MARKERS:
+            self.assertTrue(hooks.in_delivery({}, lambda path, m=marker: path == m), marker)
+        self.assertFalse(hooks.in_delivery({}, lambda path: path == "/workspace"))
+        self.assertFalse(hooks.in_delivery({"IS_SANDBOX": "0"}, lambda path: False))
 
     def test_hook_command_exits_zero_outside_git(self):
         script = Path(hooks.__file__)

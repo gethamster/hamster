@@ -37,7 +37,7 @@ const firstView=(source:Source):Provider=>source.provider==='github'&&!source.re
 
 /** A project uses one source provider. Open on its current provider. */
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
- // Contributors choose and create the project's repositories. Tokens, installation names and exports stay with the organization's admins.
+ // Contributors choose, create and connect the project’s repositories. Pasted tokens and exports stay with the organization’s admins.
  const {session}=useAuth();
  const canAdminister=!!session.organizations.find(org=>org.id===orgId)?.canManageOrganization;
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
@@ -54,7 +54,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   {(source.ourGitAvailable||active==='our_git')&&<div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>}
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,ourGitEnrollmentAvailable:false,exportAvailable:false,exports:[]}} canAdminister={canAdminister} refresh={refresh}/>}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} canAdminister={canAdminister} refresh={refresh}/>}
  </div>;
 }
 
