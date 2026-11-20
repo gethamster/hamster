@@ -16,6 +16,7 @@
     "test:people-panel": "node tests/people-panel.browser.mjs",
     "test:start-image": "node tests/start-image.browser.mjs",
     "test:knowledge": "node tests/knowledge.browser.mjs",
+    "test:knowledge-organization": "node tests/knowledge-organization.browser.mjs",
     "test:signals": "node tests/signals.browser.mjs",
     "test:project-variables": "node tests/project-variables.browser.mjs",
     "test:model-settings": "node tests/model-settings.browser.mjs",

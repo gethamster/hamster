@@ -49,7 +49,8 @@ import { releasesRoute } from "./managed-releases";
 import { navigateReleases } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
-import { isKnowledgeHash } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
+import { projectOrganization } from "./project-selection.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
@@ -106,7 +107,7 @@ function WorkspaceApp() {
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === (releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash()))?.orgId || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project) || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   // The tab's saved first page is read here, not in an effect: the first render then already knows the
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
@@ -287,8 +288,8 @@ function WorkspaceApp() {
     const route=(event:HashChangeEvent)=>{
       const releases = releasesRoute(window.location.hash);
       if (releases) {
-        const target = session.projects.find(project => project.id === releases.projectId);
-        if (target) setOrgId(target.orgId);
+        const targetOrganization = projectOrganization(session.projects, releases.projectId);
+        if (targetOrganization) setOrgId(targetOrganization);
         setSettingsOpen(false); setSection("Releases"); setCreating(false); setSelected(null); setNativeRecordId(null);
         return;
       }
@@ -296,12 +297,13 @@ function WorkspaceApp() {
       const settings=settingsPageFromHash();
       if(settings!==null){
         const targetProject = settingsProjectFromHash();
-        const targetOrganization = session.projects.find(project => project.id === targetProject)?.orgId;
+        const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
         setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
       }
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
+      if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
