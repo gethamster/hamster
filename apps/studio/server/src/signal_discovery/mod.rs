@@ -243,6 +243,50 @@ pub(crate) async fn investigate(
     projection_for(state, actor, &job).await
 }
 
+pub(crate) struct IncidentLink {
+    pub thread_id: Option<Uuid>,
+    /// Saved `analysis_outcome`, or `unknown` when this incident has none.
+    pub analysis_outcome: &'static str,
+}
+
+pub(crate) async fn incident_link(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    incident: Uuid,
+) -> AppResult<IncidentLink> {
+    state.authz.check(actor, org, project, "read").await?;
+    let row = sqlx::query(
+        "SELECT thread_id, analysis_outcome
+         FROM signals_discovery_jobs
+         WHERE org_id=$1 AND project_id=$2 AND incident_id=$3
+           AND kind='incident'",
+    )
+    .bind(org)
+    .bind(project)
+    .bind(incident)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (thread, stored) = match row {
+        Some(row) => (
+            row.get::<Option<Uuid>, _>("thread_id"),
+            row.get::<Option<String>, _>("analysis_outcome"),
+        ),
+        None => (None, None),
+    };
+    let analysis_outcome = match stored.as_deref() {
+        Some("suggested") => "suggested",
+        Some("insufficient_evidence") => "insufficient_evidence",
+        Some("failed") => "failed",
+        _ => "unknown",
+    };
+    Ok(IncidentLink {
+        thread_id: visible_thread(state, actor, org, thread).await?,
+        analysis_outcome,
+    })
+}
+
 pub(crate) async fn incident_thread(
     state: &AppState,
     actor: Uuid,
@@ -250,17 +294,9 @@ pub(crate) async fn incident_thread(
     project: Uuid,
     incident: Uuid,
 ) -> AppResult<Option<Uuid>> {
-    state.authz.check(actor, org, project, "read").await?;
-    let id = sqlx::query_scalar(
-        "SELECT thread_id FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND incident_id=$3",
-    )
-    .bind(org)
-    .bind(project)
-    .bind(incident)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
-    visible_thread(state, actor, org, id).await
+    Ok(incident_link(state, actor, org, project, incident)
+        .await?
+        .thread_id)
 }
 
 pub(crate) async fn incident_for_thread(
@@ -271,7 +307,9 @@ pub(crate) async fn incident_for_thread(
 ) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT incident_id FROM signals_discovery_jobs
-         WHERE org_id=$1 AND project_id=$2 AND thread_id=$3 AND kind='incident'",
+         WHERE org_id=$1 AND project_id=$2 AND thread_id=$3 AND kind='incident'
+         ORDER BY (reference->>'observedAt')::timestamptz DESC NULLS LAST,
+                  incident_id DESC NULLS LAST LIMIT 1",
     )
     .bind(org)
     .bind(project)
@@ -385,6 +423,22 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     if !job_visible(state, job).await? {
         return Err(AppError::NotFound);
     }
+    let request = thread_request(job);
+    let thread =
+        workspace::create_thread_in_context(state, actor, request, Some(job.project_id)).await?;
+    let thread = workspace::payload_id(&thread, "id")?;
+    sqlx::query(
+        "UPDATE signals_discovery_jobs SET state='started',thread_id=$2 WHERE id=$1 AND
+         (thread_id IS NULL OR thread_id=$2)",
+    )
+    .bind(job.id)
+    .bind(thread)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+fn thread_request(job: &Job) -> workspace::CreateThread {
     let reference = if let Some(incident) = job.incident_id {
         format!("Signals incident {incident}")
     } else {
@@ -395,30 +449,71 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
         idea.push_str("\n\n");
         idea.push_str(&context);
     }
-    let thread = workspace::create_thread_in_context(
-        state,
-        actor,
-        workspace::CreateThread {
-            org_id: job.org_id,
-            project_id: Some(job.project_id),
-            idea,
-            thread_kind: "work".to_owned(),
-            parent_thread_ids: vec![],
-            operation_id: format!("signals-thread:{}", job.id),
-            attachment_ids: vec![],
-        },
-        Some(job.project_id),
-    )
-    .await?;
-    let thread = workspace::payload_id(&thread, "id")?;
-    sqlx::query(
-        "UPDATE signals_discovery_jobs SET state='started',thread_id=$2 WHERE id=$1 AND
-         (thread_id IS NULL OR thread_id=$2)",
+    workspace::CreateThread {
+        org_id: job.org_id,
+        project_id: Some(job.project_id),
+        idea,
+        thread_kind: "work".to_owned(),
+        parent_thread_ids: vec![],
+        operation_id: format!("signals-thread:{}", job.id),
+        attachment_ids: vec![],
+    }
+}
+
+/// Links the incident job to the issue's existing thread, or creates its first thread.
+async fn record_incident(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("signals-issue-thread:{}", job.project_id))
+        .execute(&mut *tx)
+        .await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT state='thread_pending' FROM signals_discovery_jobs WHERE id=$1 FOR UPDATE",
     )
     .bind(job.id)
-    .bind(thread)
-    .execute(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    if !pending {
+        return Ok(());
+    }
+    let thread = if let Some(issue) = job.reference["findingId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
+        sqlx::query_scalar(
+            "SELECT j.thread_id FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
+             WHERE j.org_id=$1 AND j.project_id=$2 AND j.kind='incident'
+                 AND j.reference->>'findingId'=$3
+             ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
+        )
+        .bind(job.org_id)
+        .bind(job.project_id)
+        .bind(issue)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        None
+    };
+    let thread = match thread {
+        Some(thread) => thread,
+        None => {
+            workspace::create_thread_in_tx(
+                state,
+                &mut tx,
+                actor,
+                thread_request(job),
+                Some(job.project_id),
+                None,
+            )
+            .await?
+        }
+    };
+    sqlx::query("UPDATE signals_discovery_jobs SET state='started',thread_id=$2 WHERE id=$1")
+        .bind(job.id)
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

@@ -78,6 +78,13 @@ export type SignalSuggestion = {
 export type IncidentWork = {
   thread_id?: string;
   status?: string;
+  analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
+  shipping?: {
+    status: "verified" | "unknown";
+    thread_id?: string;
+    commit?: string;
+    rationale?: string;
+  };
   releases: {
     build_id: string;
     commit_sha: string;

@@ -46,16 +46,26 @@ credential unissued and reports an error. Existing producers remain usable.
 Signals has Traces, Metrics, and Incidents tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Incidents links to evidence, the Discovery Thread, and any verified publication
-or deployment of its approved source revision in the affected environment.
+Incidents links to evidence and the later Discovery thread for that issue.
+The original shipping thread is shown only when an approved Our Git merge
+matches a source revision on the incident, with that thread's brief as why
+it shipped. Otherwise the shipping thread is unknown. A nearby change is not
+substituted, and the Discovery thread is not that change. A verified
+publication or deployment stays on the thread it belongs to.
 Operator closure records a reason independently of measured recovery.
 
 Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,
 an array of exact `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}`
 bindings. Use a live project grant whose member can create project Threads.
-Studio begins at the project's committed Signals event cursor. It starts one
-Thread per subsequent incident and queues suggestions for project feedback,
-opt-in metric rules, and trace or metric selections sent through **Investigate**.
+Studio begins at the project's committed Signals event cursor. It records each
+incident on its issue's thread, and later incidents of that issue join the same
+thread. Joining does not change the thread's opening text. Studio keeps the
+outcome of each analysis, including when it could not complete one. The incident
+page shows that saved outcome: work recommended, insufficient evidence, could
+not complete, or not recorded. That thread's opening text is the analysis,
+not why an earlier change shipped. This hand-off does not start delivery. It also queues suggestions
+for project feedback, opt-in metric rules, and trace or metric selections sent
+through **Investigate**.
 Members with project create permission can start a suggested Thread. Revoking
 the connection pauses its jobs. A replacement grant consumes new events under
 its own identity.
