@@ -29,24 +29,45 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-Use `create feedback/tools?kind=broken|confusing|missing|idea` with a report in
-`body`. Call it once per problem when a Supabuild tool errors, returns something wrong or
-confusing, lacks what the task needs, or has a misleading description, and when the person
-asks to report a tool problem. The call optionally names the operation with `tool`. The
-older `submit_feedback` call still takes `expected`, `error` and `image` (base64 `data`
-with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores that image
-in knowledge object storage.
+Use `create feedback/supabuild?kind=broken|confusing|missing|idea` with the person's words in
+`body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
+they ask to tell Hamster, the Supabuild team or support. The person does not have to ask for a
+report: "help, it won't let me sign in" is one. The assistant never asks for a password, code or
+token, and tells the person what the receipt says. A report gets no reply. A charge or a security
+problem needs an answer, so it is not a report: the person contacts the people who run this
+Supabuild installation directly. Use
+`create feedback/tools?kind=broken|confusing|missing|idea` once per problem
+only for the assistant's own trouble with these tools: a tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description. That call optionally names
+the operation with `tool`. The older `submit_feedback` call still takes `expected`, `error` and
+`image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
+that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
+image, so its body names the part of Supabuild in the person's words, for example "search misses
+documents".
 Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
 client and the MCP client's name and version, and audits the call as `feedback.send`.
-An identical report from the same member and project within a day
-is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+The row's `about` is `tool` or `product`. An identical report from the same member and project
+within a day is recorded once, and a member may send 20 an hour for each `about` (`rate_limited` past that).
+The receipt's `message` says where the report went: to a maintenance project, waiting to be sent
+to the people who run this Supabuild installation, delivered to them, not confirmed, or saved on
+this installation only. For a tool report it then says to carry on with the task; for a product
+report it tells the assistant to tell the person where it went and that a report gets no reply.
+Only a status that can still change (waiting to be sent, not confirmed) points to
+`read feedback/<feedbackId>`.
+When a product report is saved on this installation only, because nothing is set up to send it or
+the relay refused it for good and no earlier attempt may have delivered it, the receipt and
+`read feedback/<feedbackId>` also tell the assistant to say: "For help, contact the people who run
+this Supabuild installation." If an earlier attempt may have delivered it, the status stays
+`not_confirmed` and this sentence is not added.
 
-To share feedback with the connected project, use `create` with
-`feedback?key=<key>[&traceId=<traceId>]` and a report of up to 4,000 characters.
+To share feedback the person asks to give this project about their own work, use `create` with
+`feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` and a report of up to 4,000 characters.
 Studio records the report and returns `feedbackId` and `replayed`. Retries with
-the same key and input return the same report. Studio attaches a trace reference
+the same key and input return the same report. The category does not send the report to the
+people who run this Supabuild installation.
+Studio attaches a trace reference
 after verifying it in that project and accepts the report when trace data is
-unavailable. Discovery can propose a Thread for the project to start.
+unavailable. Discovery can propose a Thread for the project to start. A report never starts work by itself.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
@@ -98,13 +119,21 @@ project it refuses new reports as `unavailable`. A retry of a report it already 
 gets the original receipt; the same report ID with different content is refused as
 `conflict`.
 
-A managed installation without an active maintenance project queues new tool reports for
-its hosted operators and sends them through the account site, whose tenant manager relays
+A managed installation without an active maintenance project queues new tool reports and product
+reports for the people who run this Supabuild installation and sends them through the account site,
+whose tenant manager relays
 them to the receiver above with the secret in its `TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`.
 The tenant manager reads that file at startup, so after a rotation it needs a restart.
-A report carries its ID, time, build revision, normalized operation, kind and the text as
+A tool report's body omits `about`. A product report sends `"about":"product"`. The body also
+carries its ID, time, build revision, normalized operation, kind and the text as
 written, without the local connection or attachment details. Project feedback stays on
 the installation. An installation without managed platform bindings sends nothing.
+
+The call is `feedback/supabuild` because that is the name an assistant recognises; stored and
+wire data say `product`, so the value does not depend on the product's name. Product reports
+keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
+operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
+that match those literals stay valid.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
