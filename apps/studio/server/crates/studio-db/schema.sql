@@ -2726,6 +2726,8 @@ CREATE TABLE public.signals_discovery_jobs (
     thread_id uuid,
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    analysis_outcome text,
+    CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
 );
@@ -5060,13 +5062,6 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_project_id_source_key_key UNIQUE (project_id, source_key);
 
 --
--- Name: signals_discovery_jobs signals_discovery_jobs_thread_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.signals_discovery_jobs
-    ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
-
---
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5955,10 +5950,22 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING btree (project_id, next_attempt_at, id) WHERE (state = ANY (ARRAY['pending'::text, 'thread_pending'::text]));
 
 --
+-- Name: signals_discovery_jobs_suggested_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX signals_discovery_jobs_suggested_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (kind <> 'incident'::text);
+
+--
 -- Name: signals_discovery_jobs_suggestions; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
+
+--
+-- Name: signals_discovery_jobs_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -

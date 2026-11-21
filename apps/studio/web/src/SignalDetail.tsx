@@ -155,6 +155,19 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
     <h3>Timeline</h3>
     <ol className="signal-timeline">
       <li><span className="signal-event-dot" /><div><strong>Opened</strong><SignalTime value={item.opened_at} /></div></li>
+      {data && <li><span className="signal-event-dot" /><div>
+        <strong>{analysisLabel(data.analysis_outcome)}</strong>
+      </div></li>}
+      {data?.shipping?.status === "verified" && <li><span className="signal-event-dot" /><div>
+        <strong>Recorded merge</strong>
+        {data.shipping.rationale && <p>Merge thread brief: {data.shipping.rationale}</p>}
+        {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
+      </div>
+        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
+      </li>}
+      {data?.shipping?.status === "unknown" && <li><span className="signal-event-dot" /><div>
+        <strong>No verified merge thread</strong>
+      </div></li>}
       {data?.thread_id && <li><span className="signal-event-dot" /><div><strong>Thread linked</strong></div>
         <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
       </li>}
@@ -178,6 +191,19 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
       <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
     </div>}
   </section>;
+}
+
+function analysisLabel(outcome: IncidentWork["analysis_outcome"]) {
+  switch (outcome) {
+    case "suggested":
+      return "Analysis recommends work";
+    case "insufficient_evidence":
+      return "Analysis found insufficient evidence";
+    case "failed":
+      return "Analysis could not be completed";
+    default:
+      return "No analysis outcome is recorded";
+  }
 }
 
 function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; project: string }) {

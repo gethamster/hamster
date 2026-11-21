@@ -1,6 +1,6 @@
 use super::{
     CONVERSATION_PREFIX, INPUT_LIMIT, Job, NewJob, REFERENCE_LIMIT, clipped, insert_job,
-    start_thread,
+    record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -565,7 +565,7 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         .check(grant.actor_id, grant.org_id, grant.project_id, "execute")
         .await?;
     let result = if job.state == "thread_pending" {
-        start_thread(&state, job, grant.actor_id).await
+        record_incident(&state, job, grant.actor_id).await
     } else {
         analyze(&state, grant, job).await
     };
@@ -957,7 +957,7 @@ async fn settle(
     analysis: Result<Analysis, &'static str>,
 ) -> AppResult<()> {
     let failure = analysis.as_ref().err().copied();
-    let (summary, next) = match analysis {
+    let (summary, outcome) = match analysis {
         Ok(analysis) => {
             let text = describe(&analysis, &job.reference);
             (
@@ -976,15 +976,17 @@ async fn settle(
     let next = if job.incident_id.is_some() {
         "thread_pending"
     } else {
-        next
+        outcome
     };
     let changed = sqlx::query(
-        "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_input=NULL,next_attempt_at=now()
+        "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_outcome=$4,
+             analysis_input=NULL,next_attempt_at=now()
          WHERE id=$1 AND state='pending'",
     )
     .bind(job.id)
     .bind(summary)
     .bind(next)
+    .bind(outcome)
     .execute(&state.pool)
     .await?;
     if changed.rows_affected() > 0 {
@@ -1090,6 +1092,187 @@ mod tests {
         assert!(parse_analysis(&reply(json!(["evidence-1"]))).is_some());
         assert!(parse_analysis(&reply(json!(["made-up"]))).is_none());
         assert!(parse_analysis(&reply(json!([]))).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_recurring_incidents_keep_one_thread_and_each_analysis_outcome()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("signals_reporting", |pool| async move {
+            let state = AppState {
+                authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+                config: Arc::new(crate::config::Config {
+                    local_auth: Default::default(),
+                    federation: Default::default(),
+                    bind: "127.0.0.1:0".parse()?,
+                    database_url: String::new(),
+                    public_origin: "http://localhost".into(),
+                    web_dir: "web/dist".into(),
+                    google_client_id: None,
+                    google_client_secret: None,
+                    bootstrap_subject: None,
+                    installation: "signals-reporting".into(),
+                    smoke_token: None,
+                    local_container: false,
+                    agent_oauth_clients: vec![],
+                    harness_service_secret: None,
+                }),
+                pool,
+            };
+            let (actor, project) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Project owner')")
+                .bind(actor).execute(&mut *tx).await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Signals','signals')")
+                .bind(project).bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+            let executor = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signals executor')")
+                .bind(executor).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(executor).execute(&mut *tx).await?;
+            let execute_role = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_roles(id,org_id,name,actions)
+                 VALUES($1,$2,'Signals executor without create',ARRAY['read','execute'])",
+            )
+            .bind(execute_role).bind(org).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect)
+                 VALUES($1,$2,$3,'user',$4,$5,'allow')",
+            )
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(executor).bind(execute_role)
+            .execute(&mut *tx).await?;
+
+            let event = |finding, incident, occurred_at| SignalEvent {
+                event_id: Uuid::new_v4(),
+                tenant_id: "tenant".into(),
+                project_id: "project".into(),
+                event_type: "signal.incident.opened.v1".into(),
+                occurred_at,
+                payload: json!({"incident_id":incident,"finding_id":finding}),
+            };
+            let [first, recurrence, other] = [(); 3].map(|_| Uuid::new_v4());
+            let observed = Utc::now();
+            let later = observed + TimeDelta::seconds(1);
+            let mut opened = event("route", first, observed);
+            opened.payload["source_ref"] = json!("source.revision:observed");
+            opened.payload["evidence"] = json!({
+                "fleet": {
+                    "operation": "http_request",
+                    "error_code": "internal",
+                    "track": "general",
+                    "releases": ["v1.2.3"],
+                    "affected_installations": 2,
+                    "reporting_installations": 7
+                }
+            });
+            let first_event = event_job(org, project, opened).unwrap();
+            let next_event = event_job(org, project, event("route", recurrence, later)).unwrap();
+            let other_event = event_job(org, project, event("other", other, later)).unwrap();
+            let mut first_job = insert_job(&mut tx, &first_event).await?;
+            let next_job = insert_job(&mut tx, &next_event).await?;
+            let other_job = insert_job(&mut tx, &other_event).await?;
+            // Same transaction and insertion time; the old UUID sort picks the earlier event.
+            first_job.id = sqlx::query_scalar(
+                "UPDATE signals_discovery_jobs SET id=$2 WHERE id=$1 RETURNING id",
+            )
+            .bind(first_job.id)
+            .bind(Uuid::from_u128(u128::MAX))
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let reply = parse_analysis(
+                r#"{"outcome":"suggested","summary":"Route errors",
+                "observations":["The route failed"],
+                "hypotheses":["A recent dependency change"],
+                "evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid cited analysis");
+            settle(&state, &first_job, Ok(reply)).await?;
+            settle(&state, &next_job, Err("unparseable_reply")).await?;
+            settle(&state, &other_job, Err("deadline_expired")).await?;
+            let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
+            assert_eq!(saved.reference["sourceRef"], "source.revision:observed");
+            record_incident(&state, &saved, actor).await?;
+            state.authz.check(executor, org, project, "execute").await?;
+            assert!(matches!(
+                record_incident(&state, &next_job, executor).await,
+                Err(AppError::Forbidden)
+            ));
+            let state_after_denial: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(next_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(state_after_denial, ("thread_pending".to_owned(), None));
+
+            tokio::try_join!(
+                record_incident(&state, &next_job, actor),
+                record_incident(&state, &next_job, actor),
+                record_incident(&state, &other_job, actor),
+            )?;
+
+            let read = |id| {
+                sqlx::query_as::<_, (Uuid, String, String)>(
+                    "SELECT thread_id,analysis_outcome,summary FROM signals_discovery_jobs WHERE id=$1",
+                ).bind(id).fetch_one(&state.pool)
+            };
+            let (thread, first_outcome, _) = read(first_job.id).await?;
+            let (reused, failed_outcome, summary) = read(next_job.id).await?;
+            assert_eq!(first_outcome, "suggested");
+            assert_eq!(failed_outcome, "failed");
+            assert!(summary.contains("could not complete"));
+            assert_eq!(reused, thread);
+            assert_ne!(read(other_job.id).await?.0, thread);
+            assert_eq!(super::super::incident_for_thread(&state, org, project, thread).await?, Some(recurrence));
+            let brief: String = sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
+                .bind(thread)
+                .fetch_one(&state.pool)
+                .await?;
+            assert!(brief.contains("Route errors"));
+            assert!(brief.contains("A recent dependency change"));
+            assert!(brief.contains(&format!("Signals incident {first}")));
+            assert!(!brief.contains(&recurrence.to_string()));
+            assert!(brief.contains("2 affected out of 7"));
+            assert!(brief.contains("Reported releases are v1.2.3"));
+            let detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                recurrence,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            let thread_id = thread.to_string();
+            assert_eq!(detail["analysis_outcome"], "failed");
+            assert_eq!(detail["thread_id"].as_str(), Some(thread_id.as_str()));
+            assert_eq!(detail["releases"], json!([]));
+            assert_eq!(detail["shipping"]["status"], "unknown");
+            assert!(detail["shipping"].get("thread_id").is_none());
+            let opened_detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                first,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            assert_eq!(opened_detail["analysis_outcome"], "suggested");
+            assert_eq!(opened_detail["thread_id"].as_str(), Some(thread_id.as_str()));
+            assert_eq!(opened_detail["releases"], json!([]));
+            assert_eq!(opened_detail["shipping"]["status"], "unknown");
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'),
+                        (SELECT count(*) FROM team_work WHERE project_id=$1)",
+            ).bind(project).fetch_one(&state.pool).await?;
+            assert_eq!(counts, (2, 0));
+            Ok(())
+        }).await
     }
 
     #[tokio::test]
