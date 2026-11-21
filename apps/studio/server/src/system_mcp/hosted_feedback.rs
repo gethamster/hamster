@@ -36,6 +36,38 @@ pub(crate) enum ReportKind {
     Idea,
 }
 
+/// What a report is about: a tool, or the product itself. A missing field means a tool report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum About {
+    Tool,
+    Product,
+}
+
+impl About {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Product => "product",
+        }
+    }
+
+    /// The title of a report, and of the thread started from it.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Tool => "Tool feedback",
+            Self::Product => "Product feedback",
+        }
+    }
+
+    pub(crate) fn summary(self) -> &'static str {
+        match self {
+            Self::Tool => "A report about a tool.",
+            Self::Product => "A report about the product.",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct WireReport {
@@ -49,12 +81,21 @@ pub(crate) struct WireReport {
     pub operation: Option<String>,
     pub kind: ReportKind,
     pub reported_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Delivery {
-    installation_id: String,
+    #[serde(default)]
+    installation_id: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    about: Option<About>,
     version: u8,
     report_id: Uuid,
     #[serde(deserialize_with = "utc_timestamp")]
@@ -220,6 +261,7 @@ async fn receive(
         return Err(Refusal::Unauthorized);
     }
     let Json(body) = input?;
+    let sender = sender_of(&body)?;
     let report = WireReport {
         version: body.version,
         report_id: body.report_id,
@@ -228,12 +270,13 @@ async fn receive(
         operation: body.operation,
         kind: body.kind,
         reported_text: body.reported_text,
+        about: body.about,
     };
-    if !valid_installation(&body.installation_id) || !report.valid() {
+    if !report.valid() {
         return Err(Refusal::Invalid);
     }
     let report_id = report.report_id;
-    let result = accept(state, project, &body.installation_id, report).await;
+    let result = accept(state, project, &sender, report).await;
     let reason = match &result {
         Err(Refusal::Unavailable) => "maintenance_destination_unavailable",
         Err(Refusal::StoreUnavailable(reason)) => *reason,
@@ -258,16 +301,80 @@ fn valid_installation(id: &str) -> bool {
         )
 }
 
+enum Sender {
+    Installation(String),
+    /// A person at the account site, by their user id.
+    User(String),
+}
+
+impl Sender {
+    fn thread_key(&self) -> String {
+        match self {
+            Self::Installation(id) => id.clone(),
+            Self::User(id) => format!("user:{id}"),
+        }
+    }
+
+    fn operation_id(&self, report_id: Uuid) -> String {
+        match self {
+            Self::Installation(id) => format!("hosted-tool-feedback:{id}:{report_id}"),
+            Self::User(id) => format!("hosted-tool-feedback:user:{id}:{report_id}"),
+        }
+    }
+}
+
+/// Exactly one sender: an installation, or a person at the account site with no installation
+/// behind it.
+fn sender_of(body: &Delivery) -> Result<Sender, Refusal> {
+    match (
+        body.installation_id.as_deref(),
+        body.origin.as_deref(),
+        body.user_id.as_deref(),
+    ) {
+        (Some(id), None, None) if valid_installation(id) => Ok(Sender::Installation(id.to_owned())),
+        (None, Some("account"), Some(id)) if valid_user(id) => Ok(Sender::User(id.to_owned())),
+        _ => Err(Refusal::Invalid),
+    }
+}
+
+fn valid_user(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn stored_evidence(report: &WireReport, sender: &Sender) -> Value {
+    let mut evidence = serde_json::Map::new();
+    evidence.insert("feedbackId".into(), json!(report.report_id));
+    evidence.insert("body".into(), json!(report.reported_text));
+    evidence.insert("kind".into(), json!(report.kind));
+    evidence.insert("recordedAt".into(), json!(report.recorded_at));
+    match sender {
+        Sender::Installation(id) => {
+            evidence.insert("installationId".into(), json!(id));
+        }
+        Sender::User(id) => {
+            evidence.insert("origin".into(), json!("account"));
+            evidence.insert("userId".into(), json!(id));
+        }
+    }
+    evidence.insert("sourceRevision".into(), json!(report.source_revision));
+    evidence.insert("operation".into(), json!(report.operation));
+    if let Some(about) = report.about {
+        evidence.insert("about".into(), json!(about));
+    }
+    json!({"evidence": Value::Object(evidence)})
+}
+
 async fn accept(
     state: &AppState,
     project: Option<Uuid>,
-    installation: &str,
+    sender: &Sender,
     report: WireReport,
 ) -> Result<Receipt, Refusal> {
-    let operation = format!("hosted-tool-feedback:{installation}:{}", report.report_id);
-    let payload = json!({"evidence":{"feedbackId":report.report_id,"body":report.reported_text,
-        "kind":report.kind,"recordedAt":report.recorded_at,"installationId":installation,
-        "sourceRevision":report.source_revision,"operation":report.operation}});
+    let operation = sender.operation_id(report.report_id);
+    let payload = stored_evidence(&report, sender);
     let mut tx = state.pool.begin().await.map_err(store_failure("begin"))?;
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('studio:hosted-feedback-admission',0))",
@@ -295,7 +402,7 @@ async fn accept(
             .await
             .map_err(store_failure("destination_lookup"))?
             .ok_or(Refusal::Unavailable)?;
-        quota(&mut tx, installation).await?;
+        quota(&mut tx, sender, report.about.unwrap_or(About::Tool)).await?;
         let envelope = Envelope {
             resource_id: project,
             producer: maintenance::PRODUCER.into(),
@@ -305,7 +412,7 @@ async fn accept(
             payload,
             connection_id: None,
             provider_message_id: None,
-            thread_key: Some(installation.into()),
+            thread_key: Some(sender.thread_key()),
             body_digest: None,
         };
         enqueue_in_tx(&mut tx, org, &envelope)
@@ -323,15 +430,22 @@ async fn accept(
     })
 }
 
-async fn quota(tx: &mut sqlx::PgConnection, installation: &str) -> Result<(), Refusal> {
+/// One sender may send 20 reports an hour for each `about`. Installations together, and
+/// account-site users together, may each send 100 an hour, so neither kind can use up the other's.
+async fn quota(tx: &mut sqlx::PgConnection, sender: &Sender, about: About) -> Result<(), Refusal> {
     // Literal producer and kind, not parameters, so the planner uses the 0159 partial index.
+    // Only user thread keys contain ':' (`valid_installation` allows no ':').
     let (fleet, local, fleet_first, local_first): (i64, i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER (WHERE thread_key=$1), min(created_at),
-                min(created_at) FILTER (WHERE thread_key=$1)
+        "SELECT count(*), count(*) FILTER (WHERE thread_key=$1 AND $3=coalesce(payload->'evidence'->>'about','tool')),
+                min(created_at),
+                min(created_at) FILTER (WHERE thread_key=$1 AND $3=coalesce(payload->'evidence'->>'about','tool'))
          FROM intelligence_events WHERE producer='studio:feedback.tools' AND kind='feedback.tool.reported'
-           AND thread_key IS NOT NULL AND created_at > now() - interval '1 hour'",
+           AND thread_key IS NOT NULL AND created_at > now() - interval '1 hour'
+           AND (thread_key LIKE 'user:%')=$2",
     )
-    .bind(installation)
+    .bind(sender.thread_key())
+    .bind(matches!(sender, Sender::User(_)))
+    .bind(about.as_str())
     .fetch_one(tx)
     .await
     .map_err(store_failure("quota_lookup"))?;

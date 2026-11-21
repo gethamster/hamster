@@ -44,6 +44,11 @@ export function signalLabel(value = "") {
   return Object.hasOwn(labels, value) ? labels[value] : value.replaceAll(/[._]/g, " ").replace(/^./, first => first.toUpperCase());
 }
 
+/** Plain words for what a Feedback report is about. A missing value is a tool report. */
+export function feedbackAbout(about) {
+  return about === "product" ? "Product" : "Tool";
+}
+
 /** @param {number | null | undefined} value */
 export function signalDuration(value) {
   if (value == null || !Number.isFinite(value)) return "—";

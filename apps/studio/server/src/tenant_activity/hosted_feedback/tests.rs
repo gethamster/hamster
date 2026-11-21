@@ -81,6 +81,7 @@ fn report() -> WireReport {
         operation: Some("read threads/{threadId}".into()),
         kind: ReportKind::Broken,
         reported_text: "The tool returned an empty list instead of the saved threads.".into(),
+        about: None,
     }
 }
 

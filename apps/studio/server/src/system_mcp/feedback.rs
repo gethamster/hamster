@@ -2,7 +2,7 @@
 //! Each report is recorded under the sending grant in `mcp_feedback`. An optional screenshot
 //! goes to knowledge object storage. An active maintenance project receives the report locally;
 //! otherwise, a managed installation can queue a bounded copy of its description for its operator.
-use super::{mcp_apps, tools};
+use super::{hosted_feedback::About, mcp_apps, tools};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -414,6 +414,7 @@ fn hosted_report(
         operation: report.tool.as_deref().and_then(tools::reported_template),
         kind,
         reported_text: text,
+        about: None,
     }))
 }
 
@@ -472,8 +473,8 @@ async fn enqueue_tool_report(
             direction: "observe".into(),
             kind: maintenance::KIND.into(),
             payload: json!({
-                "title": "Supabuild tool feedback",
-                "summary": "A report about a Supabuild tool.",
+                "title": About::Tool.title(),
+                "summary": About::Tool.summary(),
                 "evidence": {
                     "feedbackId": id,
                     "body": report.body,
