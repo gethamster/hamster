@@ -287,18 +287,6 @@ pub(crate) async fn incident_link(
     })
 }
 
-pub(crate) async fn incident_thread(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    project: Uuid,
-    incident: Uuid,
-) -> AppResult<Option<Uuid>> {
-    Ok(incident_link(state, actor, org, project, incident)
-        .await?
-        .thread_id)
-}
-
 pub(crate) async fn incident_for_thread(
     state: &AppState,
     org: Uuid,
