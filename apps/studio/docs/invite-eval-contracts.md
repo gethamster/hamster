@@ -72,11 +72,15 @@ names describe coverage read at the pin, not checks run or live evidence.
   `targeted_accept_rechecks_inviter_and_instance_authority` and
   `targeted_invitation_accepts_only_its_instance_and_repeat_is_harmless` in that file.
   Self-hosted private-link creation/authorization remains outside these bot Evals.
-  `apps/studio/server/crates/studio-identity/src/auth/identity_join_tests.rs::postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organization`,
+  `apps/studio/server/crates/studio-identity/src/auth/identity_join_tests.rs::postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organization`
+  asserts a join link admits nobody once its invitation is revoked or renewed, and a
+  token minted for one organization's invitation admits only that one.
   `identity_local_tests.rs::postgres_standalone_private_invitation_issued_again_joins_with_the_new_link`
-  and `postgres_standalone_private_invitation_withdrawn_then_invited_again_joins`
-  prove stored-ID reuse and revocation, not new-identity private-link end-to-end
-  joining; dedicated browser proof for that path is not established here.
+  asserts a second private link invites the same unfinished identity again, the first
+  link stops working, and the second one joins.
+  `postgres_standalone_private_invitation_withdrawn_then_invited_again_joins` asserts a
+  withdrawn private invitation can be made again for the same address, and its new link
+  joins. Dedicated browser proof for that path is not established here.
 - Existing-local-identity organization boundaries belong to
   `cmd/dashboard/src/api_postgres_tests.rs::existing_other_organization_member_joins_invited_target_not_original_context`
   and `organization_only_browser_invites_existing_owner_with_fresh_mail_and_preserves_role`.

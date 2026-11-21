@@ -312,9 +312,8 @@ pub(super) async fn list(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    // The starter's role is read from the identity service; while it does not answer, no
-    // preview opens and the rest of the read goes on, as the other thread reads degrade
-    // `Unavailable`.
+    // The starter's role is read from the identity service; while it does not answer,
+    // `active` and `canOpen` are false and the rest of the read goes on.
     let starter = match starter_can_run(state, thread).await {
         Err(AppError::Unavailable(_)) => false,
         starter => starter?,

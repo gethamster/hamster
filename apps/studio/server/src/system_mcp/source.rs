@@ -21,6 +21,29 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
+/// After the grant guard closes, re-read `manage_org` only to choose recovery for a
+/// GitHub-reach refusal. If the role read fails, use non-admin recovery.
+pub(super) async fn settled<Read, Admin>(
+    call: &super::tools::Call,
+    outcome: AppResult<Value>,
+    pool: &sqlx::PgPool,
+    member: (uuid::Uuid, uuid::Uuid),
+    read_admin: Read,
+) -> Result<Value, Value>
+where
+    Read: FnOnce() -> Admin + Send,
+    Admin: Future<Output = AppResult<bool>> + Send,
+{
+    let admin = if matches!(&outcome, Err(AppError::SourceGitHubReach(_))) {
+        read_admin().await.unwrap_or(false)
+    } else {
+        false
+    };
+    with_recovery(call, outcome, pool, member, admin)
+        .await
+        .unwrap_or_else(|error| super::tools::settle(call, Err(error)))
+}
+
 /// Observe the same browser and device authorization owner as Source reads. `admin` is the
 /// caller's own `manage_org`, as in [`readiness_as`]: a member who is not an admin is given
 /// their own steps, never an admin's.
@@ -1163,6 +1186,47 @@ mod tests {
         assert_eq!(
             held["error"]["refreshStep"]["action"],
             "wait_for_device_approval"
+        );
+    }
+
+    /// A committed save keeps its answer when reading `manage_org` afterwards would fail.
+    /// That read is only for a GitHub-reach refusal.
+    #[tokio::test]
+    async fn a_committed_save_keeps_its_answer_when_the_admin_read_fails() {
+        use super::super::tools::{self, Resolved, Verb};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let Ok(Resolved::Call(call)) = tools::route(
+            Verb::Update,
+            &json!({"path": "source/repositories", "body": "acme/two"}),
+        ) else {
+            panic!("Source selection route must exist");
+        };
+        let saved = json!({"provider": "github", "repositories": [{"fullName": "acme/two"}]});
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1/studio_source_recovery_unused")
+            .expect("a lazy pool parses its url");
+        let asked = AtomicBool::new(false);
+        let settled = settled(
+            &call,
+            Ok(saved.clone()),
+            &pool,
+            (uuid::Uuid::nil(), uuid::Uuid::nil()),
+            || {
+                asked.store(true, Ordering::Relaxed);
+                async { Err(AppError::Database(sqlx::Error::PoolClosed)) }
+            },
+        )
+        .await;
+        let answer = tools::settle(&call, Ok(saved)).expect("a save settles");
+        assert_eq!(
+            settled,
+            Ok(answer),
+            "a failed manage_org read replaced the save: {settled:?}"
+        );
+        assert!(
+            !asked.load(Ordering::Relaxed),
+            "a committed save does not read manage_org"
         );
     }
 

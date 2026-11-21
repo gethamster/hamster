@@ -231,7 +231,8 @@ export function Detail({
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
   const toChief = messagesReachChief(thread.teamWork);
-  // Studio refuses the delivery agent a message with files, after storing it, so none is offered
+  // The browser API stores the message before refusing files for the delivery agent,
+  // so the composer offers no files
   // while the message would reach that agent: a message about the thread itself (the server reads
   // no `resourceId` then, see `onMessage` in App.tsx), not a discussion's or a document's.
   const agentTakes = conversationResource(conversation) === thread.id && deliveryAgentTakes(thread.teamWork);

@@ -200,7 +200,7 @@ try {
   await settle();
   assert.deepEqual(await stopWatchingEarly(), { min: 1, max: 1 }, 'The early copy takes over without a second row');
 
-  // The delivery agent takes text only (Studio stores a message with files, then refuses it), so
+  // The delivery agent takes text only, so
   // while a message would reach that agent the composer offers no files: not in the field, not in the add menu.
   const addMenu = form.getByRole('button', { name: 'Add to thread' });
   const menuItems = async () => {
