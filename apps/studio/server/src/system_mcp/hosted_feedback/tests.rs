@@ -513,6 +513,33 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         .await?;
         assert_eq!(stored["evidence"]["about"], "tool");
 
+        // A missing `about` means `tool`: a retry of one report ID in the other encoding gets the
+        // original receipt, in both directions, and the stored row keeps its first form. Changing
+        // the subject to `product` is still a different report.
+        let omitted = body("hosted-team");
+        let original = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        let mut explicit = omitted.clone();
+        explicit["about"] = json!("tool");
+        let retried = post(&state, target, &explicit, Some(SECRET)).await.unwrap();
+        assert_eq!((retried.report_id, retried.received_at), (original.report_id, original.received_at));
+        let again = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        assert_eq!(again.received_at, original.received_at);
+        let stored: Value = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+        )
+        .bind(format!("hosted-tool-feedback:hosted-team:{}", original.report_id))
+        .fetch_one(&pool)
+        .await?;
+        assert!(stored["evidence"].get("about").is_none());
+        let named_first = post(&state, target, &as_tool, Some(SECRET)).await.unwrap();
+        let mut unnamed = as_tool.clone();
+        unnamed.as_object_mut().unwrap().remove("about");
+        let unnamed = post(&state, target, &unnamed, Some(SECRET)).await.unwrap();
+        assert_eq!(unnamed.received_at, named_first.received_at);
+        let mut product = omitted.clone();
+        product["about"] = json!("product");
+        assert!(matches!(post(&state, target, &product, Some(SECRET)).await, Err(Refusal::Conflict)));
+
         let mut both = body("hosted-team");
         both["origin"] = json!("account");
         both["userId"] = json!("user_1");

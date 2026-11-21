@@ -95,8 +95,8 @@ from one sender for each `about`. Installations together may send 100 an hour, a
 users together another 100, so what those users send never uses up what installations may send,
 and the reverse (`rate_limited` with `Retry-After` past that). Without an active maintenance
 project it refuses new reports as `unavailable`. A retry of a report it already accepted
-gets the original receipt; the same report ID with different content is refused as
-`conflict`.
+gets the original receipt, including a retry that adds `"about":"tool"` or leaves it out; the
+same report ID with different content, or another `about`, is refused as `conflict`.
 
 A managed installation without an active maintenance project queues new tool reports for
 its hosted operators and sends them through the account site, whose tenant manager relays

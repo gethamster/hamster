@@ -367,6 +367,21 @@ fn stored_evidence(report: &WireReport, sender: &Sender) -> Value {
     json!({"evidence": Value::Object(evidence)})
 }
 
+/// The same report: a missing `about` means `tool`, so a retry that names it, or leaves it out,
+/// matches the original as stored. Every other difference is a different report.
+fn same_report(original: &Value, payload: &Value) -> bool {
+    let canonical = |value: &Value| {
+        let mut value = value.clone();
+        if let Some(evidence) = value["evidence"].as_object_mut()
+            && evidence.get("about") == Some(&json!("tool"))
+        {
+            evidence.remove("about");
+        }
+        value
+    };
+    canonical(original) == canonical(payload)
+}
+
 async fn accept(
     state: &AppState,
     project: Option<Uuid>,
@@ -392,7 +407,7 @@ async fn accept(
     .await
     .map_err(store_failure("receipt_lookup"))?;
     let received_at = if let Some((received_at, original)) = existing {
-        if original != payload {
+        if !same_report(&original, &payload) {
             return Err(Refusal::Conflict);
         }
         received_at
