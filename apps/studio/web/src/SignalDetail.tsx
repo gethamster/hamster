@@ -159,14 +159,14 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
         <strong>{analysisLabel(data.analysis_outcome)}</strong>
       </div></li>}
       {data?.shipping?.status === "verified" && <li><span className="signal-event-dot" /><div>
-        <strong>Original change</strong>
-        {data.shipping.rationale && <p>{data.shipping.rationale}</p>}
+        <strong>Recorded merge</strong>
+        {data.shipping.rationale && <p>Merge thread brief: {data.shipping.rationale}</p>}
         {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
       </div>
-        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open shipping thread <ArrowUpRight aria-hidden="true" /></a>}
+        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </li>}
       {data?.shipping?.status === "unknown" && <li><span className="signal-event-dot" /><div>
-        <strong>Original shipping thread is unknown</strong>
+        <strong>No verified merge thread</strong>
       </div></li>}
       {data?.thread_id && <li><span className="signal-event-dot" /><div><strong>Thread linked</strong></div>
         <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>

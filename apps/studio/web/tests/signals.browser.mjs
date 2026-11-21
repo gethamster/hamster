@@ -392,8 +392,12 @@ try {
   await page.getByRole("button", { name: "Open Queue errors" }).click();
   await page.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await page.getByText("Analysis recommends work", { exact: true }).count(), 1);
-  assert.equal(await page.getByText("Charge once after the gateway accepts", { exact: true }).count(), 1);
-  const shippingLink = detailPanel.getByRole("link", { name: "Open shipping thread", exact: true });
+  assert.equal(await page.getByText("Recorded merge", { exact: true }).count(), 1);
+  const mergeBrief = detailPanel.getByText(
+    "Merge thread brief: Charge once after the gateway accepts", { exact: true },
+  );
+  assert.equal(await mergeBrief.count(), 1);
+  const shippingLink = detailPanel.getByRole("link", { name: "Open merge thread", exact: true });
   assert.equal(await shippingLink.count(), 1);
   assert.equal(await shippingLink.getAttribute("href"), "#thread=ship-1");
   assert.equal(releaseRead, true);
@@ -452,9 +456,9 @@ try {
   failReloads = false;
   shipping = { status: "unknown" };
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
-  await detailPanel.getByText("Original shipping thread is unknown", { exact: true }).waitFor();
+  await detailPanel.getByText("No verified merge thread", { exact: true }).waitFor();
   assert.equal(await shippingLink.count(), 0);
-  assert.equal(await detailPanel.getByText("Charge once after the gateway accepts", { exact: true }).count(), 0);
+  assert.equal(await mergeBrief.count(), 0);
   assert.equal(await detailPanel.getByText("Analysis recommends work", { exact: true }).count(), 1);
   workUnavailable = false;
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
