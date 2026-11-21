@@ -1131,10 +1131,12 @@ mod tests {
             let executor = Uuid::new_v4();
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signals executor')")
                 .bind(executor).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(executor).execute(&mut *tx).await?;
             let execute_role = Uuid::new_v4();
             sqlx::query(
                 "INSERT INTO authz_roles(id,org_id,name,actions)
-                 VALUES($1,$2,'Signals execute only',ARRAY['execute'])",
+                 VALUES($1,$2,'Signals executor without create',ARRAY['read','execute'])",
             )
             .bind(execute_role).bind(org).execute(&mut *tx).await?;
             sqlx::query(
