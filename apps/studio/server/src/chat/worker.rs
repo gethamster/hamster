@@ -43,6 +43,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
+            let step = state.clone();
+            match tokio::spawn(async move { next_delivery(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat delivery check pending"),
+                Err(error) => tracing::error!(%error, "chat delivery check stopped"),
+            }
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 if let Err(error) = prune(&state).await {
@@ -217,6 +223,52 @@ async fn act(
             "Write your question in the message, and I will ask your team's agent.",
         )
         .await?;
+        return Ok(true);
+    }
+    // A reply while a delivery question is open answers that question, rather than starting
+    // another ask. The delivery decides whether the answer can be taken.
+    if let Some(row) = sqlx::query(
+        "SELECT delivery_id, open_question FROM chat_deliveries WHERE install_id=$1 AND conversation_id=$2 AND slack_thread_id=$3 AND open_question IS NOT NULL",
+    )
+    .bind(install.id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        let delivery: Uuid = row.get("delivery_id");
+        let question: Uuid = row.get("open_question");
+        match run(
+            state,
+            &grant,
+            "team.answer",
+            json!({
+                "threadId": delivery,
+                "questionId": question,
+                "operationId": format!("chat:{event_id}"),
+                "answer": message.text,
+            }),
+        )
+        .await
+        {
+            Ok(_) => {
+                sqlx::query("UPDATE chat_deliveries SET open_question=NULL WHERE install_id=$1 AND delivery_id=$2 AND open_question=$3")
+                    .bind(install.id)
+                    .bind(delivery)
+                    .bind(question)
+                    .execute(&state.pool)
+                    .await?;
+                say(&install, &message, "I passed your answer to the delivery.").await?;
+            }
+            Err(error) => {
+                say(
+                    &install,
+                    &message,
+                    &format!("I could not pass that answer to the delivery. {error}"),
+                )
+                .await?;
+            }
+        }
         return Ok(true);
     }
     // The provider's event id makes a retried event reuse the same ask.
@@ -450,10 +502,12 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
     };
     match result["status"].as_str() {
         Some("completed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
             ask.post_once(state, &install, ask.state, "answered", &answer(&result))
                 .await?
         }
         Some("failed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
             let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
             ask.post_once(state, &install, ask.state, "failed",
                 &format!("The agent could not finish this ask. {reason} Reply in this thread to continue it.")).await?;
@@ -576,11 +630,288 @@ fn answer(result: &Value) -> String {
         .unwrap_or("The agent finished without a reply.")
         .to_owned();
     for thread in result["startedThreads"].as_array().into_iter().flatten() {
-        if let Some(url) = thread["url"].as_str() {
+        if let Some(url) = thread["studioUrl"].as_str().or(thread["url"].as_str()) {
             text.push_str(&format!("\n• Delivery started: {url}"));
         }
     }
     text
+}
+
+/// Records each delivery the ask started, tied to the Slack thread, so a later phase change
+/// can be posted there. The phase already on the thread is the baseline: the answer itself
+/// says the delivery started.
+async fn remember_deliveries(
+    state: &AppState,
+    ask: &Ask,
+    link: Uuid,
+    result: &Value,
+) -> AppResult<()> {
+    let Some(threads) = result["startedThreads"].as_array() else {
+        return Ok(());
+    };
+    for thread in threads {
+        let Some(delivery) = thread["threadId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        let url = thread["studioUrl"].as_str().or(thread["url"].as_str());
+        let current = sqlx::query(
+            "SELECT phase, revision FROM workspace_threads WHERE id=$1",
+        )
+        .bind(delivery)
+        .fetch_optional(&state.pool)
+        .await?;
+        let noticed = current.map(|row| {
+            format!(
+                "{}:{}",
+                row.get::<String, _>("phase"),
+                row.get::<i32, _>("revision")
+            )
+        });
+        sqlx::query(
+            "INSERT INTO chat_deliveries(install_id,conversation_id,slack_thread_id,delivery_id,link_id,studio_url,last_notice,next_check_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '15 seconds') ON CONFLICT DO NOTHING",
+        )
+        .bind(ask.install)
+        .bind(&ask.conversation)
+        .bind(&ask.thread)
+        .bind(delivery)
+        .bind(link)
+        .bind(url)
+        .bind(noticed)
+        .execute(&state.pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Posts one phase change for a delivery the ask started. Returns whether one was due.
+async fn next_delivery(state: &AppState) -> AppResult<bool> {
+    let Some(row) = sqlx::query(
+        "UPDATE chat_deliveries SET next_check_at=now()+interval '15 seconds' WHERE (install_id,delivery_id)=(SELECT install_id,delivery_id FROM chat_deliveries WHERE next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,slack_thread_id,delivery_id,studio_url,last_notice,open_question,outcome",
+    )
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let install_id: Uuid = row.get("install_id");
+    let delivery: Uuid = row.get("delivery_id");
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(true);
+    };
+    let current = sqlx::query("SELECT title, phase, revision FROM workspace_threads WHERE id=$1")
+        .bind(delivery)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(current) = current else {
+        sqlx::query("UPDATE chat_deliveries SET next_check_at=now()+interval '60 seconds' WHERE install_id=$1 AND delivery_id=$2")
+            .bind(install_id)
+            .bind(delivery)
+            .execute(&state.pool)
+            .await?;
+        return Ok(true);
+    };
+    let phase: String = current.get("phase");
+    let revision: i32 = current.get("revision");
+    let signature = format!("{phase}:{revision}");
+    let previous: Option<String> = row.get("last_notice");
+    let title: String = current.get("title");
+    let url: Option<String> = row.get("studio_url");
+    let conversation: String = row.get("conversation_id");
+    let thread: String = row.get("slack_thread_id");
+    let link = url.as_deref().unwrap_or("");
+    if previous.as_deref() != Some(signature.as_str()) {
+        install
+            .provider
+            .post(&install, &conversation, Some(&thread), &phase_notice(&title, &phase, link))
+            .await?;
+        sqlx::query("UPDATE chat_deliveries SET last_notice=$3 WHERE install_id=$1 AND delivery_id=$2")
+            .bind(install_id)
+            .bind(delivery)
+            .bind(&signature)
+            .execute(&state.pool)
+            .await?;
+    }
+    let pending = sqlx::query(
+        "SELECT id, question FROM team_questions WHERE thread_id=$1 AND answer IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(delivery)
+    .fetch_optional(&state.pool)
+    .await?;
+    let open: Option<Uuid> = row.get("open_question");
+    match pending {
+        Some(pending) => {
+            let id: Uuid = pending.get("id");
+            if open != Some(id) {
+                let question: String = pending.get("question");
+                install
+                    .provider
+                    .post(
+                        &install,
+                        &conversation,
+                        Some(&thread),
+                        &delivery_question(&question, link),
+                    )
+                    .await?;
+                sqlx::query("UPDATE chat_deliveries SET open_question=$3 WHERE install_id=$1 AND delivery_id=$2")
+                    .bind(install_id)
+                    .bind(delivery)
+                    .bind(id)
+                    .execute(&state.pool)
+                    .await?;
+            }
+        }
+        None if open.is_some() => {
+            sqlx::query("UPDATE chat_deliveries SET open_question=NULL WHERE install_id=$1 AND delivery_id=$2")
+                .bind(install_id)
+                .bind(delivery)
+                .execute(&state.pool)
+                .await?;
+        }
+        None => {}
+    }
+    let work: Option<String> = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(delivery)
+        .fetch_optional(&state.pool)
+        .await?;
+    let submission = sqlx::query(
+        "SELECT id, state, head_sha, merge_sha FROM source_submissions WHERE thread_id=$1 ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(delivery)
+    .fetch_optional(&state.pool)
+    .await?;
+    let recorded = submission.as_ref().map(|row| Submission {
+        id: row.get("id"),
+        state: row.get("state"),
+        head_sha: row.get("head_sha"),
+        merge_sha: row.get("merge_sha"),
+    });
+    let previous: Option<String> = row.get("outcome");
+    let mut posted = previous.unwrap_or_default();
+    for (key, text) in delivery_outcomes(&posted, work.as_deref(), recorded.as_ref()) {
+        let mut message = text;
+        if !link.is_empty() {
+            message.push(' ');
+            message.push_str(link);
+        }
+        install
+            .provider
+            .post(&install, &conversation, Some(&thread), &message)
+            .await?;
+        posted = remember(&posted, &key);
+        sqlx::query("UPDATE chat_deliveries SET outcome=$3 WHERE install_id=$1 AND delivery_id=$2")
+            .bind(install_id)
+            .bind(delivery)
+            .bind(&posted)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(true)
+}
+
+/// The latest change recorded for a delivery, from `source_submissions`.
+struct Submission {
+    id: Uuid,
+    state: String,
+    head_sha: String,
+    merge_sha: Option<String>,
+}
+
+/// Notices not yet posted, in the order a person should read them.
+/// A submitted change is still reported when the delivery has also failed or the change is
+/// merged. A rejected change is reported on its own. A merge is not also called a rejection.
+/// Each key is posted once; a later check does not repeat it.
+fn delivery_outcomes(
+    posted: &str,
+    work: Option<&str>,
+    submission: Option<&Submission>,
+) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    let mut push = |key: String, text: String| {
+        if !posted.split_whitespace().any(|item| item == key.as_str()) {
+            notices.push((key, text));
+        }
+    };
+    if let Some(submission) = submission {
+        let submitted = format!("submitted:{}", submission.id);
+        let merged = submission.merge_sha.is_some() || submission.state == "merged";
+        let rejected = submission.state == "rejected";
+        let waiting = submission.state == "pending" || submission.state == "approved";
+        if waiting || merged {
+            push(
+                submitted,
+                format!("A change was submitted: {}.", submission.head_sha),
+            );
+        }
+        if rejected && !merged {
+            push(
+                format!("rejected:{}", submission.id),
+                "The change was not accepted.".to_owned(),
+            );
+        }
+        if let Some(sha) = submission.merge_sha.as_deref() {
+            push(
+                format!("merged:{}", submission.id),
+                format!("The change is merged as {sha}."),
+            );
+        }
+    }
+    if work == Some("failed") {
+        push("failed".to_owned(), "The delivery failed.".to_owned());
+    } else if posted.split_whitespace().any(|item| item == "failed") {
+        // The failure was recorded, then the delivery left that state. Say so, and forget the
+        // failure, so a later failure is posted again instead of being treated as the old one.
+        push("running".to_owned(), "The delivery is running again.".to_owned());
+    }
+    notices
+}
+
+/// The outcome record after `key` is posted. A failure and a recovery replace each other.
+fn remember(posted: &str, key: &str) -> String {
+    let drop: &[&str] = if key == "failed" || key == "running" {
+        &["failed", "running"]
+    } else {
+        &[]
+    };
+    let mut parts: Vec<&str> = posted
+        .split_whitespace()
+        .filter(|item| !drop.contains(item) && *item != key)
+        .collect();
+    parts.push(key);
+    parts.join(" ")
+}
+
+/// One Slack message for an open delivery question. A reply in the thread is the answer.
+fn delivery_question(question: &str, url: &str) -> String {
+    let mut text = format!(
+        "The delivery has a question for you. Reply in this thread to answer it.\n• {question}"
+    );
+    if !url.is_empty() {
+        text.push('\n');
+        text.push_str(url);
+    }
+    text
+}
+
+/// One Slack line for a delivery phase change. `url` may be empty.
+fn phase_notice(title: &str, phase: &str, url: &str) -> String {
+    let name = match title.trim() {
+        "" => "Delivery",
+        other => other,
+    };
+    let sentence = match phase {
+        "released" => format!("{name} is released."),
+        "review" => format!("{name} is in review."),
+        "building" => format!("{name} is building."),
+        "prototype" => format!("{name} has a prototype."),
+        other => format!("{name} is {other}."),
+    };
+    match url {
+        "" => sentence,
+        url => format!("{sentence} {url}"),
+    }
 }
 
 fn questions(result: &Value, origin: &str) -> String {
@@ -676,6 +1007,91 @@ pub(in crate::chat) mod tests {
             &json!({"result":{"text":"Done."},"startedThreads":[{"url":"https://x/t/1"}]}),
         );
         assert_eq!(text, "Done.\n• Delivery started: https://x/t/1");
+        let linked = super::answer(&json!({
+            "result": {"text": "Done."},
+            "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "studioUrl": "https://x/t/2"}]
+        }));
+        assert_eq!(linked, "Done.\n• Delivery started: https://x/t/2");
+        assert_eq!(
+            super::phase_notice("Billing", "building", "https://x/t/2"),
+            "Billing is building. https://x/t/2"
+        );
+        assert_eq!(super::phase_notice("", "released", ""), "Delivery is released.");
+        assert_eq!(
+            super::delivery_outcomes("", Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        assert_eq!(
+            super::delivery_outcomes("failed", Some("ready"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery is running again.".to_owned()]
+        );
+        let recovered = super::remember("failed", "running");
+        assert_eq!(recovered, "running");
+        assert_eq!(
+            super::delivery_outcomes(&recovered, Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let submitted = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&submitted))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec![format!("A change was submitted: {head}.")]
+        );
+        let merged = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: Some(merge.into()),
+        };
+        let both = super::delivery_outcomes("", Some("failed"), Some(&merged));
+        assert_eq!(
+            both.iter().map(|(_, text)| text.clone()).collect::<Vec<_>>(),
+            vec![
+                format!("A change was submitted: {head}."),
+                format!("The change is merged as {merge}."),
+                "The delivery failed.".to_owned()
+            ]
+        );
+        assert!(
+            super::delivery_outcomes(&both[0].0, Some("failed"), Some(&merged))
+                .iter()
+                .all(|(key, _)| key != &both[0].0),
+            "a notice already posted is not repeated"
+        );
+        let rejected = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "rejected".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&rejected))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The change was not accepted.".to_owned()]
+        );
+        let delivery_asked = super::delivery_question("Which file?", "https://x/t/2");
+        assert!(delivery_asked.contains("Reply in this thread") && delivery_asked.contains("• Which file?"));
+        assert!(delivery_asked.ends_with("https://x/t/2"));
         let asked = super::questions(
             &json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}),
             "https://x/",

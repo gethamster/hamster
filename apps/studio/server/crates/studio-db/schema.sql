@@ -844,6 +844,29 @@ CREATE TABLE public.chat_asks (
 );
 
 --
+-- Name: chat_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_deliveries (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    slack_thread_id text NOT NULL,
+    delivery_id uuid NOT NULL,
+    link_id uuid NOT NULL,
+    studio_url text,
+    last_notice text,
+    open_question uuid,
+    outcome text,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_deliveries_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_deliveries_last_notice_check CHECK ((char_length(last_notice) <= 64)),
+    CONSTRAINT chat_deliveries_slack_thread_id_check CHECK (((char_length(slack_thread_id) >= 1) AND (char_length(slack_thread_id) <= 512))),
+    CONSTRAINT chat_deliveries_studio_url_check CHECK ((char_length(studio_url) <= 2048)),
+    CONSTRAINT chat_deliveries_outcome_check CHECK ((char_length(outcome) <= 200))
+);
+
+--
 -- Name: chat_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3892,6 +3915,9 @@ ALTER TABLE ONLY public.business_units
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
+ALTER TABLE ONLY public.chat_deliveries
+    ADD CONSTRAINT chat_deliveries_pkey PRIMARY KEY (install_id, delivery_id);
+
 --
 -- Name: chat_events chat_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
@@ -5622,6 +5648,8 @@ CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_
 
 CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
 
+CREATE INDEX chat_deliveries_due ON public.chat_deliveries USING btree (next_check_at);
+
 --
 -- Name: chat_events_due; Type: INDEX; Schema: public; Owner: -
 --
@@ -6524,6 +6552,9 @@ ALTER TABLE ONLY public.business_units
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.chat_deliveries
+    ADD CONSTRAINT chat_deliveries_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_asks chat_asks_link_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
