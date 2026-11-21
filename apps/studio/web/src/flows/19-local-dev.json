@@ -593,7 +593,7 @@
         ],
         "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
         "departs": null,
-        "note": "An earlier run on oss-system 0abf3b51, before create_thread took startDelivery, declined; one on 28403325 opened the thread but answered 500 until the record skipped the delivery table.",
+        "note": "An earlier run on oss-system 0abf3b51, before create_thread took startDelivery, declined; one on 28403325 opened the thread but answered 500 until the record skipped the delivery table. On 2026-11-21 a rerun on the merged revision 631915f3 could not reach Chief: after the machine's container engine hung and restarted, Chief's workspace sandbox stayed stuck behind a pending sandbox driver operation, so the ask waited on \"Chief's workspace is starting\". The merge changed none of the create_thread path this step uses.",
         "recorded": {
           "at": "2026-11-20",
           "on": "test instance",
