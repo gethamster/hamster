@@ -92,7 +92,7 @@
       }
     },
     "studio-agent-api": {
-      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, broker, admission, OAuth, model authorization. L4: budget.reserve class coding, team.coding harness native, team.get answerOperation. L5: team.get previewLink. L6: model.selection reasoningEffort, maxOutputTokens. L7: guidance.put roles optional. L8: team.complete optional title, details, repositories, shown as delivered. L9: team.delegate optional startDelivery false opens a thread record with no scope or delivery sandbox; an older Studio ignores it and starts delivery.",
+      "summary": "/internal/agent/: tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding(native), team.get(answerOperation); L5 previewLink. L6 model.selection(reasoningEffort, maxOutputTokens). L7 guidance.put(roles?). L8 team.complete(title?, details?, repositories?)→delivered. L9 team.delegate(startDelivery=false): thread only, no scope/sandbox; older Studio starts delivery.",
       "provider": "studio",
       "serves": {"min": 1, "max": 9},
       "consumers": {
