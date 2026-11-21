@@ -56,22 +56,44 @@ project, grant, client, tool context, and any screenshot sent with `submit_feedb
 The sender can `read feedback/<feedbackId>` for its destination and status, without the
 report text.
 
-Studio can also receive tool feedback relayed from other installations. It serves
+Studio can also receive tool and product feedback relayed from other installations. It serves
 `POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
 set at startup; without it the route does not exist. Each request must carry the token held
 in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
 given the same secret. Studio reads the file on every request, so a rotated token takes
-effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, the
-sending `installationId`, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`,
-`confusing`, `missing` or `idea`), `reportedText` of at most 2,500 characters and 5,000
-bytes when JSON-encoded, and optionally
-`sourceRevision` and `operation`. Studio refuses fields it does not know, so when the
-format changes, release the receiver first, then what relays to it, then the instances
-that send. Accepted feedback goes to the project named by
-`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list with the
-sending installation's ID. Studio records each report once per installation and report ID,
-and accepts 20 new reports an hour from one installation and 100 an hour across all
-installations (`rate_limited` with `Retry-After` past that). Without an active maintenance
+effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, exactly one
+sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
+`null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
+at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
+`product`). A missing `about` means `tool`.
+The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
+the person at the account site who sent it
+(1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.
+A person at the account site is stored under thread key `user:<userId>`. Their user id is stored
+with the report and shown to the members of the receiving maintenance project, so they know which
+person sent it.
+Each end refuses fields it does not know, so release in this one order. First the relay: the
+account site and its tenant manager, with the account route still closed
+(`TENANT_TOOL_FEEDBACK_USER_IDS_JSON` unset). Then the receiving installation, Foundry, which
+accepts `about` and account senders. Then the remaining instances that send `about`. Last, open
+the account route by setting `TENANT_TOOL_FEEDBACK_USER_IDS_JSON` to a few people, then to `all`.
+The relay goes first because an older tenant manager refuses an instance's report that carries
+`about` for good: the instance does not send it again, and `read feedback/<feedbackId>` gives
+destination `installation` and status `saved`, or destination `hosted_operators` and status
+`not_confirmed` if an earlier attempt may have reached the relay. If the receiving installation
+is older than the relay, the tenant manager
+answers its refusal as a retryable failure, so the instance sends the report again for up to 7
+days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
+sent before `about` and the account sender is still accepted, so tool reports keep flowing at
+every step.
+Accepted feedback goes to the project named by
+`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list, labelled
+**Tool** or **Product**, with its sender labelled `Installation <id>`, `Account user <id>`, or
+`This installation` for a report made there; a thread started from it carries the same label.
+Studio records each report once per sender and report ID. It accepts 20 new reports an hour
+from one sender for each `about`. Installations together may send 100 an hour, and account-site
+users together another 100, so what those users send never uses up what installations may send,
+and the reverse (`rate_limited` with `Retry-After` past that). Without an active maintenance
 project it refuses new reports as `unavailable`. A retry of a report it already accepted
 gets the original receipt; the same report ID with different content is refused as
 `conflict`.

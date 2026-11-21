@@ -6,7 +6,7 @@ import { Button, buttonVariants } from "./components/ui/button";
 import { runAction } from "./run-action";
 import "./uncertain-line.css";
 import { SignalResults } from "./SignalResults";
-import { metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
+import { feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
 import type { SignalSuggestion } from "./signals-types";
 
@@ -33,7 +33,7 @@ export async function signalMutation<T>(path: string, fields: Record<string, unk
 }
 
 type MaintenanceReport = {
-  id: string; reportId: string; installationId: string | null;
+  id: string; reportId: string; sender: string; about: string;
   operation: string | null; sourceRevision: string | null;
   body: string; kind: string; createdAt: string; started: boolean; threadId: string | null;
 };
@@ -90,8 +90,8 @@ function FeedbackReport({ report, path, refresh }: {
   }
   return <li className="signal-suggestion">
     <p className="signal-evidence">
-      {signalLabel(report.kind)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>
-      {" · "}{[report.reportId, report.installationId, report.operation, report.sourceRevision].filter(Boolean).join(" · ")}
+      {signalLabel(report.kind)} · {feedbackAbout(report.about)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>
+      {" · "}{[report.reportId, report.sender, report.operation, report.sourceRevision].filter(Boolean).join(" · ")}
     </p>
     <p className="whitespace-pre-wrap break-words">{report.body}</p>
     {report.started && <p className="signal-evidence">{suggestionLabels.started}</p>}

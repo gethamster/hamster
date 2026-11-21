@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
+import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -59,4 +59,10 @@ test("Alerts remain in their selected Signals project", () => {
     { view: "alerts", signal: "", project: "project-one" });
   assert.deepEqual(signalsRoute(`#${signalsHash("errors", "error-one", { project: "project-one" })}`),
     { view: "errors", signal: "error-one", project: "project-one" });
+});
+
+test("a feedback row says whether a report is about a tool or the product", () => {
+  assert.equal(feedbackAbout("product"), "Product");
+  assert.equal(feedbackAbout("tool"), "Tool");
+  assert.equal(feedbackAbout(undefined), "Tool");
 });

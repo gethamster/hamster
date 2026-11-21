@@ -63,10 +63,10 @@ its own identity.
 The System MCP `create` path `feedback?key=...` records feedback for the caller's
 project. An optional `traceId` links to evidence verified in that project.
 Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an active, restricted Studio project
-UUID to show new tool reports under **Feedback** in that project's **Suggested Threads**.
+UUID to show new tool and product reports under **Feedback** in that project's **Suggested Threads**.
 It does not need a Signals binding or a model. A member with project create permission
 can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` as well
-to receive tool feedback relayed from other installations.
+to receive tool and product feedback relayed from other installations.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
 ## Platform Operations in Foundry

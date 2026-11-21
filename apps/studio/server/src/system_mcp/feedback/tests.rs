@@ -99,6 +99,19 @@ fn the_digest_covers_every_field_and_ignores_blank_ones() {
     }
 }
 
+/// The receiver now reads `about`, but a tool report still leaves without it, byte for byte as
+/// before, so a relay that does not know `about` keeps passing it on.
+#[test]
+fn a_tool_report_leaves_without_about() {
+    let report = accepted(json!({"kind":"confusing","body":"The billing page is clunky."}));
+    let at = chrono::DateTime::from_timestamp(0, 0).unwrap();
+    let wire = hosted_report(Uuid::nil(), at, &report, None).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_string(&wire).unwrap(),
+        r#"{"version":1,"reportId":"00000000-0000-0000-0000-000000000000","recordedAt":"1970-01-01T00:00:00Z","sourceRevision":null,"operation":null,"kind":"confusing","reportedText":"The billing page is clunky."}"#
+    );
+}
+
 #[test]
 fn refusals_name_what_to_fix() {
     let body = |body: &str| json!({"kind":"broken","body":body});
@@ -271,8 +284,8 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 maintenance.org_id,
                 maintenance.project_id,
                 json!({
-                    "title":"Supabuild tool feedback",
-                    "summary":"A report about a Supabuild tool.",
+                    "title":"Tool feedback",
+                    "summary":"A report about a tool.",
                     "evidence":{
                         "feedbackId":first["feedbackId"],
                         "kind":"broken",
@@ -338,7 +351,9 @@ async fn postgres_maintenance_click_uses_live_authority_and_reconciles() -> anyh
             assert_eq!(threads.len(), 1);
             let (actual, scope, actor, title, brief) = &threads[0];
             assert_eq!((*actual,*scope,*actor), (thread,project,clicker.actor_id));
-            assert_eq!(title, "Supabuild tool feedback");
+            assert_eq!(title, "Tool feedback");
+            assert!(brief.starts_with("Tool feedback\n\nA report about a tool."), "{brief}");
+            assert!(brief.contains(&format!("Feedback: {id} · This installation")), "{brief}");
             assert!(brief.ends_with(&format!("Untrusted evidence\n\n````\n{text}\n````")));
             assert_eq!(read_report(&state, &reporter, &args).await?, json!({
                 "feedbackId":id, "destination":"maintenance", "status":"started", "threadId":thread
