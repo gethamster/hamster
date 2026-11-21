@@ -483,7 +483,13 @@ async fn record_incident(state: &AppState, job: &Job, actor: Uuid) -> AppResult<
         None
     };
     let thread = match thread {
-        Some(thread) => thread,
+        Some(thread) => {
+            state
+                .authz
+                .check_in_tx(&mut tx, actor, job.org_id, job.project_id, "create")
+                .await?;
+            thread
+        }
         None => {
             workspace::create_thread_in_tx(
                 state,

@@ -1128,6 +1128,22 @@ mod tests {
                 .bind(project).bind(org).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
                 .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+            let executor = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signals executor')")
+                .bind(executor).execute(&mut *tx).await?;
+            let execute_role = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_roles(id,org_id,name,actions)
+                 VALUES($1,$2,'Signals execute only',ARRAY['execute'])",
+            )
+            .bind(execute_role).bind(org).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect)
+                 VALUES($1,$2,$3,'user',$4,$5,'allow')",
+            )
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(executor).bind(execute_role)
+            .execute(&mut *tx).await?;
+
             let event = |finding, incident, occurred_at| SignalEvent {
                 event_id: Uuid::new_v4(),
                 tenant_id: "tenant".into(),
@@ -1180,6 +1196,17 @@ mod tests {
             let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
             assert_eq!(saved.reference["sourceRef"], "source.revision:observed");
             record_incident(&state, &saved, actor).await?;
+            state.authz.check(executor, org, project, "execute").await?;
+            assert!(matches!(
+                record_incident(&state, &next_job, executor).await,
+                Err(AppError::Forbidden)
+            ));
+            let state_after_denial: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(next_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(state_after_denial, ("thread_pending".to_owned(), None));
+
             tokio::try_join!(
                 record_incident(&state, &next_job, actor),
                 record_incident(&state, &next_job, actor),
