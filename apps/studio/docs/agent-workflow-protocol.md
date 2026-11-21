@@ -50,7 +50,7 @@ unavailable. Discovery can propose a Thread for the project to start.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
-New tool and product reports show the full description and kind in **Feedback** under
+New tool reports show the full description and kind in **Feedback** under
 **Suggested Threads** in that project. The original report retains the source
 project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
 The sender can `read feedback/<feedbackId>` for its destination and status, without the
@@ -62,9 +62,10 @@ set at startup; without it the route does not exist. Each request must carry the
 in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
 given the same secret. Studio reads the file on every request, so a rotated token takes
 effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, exactly one
-sender, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`, `confusing`, `missing` or `idea`),
-`reportedText` of at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally
-`sourceRevision`, `operation` and `about` (`tool` or `product`). A missing `about` means `tool`.
+sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
+`null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
+at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
+`product`). A missing `about` means `tool`.
 The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
 the person at the account site who sent it
 (1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.
@@ -78,8 +79,9 @@ accepts `about` and account senders. Then the remaining instances that send `abo
 the account route by setting `TENANT_TOOL_FEEDBACK_USER_IDS_JSON` to a few people, then to `all`.
 The relay goes first because an older tenant manager refuses an instance's report that carries
 `about` for good: the instance does not send it again, and `read feedback/<feedbackId>` gives
-destination `installation` and status `saved` (or `not_confirmed` if an earlier attempt may have
-reached the relay). If the receiving installation is older than the relay, the tenant manager
+destination `installation` and status `saved`, or destination `hosted_operators` and status
+`not_confirmed` if an earlier attempt may have reached the relay. If the receiving installation
+is older than the relay, the tenant manager
 answers its refusal as a retryable failure, so the instance sends the report again for up to 7
 days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
 sent before `about` and the account sender is still accepted, so tool reports keep flowing at
