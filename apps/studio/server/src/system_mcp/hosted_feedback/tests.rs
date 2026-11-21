@@ -682,7 +682,7 @@ async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() ->
         let hosted = member(&state, "Hosted").await?;
         let queued = with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, record(hosted))).await?;
         assert_eq!((&queued["destination"], &queued["status"]), (&json!("hosted_operators"), &json!("queued")));
-        assert_eq!(queued["message"], format!("This report is waiting to be sent to the people who run this Supabuild installation. They do not have it yet.{tell} Read feedback/<feedbackId> in the same project for its status."));
+        assert_eq!(queued["message"], format!("This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.{tell} Read feedback/<feedbackId> in the same project for its status."));
         let mut delivery: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
             .bind(OUTBOX_PRODUCER)
             .fetch_one(&pool)

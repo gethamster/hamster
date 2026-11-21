@@ -236,12 +236,12 @@ fn the_receipt_says_where_the_report_went() {
         ),
         (
             transport_receipt(id, Some("queued")),
-            "This report is waiting to be sent to the people who run this Supabuild installation. They do not have it yet.",
+            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
             true,
         ),
         (
             transport_receipt(id, Some("leased")),
-            "This report is waiting to be sent to the people who run this Supabuild installation. They do not have it yet.",
+            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
             true,
         ),
         (
@@ -331,6 +331,49 @@ fn hosted_wire_sends_the_text_as_written() {
         assert!(wire.reported_text.chars().count() <= TEXT_CHARS);
         assert!(serde_json::to_vec(&wire.reported_text).unwrap().len() <= TEXT_JSON_BYTES);
     }
+}
+
+/// A person's words are sent intact or refused before anything is recorded: a product report
+/// within the receiver's limits goes on the wire exactly as written, and one past them, or with a
+/// character the relay would drop, is refused. A tool report is still clipped as before.
+#[test]
+fn a_product_report_is_sent_as_written_or_refused() {
+    use crate::system_mcp::hosted_feedback::{TEXT_CHARS, TEXT_JSON_BYTES};
+    let refused = |body: String| {
+        request_supabuild(&json!({"kind":"broken","body":body}))
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert!(
+        refused("x".repeat(TEXT_CHARS + 1)).is_some_and(|error| error.contains("longer than 2500"))
+    );
+    let multibyte = "é".repeat(TEXT_CHARS);
+    assert!(serde_json::to_vec(&multibyte).unwrap().len() > TEXT_JSON_BYTES);
+    assert!(refused(multibyte).is_some_and(|error| error.contains("too long to send as written")));
+    assert!(
+        refused("It won't let me sign in.\r".into())
+            .is_some_and(|error| error.contains("control characters"))
+    );
+    assert!(refused("Beep\u{7}".into()).is_some_and(|error| error.contains("control characters")));
+    let at = chrono::Utc::now();
+    for body in [
+        "It won't let me sign in.\n\tIt says \"try again\" and loops back.".to_string(),
+        "x".repeat(TEXT_CHARS),
+        format!("{}\"", "é".repeat(TEXT_JSON_BYTES / 2 - 3)),
+    ] {
+        let report =
+            request_supabuild(&json!({"kind":"broken","body":body})).expect("within limits");
+        let wire = hosted_report(Uuid::nil(), at, &report, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(wire.reported_text, body);
+        assert!(wire.valid());
+    }
+    let tool = accepted(json!({"kind":"broken","body":"x".repeat(3000)}));
+    let wire = hosted_report(Uuid::nil(), at, &tool, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wire.reported_text.chars().count(), TEXT_CHARS);
 }
 
 #[tokio::test]
@@ -841,6 +884,105 @@ async fn postgres_canonical_and_legacy_mcp_calls_share_one_tool_report() -> anyh
     .await
 }
 
+/// A tool report recorded before `about` existed: the old binary wrote no `about` (the column
+/// default makes it a tool report) and fingerprinted kind, tool, body, expected, error and image.
+/// The same call after the upgrade is that report again, not a second one.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_tool_report_from_before_about_replays_after_the_upgrade() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("mcp_feedback_upgrade", |pool| async move {
+        use crate::system_mcp::events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let sender = member(&state, "Sender").await?;
+        let (kind, tool, body) = ("broken", "read threads", "The thread list did not update.");
+        let old_digest = hex::encode(Sha256::digest(
+            json!([kind, tool, body, null, null, null]).to_string().as_bytes(),
+        ));
+        let old: Uuid = sqlx::query_scalar(
+            "INSERT INTO mcp_feedback(org_id,project_id,actor_id,grant_id,client_id,client_name,client_version,kind,tool,body,expected,error,image_ref,image_type,digest)
+             VALUES($1,$2,$3,$4,$5,NULL,NULL,$6,$7,$8,NULL,NULL,NULL,NULL,$9) RETURNING id",
+        )
+        .bind(sender.org_id)
+        .bind(sender.project_id)
+        .bind(sender.actor_id)
+        .bind(sender.id)
+        .bind(&sender.client_id)
+        .bind(kind)
+        .bind(tool)
+        .bind(body)
+        .bind(&old_digest)
+        .fetch_one(&pool)
+        .await?;
+        let retried = record(
+            &state,
+            &sender,
+            None,
+            accepted(json!({"kind":kind,"body":body,"tool":tool})),
+        )
+        .await?;
+        assert_eq!(retried["feedbackId"], json!(old), "{retried}");
+        assert_eq!(retried["replayed"], true);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_feedback")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1);
+        anyhow::Ok(())
+    })
+    .await
+}
+
+/// The relay answered but its receipt was lost: the sender puts the report back in the queue and
+/// marks it possibly delivered, as `finish` does after an ambiguous attempt
+/// (`postgres_hosted_feedback_sender_refusal_after_lost_ack_is_unknown` drives that step). A
+/// retried create and a status read then say delivery is not confirmed, never that the people
+/// who run this installation do not have it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_queued_report_after_a_lost_receipt_claims_no_delivery_either_way()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_feedback_lost_receipt", |pool| async move {
+        use crate::system_mcp::events::tests::{member, state_for};
+        use crate::tenant_activity::hosted_feedback::{OUTBOX_PRODUCER, with_test_bindings};
+        let state = state_for(pool.clone()).await?;
+        let sender = member(&state, "Sender").await?;
+        let words = "Help, it won't let me sign in.";
+        let report = || request_supabuild(&json!({"kind":"broken","body":words})).unwrap();
+        with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, async {
+            let first = record(&state, &sender, None, report()).await?;
+            assert_eq!((&first["destination"], &first["status"]), (&json!("hosted_operators"), &json!("queued")));
+            sqlx::query(
+                "UPDATE intelligence_events SET state='queued', lease_id=NULL, attempts=1,
+                     lease_until=now()+interval '1 minute',
+                     context=context || '{\"possibly_delivered\":true,\"last_failure\":\"invalid_receipt\"}'::jsonb
+                 WHERE producer=$1",
+            )
+            .bind(OUTBOX_PRODUCER)
+            .execute(&pool)
+            .await?;
+            let retried = record(&state, &sender, None, report()).await?;
+            assert_eq!(retried["feedbackId"], first["feedbackId"]);
+            assert_eq!((&retried["status"], &retried["replayed"]), (&json!("queued"), &json!(true)));
+            let message = retried["message"].as_str().unwrap();
+            assert!(message.starts_with("This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed."), "{message}");
+            assert!(!message.contains("do not have it"), "{message}");
+            let status = read_report(&state, &sender, &json!({"feedbackId":first["feedbackId"]})).await?;
+            assert_eq!((&status["destination"], &status["status"]), (&json!("hosted_operators"), &json!("queued")));
+            assert!(status.get("message").is_none_or(|message| !message.as_str().unwrap_or_default().contains("do not have it")));
+            let (state, possibly): (String, Value) = sqlx::query_as(
+                "SELECT state, context->'possibly_delivered' FROM intelligence_events WHERE producer=$1",
+            )
+            .bind(OUTBOX_PRODUCER)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!((state.as_str(), possibly), ("queued", json!(true)));
+            anyhow::Ok(())
+        }))
+        .await
+    })
+    .await
+}
+
 /// A product report is its own report, and only it carries `about` on the wire: a tool
 /// report's bytes are what an instance sent before `about` existed.
 #[test]
@@ -850,7 +992,10 @@ fn a_supabuild_report_is_separate_from_a_tool_report_on_the_wire() {
     let product = request_supabuild(&json!({"kind":"confusing","body":words})).expect("report");
     assert_eq!(tool.about.as_str(), "tool");
     assert_eq!(product.about.as_str(), "product");
-    assert_ne!(tool.digest, product.digest);
+    assert_eq!(
+        tool.digest, product.digest,
+        "`about` is compared as a column, not hashed"
+    );
     assert!(request_supabuild(&json!({"kind":"idea","body":"Hi","tool":"read threads"})).is_err());
     let at = chrono::DateTime::from_timestamp(0, 0).unwrap();
     let wire = |report: &Report| {
@@ -936,7 +1081,7 @@ async fn postgres_supabuild_feedback_is_its_own_report_with_its_own_limit() -> a
                 first["message"]
                     .as_str()
                     .unwrap()
-                    .contains("do not have it yet")
+                    .contains("Delivery is not confirmed.")
             );
             let about: String =
                 sqlx::query_scalar("SELECT about FROM mcp_feedback WHERE id=$1::uuid")
@@ -949,7 +1094,7 @@ async fn postgres_supabuild_feedback_is_its_own_report_with_its_own_limit() -> a
                 &state,
                 &sender,
                 None,
-                accepted(json!({"kind":"confusing","body":words,"tool":"read threads"})),
+                accepted(json!({"kind":"confusing","body":words})),
             )
             .await?;
             assert_ne!(tool["feedbackId"], first["feedbackId"]);

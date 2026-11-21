@@ -2,7 +2,10 @@
 //! Each report is recorded under the sending grant in `mcp_feedback`. An optional screenshot
 //! goes to knowledge object storage. An active maintenance project receives the report locally;
 //! otherwise, a managed installation can queue a bounded copy of its description for its operator.
-use super::{hosted_feedback::About, mcp_apps, tools};
+use super::{
+    hosted_feedback::{About, TEXT_CHARS, TEXT_JSON_BYTES},
+    mcp_apps, tools,
+};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -207,7 +210,9 @@ pub fn request(arguments: &Value) -> Result<Report, Value> {
     Ok(report)
 }
 
-/// A person's words about Supabuild itself: kind and body only, the same length limit as a tool report.
+/// A person's words about Supabuild itself: kind and body only. The body must reach the people
+/// who run this installation as written, so it takes the hosted receiver's limits up front and is
+/// refused, never cut, when it is longer or holds characters the relay would drop.
 pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
     const CALL: &str = "create feedback/supabuild";
     static INPUT: LazyLock<Option<jsonschema::Validator>> = LazyLock::new(|| {
@@ -217,7 +222,7 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
                 "type": "object",
                 "properties": {
                     "kind": {"type":"string","enum":KINDS},
-                    "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S"}
+                    "body": {"type":"string","minLength":1,"maxLength":TEXT_CHARS,"pattern":"\\S"}
                 },
                 "required": ["kind", "body"],
                 "additionalProperties": false
@@ -238,6 +243,22 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
         return Err(mcp_apps::invalid(
             CALL,
             "Text fields can't contain NUL characters.",
+        ));
+    }
+    if input
+        .body
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+    {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "body can't contain control characters other than line breaks and tabs. Send the person's words as plain text.",
+        ));
+    }
+    if serde_json::to_vec(&input.body).map_or(true, |text| text.len() > TEXT_JSON_BYTES) {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "body is too long to send as written. Ask the person for a shorter report, or send the most important part.",
         ));
     }
     let mut report = Report {
@@ -277,13 +298,14 @@ fn starts_as(mime_type: &str, bytes: &[u8]) -> bool {
 
 impl Report {
     /// Every field the sender wrote, with the image's own digest: equal for a retried report.
+    /// `about` is not part of it, so a tool report keeps the digest it had before `about` existed;
+    /// replay and the hourly count compare `about` as a column instead.
     fn fingerprint(&self) -> String {
         let image = self
             .image
             .as_ref()
             .map(|image| (image.mime_type, hex::encode(Sha256::digest(&image.bytes))));
         let fields = json!([
-            self.about.as_str(),
             self.kind,
             self.tool,
             self.body,
@@ -334,11 +356,12 @@ async fn record_report(
     let mut tx = state.pool.begin().await?;
     lock_reporter(&mut tx, grant.actor_id).await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
+        "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND about=$4 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
     )
     .bind(grant.actor_id)
     .bind(grant.project_id)
     .bind(&report.digest)
+    .bind(report.about.as_str())
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = existing {
@@ -437,7 +460,7 @@ fn hosted_report(
     report: &Report,
     source_revision: Option<String>,
 ) -> AppResult<Option<super::hosted_feedback::WireReport>> {
-    use super::hosted_feedback::{ReportKind, TEXT_CHARS, TEXT_JSON_BYTES, WireReport};
+    use super::hosted_feedback::{ReportKind, WireReport};
     let outbound = [
         Some(report.body.as_str()),
         report.tool.as_deref(),
@@ -577,7 +600,7 @@ fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
             false,
         ),
         (Some("hosted_operators"), Some("queued")) => (
-            "This report is waiting to be sent to the people who run this Supabuild installation. They do not have it yet.",
+            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
             true,
         ),
         (Some("hosted_operators"), Some("delivered")) => (

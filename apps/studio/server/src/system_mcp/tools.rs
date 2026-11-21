@@ -323,7 +323,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             super::feedback::SUPABUILD_OPERATION,
             object(
-                json!({"kind":{"type":"string","enum":["broken","confusing","missing","idea"]},"body":{"type":"string","minLength":1,"maxLength":4000}}),
+                json!({"kind":{"type":"string","enum":["broken","confusing","missing","idea"]},"body":{"type":"string","minLength":1,"maxLength":super::hosted_feedback::TEXT_CHARS}}),
                 &["kind", "body"],
             ),
         ),

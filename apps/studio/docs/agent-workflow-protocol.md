@@ -43,13 +43,19 @@ the operation with `tool`. The older `submit_feedback` call still takes `expecte
 `image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
 that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
 image, so its body names the part of Supabuild in the person's words, for example "search misses
-documents".
+documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
+recorded: at most 2,500 characters and 5,000 bytes when JSON-encoded, with no control characters
+other than line breaks and tabs. A longer body is refused before anything is recorded, so the
+assistant can ask the person for a shorter report; nothing is cut.
 Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
 client and the MCP client's name and version, and audits the call as `feedback.send`.
-The row's `about` is `tool` or `product`. An identical report from the same member and project
-within a day is recorded once, and a member may send 20 an hour for each `about` (`rate_limited` past that).
+The row's `about` is `tool` or `product`. An identical report with the same `about` from the same
+member and project within a day is recorded once, and a member may send 20 an hour for each
+`about` (`rate_limited` past that). A tool report keeps the same fingerprint it had before `about`
+existed, so a retry across an upgrade is still recorded once.
 The receipt's `message` says where the report went: to a maintenance project, waiting to be sent
-to the people who run this Supabuild installation, delivered to them, not confirmed, or saved on
+to the people who run this Supabuild installation (with delivery not confirmed: an earlier attempt
+may already have reached them), delivered to them, not confirmed, or saved on
 this installation only. For a tool report it then says to carry on with the task; for a product
 report it tells the assistant to tell the person where it went and that a report gets no reply.
 Only a status that can still change (waiting to be sent, not confirmed) points to
