@@ -112,6 +112,13 @@ pub(super) async fn turn_on(
                     .into(),
             )
         })?;
+    let mut tx = state.pool.begin().await?;
+    let previous: Option<Uuid> = sqlx::query_scalar(
+        "SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
          VALUES($1,$2,$3,$4)
@@ -122,8 +129,33 @@ pub(super) async fn turn_on(
     .bind(org)
     .bind(grant.id)
     .bind(actor)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+    // A takeover reads on from the hand-off's cursor with the incidents it has not ended, as
+    // a reconnect does. An analysis already asked through the previous connection is asked
+    // again through this one, which cannot read the other connection's conversation.
+    if let Some(previous) = previous.filter(|previous| *previous != grant.id) {
+        sqlx::query(
+            "UPDATE signals_discovery_cursors SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
+        )
+        .bind(project)
+        .bind(previous)
+        .bind(grant.id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET grant_id=$3,
+             conversation_id=CASE WHEN state='pending' THEN NULL ELSE conversation_id END,
+             dispatched_at=CASE WHEN state='pending' THEN NULL ELSE dispatched_at END
+             WHERE project_id=$1 AND grant_id=$2 AND state IN ('pending','thread_pending')",
+        )
+        .bind(project)
+        .bind(previous)
+        .bind(grant.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(private(view(&state, actor, org, project).await?))
 }
 
