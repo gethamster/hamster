@@ -501,7 +501,7 @@ async fn record_incident(
         _ => None,
     };
     let merged = match newest {
-        Some(thread) => crate::team_work::work_merged(&state.pool, thread).await?,
+        Some(thread) => crate::team_work::change_merged(&state.pool, thread).await?,
         None => false,
     };
     let incident = match (wants_work || merged).then_some(()) {
@@ -547,7 +547,7 @@ async fn record_incident(
         let join = match current {
             Some(thread) if current == newest => (!merged || held).then_some(thread),
             Some(thread) => {
-                (!crate::team_work::work_merged(&mut *tx, thread).await?).then_some(thread)
+                (!crate::team_work::change_merged(&mut *tx, thread).await?).then_some(thread)
             }
             None => None,
         };
