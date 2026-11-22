@@ -93,7 +93,7 @@ effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version
 sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
 `null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
 at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
-`product`). A missing `about` means `tool`.
+`product`). A missing `about` means `tool`; an `about` of `null` is a bad request.
 The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
 the person at the account site who sent it
 (1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.
@@ -123,8 +123,8 @@ from one sender for each `about`. Installations together may send 100 an hour, a
 users together another 100, so what those users send never uses up what installations may send,
 and the reverse (`rate_limited` with `Retry-After` past that). Without an active maintenance
 project it refuses new reports as `unavailable`. A retry of a report it already accepted
-gets the original receipt; the same report ID with different content is refused as
-`conflict`.
+gets the original receipt, including a retry that adds `"about":"tool"` or leaves it out; the
+same report ID with different content, or another `about`, is refused as `conflict`.
 
 A managed installation without an active maintenance project queues new tool reports and product
 reports for the people who run this Supabuild installation and sends them through the account site,

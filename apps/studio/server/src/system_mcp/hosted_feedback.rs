@@ -94,7 +94,8 @@ struct Delivery {
     origin: Option<String>,
     #[serde(default)]
     user_id: Option<String>,
-    #[serde(default)]
+    /// Optional, but `tool` or `product` when present: an explicit `null` is refused, as for `kind`.
+    #[serde(default, deserialize_with = "present")]
     about: Option<About>,
     version: u8,
     report_id: Uuid,
@@ -114,6 +115,13 @@ pub(crate) struct Receipt {
     pub report_id: Uuid,
     #[serde(deserialize_with = "utc_timestamp")]
     pub received_at: DateTime<Utc>,
+}
+
+/// A field that may be left out but, when sent, must hold a value: `null` is not omission.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 fn utc_timestamp<'de, D: Deserializer<'de>>(input: D) -> Result<DateTime<Utc>, D::Error> {
@@ -367,6 +375,21 @@ fn stored_evidence(report: &WireReport, sender: &Sender) -> Value {
     json!({"evidence": Value::Object(evidence)})
 }
 
+/// The same report: a missing `about` means `tool`, so a retry that names it, or leaves it out,
+/// matches the original as stored. Every other difference is a different report.
+fn same_report(original: &Value, payload: &Value) -> bool {
+    let canonical = |value: &Value| {
+        let mut value = value.clone();
+        if let Some(evidence) = value["evidence"].as_object_mut()
+            && evidence.get("about") == Some(&json!("tool"))
+        {
+            evidence.remove("about");
+        }
+        value
+    };
+    canonical(original) == canonical(payload)
+}
+
 async fn accept(
     state: &AppState,
     project: Option<Uuid>,
@@ -392,7 +415,7 @@ async fn accept(
     .await
     .map_err(store_failure("receipt_lookup"))?;
     let received_at = if let Some((received_at, original)) = existing {
-        if original != payload {
+        if !same_report(&original, &payload) {
             return Err(Refusal::Conflict);
         }
         received_at
