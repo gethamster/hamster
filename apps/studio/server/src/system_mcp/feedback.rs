@@ -48,6 +48,7 @@ pub const IMAGE_MAX_BYTES: usize = 512 * 1024;
 /// Reports one person may send in an hour, across their connections.
 pub const PER_HOUR: i64 = 20;
 const TEXT_MAX: usize = 4000;
+const KEPT_HERE: &str = "This report is saved on this installation only. Nobody else has it.";
 const CLIENT_MAX: usize = 128;
 /// What kind of problem a report is, as Clerk's and Sentry's feedback tools classify them.
 const KINDS: [&str; 4] = ["broken", "confusing", "missing", "idea"];
@@ -611,10 +612,7 @@ fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
             "Supabuild cannot confirm that the people who run this Supabuild installation have this report.",
             true,
         ),
-        _ => (
-            "This report is saved on this installation only. Nobody else has it.",
-            false,
-        ),
+        _ => (KEPT_HERE, false),
     };
     let next = match about {
         About::Tool => " Carry on with the task.",
@@ -694,9 +692,7 @@ pub(super) async fn read_report(state: &AppState, grant: &Grant, args: &Value) -
     let delivery = recorded_delivery(&state.pool, grant, id).await?;
     let mut receipt = delivery.receipt(id);
     if let Some(help) = local_help(&receipt, delivery.about()) {
-        receipt["message"] = json!(format!(
-            "This report is saved on this installation only. Nobody else has it. {help}"
-        ));
+        receipt["message"] = json!(format!("{KEPT_HERE} {help}"));
     }
     if let (Some(project), Some(org), Some(thread)) =
         (delivery.project, delivery.organization, delivery.thread)
