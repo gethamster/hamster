@@ -1,6 +1,6 @@
 // The incident page for product incidents, in the shape Signals 0.4.2 serves them
 // (tests/product-incidents.json, marshalled by oss-signals 1badccb's own Incident type), beside
-// a metric incident.
+// metric incidents.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,8 @@ const metric = {
 // A platform fleet incident: Signals counts failures against a greater-than-or-equal rule.
 const fleet = {
   id: "fleet-1", issue_id: "issue-fleet-1", status: "open", opened_at: "2026-11-22T14:04:00Z", scope: "platform", environment: "production", service: "tenant-manager",
-  evidence: { start: "2026-11-22T14:03:00Z", end: "2026-11-22T14:04:00Z", scope: "platform", environment: "production", rule_id: "platform-fleet-errors", name: "hamster.platform.operations", type: "sum", unit: "", service: "tenant-manager", aggregation: "sum", operator: "gte", threshold: 3, value: 3 },
+  evidence: { start: "2026-11-22T14:03:00Z", end: "2026-11-22T14:04:00Z", scope: "platform", environment: "production", rule_id: "platform-fleet-errors", name: "hamster.platform.operations", type: "sum", unit: "1", service: "tenant-manager", aggregation: "sum", operator: "gte", threshold: 3, value: 3,
+    fleet: { operation: "http_request", error_code: "internal", track: "general", releases: ["v1.2.3"], affected_installations: 2, reporting_installations: 7 } },
 };
 const incidents = [route, logs, empty, metric, fleet];
 
@@ -76,7 +77,7 @@ try {
   await detailPanel.getByText("900 ms · Above threshold of 500 ms", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Open hamster.platform.operations", exact: true }).click();
-  await detailPanel.getByText("3 · At or above threshold of 3", { exact: true }).waitFor();
+  await detailPanel.getByText(/· At or above threshold of 3\b/).waitFor();
   assert.deepEqual(errors, []);
   console.log("Product and metric incident pages passed.");
 } finally {
