@@ -72,7 +72,7 @@ pub(super) async fn bounded_body(
     }
     Ok(bytes)
 }
-pub(super) async fn key(kid: &str) -> AppResult<Jwk> {
+async fn key(kid: &str) -> AppResult<Jwk> {
     let provider = provider()?;
     let mut cache = provider.keys.write().await;
     if cache

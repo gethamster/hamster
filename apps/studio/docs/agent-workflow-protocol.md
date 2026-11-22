@@ -90,7 +90,9 @@ set at startup; without it the route does not exist. The setting is a JSON array
 Google service account emails, the tenant managers allowed to relay. Each request must carry
 a Google-signed ID token as `Authorization: Bearer <token>` whose audience is this Studio's
 origin, whose issuer is Google, and whose verified `email` is one of those senders. An invalid
-setting keeps the route but answers `unavailable`. No shared secret is involved. The JSON body, at most 8 KiB, holds `version` 1, exactly one
+setting keeps the route but answers `unavailable`. No shared secret is involved. The route keeps
+its own copy of Google's signing keys, apart from sign-in's, and a token with an unknown key ID
+refreshes that copy at most once every 5 seconds. The JSON body, at most 8 KiB, holds `version` 1, exactly one
 sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
 `null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
 at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or

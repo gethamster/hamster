@@ -640,12 +640,6 @@ async fn smoke(
 }
 
 /// For upgraded connections: revocation and user suspension still apply after handshake.
-/// Google's public key for `kid`, from the same bounded cache that verifies Google sign-in.
-/// An unknown key is `Unauthorized`; Google's keys being unreachable is `Unavailable`.
-pub async fn google_signing_key(kid: &str) -> AppResult<jsonwebtoken::jwk::Jwk> {
-    google::key(kid).await
-}
-
 pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -> AppResult<bool> {
     let row=sqlx::query("SELECT s.login_kind,u.google_subject FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND s.expires_at>now() AND u.active")
         .bind(session_id).bind(user_id).fetch_optional(&state.pool).await?;

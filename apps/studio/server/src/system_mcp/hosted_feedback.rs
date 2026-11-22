@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
 
 use super::feedback::{active_maintenance_org, maintenance, maintenance_project_id};
 use crate::{
@@ -251,7 +255,7 @@ async fn handle(
         &state,
         maintenance_project_id(),
         &senders,
-        state.config.origin(),
+        state.config.origin().trim_end_matches('/'),
         &headers,
         input.map_err(|error| {
             if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -265,26 +269,91 @@ async fn handle(
     .map(Json)
 }
 
-async fn signing_key(kid: &str) -> Result<Jwk, Refusal> {
+/// This route's own copy of Google's signing keys, as sandbox access keeps one for the
+/// provisioner. Sign-in has a separate copy, so tokens with unknown key IDs sent here cannot
+/// hold sign-in's refresh back, and sign-in cannot hold this route's.
+#[derive(Default)]
+struct SigningKeys {
+    fetched_at: Option<Instant>,
+    refreshed_at: Option<Instant>,
+    keys: HashMap<String, Jwk>,
+}
+
+const KEYS_FRESH: Duration = Duration::from_secs(300);
+/// An unknown key ID refreshes the keys at most this often.
+const UNKNOWN_KEY_REFRESH: Duration = Duration::from_secs(5);
+
+impl SigningKeys {
+    async fn key<Fetch>(&mut self, kid: &str, now: Instant, fetch: Fetch) -> Result<Jwk, Refusal>
+    where
+        Fetch: Future<Output = Result<HashMap<String, Jwk>, Refusal>>,
+    {
+        let fresh = self
+            .fetched_at
+            .is_some_and(|at| now.duration_since(at) < KEYS_FRESH);
+        if fresh && let Some(key) = self.keys.get(kid) {
+            return Ok(key.clone());
+        }
+        if self
+            .refreshed_at
+            .is_some_and(|at| now.duration_since(at) < UNKNOWN_KEY_REFRESH)
+        {
+            return self.keys.get(kid).cloned().ok_or(Refusal::Unauthorized);
+        }
+        self.refreshed_at = Some(now);
+        self.keys = fetch.await?;
+        self.fetched_at = Some(now);
+        self.keys.get(kid).cloned().ok_or(Refusal::Unauthorized)
+    }
+}
+
+static SIGNING_KEYS: LazyLock<tokio::sync::Mutex<SigningKeys>> = LazyLock::new(Default::default);
+
+async fn google_keys() -> Result<HashMap<String, Jwk>, Refusal> {
     #[cfg(test)]
     {
-        tests::google_key(kid).ok_or(Refusal::Unauthorized)
+        Ok(tests::google_keys())
     }
     #[cfg(not(test))]
     {
-        crate::auth::google_signing_key(kid)
+        fn unavailable<Error>(_: Error) -> Refusal {
+            tracing::warn!(
+                reason = "google_keys_unavailable",
+                "Hosted feedback relay unavailable"
+            );
+            Refusal::Unavailable
+        }
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(unavailable)?
+            .get("https://www.googleapis.com/oauth2/v3/certs")
+            .send()
             .await
-            .map_err(|error| match error {
-                crate::error::AppError::Unavailable(_) => {
-                    tracing::warn!(
-                        reason = "google_keys_unavailable",
-                        "Hosted feedback relay unavailable"
-                    );
-                    Refusal::Unavailable
-                }
-                _ => Refusal::Unauthorized,
-            })
+            .map_err(unavailable)?
+            .error_for_status()
+            .map_err(unavailable)?;
+        let bytes = response.bytes().await.map_err(unavailable)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(unavailable(()));
+        }
+        let keys: jsonwebtoken::jwk::JwkSet =
+            serde_json::from_slice(&bytes).map_err(unavailable)?;
+        Ok(keys
+            .keys
+            .into_iter()
+            .filter_map(|key| Some((key.common.key_id.clone()?, key)))
+            .collect())
     }
+}
+
+async fn signing_key(kid: &str) -> Result<Jwk, Refusal> {
+    SIGNING_KEYS
+        .lock()
+        .await
+        .key(kid, Instant::now(), google_keys())
+        .await
 }
 
 /// Accept only a Google-signed ID token for one of `senders`, issued for this installation's

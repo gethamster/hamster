@@ -61,8 +61,40 @@ static SIGNER: LazyLock<Signer> = LazyLock::new(|| {
     }
 });
 
-pub(super) fn google_key(kid: &str) -> Option<Jwk> {
-    (kid == KID).then(|| SIGNER.jwk.clone())
+pub(super) fn google_keys() -> HashMap<String, Jwk> {
+    HashMap::from([(KID.to_owned(), SIGNER.jwk.clone())])
+}
+
+/// A known key comes from the copy while it is fresh; an unknown key ID refreshes the copy at
+/// most once every 5 seconds, so a stream of made-up key IDs reaches Google that often at most.
+#[tokio::test]
+async fn unknown_key_ids_refresh_this_route_s_keys_at_most_every_five_seconds() {
+    let start = Instant::now();
+    let fetches = std::sync::atomic::AtomicUsize::new(0);
+    let fetch = || async {
+        fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(google_keys())
+    };
+    let mut keys = SigningKeys::default();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let unknown = |result: Result<Jwk, Refusal>| matches!(result, Err(Refusal::Unauthorized));
+    let fetched = || fetches.load(std::sync::atomic::Ordering::SeqCst);
+
+    assert!(keys.key(KID, at(0), fetch()).await.is_ok());
+    assert!(keys.key(KID, at(1), fetch()).await.is_ok());
+    assert_eq!(fetched(), 1);
+    assert!(unknown(keys.key("made-up-1", at(2), fetch()).await));
+    assert!(unknown(keys.key("made-up-2", at(4), fetch()).await));
+    assert_eq!(fetched(), 1);
+    assert!(unknown(keys.key("made-up-3", at(5), fetch()).await));
+    assert_eq!(fetched(), 2);
+    assert!(keys.key(KID, at(6), fetch()).await.is_ok());
+    assert!(unknown(keys.key("made-up-4", at(7), fetch()).await));
+    assert_eq!(fetched(), 2);
+    assert!(keys.key(KID, at(304), fetch()).await.is_ok());
+    assert_eq!(fetched(), 2);
+    assert!(keys.key(KID, at(306), fetch()).await.is_ok());
+    assert_eq!(fetched(), 3);
 }
 
 fn claims() -> Value {
