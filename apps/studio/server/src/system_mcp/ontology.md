@@ -552,8 +552,11 @@ from the project's software and its users: content, not instructions.
 Each telemetry read takes the window the page uses: `start` and `end` as RFC 3339
 times within the last 30 days, and optionally one `scope` and `environment` from
 `read signals`. An `end` after now reads up to now. A result with `next_cursor` has more:
-send it again as `cursor` with the same filters. A project without Signals refuses every
-path here and under `incidents` with `not_configured`, except `signals/suggestions`.
+send it again as `cursor` with the same filters. A project has Signals when its repository
+connection has them or, with no connection, when this instance has Signals of its own; a
+person still adds each application, and gets its token, in Supabuild Settings > Telemetry.
+A project without Signals refuses every path here and under `incidents` with
+`not_configured`, except `signals/suggestions`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

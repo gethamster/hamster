@@ -1,6 +1,8 @@
 use super::json_response;
 use axum::{Json, Router, body::to_bytes, http::StatusCode, response::IntoResponse, routing::get};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use uuid::Uuid;
 
 async fn upstream_error(status: StatusCode, body: Value) -> (StatusCode, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -409,6 +411,67 @@ fn telemetry_clients(origin: &str, private: bool) -> super::Clients {
     }
 }
 
+/// Clients of an instance whose only entry is its own Signals connection, for `project`.
+fn instance_clients(origin: &str, project: Uuid) -> super::Clients {
+    let mut clients = telemetry_clients(origin, false).within_signals_project(project);
+    let instance = serde_json::from_value(json!({
+        "organizationId":Uuid::from_u128(2),"tenantId":"workspace","signalsToken":"instance-token"
+    }))
+    .unwrap();
+    clients.credentials = HashMap::from([(
+        studio_core::project_bindings::INSTANCE_SIGNALS.to_owned(),
+        instance,
+    )]);
+    clients
+}
+
+#[test]
+fn the_instance_connection_serves_only_signals_and_only_for_its_own_project() {
+    use super::*;
+    let (project, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut clients = instance_clients("http://127.0.0.1:9/", project);
+    let scope = project.to_string();
+    let (url, token) = clients
+        .signals_connection(&scope, "workspace", SignalsAccess::Operator)
+        .unwrap();
+    assert_eq!(
+        (url.as_str(), token),
+        ("http://127.0.0.1:9/", "instance-token")
+    );
+    assert!(clients.signals_read_enabled(&scope, "workspace").unwrap());
+    for (backend, tenant) in [
+        (other.to_string(), "workspace"),
+        (scope.clone(), "other-tenant"),
+    ] {
+        assert!(matches!(
+            clients.signals_connection(&backend, tenant, SignalsAccess::Operator),
+            Err(AppError::Forbidden)
+        ));
+    }
+    // Delivery, Releases and agent routing get an unconnected project's answer.
+    assert!(matches!(
+        clients.grant(&scope, "workspace"),
+        Err(AppError::Forbidden)
+    ));
+
+    let keyed = serde_json::from_value(json!({
+        "organizationId":Uuid::from_u128(2),"tenantId":"explicit","signalsToken":"keyed-token"
+    }))
+    .unwrap();
+    clients.credentials.insert(scope.clone(), keyed);
+    assert!(matches!(
+        clients.signals_connection(&scope, "workspace", SignalsAccess::Operator),
+        Err(AppError::Forbidden)
+    ));
+    let (_, token) = clients
+        .signals_connection(&scope, "explicit", SignalsAccess::Operator)
+        .unwrap();
+    assert_eq!(
+        token, "keyed-token",
+        "an entry keyed by the project stays authoritative"
+    );
+}
+
 #[tokio::test]
 async fn customer_telemetry_reads_only_product_for_the_bound_project() {
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -459,6 +522,52 @@ async fn customer_telemetry_reads_only_product_for_the_bound_project() {
         1,
         "scope overrides fail before reaching Signals"
     );
+    server.abort();
+
+    // Two projects served by the instance's connection: each reads only its own records,
+    // and neither can name the other's Signals project.
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(move || async move {
+            let record = |project: Uuid, id: &str| {
+                json!({"id":id,"tenant_id":"workspace","project_id":project,"scope":"product"})
+            };
+            let items = [record(first, "first-credential"), record(second, "second-credential")];
+            Json(json!({ "items": items }))
+        })).await.unwrap();
+    });
+    for (project, own, foreign) in [
+        (first, "first-credential", second),
+        (second, "second-credential", first),
+    ] {
+        let client = instance_clients(&origin, project);
+        let lists: [&[&str]; 2] = [&["v1", "telemetry", "credentials"], &["v1", "incidents"]];
+        for path in lists {
+            let records = client
+                .signals_read(&project.to_string(), "workspace", path)
+                .await
+                .unwrap();
+            let ids: Vec<&str> = records["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item["id"].as_str())
+                .collect();
+            assert_eq!(ids, [own], "{project} reads {path:?}");
+        }
+        assert!(matches!(
+            client
+                .signals_read(
+                    &foreign.to_string(),
+                    "workspace",
+                    &["v1", "telemetry", "credentials"]
+                )
+                .await,
+            Err(super::AppError::Forbidden)
+        ));
+    }
     server.abort();
 }
 

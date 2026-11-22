@@ -22,7 +22,7 @@ type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 /** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
-  const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.backendProjectId;
+  const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.telemetryConfigured;
   const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);

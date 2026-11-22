@@ -29,8 +29,20 @@ operator listeners to loopback and does not configure production ingress.
 
 ## Studio setup
 
-Connect the project to its existing backend tenant/project and Signals operator
-grant. In Settings, pick the project in the **Project** section's switcher, open
+A project connected to a backend tenant/project uses that connection's Signals
+operator grant. A project with no connection uses this instance's own Signals
+connection, the `system-operations` entry of `STUDIO_BACKEND_CREDENTIALS_JSON`, when
+that entry belongs to the project's organization: its Signals project is the Studio
+project's UUID under the entry's tenant, so each project reads only its own telemetry.
+Once such a project issues its first application credential, Studio keeps that scope
+(`project_telemetry_scopes`), so a repository connected later does not move its
+telemetry away from the credentials already writing there. For such a project,
+Studio does not read the connected repository's own Signals project, and nothing
+moves the project off its kept scope.
+Trace, metric and error rows name no project, so isolation between projects that
+share this instance's tenant depends on Signals answering each read with the
+requested project's own reader.
+In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
 standard `OTEL_EXPORTER_OTLP_*` variables.
