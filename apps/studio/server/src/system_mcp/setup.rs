@@ -1,7 +1,8 @@
 //! Setup an agent can do itself: connect GitHub installations, link the member's own
 //! GitHub account, start a Claude, Codex or Cursor sign-in and take the pasted code, and
 //! create a project. Browser steps that Studio cannot finish post `setup.updated` to this
-//! member's agent webhook when one is connected.
+//! member's agent webhook when one is connected, as does an incident on the member's
+//! Signals hand-off that started no work or opened its issue's next thread.
 use crate::{
     AppState,
     agent_access::Grant,

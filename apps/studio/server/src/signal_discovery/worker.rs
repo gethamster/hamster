@@ -1697,6 +1697,18 @@ mod tests {
             )
             .await?;
             assert_eq!((repaired, work(next).await?), (crate::team_work::ThreadStart::Started, 1));
+
+            // With Start work off, a recurrence joins the issue's newest thread even after its
+            // change merged: only Start work needs a thread without work.
+            sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+                .bind(next).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,approved_by,approved_at,merge_sha) VALUES($1,$2,$3,$4,$5,$5,$6,'merged',$7,$7,now(),$5)")
+                .bind(Uuid::new_v4()).bind(project).bind(next).bind(repository).bind("33".repeat(20)).bind(&tree).bind(owner)
+                .execute(&state.pool).await?;
+            sqlx::query("UPDATE signals_discovery_settings SET start_work=false WHERE project_id=$1")
+                .bind(project).execute(&state.pool).await?;
+            let (_, joined, notice) = incident("checkout", open.clone(), true).await?;
+            assert_eq!((joined, notice), (next, None));
             Ok(())
         })
         .await

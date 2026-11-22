@@ -107,14 +107,15 @@ platform telemetry under the `discovery` service on `analysis.complete` or
 Other `discovery` incidents, such as a failed Chief turn, start work like any
 other. Who approves and merges the change does not change.
 
-Later incidents of an issue join its newest thread until that thread's own change
-is merged; then the next incident opens the issue's next thread. This holds for
-every hand-off, the operator's and those with Start work off included. When every
+With Start work on, later incidents of an issue join its newest thread until that
+thread's own change is merged; then the next incident opens the issue's next
+thread, since a thread holds one piece of work. Without Start work, every incident
+of an issue joins its newest thread. When every
 failing source revision on that incident is an Our Git merge Studio recorded
 before the fix, on the fix's repository and branch, the fix has not reached the
 failing instances yet, and the incident joins the merged thread instead. That
 hold lasts 24 hours from the merge; after it, the incident opens the next thread
-and the hand-off member (for an operator's hand-off, its connection's member) is told. The member is also told when a start is refused
+and the hand-off member is told. The member is also told when a start is refused
 because they lack edit or approve, or keeps failing for 2 hours; the incident
 keeps its thread without work. Studio tells them through their agent
 connections' webhooks (`setup.updated`, step `signalsHandoff`).

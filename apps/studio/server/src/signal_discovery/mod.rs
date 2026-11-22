@@ -497,7 +497,7 @@ async fn record_incident(
         .as_str()
         .filter(|id| !id.is_empty());
     let newest = match (job.thread_id, issue) {
-        (None, Some(issue)) => newest_issue_thread(&state.pool, job, issue).await?,
+        (None, Some(issue)) if start_work => newest_issue_thread(&state.pool, job, issue).await?,
         _ => None,
     };
     let merged = match newest {
@@ -506,7 +506,9 @@ async fn record_incident(
     };
     let incident = match (wants_work || merged).then_some(()) {
         Some(()) => match worker::incident_record(state, job).await {
-            Err(error) if merged => return Err(error),
+            Err(error) if merged && job.created_at + worker::MAX_JOB_AGE > chrono::Utc::now() => {
+                return Err(error);
+            }
             read => Some(read),
         },
         None => None,
@@ -546,9 +548,10 @@ async fn record_incident(
         };
         let join = match current {
             Some(thread) if current == newest => (!merged || held).then_some(thread),
-            Some(thread) => {
+            Some(thread) if start_work => {
                 (!crate::team_work::change_merged(&mut *tx, thread).await?).then_some(thread)
             }
+            Some(thread) => Some(thread),
             None => None,
         };
         match join {
