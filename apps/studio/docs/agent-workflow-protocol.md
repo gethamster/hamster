@@ -57,11 +57,12 @@ The sender can `read feedback/<feedbackId>` for its destination and status, with
 report text.
 
 Studio can also receive tool and product feedback relayed from other installations. It serves
-`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
-set at startup; without it the route does not exist. Each request must carry the token held
-in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
-given the same secret. Studio reads the file on every request, so a rotated token takes
-effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, exactly one
+`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` is
+set at startup; without it the route does not exist. The setting is a JSON array of 1 to 16
+Google service account emails, the tenant managers allowed to relay. Each request must carry
+a Google-signed ID token as `Authorization: Bearer <token>` whose audience is this Studio's
+origin, whose issuer is Google, and whose verified `email` is one of those senders. An invalid
+setting keeps the route but answers `unavailable`. No shared secret is involved. The JSON body, at most 8 KiB, holds `version` 1, exactly one
 sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
 `null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
 at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
@@ -100,8 +101,8 @@ same report ID with different content, or another `about`, is refused as `confli
 
 A managed installation without an active maintenance project queues new tool reports for
 its hosted operators and sends them through the account site, whose tenant manager relays
-them to the receiver above with the secret in its `TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`.
-The tenant manager reads that file at startup, so after a rotation it needs a restart.
+them to the receiver above with an ID token for its own service account, fetched from the
+metadata server for the receiver's origin.
 A report carries its ID, time, build revision, normalized operation, kind and the text as
 written, without the local connection or attachment details. Project feedback stays on
 the installation. An installation without managed platform bindings sends nothing.

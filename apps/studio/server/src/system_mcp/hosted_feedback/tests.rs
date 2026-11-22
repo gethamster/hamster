@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use axum::{
     body::{Body, to_bytes},
@@ -14,10 +14,82 @@ use crate::system_mcp::{
 };
 use crate::{auth::federation::config::Mode, error::AppError};
 
-const SECRET: &str = "local-relay-test-credential";
 const PATH: &str = "/api/v1/hosted-tool-feedback";
+const SENDER: &str = "tenant-manager@test-platform.iam.gserviceaccount.com";
+const AUDIENCE: &str = crate::system_mcp::tests::ORIGIN;
+const KID: &str = "test-google";
 
-tokio::task_local! { pub(super) static TOKEN_FILE: Option<PathBuf>; }
+tokio::task_local! { pub(super) static SENDERS_SETTING: Option<String>; }
+
+/// A throwaway RSA key standing in for one of Google's ID token signing keys.
+struct Signer {
+    key: jsonwebtoken::EncodingKey,
+    jwk: Jwk,
+}
+
+static SIGNER: LazyLock<Signer> = LazyLock::new(|| {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let dir = tempfile::tempdir().expect("isolated test fixture");
+    let path = dir.path().join("google.key");
+    let path = path.to_str().expect("isolated test fixture");
+    let openssl = |args: &[&str]| {
+        let output = std::process::Command::new("openssl")
+            .args(args)
+            .output()
+            .expect("isolated test fixture");
+        assert!(output.status.success());
+        output.stdout
+    };
+    openssl(&["genrsa", "-out", path, "2048"]);
+    let modulus = String::from_utf8(openssl(&["rsa", "-in", path, "-modulus", "-noout"]))
+        .expect("isolated test fixture");
+    let modulus = hex::decode(
+        modulus
+            .trim()
+            .strip_prefix("Modulus=")
+            .expect("isolated test fixture"),
+    )
+    .expect("isolated test fixture");
+    Signer {
+        key: jsonwebtoken::EncodingKey::from_rsa_pem(
+            &std::fs::read(path).expect("isolated test fixture"),
+        )
+        .expect("isolated test fixture"),
+        jwk: serde_json::from_value(json!({"kty":"RSA","n":URL_SAFE_NO_PAD.encode(modulus),
+            "e":"AQAB","kid":KID,"alg":"RS256","use":"sig"}))
+        .expect("isolated test fixture"),
+    }
+});
+
+pub(super) fn google_key(kid: &str) -> Option<Jwk> {
+    (kid == KID).then(|| SIGNER.jwk.clone())
+}
+
+fn claims() -> Value {
+    let now = Utc::now().timestamp();
+    json!({"iss":"https://accounts.google.com","aud":AUDIENCE,"azp":"112233445566778899",
+        "sub":"112233445566778899","email":SENDER,"email_verified":true,"iat":now,"exp":now + 3600})
+}
+
+fn sign(claims: &Value) -> String {
+    let mut header = jsonwebtoken::Header::new(Algorithm::RS256);
+    header.kid = Some(KID.into());
+    jsonwebtoken::encode(&header, claims, &SIGNER.key).expect("isolated test fixture")
+}
+
+/// The tenant manager's ID token for this installation.
+static SIGNED: LazyLock<String> = LazyLock::new(|| sign(&claims()));
+
+/// The same ID token, issued for another origin's Studio.
+fn signed_for(audience: &str) -> String {
+    let mut claims = claims();
+    claims["aud"] = json!(audience);
+    sign(&claims)
+}
+
+fn senders_json() -> String {
+    json!([SENDER]).to_string()
+}
 
 fn body(installation: &str) -> Value {
     json!({"version":1,"installationId":installation,"reportId":Uuid::new_v4(),
@@ -41,7 +113,8 @@ async fn post(
     receive(
         state,
         target,
-        SECRET,
+        &BTreeSet::from([SENDER.to_owned()]),
+        AUDIENCE,
         &headers,
         serde_json::from_value(value.clone())
             .map(Json)
@@ -107,16 +180,18 @@ async fn response_parts(
 }
 
 #[tokio::test]
-async fn receiver_is_an_unknown_route_without_token_file_in_both_profiles() -> anyhow::Result<()> {
+async fn receiver_is_an_unknown_route_without_senders_in_both_profiles() -> anyhow::Result<()> {
     let state = crate::system_mcp::tests::state_with("/nonexistent".as_ref(), vec![]).await?;
     let raw = body("hosted-team").to_string();
     for mode in [Mode::Off, Mode::Tenant] {
         let mut state = state.clone();
         std::sync::Arc::make_mut(&mut state.config).federation.mode = mode;
-        let app = TOKEN_FILE.scope(None, async { crate::router(state) }).await;
-        let unknown = dispatch(&app, "/api/v1/unknown", raw.clone(), Some(SECRET)).await?;
+        let app = SENDERS_SETTING
+            .scope(None, async { crate::router(state) })
+            .await;
+        let unknown = dispatch(&app, "/api/v1/unknown", raw.clone(), Some(&SIGNED)).await?;
         let expected = response_parts(unknown).await?;
-        let response = dispatch(&app, PATH, raw.clone(), Some(SECRET)).await?;
+        let response = dispatch(&app, PATH, raw.clone(), Some(&SIGNED)).await?;
         assert_eq!(response_parts(response).await?, expected);
     }
     Ok(())
@@ -128,35 +203,33 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("hosted_feedback_receiver_config", |pool| async move {
         let state = state_for(pool.clone()).await?;
+        let signed = signed_for(state.config.origin());
         let owner = member(&state, "Owner").await?;
-        let files = tempfile::tempdir()?;
-        let token_file = files.path().join("relay-token");
         let report = body("hosted-team");
         let raw = report.to_string();
-        let app = TOKEN_FILE
-            .scope(Some(token_file.clone()), async { crate::router(state) })
+        for invalid in [
+            "not json",
+            "[]",
+            r#"["person@example.com"]"#,
+            r#"["Manager@x.iam.gserviceaccount.com"]"#,
+        ] {
+            let app = SENDERS_SETTING
+                .scope(Some(invalid.into()), async { crate::router(state.clone()) })
+                .await;
+            assert_refusal(
+                &app,
+                raw.clone(),
+                Some(&signed),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                true,
+            )
+            .await?;
+        }
+        let app = SENDERS_SETTING
+            .scope(Some(senders_json()), async { crate::router(state) })
             .await;
         let test = async {
-            assert_refusal(
-                &app,
-                raw.clone(),
-                Some(SECRET),
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                true,
-            )
-            .await?;
-            std::fs::write(&token_file, "not a credential")?;
-            assert_refusal(
-                &app,
-                raw.clone(),
-                Some(SECRET),
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                true,
-            )
-            .await?;
-            std::fs::write(&token_file, format!("{SECRET}\n"))?;
             for bearer in [None, Some("different")] {
                 assert_refusal(
                     &app,
@@ -176,7 +249,7 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
                 assert_refusal(
                     &app,
                     malformed,
-                    Some(SECRET),
+                    Some(&signed),
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     false,
@@ -189,7 +262,7 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
                 assert_refusal(
                     &app,
                     malformed.to_string(),
-                    Some(SECRET),
+                    Some(&signed),
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     false,
@@ -201,18 +274,18 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
             assert_refusal(
                 &app,
                 format!("{at_cap} "),
-                Some(SECRET),
+                Some(&signed),
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 false,
             )
             .await?;
-            let (status, accepted) = post_route(&app, at_cap, Some(SECRET)).await?;
+            let (status, accepted) = post_route(&app, at_cap, Some(&signed)).await?;
             assert_eq!(status, StatusCode::OK);
             let receipt: Receipt = serde_json::from_value(accepted.clone())?;
             assert_eq!(json!(receipt.report_id), report["reportId"]);
             assert_eq!(
-                post_route(&app, raw, Some(SECRET)).await?,
+                post_route(&app, raw, Some(&signed)).await?,
                 (status, accepted)
             );
 
@@ -224,7 +297,7 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
             assert_refusal(
                 &app,
                 null_about.to_string(),
-                Some(SECRET),
+                Some(&signed),
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 false,
@@ -234,19 +307,19 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
             nullable["sourceRevision"] = Value::Null;
             nullable["operation"] = Value::Null;
             assert_eq!(
-                post_route(&app, nullable.to_string(), Some(SECRET))
+                post_route(&app, nullable.to_string(), Some(&signed))
                     .await?
                     .0,
                 StatusCode::OK
             );
             let mut named = body("hosted-team");
             named["about"] = json!("tool");
-            let first = post_route(&app, named.to_string(), Some(SECRET)).await?;
+            let first = post_route(&app, named.to_string(), Some(&signed)).await?;
             assert_eq!(first.0, StatusCode::OK);
             let mut omitted = named.clone();
             omitted.as_object_mut().unwrap().remove("about");
             assert_eq!(
-                post_route(&app, omitted.to_string(), Some(SECRET)).await?,
+                post_route(&app, omitted.to_string(), Some(&signed)).await?,
                 first
             );
             let mut nulled = named.clone();
@@ -254,7 +327,7 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
             assert_refusal(
                 &app,
                 nulled.to_string(),
-                Some(SECRET),
+                Some(&signed),
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 false,
@@ -284,35 +357,35 @@ async fn postgres_hosted_feedback_receiver_keeps_one_receipt_across_concurrency_
         let other = member(&state,"Other project").await?;
         let report = body("verified-installation");
         let target = Some(owner.project_id);
-        let (first, duplicate) = tokio::join!(post(&state,target,&report,Some(SECRET)), post(&state,target,&report,Some(SECRET)));
+        let (first, duplicate) = tokio::join!(post(&state,target,&report,Some(&SIGNED)), post(&state,target,&report,Some(&SIGNED)));
         let first = first.unwrap();
         assert_eq!(duplicate.unwrap().received_at,first.received_at);
-        let moved = post(&state,Some(other.project_id),&report,Some(SECRET)).await.unwrap();
+        let moved = post(&state,Some(other.project_id),&report,Some(&SIGNED)).await.unwrap();
         assert_eq!(moved.received_at,first.received_at);
         assert_eq!(moved.report_id,first.report_id);
         let mut different = report.clone();
         different["reportedText"] = json!("different text");
-        assert!(matches!(post(&state,target,&different,Some(SECRET)).await,Err(Refusal::Conflict)));
+        assert!(matches!(post(&state,target,&different,Some(&SIGNED)).await,Err(Refusal::Conflict)));
         assert!(matches!(
             post(&state, None, &report, None).await,
             Err(Refusal::Unauthorized)
         ));
-        let absent = post(&state, None, &report, Some(SECRET)).await.unwrap();
+        let absent = post(&state, None, &report, Some(&SIGNED)).await.unwrap();
         assert_eq!((absent.report_id, absent.received_at), (first.report_id, first.received_at));
         sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
             .bind(other.project_id)
             .execute(&pool)
             .await?;
-        let archived = post(&state, Some(other.project_id), &report, Some(SECRET)).await.unwrap();
+        let archived = post(&state, Some(other.project_id), &report, Some(&SIGNED)).await.unwrap();
         assert_eq!((archived.report_id, archived.received_at), (first.report_id, first.received_at));
         let new_report = body("verified-installation");
         for disabled in [None, Some(other.project_id)] {
             assert!(matches!(
-                post(&state, disabled, &new_report, Some(SECRET)).await,
+                post(&state, disabled, &new_report, Some(&SIGNED)).await,
                 Err(Refusal::Unavailable)
             ));
             assert!(matches!(
-                post(&state, disabled, &different, Some(SECRET)).await,
+                post(&state, disabled, &different, Some(&SIGNED)).await,
                 Err(Refusal::Conflict)
             ));
         }
@@ -352,23 +425,25 @@ async fn postgres_hosted_feedback_receiver_limits_new_reports_and_replays_before
         let owner = member(&state, "Maintainer").await?;
         let target = Some(owner.project_id);
         let original = body("hosted-0");
-        post(&state, target, &original, Some(SECRET)).await.unwrap();
+        post(&state, target, &original, Some(&SIGNED))
+            .await
+            .unwrap();
         for tenant in 0..5 {
             let id = format!("hosted-{tenant}");
             let count = if tenant == 0 { 19 } else { 20 };
             for _ in 0..count {
-                post(&state, target, &body(&id), Some(SECRET))
+                post(&state, target, &body(&id), Some(&SIGNED))
                     .await
                     .unwrap();
             }
-            let refused = post(&state, target, &body(&id), Some(SECRET)).await;
+            let refused = post(&state, target, &body(&id), Some(&SIGNED)).await;
             assert!(matches!(refused, Err(Refusal::RateLimited(1..=3601))));
         }
         let refused = post(
             &state,
             target,
             &body("another-managed-tenant"),
-            Some(SECRET),
+            Some(&SIGNED),
         )
         .await;
         let Err(refusal) = refused else {
@@ -377,7 +452,7 @@ async fn postgres_hosted_feedback_receiver_limits_new_reports_and_replays_before
         let reply = refusal.into_response();
         assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(reply.headers().contains_key(header::RETRY_AFTER));
-        assert!(post(&state, target, &original, Some(SECRET)).await.is_ok());
+        assert!(post(&state, target, &original, Some(&SIGNED)).await.is_ok());
         Ok(())
     })
     .await
@@ -405,7 +480,7 @@ async fn postgres_hosted_feedback_receiver_keeps_user_and_installation_budgets_a
                 &state,
                 target,
                 &user_body("signup-0", "product"),
-                Some(SECRET),
+                Some(&SIGNED),
             )
             .await
             .unwrap();
@@ -414,7 +489,7 @@ async fn postgres_hosted_feedback_receiver_keeps_user_and_installation_budgets_a
             &state,
             target,
             &user_body("signup-0", "product"),
-            Some(SECRET),
+            Some(&SIGNED),
         )
         .await;
         assert!(
@@ -428,7 +503,7 @@ async fn postgres_hosted_feedback_receiver_keeps_user_and_installation_budgets_a
                     &state,
                     target,
                     &user_body(&format!("signup-{user}"), "product"),
-                    Some(SECRET),
+                    Some(&SIGNED),
                 )
                 .await
                 .unwrap();
@@ -438,7 +513,7 @@ async fn postgres_hosted_feedback_receiver_keeps_user_and_installation_budgets_a
             &state,
             target,
             &user_body("signup-5", "product"),
-            Some(SECRET),
+            Some(&SIGNED),
         )
         .await;
         assert!(
@@ -446,7 +521,13 @@ async fn postgres_hosted_feedback_receiver_keeps_user_and_installation_budgets_a
             "{:?}",
             total.err()
         );
-        let installation = post(&state, target, &body("paying-managed-tenant"), Some(SECRET)).await;
+        let installation = post(
+            &state,
+            target,
+            &body("paying-managed-tenant"),
+            Some(&SIGNED),
+        )
+        .await;
         assert!(installation.is_ok(), "{:?}", installation.err());
         Ok(())
     })
@@ -466,17 +547,17 @@ async fn postgres_hosted_feedback_receiver_counts_each_about_on_its_own() -> any
             value
         };
         for _ in 0..20 {
-            post(&state, target, &product(), Some(SECRET))
+            post(&state, target, &product(), Some(&SIGNED))
                 .await
                 .unwrap();
         }
-        let over = post(&state, target, &product(), Some(SECRET)).await;
+        let over = post(&state, target, &product(), Some(&SIGNED)).await;
         assert!(
             matches!(over, Err(Refusal::RateLimited(_))),
             "{:?}",
             over.err()
         );
-        let tool = post(&state, target, &body("hosted-team"), Some(SECRET)).await;
+        let tool = post(&state, target, &body("hosted-team"), Some(&SIGNED)).await;
         assert!(tool.is_ok(), "{:?}", tool.err());
         Ok(())
     })
@@ -496,7 +577,7 @@ async fn postgres_hosted_feedback_receiver_stores_and_shows_the_text_as_written(
         let mut report = body("verified-installation");
         report["reportedText"] = json!(written);
         let target = Some(owner.project_id);
-        post(&state, target, &report, Some(SECRET)).await.unwrap();
+        post(&state, target, &report, Some(&SIGNED)).await.unwrap();
         let stored: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events")
             .fetch_one(&pool)
             .await?;
@@ -522,8 +603,8 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         let owner = member(&state, "Maintainer").await?;
         let target = Some(owner.project_id);
         let today = body("hosted-team");
-        let first = post(&state, target, &today, Some(SECRET)).await.unwrap();
-        let again = post(&state, target, &today, Some(SECRET)).await.unwrap();
+        let first = post(&state, target, &today, Some(&SIGNED)).await.unwrap();
+        let again = post(&state, target, &today, Some(&SIGNED)).await.unwrap();
         assert_eq!(again.received_at, first.received_at);
         let stored: Value = sqlx::query_scalar(
             "SELECT payload FROM intelligence_events WHERE operation_id=$1",
@@ -536,8 +617,8 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
 
         let mut with_about = body("hosted-team");
         with_about["about"] = json!("product");
-        let accepted = post(&state, target, &with_about, Some(SECRET)).await.unwrap();
-        let replay = post(&state, target, &with_about, Some(SECRET)).await.unwrap();
+        let accepted = post(&state, target, &with_about, Some(&SIGNED)).await.unwrap();
+        let replay = post(&state, target, &with_about, Some(&SIGNED)).await.unwrap();
         assert_eq!(replay.received_at, accepted.received_at);
         let stored: Value = sqlx::query_scalar(
             "SELECT payload FROM intelligence_events WHERE operation_id=$1",
@@ -549,7 +630,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
 
         let mut as_tool = body("hosted-team");
         as_tool["about"] = json!("tool");
-        let named = post(&state, target, &as_tool, Some(SECRET)).await.unwrap();
+        let named = post(&state, target, &as_tool, Some(&SIGNED)).await.unwrap();
         let stored: Value = sqlx::query_scalar(
             "SELECT payload FROM intelligence_events WHERE operation_id=$1",
         )
@@ -562,12 +643,12 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         // original receipt, in both directions, and the stored row keeps its first form. Changing
         // the subject to `product` is still a different report.
         let omitted = body("hosted-team");
-        let original = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        let original = post(&state, target, &omitted, Some(&SIGNED)).await.unwrap();
         let mut explicit = omitted.clone();
         explicit["about"] = json!("tool");
-        let retried = post(&state, target, &explicit, Some(SECRET)).await.unwrap();
+        let retried = post(&state, target, &explicit, Some(&SIGNED)).await.unwrap();
         assert_eq!((retried.report_id, retried.received_at), (original.report_id, original.received_at));
-        let again = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        let again = post(&state, target, &omitted, Some(&SIGNED)).await.unwrap();
         assert_eq!(again.received_at, original.received_at);
         let stored: Value = sqlx::query_scalar(
             "SELECT payload FROM intelligence_events WHERE operation_id=$1",
@@ -576,46 +657,46 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         .fetch_one(&pool)
         .await?;
         assert!(stored["evidence"].get("about").is_none());
-        let named_first = post(&state, target, &as_tool, Some(SECRET)).await.unwrap();
+        let named_first = post(&state, target, &as_tool, Some(&SIGNED)).await.unwrap();
         let mut unnamed = as_tool.clone();
         unnamed.as_object_mut().unwrap().remove("about");
-        let unnamed = post(&state, target, &unnamed, Some(SECRET)).await.unwrap();
+        let unnamed = post(&state, target, &unnamed, Some(&SIGNED)).await.unwrap();
         assert_eq!(unnamed.received_at, named_first.received_at);
         let mut product = omitted.clone();
         product["about"] = json!("product");
-        assert!(matches!(post(&state, target, &product, Some(SECRET)).await, Err(Refusal::Conflict)));
+        assert!(matches!(post(&state, target, &product, Some(&SIGNED)).await, Err(Refusal::Conflict)));
 
         let mut both = body("hosted-team");
         both["origin"] = json!("account");
         both["userId"] = json!("user_1");
-        assert!(matches!(post(&state, target, &both, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &both, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut neither = body("hosted-team");
         neither.as_object_mut().unwrap().remove("installationId");
-        assert!(matches!(post(&state, target, &neither, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &neither, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut origin_only = neither.clone();
         origin_only["origin"] = json!("account");
-        assert!(matches!(post(&state, target, &origin_only, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &origin_only, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut user_only = neither.clone();
         user_only["userId"] = json!("user_1");
-        assert!(matches!(post(&state, target, &user_only, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &user_only, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut bad_user = neither.clone();
         bad_user["origin"] = json!("account");
         bad_user["userId"] = json!("bad id");
-        assert!(matches!(post(&state, target, &bad_user, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &bad_user, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut other_origin = neither.clone();
         other_origin["origin"] = json!("billing");
         other_origin["userId"] = json!("user_1");
-        assert!(matches!(post(&state, target, &other_origin, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &other_origin, Some(&SIGNED)).await, Err(Refusal::Invalid)));
         let mut unknown_about = body("hosted-team");
         unknown_about["about"] = json!("hamster");
-        assert!(matches!(post(&state, target, &unknown_about, Some(SECRET)).await, Err(Refusal::Invalid)));
+        assert!(matches!(post(&state, target, &unknown_about, Some(&SIGNED)).await, Err(Refusal::Invalid)));
 
         let mut user = neither.clone();
         user["origin"] = json!("account");
         user["userId"] = json!("user_1");
         user["about"] = json!("product");
-        let sent = post(&state, target, &user, Some(SECRET)).await.unwrap();
-        let replay = post(&state, target, &user, Some(SECRET)).await.unwrap();
+        let sent = post(&state, target, &user, Some(&SIGNED)).await.unwrap();
+        let replay = post(&state, target, &user, Some(&SIGNED)).await.unwrap();
         assert_eq!((replay.report_id, replay.received_at), (sent.report_id, sent.received_at));
         let row: (String, String, Value) = sqlx::query_as(
             "SELECT thread_key, operation_id, payload FROM intelligence_events WHERE operation_id=$1",
@@ -633,16 +714,16 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         for _ in 0..19 {
             let mut next = user.clone();
             next["reportId"] = json!(Uuid::new_v4());
-            post(&state, target, &next, Some(SECRET)).await.unwrap();
+            post(&state, target, &next, Some(&SIGNED)).await.unwrap();
         }
         let mut overflow = user.clone();
         overflow["reportId"] = json!(Uuid::new_v4());
-        assert!(matches!(post(&state, target, &overflow, Some(SECRET)).await, Err(Refusal::RateLimited(_))));
-        assert!(post(&state, target, &user, Some(SECRET)).await.is_ok());
+        assert!(matches!(post(&state, target, &overflow, Some(&SIGNED)).await, Err(Refusal::RateLimited(_))));
+        assert!(post(&state, target, &user, Some(&SIGNED)).await.is_ok());
         let mut other = user.clone();
         other["userId"] = json!("user_2");
         other["reportId"] = json!(Uuid::new_v4());
-        post(&state, target, &other, Some(SECRET)).await.unwrap();
+        post(&state, target, &other, Some(&SIGNED)).await.unwrap();
 
         TEST_MAINTENANCE_PROJECT.scope(target, async {
             let items = maintenance::list(&state, owner.actor_id, owner.org_id, owner.project_id).await?;
@@ -663,4 +744,98 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         }).await?;
         Ok(())
     }).await
+}
+
+#[tokio::test]
+async fn receiver_accepts_only_the_named_sender_s_google_identity_for_this_origin() {
+    let senders = BTreeSet::from([SENDER.to_owned()]);
+    let verify = |token: String| {
+        let senders = senders.clone();
+        async move { verify_sender(&token, AUDIENCE, &senders).await }
+    };
+    assert!(verify(SIGNED.clone()).await.is_ok());
+    let changed = |field: &str, value: Value| {
+        let mut claims = claims();
+        claims[field] = value;
+        sign(&claims)
+    };
+    let now = Utc::now().timestamp();
+    let refused = [
+        (
+            "another service account",
+            changed(
+                "email",
+                json!("intruder@test-platform.iam.gserviceaccount.com"),
+            ),
+        ),
+        ("unverified email", changed("email_verified", json!(false))),
+        (
+            "another audience",
+            changed("aud", json!("https://tenant.example.test")),
+        ),
+        ("expired", changed("exp", json!(now - 1))),
+        ("not yet valid", changed("nbf", json!(now + 600))),
+        (
+            "another issuer",
+            changed("iss", json!("https://issuer.example.test")),
+        ),
+        ("empty subject", changed("sub", json!(""))),
+        ("no expiry", {
+            let mut claims = claims();
+            claims.as_object_mut().unwrap().remove("exp");
+            sign(&claims)
+        }),
+        ("unknown key", {
+            let mut header = jsonwebtoken::Header::new(Algorithm::RS256);
+            header.kid = Some("another-key".into());
+            jsonwebtoken::encode(&header, &claims(), &SIGNER.key).unwrap()
+        }),
+        ("symmetric algorithm", {
+            let mut header = jsonwebtoken::Header::new(Algorithm::HS256);
+            header.kid = Some(KID.into());
+            jsonwebtoken::encode(
+                &header,
+                &claims(),
+                &jsonwebtoken::EncodingKey::from_secret(
+                    SIGNER.jwk.common.key_id.as_deref().unwrap().as_bytes(),
+                ),
+            )
+            .unwrap()
+        }),
+        ("tampered payload", {
+            let mut parts: Vec<String> = SIGNED.split('.').map(str::to_owned).collect();
+            let mut claims = claims();
+            claims["email"] = json!("intruder@test-platform.iam.gserviceaccount.com");
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            parts[1] = URL_SAFE_NO_PAD.encode(claims.to_string());
+            parts.join(".")
+        }),
+        ("not a token", "local-relay-test-credential".to_owned()),
+    ];
+    for (case, token) in refused {
+        assert!(
+            matches!(verify(token).await, Err(Refusal::Unauthorized)),
+            "{case} must be refused"
+        );
+    }
+}
+
+#[test]
+fn senders_setting_takes_only_google_service_accounts() {
+    assert_eq!(
+        parse_senders(&senders_json()),
+        Some(BTreeSet::from([SENDER.to_owned()]))
+    );
+    for invalid in [
+        "",
+        "not json",
+        "[]",
+        r#""tenant-manager@test-platform.iam.gserviceaccount.com""#,
+        r#"["person@example.com"]"#,
+        r#"["Tenant-Manager@test-platform.iam.gserviceaccount.com"]"#,
+        r#"["@test-platform.iam.gserviceaccount.com"]"#,
+        r#"["a b@test-platform.iam.gserviceaccount.com"]"#,
+    ] {
+        assert_eq!(parse_senders(invalid), None, "{invalid}");
+    }
 }

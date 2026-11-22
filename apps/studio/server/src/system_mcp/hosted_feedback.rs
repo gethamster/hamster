@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use super::feedback::{active_maintenance_org, maintenance, maintenance_project_id};
 use crate::{
@@ -16,16 +13,17 @@ use axum::{
     routing::post,
 };
 use chrono::{DateTime, Utc};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::Jwk};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub(crate) const BODY_LIMIT: usize = 8 * 1024;
 pub(crate) const TEXT_CHARS: usize = 2500;
 pub(crate) const TEXT_JSON_BYTES: usize = 5000;
-const RELAY_TOKEN_FILE: &str = "STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE";
+const SENDERS: &str = "STUDIO_HOSTED_FEEDBACK_SENDERS_JSON";
+const ROUTE: &str = "/api/v1/hosted-tool-feedback";
+const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,44 +193,65 @@ fn store_failure<Error>(reason: &'static str) -> impl FnOnce(Error) -> Refusal {
     move |_| Refusal::StoreUnavailable(reason)
 }
 
-fn relay_token_file() -> Option<PathBuf> {
+/// The relay senders setting, when this installation receives hosted feedback at all.
+fn senders_setting() -> Option<String> {
     #[cfg(test)]
-    if let Ok(file) = tests::TOKEN_FILE.try_with(Clone::clone) {
-        return file;
+    if let Ok(setting) = tests::SENDERS_SETTING.try_with(Clone::clone) {
+        return setting;
     }
-    studio_core::env::var_os(RELAY_TOKEN_FILE).map(Into::into)
+    studio_core::env::var(SENDERS).ok()
+}
+
+/// A JSON array of 1 to 16 Google service-account emails, the only identities trusted to relay
+/// reports here. Anything else, including a person's Google account, is refused.
+fn parse_senders(raw: &str) -> Option<BTreeSet<String>> {
+    let senders: BTreeSet<String> = serde_json::from_str(raw).ok()?;
+    let valid = |email: &str| {
+        email.len() <= 254
+            && email.split_once('@').is_some_and(|(account, domain)| {
+                !account.is_empty()
+                    && domain.ends_with(".gserviceaccount.com")
+                    && email.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'@' | b'.' | b'-' | b'_')
+                    })
+            })
+    };
+    let accepted = (1..=16).contains(&senders.len()) && senders.iter().all(|email| valid(email));
+    accepted.then_some(senders)
 }
 
 pub(crate) fn router() -> Router<AppState> {
-    let Some(file) = relay_token_file() else {
+    let Some(setting) = senders_setting() else {
         return Router::new();
     };
-    let file: Arc<Path> = file.into();
+    let senders = parse_senders(&setting).map(Arc::new);
     Router::new().route(
-        "/api/v1/hosted-tool-feedback",
-        post(move |state, headers, input| handle(file.clone(), state, headers, input))
+        ROUTE,
+        post(move |state, headers, input| handle(senders.clone(), state, headers, input))
             .layer(DefaultBodyLimit::max(BODY_LIMIT)),
     )
 }
 
 async fn handle(
-    file: Arc<Path>,
+    senders: Option<Arc<BTreeSet<String>>>,
     State(state): State<AppState>,
     headers: HeaderMap,
     input: Result<Json<Delivery>, JsonRejection>,
 ) -> Result<Json<Receipt>, Refusal> {
-    let secret = tokio::fs::read_to_string(&file).await.map_err(|error| {
+    let Some(senders) = senders else {
         tracing::warn!(
-            reason = "token_file_read_failed",
-            error_kind = ?error.kind(),
+            reason = "senders_invalid",
             "Hosted feedback relay unavailable"
         );
-        Refusal::Unavailable
-    })?;
+        return Err(Refusal::Unavailable);
+    };
     receive(
         &state,
         maintenance_project_id(),
-        secret.trim(),
+        &senders,
+        state.config.origin(),
         &headers,
         input.map_err(|error| {
             if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -246,28 +265,83 @@ async fn handle(
     .map(Json)
 }
 
+async fn signing_key(kid: &str) -> Result<Jwk, Refusal> {
+    #[cfg(test)]
+    {
+        tests::google_key(kid).ok_or(Refusal::Unauthorized)
+    }
+    #[cfg(not(test))]
+    {
+        crate::auth::google_signing_key(kid)
+            .await
+            .map_err(|error| match error {
+                crate::error::AppError::Unavailable(_) => {
+                    tracing::warn!(
+                        reason = "google_keys_unavailable",
+                        "Hosted feedback relay unavailable"
+                    );
+                    Refusal::Unavailable
+                }
+                _ => Refusal::Unauthorized,
+            })
+    }
+}
+
+/// Accept only a Google-signed ID token for one of `senders`, issued for this installation's
+/// origin and not expired: the way the tenant manager already proves itself to sandbox access.
+async fn verify_sender(
+    token: &str,
+    audience: &str,
+    senders: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    #[derive(Deserialize)]
+    struct Claims {
+        email: String,
+        email_verified: bool,
+        sub: String,
+    }
+    if token.len() > 32768 {
+        return Err(Refusal::Unauthorized);
+    }
+    let header = decode_header(token).map_err(|_| Refusal::Unauthorized)?;
+    if header.alg != Algorithm::RS256 {
+        return Err(Refusal::Unauthorized);
+    }
+    let kid = header
+        .kid
+        .filter(|kid| kid.len() <= 256)
+        .ok_or(Refusal::Unauthorized)?;
+    let key =
+        DecodingKey::from_jwk(&signing_key(&kid).await?).map_err(|_| Refusal::Unauthorized)?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&GOOGLE_ISSUERS);
+    validation.set_audience(&[audience]);
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    validation.validate_nbf = true;
+    validation.leeway = 0;
+    let claims = decode::<Claims>(token, &key, &validation)
+        .map_err(|_| Refusal::Unauthorized)?
+        .claims;
+    if !claims.email_verified || claims.sub.is_empty() || !senders.contains(&claims.email) {
+        return Err(Refusal::Unauthorized);
+    }
+    Ok(())
+}
+
 async fn receive(
     state: &AppState,
     project: Option<Uuid>,
-    secret: &str,
+    senders: &BTreeSet<String>,
+    audience: &str,
     headers: &HeaderMap,
     input: Result<Json<Delivery>, Refusal>,
 ) -> Result<Receipt, Refusal> {
-    if secret.is_empty() || !secret.bytes().all(|byte| byte.is_ascii_graphic()) {
-        tracing::warn!(
-            reason = "token_file_invalid",
-            "Hosted feedback relay unavailable"
-        );
-        return Err(Refusal::Unavailable);
-    }
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(Refusal::Unauthorized)?;
-    if !bool::from(Sha256::digest(bearer).ct_eq(&Sha256::digest(secret))) {
-        return Err(Refusal::Unauthorized);
-    }
+    verify_sender(bearer, audience, senders).await?;
     let Json(body) = input?;
     let sender = sender_of(&body)?;
     let report = WireReport {
