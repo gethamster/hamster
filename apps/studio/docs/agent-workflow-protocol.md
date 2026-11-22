@@ -44,9 +44,10 @@ the operation with `tool`. The older `submit_feedback` call still takes `expecte
 that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
 image, so its body names the part of Supabuild in the person's words, for example "search misses
 documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
-recorded: at most 2,500 characters and 5,000 bytes when JSON-encoded, with no control characters
-other than line breaks and tabs. A longer body is refused before anything is recorded, so the
-assistant can ask the person for a shorter report; nothing is cut.
+recorded: at most 2,500 characters and at most 5,000 bytes as a JSON string (the quotes and each
+escape count), with no control characters other than line feeds (LF) and tabs; a CR, so also a
+CRLF line break, is refused. A body past either limit is refused before anything is recorded, so
+the assistant can ask the person for a shorter report; nothing is cut.
 Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
 client and the MCP client's name and version, and audits the call as `feedback.send`.
 The row's `about` is `tool` or `product`. An identical report with the same `about` from the same

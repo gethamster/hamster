@@ -252,13 +252,13 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
     {
         return Err(mcp_apps::invalid(
             CALL,
-            "body can't contain control characters other than line breaks and tabs. Send the person's words as plain text.",
+            "body can't contain control characters other than line feeds (LF) and tabs. A CRLF line break is refused: send LF. Send the person's words as plain text.",
         ));
     }
     if serde_json::to_vec(&input.body).map_or(true, |text| text.len() > TEXT_JSON_BYTES) {
         return Err(mcp_apps::invalid(
             CALL,
-            "body is too long to send as written. Ask the person for a shorter report, or send the most important part.",
+            "body is too long to send as written: at most 5,000 bytes as a JSON string, counting quotes and escapes. Ask the person for a shorter report, or send the most important part.",
         ));
     }
     let mut report = Report {

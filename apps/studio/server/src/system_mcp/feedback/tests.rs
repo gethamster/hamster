@@ -355,6 +355,32 @@ fn a_product_report_is_sent_as_written_or_refused() {
             .is_some_and(|error| error.contains("control characters"))
     );
     assert!(refused("Beep\u{7}".into()).is_some_and(|error| error.contains("control characters")));
+    assert!(refused("Line one\r\nline two".into()).is_some_and(|error| error.contains("CRLF")));
+    // The byte cap at its edge, through the MCP arguments as a client sends them: parsed from raw
+    // JSON text and measured with the serializer the relay uses. 2,499 × `é` is 4,998 bytes plus
+    // two quotes, exactly 5,000; one more ASCII letter makes 2,500 characters but 5,001 bytes.
+    let edge = "é".repeat(TEXT_CHARS - 1);
+    let parse = |body: &str| -> Value {
+        serde_json::from_str(&format!(r#"{{"kind":"broken","body":{}}}"#, json!(body))).unwrap()
+    };
+    assert_eq!(serde_json::to_vec(&edge).unwrap().len(), TEXT_JSON_BYTES);
+    let report = request_supabuild(&parse(&edge)).expect("exactly 5,000 bytes is accepted");
+    let wire = hosted_report(Uuid::nil(), chrono::Utc::now(), &report, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wire.reported_text, edge);
+    assert!(wire.valid());
+    let over = format!("{edge}a");
+    assert_eq!(over.chars().count(), TEXT_CHARS);
+    assert_eq!(
+        serde_json::to_vec(&over).unwrap().len(),
+        TEXT_JSON_BYTES + 1
+    );
+    assert!(
+        request_supabuild(&parse(&over))
+            .err()
+            .is_some_and(|error| error.to_string().contains("at most 5,000 bytes"))
+    );
     let at = chrono::Utc::now();
     for body in [
         "It won't let me sign in.\n\tIt says \"try again\" and loops back.".to_string(),
