@@ -104,7 +104,8 @@ UUID to show new tool and product reports under **Feedback** in that project's *
 It does not need a Signals binding or a model. A member with project create permission
 can start a Thread from a report. Each report, including one relayed from another
 installation, is also queued for that project's Discovery, like project feedback. When the
-project is in `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, Discovery analyses it and proposes a
+project has Discovery on (a member's **Incident hand-off**, or an entry in
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`), Discovery analyses it and proposes a
 suggested Thread; otherwise the queued report waits and **Feedback** still lists it. Neither
 starts work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`. Set `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` as well
