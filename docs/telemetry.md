@@ -29,8 +29,20 @@ operator listeners to loopback and does not configure production ingress.
 
 ## Studio setup
 
-Connect the project to its existing backend tenant/project and Signals operator
-grant. In Settings, pick the project in the **Project** section's switcher, open
+A project connected to a backend tenant/project uses that connection's Signals
+operator grant. A project with no connection uses this instance's own Signals
+connection, the `system-operations` entry of `STUDIO_BACKEND_CREDENTIALS_JSON`, when
+that entry belongs to the project's organization: its Signals project is the Studio
+project's UUID under the entry's tenant, so each project reads only its own telemetry.
+Once such a project issues its first application credential, Studio keeps that scope
+(`project_telemetry_scopes`), so a repository connected later does not move its
+telemetry away from the credentials already writing there. For such a project,
+Studio does not read the connected repository's own Signals project, and nothing
+moves the project off its kept scope.
+Trace, metric and error rows name no project, so isolation between projects that
+share this instance's tenant depends on Signals answering each read with the
+requested project's own reader.
+In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
 standard `OTEL_EXPORTER_OTLP_*` variables.
@@ -52,7 +64,8 @@ Incidents can show the thread recorded on the merge and that thread's brief.
 The match does not prove who authored the change, why it shipped, or what
 caused the incident. Without a verified match, no merge thread is shown. A nearby
 change or the Discovery thread is not a substitute. A verified publication or
-deployment stays on the thread it belongs to.
+deployment stays on the thread it belongs to. Projects whose repository is on
+GitHub show no verified merge.
 Operator closure records a reason independently of measured recovery.
 
 Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,
@@ -64,7 +77,11 @@ thread. Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
 not complete, or not recorded. The Discovery thread opens with the analysis,
-not the brief attached to an earlier recorded merge. This hand-off does not
+not the brief attached to an earlier recorded merge. Chief's analysis of an
+incident gets the error groups Signals stored when it opened (for an application
+incident, its route, error types, releases, source revisions, and trace IDs) and
+the same shipping verdict as the incident page: the verified merge, or unknown.
+Releases and revisions are the application's own claims. This hand-off does not
 start delivery. It also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
 through **Investigate**.

@@ -16,7 +16,7 @@ const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revisi
 const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
-  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project',backendProjectId:'backend-2',canManageAccess:true}],
+  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project',telemetryConfigured:true,canManageAccess:true}],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',route=>{
   const url=new URL(route.request().url());

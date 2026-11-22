@@ -466,15 +466,17 @@ pub(super) async fn project_binding(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<(String, String)> {
-    let binding: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL",
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
     )
     .bind(project)
     .bind(org)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(binding.0, binding.1)
+    .fetch_one(&state.pool)
+    .await?;
+    if !live {
+        return Err(AppError::NotFound);
+    }
+    crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
 async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
@@ -609,7 +611,7 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     } else {
         let mut evidence = match &job.analysis_input {
             Some(evidence) => evidence.clone(),
-            None => upstream_evidence(state, job).await?,
+            None => upstream_evidence(state, grant.actor_id, job).await?,
         };
         if metric {
             let reference = job.reference.get("metric").unwrap_or(&job.reference);
@@ -709,7 +711,7 @@ async fn metric_trace_context(state: &AppState, job: &Job, reference: &Value) ->
     json!({"error_traces":traces,"partial":items.len()>8})
 }
 
-async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
+async fn upstream_evidence(state: &AppState, actor: Uuid, job: &Job) -> AppResult<Value> {
     let (tenant, backend) = project_binding(state, job.org_id, job.project_id).await?;
     let client = Clients::configured(job.org_id)?.within_signals_project(job.project_id);
     if let Some(incident) = job.incident_id {
@@ -735,11 +737,6 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
         {
             return Err(AppError::Forbidden);
         }
-        let incident = json!({
-            "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
-            "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
-            "last_failure_at":value["last_failure_at"]
-        });
         let metric = if job.reference["metric"].is_object() {
             match metric_evidence(&client, &backend, &tenant, &job.reference["metric"]).await {
                 Ok(value) => value,
@@ -751,19 +748,61 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
         } else {
             Value::Null
         };
-        let mut evidence = json!({"incident":incident,"metric":metric});
-        if let Some(errors) = incident_errors(&value["evidence"]["fleet"]) {
-            evidence["error_diagnostics"] = errors;
-        }
+        let mut evidence = incident_evidence(&value, metric);
+        evidence["shipping"] =
+            crate::telemetry::shipping_for(state, actor, job.org_id, job.project_id, &value)
+                .await?;
         return Ok(evidence);
     }
     metric_evidence(&client, &backend, &tenant, &job.reference).await
 }
 
-fn incident_errors(fleet: &Value) -> Option<Value> {
+/// What Chief is given about one Signals incident: the record, its metric series, and the
+/// error groups Signals stored when it opened, from a fleet report or the project's own
+/// application (`evidence.product`, with the failing route).
+fn incident_evidence(value: &Value, metric: Value) -> Value {
+    let incident = json!({
+        "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
+        "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
+        "last_failure_at":value["last_failure_at"]
+    });
+    let mut evidence = json!({"incident":incident,"metric":metric});
+    let product = &value["evidence"]["product"];
+    let errors = if product.is_object() {
+        evidence["product"] = product_evidence(product);
+        product
+    } else {
+        &value["evidence"]["fleet"]
+    };
+    if let Some(errors) = incident_errors(errors) {
+        evidence["error_diagnostics"] = errors;
+    }
+    evidence
+}
+
+/// The route a product incident describes, its status class, and its request count in the
+/// failing minute.
+fn product_evidence(product: &Value) -> Value {
+    let mut item = serde_json::Map::new();
+    for (key, limit) in [("route", 200), ("status_class", 8)] {
+        if let Some(value) = product[key].as_str() {
+            let sanitized = crate::platform_telemetry::sanitize_error(value, limit);
+            if !sanitized.is_empty() {
+                item.insert(key.to_owned(), json!(sanitized));
+            }
+        }
+    }
+    if let Some(requests) = product["requests"].as_u64() {
+        item.insert("requests".into(), json!(requests));
+    }
+    Value::Object(item)
+}
+
+/// The stored error groups of a fleet or product incident, bounded and sanitized.
+fn incident_errors(upstream: &Value) -> Option<Value> {
     const MAX_ERRORS: usize = 6;
     const ERROR_BYTES: usize = 7_000;
-    let errors = fleet["errors"].as_array()?;
+    let errors = upstream["errors"].as_array()?;
     let mut bytes = 0;
     let items: Vec<_> = errors
         .iter()
@@ -791,14 +830,20 @@ fn incident_errors(fleet: &Value) -> Option<Value> {
             }
             for (key, lengths) in [
                 ("fingerprint", &[64][..]),
+                ("group_id", &[64][..]),
                 ("trace_id", &[32][..]),
-                ("source_revision", &[40, 64][..]),
             ] {
                 if let Some(value) = error[key].as_str().filter(|value| {
                     lengths.contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_hexdigit())
                 }) {
                     item.insert(key.to_owned(), json!(value));
                 }
+            }
+            if let Some(revision) = error["source_revision"]
+                .as_str()
+                .filter(|value| crate::telemetry::is_source_revision(value))
+            {
+                item.insert("source_revision".into(), json!(revision));
             }
             if let Some(count) = error["count"].as_u64() {
                 item.insert("count".into(), json!(count));
@@ -812,7 +857,7 @@ fn incident_errors(fleet: &Value) -> Option<Value> {
         .collect();
     Some(json!({
         "items": items,
-        "partial": items.len() < errors.len() || fleet["errors_truncated"].as_bool() == Some(true),
+        "partial": items.len() < errors.len() || upstream["errors_truncated"].as_bool() == Some(true),
     }))
 }
 
@@ -892,6 +937,8 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
     let boundary = if reference["fleet"].is_object() {
         " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
+    } else if evidence["product"].is_object() || evidence["measurement"]["product"].is_object() {
+        " The incident comes from this project's own application: the route and error groups Signals stored when it opened. Use the error diagnostics when present and cite relevant routes, error types, releases, source revisions, and trace IDs in the observations. Release names and source revisions are the application's own claims. Shipping says which approved change produced them only when its status is verified; when it is unknown, say the change is unknown rather than guessing one."
     } else {
         ""
     };
@@ -1081,6 +1128,58 @@ mod tests {
         assert!(context.contains("2 affected out of 7"));
         assert!(context.contains("v1.2.3"));
         assert!(!job.reference.to_string().contains("private-id"));
+    }
+
+    #[test]
+    fn a_product_incident_gives_chief_its_route_error_groups_and_release_claims() {
+        let revision = "a".repeat(40);
+        let group = "b".repeat(64);
+        let incident = json!({
+            "id":"incident","kind":"service.http_5xx","status":"open","service":"checkout",
+            "scope":"product","environment":"production",
+            "evidence":{"product":{"route":"POST /orders","status_class":"5xx","requests":40,
+                "errors":[{"error_type":"TypeError","release":"web@1.4.2",
+                    "source_revision":revision,"trace_id":"c".repeat(32),"group_id":group,
+                    "count":12,"first_seen":"2026-11-22T01:00:00Z","last_seen":"2026-11-22T01:01:00Z"},
+                    {"error_type":"RangeError","release":"web@1.4.2","source_revision":"release-1",
+                    "group_id":"not-a-hash","count":1}]}}
+        });
+        let evidence = incident_evidence(&incident, Value::Null);
+        assert_eq!(
+            evidence["product"],
+            json!({"route":"POST /orders","status_class":"5xx","requests":40})
+        );
+        let errors = &evidence["error_diagnostics"]["items"];
+        assert_eq!(errors[0]["release"], "web@1.4.2");
+        assert_eq!(errors[0]["source_revision"], revision.as_str());
+        assert_eq!(errors[0]["group_id"], group.as_str());
+        assert_eq!(errors[0]["count"], 12);
+        assert!(
+            errors[1].get("source_revision").is_none(),
+            "a label is not a revision"
+        );
+        assert!(errors[1].get("group_id").is_none());
+        let prompt = instructions("incident", &json!({}), &evidence);
+        assert!(prompt.contains("the application's own claims"));
+        assert!(prompt.contains("POST /orders"));
+
+        let fleet =
+            json!({"evidence":{"fleet":{"errors":[{"error_code":"internal","release":"v1"}]}}});
+        let evidence = incident_evidence(&fleet, Value::Null);
+        assert!(evidence.get("product").is_none());
+        assert_eq!(evidence["error_diagnostics"]["items"][0]["release"], "v1");
+        assert!(!instructions("incident", &json!({}), &evidence).contains("own claims"));
+    }
+
+    #[test]
+    fn a_product_incident_with_a_metric_keeps_the_application_claims_instruction() {
+        let incident = json!({"evidence":{"product":{"route":"GET /cart","errors":[]}}});
+        let evidence = json!({
+            "measurement": incident_evidence(&incident, json!({"series":[]})),
+            "related_traces": {"items": []}
+        });
+        let prompt = instructions("incident", &json!({"metric":{}}), &evidence);
+        assert!(prompt.contains("the application's own claims"));
     }
 
     #[test]
