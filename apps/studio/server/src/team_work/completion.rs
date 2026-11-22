@@ -19,7 +19,7 @@ pub(super) async fn results(
     thread: Uuid,
 ) -> AppResult<Vec<Value>> {
     let rows = sqlx::query(concat!(
-        "SELECT d.id,d.data FROM resources d WHERE d.org_id=$1 AND d.parent_id=$2 AND ",
+        "SELECT d.id,d.data,d.created_at FROM resources d WHERE d.org_id=$1 AND d.parent_id=$2 AND ",
         delivery_results!(),
         " ORDER BY d.created_at,d.id"
     ))
@@ -33,6 +33,8 @@ pub(super) async fn results(
         if state.authz.check(actor, org, id, "read").await.is_ok() {
             let mut result: Value = row.get("data");
             result["fileId"] = json!(id);
+            // When the delivery reported it, for the thread page's timeline.
+            result["at"] = json!(row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
             results.push(result);
         }
     }

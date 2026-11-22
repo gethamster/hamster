@@ -651,6 +651,44 @@ pub(in crate::source) async fn file_stats(
     numstat(checkout, &merge_base, head).await
 }
 
+/// What a submission keeps on its row (`file_stats`): the counts of `head` against `base`
+/// (`file_stats`) and the change's own subject, for the commits they were read between.
+pub(in crate::source) async fn kept_stats(
+    checkout: &Checkout,
+    base: &str,
+    head: &str,
+) -> AppResult<Value> {
+    let files = file_stats(checkout, base, head).await?;
+    let subject = subject(checkout, base, head).await;
+    Ok(serde_json::json!({"base": base, "head": head, "files": files, "subject": subject}))
+}
+
+/// The change's own summary: the subject of its first commit that is not a merge, after where
+/// `head` last met `base`. Commit text is untrusted, and a subject that cannot be read is none:
+/// the thread page then names the change by its branch.
+async fn subject(checkout: &Checkout, base: &str, head: &str) -> Option<String> {
+    let merge_base = checkout
+        .run(&["merge-base", base, head], None, None)
+        .await
+        .ok()?;
+    let range = format!("{}..{head}", merge_base.trim());
+    let log = checkout
+        .run(
+            &["log", "--no-merges", "--reverse", "--format=%s", &range],
+            None,
+            None,
+        )
+        .await
+        .ok()?;
+    first_subject(&log)
+}
+
+/// The first non-empty line of `git log --format=%s`, at most 200 characters.
+fn first_subject(log: &str) -> Option<String> {
+    let line = log.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
 async fn numstat(checkout: &Checkout, from: &str, head: &str) -> AppResult<Vec<Value>> {
     let stats = checkout
         .run(
@@ -744,6 +782,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_change_is_named_by_its_first_subject() {
+        assert_eq!(
+            first_subject("\nfeat(studio): the thread page tells its story\nfix: review\n")
+                .as_deref(),
+            Some("feat(studio): the thread page tells its story")
+        );
+        assert_eq!(first_subject(""), None);
+        assert_eq!(first_subject(&"a".repeat(300)).map(|s| s.len()), Some(200));
+    }
     #[test]
     fn file_stats_keep_spaces_and_binary_files() {
         let files = parse_stats("4\t2\tfile with spaces.rs\0-\t-\timage.png\0");

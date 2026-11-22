@@ -14,7 +14,7 @@ use crate::{
     AppState,
     source::{RepositoryBinding, git::Checkout, submissions},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -104,13 +104,14 @@ async fn kept_files(
     base: &str,
     head: &str,
 ) -> AppResult<Vec<Value>> {
-    let kept: Option<Value> = sqlx::query_scalar("SELECT file_stats->'files' FROM source_submissions WHERE id=$1 AND file_stats->>'base'=$2 AND file_stats->>'head'=$3")
+    // Counts kept before the change's subject was kept are read once more, to keep it too.
+    let kept: Option<Value> = sqlx::query_scalar("SELECT file_stats->'files' FROM source_submissions WHERE id=$1 AND file_stats->>'base'=$2 AND file_stats->>'head'=$3 AND file_stats ? 'subject'")
         .bind(id).bind(base).bind(head).fetch_optional(&state.pool).await?.flatten();
     if let Some(Value::Array(files)) = kept {
         return Ok(files);
     }
     let checkout = Checkout::fetch(remote, base_branch, branch).await?;
-    let files = super::file_stats(&checkout, base, head).await?;
+    let stats = super::kept_stats(&checkout, base, head).await?;
     // Kept only while the row still names these commits; a reconciled row counts again.
     sqlx::query(
         "UPDATE source_submissions SET file_stats=$4 WHERE id=$1 AND base_sha=$2 AND head_sha=$3",
@@ -118,10 +119,10 @@ async fn kept_files(
     .bind(id)
     .bind(base)
     .bind(head)
-    .bind(json!({"base": base, "head": head, "files": files}))
+    .bind(&stats)
     .execute(&state.pool)
     .await?;
-    Ok(files)
+    Ok(stats["files"].as_array().cloned().unwrap_or_default())
 }
 
 /// Thread `thread`'s live branch with its file counts, as `thread(.., true)` reads it

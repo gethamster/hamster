@@ -266,10 +266,9 @@ pub(super) async fn submit_as(
     // The counts the change's status shows, kept now so its first read downloads nothing.
     // A held change is brought up to date first, and a count that fails is read later.
     let file_stats = match submitted {
-        "pending" => super::changes::our_git::file_stats(&checkout, &base, &head)
+        "pending" => super::changes::our_git::kept_stats(&checkout, &base, &head)
             .await
-            .ok()
-            .map(|files| json!({"base": base, "head": head, "files": files})),
+            .ok(),
         _ => None,
     };
     let mut tx = state.pool.begin().await?;
