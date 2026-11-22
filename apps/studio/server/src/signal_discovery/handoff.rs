@@ -1,7 +1,9 @@
 //! The incident hand-off a member turns on in Settings > Telemetry: Chief analyses each new
 //! Signals incident of the project through that member's own agent connection, as the
 //! operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the projects it names. It
-//! records each incident on its issue's thread and starts no work.
+//! records each incident on its issue's thread. With Start work on, an incident Chief
+//! suggests work for also starts work on that thread (`record_incident`); the
+//! operator's projects never do.
 use super::{private, worker};
 use crate::{
     AppState, agent_access,
@@ -46,9 +48,17 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
     if operator_set(project)? {
         return Ok(json!({"on":true,"operator":true,"canManage":false}));
     }
-    type Row = (Uuid, String, DateTime<Utc>, Uuid, String, DateTime<Utc>);
+    type Row = (
+        Uuid,
+        String,
+        DateTime<Utc>,
+        Uuid,
+        String,
+        DateTime<Utc>,
+        bool,
+    );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT c.id,c.label,c.expires_at,s.updated_by,u.name,s.updated_at
+        "SELECT c.id,c.label,c.expires_at,s.updated_by,u.name,s.updated_at,s.start_work
          FROM signals_discovery_settings s
          JOIN agent_connections c ON c.id=s.grant_id JOIN users u ON u.id=s.updated_by
          WHERE s.project_id=$1 AND s.org_id=$2",
@@ -57,14 +67,15 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((connection, label, expires_at, by, name, at)) = row else {
+    let Some((connection, label, expires_at, by, name, at, start_work)) = row else {
         return Ok(json!({"on":false,"canManage":can_manage}));
     };
     let active = agent_access::active_grant(state, connection, project)
         .await
         .is_ok();
     Ok(json!({
-        "on":true,"operator":false,"canManage":can_manage,"active":active,
+        "on":true,"operator":false,"canManage":can_manage,"active":active,"startWork":start_work,
+        "canStartWork":can_manage && by == actor,
         "turnedOnBy":{"id":by,"name":name,"at":at},
         "connection":{"id":connection,"label":label,"expiresAt":expires_at},
     }))
@@ -123,7 +134,9 @@ pub(super) async fn turn_on(
         "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
          VALUES($1,$2,$3,$4)
          ON CONFLICT (project_id) DO UPDATE
-         SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now()",
+         SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now(),
+             start_work=signals_discovery_settings.start_work
+                 AND signals_discovery_settings.updated_by=EXCLUDED.updated_by",
     )
     .bind(project)
     .bind(org)
@@ -156,6 +169,54 @@ pub(super) async fn turn_on(
         .await?;
     }
     tx.commit().await?;
+    Ok(private(view(&state, actor, org, project).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StartWork {
+    on: bool,
+}
+
+/// Turns Start work on or off, with the checks turning the hand-off on makes. Only the member
+/// who turned the hand-off on may: work starts in their name.
+pub(super) async fn set_start_work(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<StartWork>,
+) -> AppResult<Response> {
+    let actor = user.user_id;
+    crate::telemetry::scope(&state, actor, org, project, true).await?;
+    for action in ["create", "execute"] {
+        state.authz.check(actor, org, project, action).await?;
+    }
+    if operator_set(project)? {
+        return Err(AppError::Conflict(OPERATOR_SET.into()));
+    }
+    let member: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE signals_discovery_settings s SET start_work=CASE WHEN s.updated_by=$4 THEN $3
+         ELSE s.start_work END WHERE project_id=$1 AND org_id=$2 RETURNING s.updated_by",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(input.on)
+    .bind(actor)
+    .fetch_optional(&state.pool)
+    .await?;
+    match member {
+        None => {
+            return Err(AppError::Conflict(
+                "Turn the incident hand-off on first.".into(),
+            ));
+        }
+        Some(member) if member != actor => {
+            return Err(AppError::Conflict(
+                "Only the member who turned the incident hand-off on can change Start work.".into(),
+            ));
+        }
+        Some(_) => {}
+    }
     Ok(private(view(&state, actor, org, project).await?))
 }
 
