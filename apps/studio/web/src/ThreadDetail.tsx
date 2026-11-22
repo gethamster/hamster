@@ -6,8 +6,8 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { startImagePlacements } from "./start-image.mjs";
-import { StartImageLine } from "./StartImageLine";
+import { timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
 import { walkthroughs } from "./walkthrough-line.mjs";
@@ -67,7 +67,6 @@ import { conversationResource } from "./conversations.mjs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
-import { threadChangeLinks } from "./work-summary-text.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
@@ -157,12 +156,14 @@ export function Detail({
   const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
   // The divider marks the thread's own timeline only, like the start images and previews below.
   const recoveryDivider = conversation.id === thread.id && timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork?.recovery) : -1;
-  // Each sandbox's start image sits at its time in the thread's own timeline; untimed timelines list them first.
-  const startImages = conversation.id === thread.id
-    ? startImagePlacements(timed ? displayedConversation.messages : [], thread.teamWork?.startImages)
+  // What happened around the thread (its start, sandboxes, changes, knowledge, questions and people)
+  // sits at its time among the thread's own messages; an untimed conversation lists it after them.
+  const events = conversation.id === thread.id
+    ? timelinePlacements(displayedConversation.messages, timelineEvents(thread))
+      .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
-  const startImagesAt = (index: number) => startImages.filter(placed => placed.index === index)
-    .map(placed => <StartImageLine key={placed.start.sandboxId} line={placed.line} start={placed.start} />);
+  const eventsAt = (index: number) => events.filter(placed => placed.index === index)
+    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} />);
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -224,6 +225,7 @@ export function Detail({
   // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
   const stoppable = thread.permissions?.execute === true && canStop(thread.teamWork);
   const ownConversation = conversation.id === thread.id;
+  const workEnded = thread.teamWork?.attention?.state === "Done" && !activity.animate;
   const offeredStop: StopSurface | null = !stoppable ? null
     : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
     : "header";
@@ -485,11 +487,6 @@ export function Detail({
                     Open incident
                   </Button>
                 )}
-                {threadChangeLinks(thread.projectId, thread.teamWork).map((link: { id: string; label: string; href: string }) => (
-                  <Button key={link.id} variant="outline" size="sm" nativeButton={false} render={<a href={link.href} />}>
-                    {link.label}
-                  </Button>
-                ))}
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -522,7 +519,7 @@ export function Detail({
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
                   return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
-                  {startImagesAt(index)}
+                  {eventsAt(index)}
                   {previewsAt(index)}
                   {screenshotsAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
@@ -595,7 +592,7 @@ export function Detail({
                   );
                 },
               )}
-              {startImagesAt(displayedConversation.messages.length)}
+              {eventsAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
               {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
@@ -619,7 +616,8 @@ export function Detail({
               ))}
               <FailedTurn message={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
-              <ThreadQuestions work={thread.teamWork} members={thread.members} />
+              {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
+              {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               {/* The thread's own page: the idea and its conversation, then what it produced, then who is involved. */}
               {ownConversation && <>
@@ -631,7 +629,8 @@ export function Detail({
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
-            <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />
+            {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}
+            {!(ownConversation && workEnded) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
             <ChatComposer
               liftToasts
               onFiles={agentTakes ? undefined : files.attach}

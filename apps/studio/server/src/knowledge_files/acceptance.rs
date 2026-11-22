@@ -775,7 +775,16 @@ pub(crate) async fn proposals(
         let Some(file) = snapshot.files.iter().find(|f| f.0 == file_id) else {
             continue;
         };
-        proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2}}));
+        // When it was published, and when and by whom it was accepted, for the thread page's timeline.
+        let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND revision=$2 ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+            .bind(project)
+            .bind(revision)
+            .bind(file_id)
+            .fetch_one(&state.pool)
+            .await?;
+        type At = Option<chrono::DateTime<chrono::Utc>>;
+        proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2},
+            "proposedAt":times.get::<At,_>("proposed_at"),"acceptedAt":times.get::<At,_>("accepted_at"),"acceptedBy":times.get::<Option<String>,_>("accepted_by")}));
     }
     Ok(json!(proposals))
 }

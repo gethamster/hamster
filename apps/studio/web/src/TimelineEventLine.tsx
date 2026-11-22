@@ -1,0 +1,90 @@
+import { useState } from "react";
+import { Box, CircleCheck, FileText, GitMerge, GitPullRequest, MessageCircleQuestion, MessagesSquare, UserPlus } from "lucide-react";
+import { MarkdownView } from "./MarkdownView";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { useAgentConversation } from "./useAgentConversation";
+import { paragraphs } from "./sandbox-summary.mjs";
+import { eventTime, type TimelineEvent } from "./thread-timeline.mjs";
+import "./timeline-event.css";
+
+const ICONS = {
+  origin: MessagesSquare, person: UserPlus, sandbox: Box, result: CircleCheck, knowledge: FileText, question: MessageCircleQuestion,
+};
+
+/**
+ * One line of the thread's timeline among its messages: what happened, when, and a link or a
+ * disclosure where there is more. Lines are quieter than messages, so the conversation stays first.
+ */
+export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEvent; onOpenArtifact: (id: string) => void }) {
+  const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : ICONS[event.kind];
+  return (
+    <div className="timeline-event" data-kind={event.kind}>
+      <Icon size={16} aria-hidden="true" className="timeline-event-icon" />
+      <div className="timeline-event-body">
+        <p className="timeline-event-line">
+          <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
+          {event.kind === "change" && <> · {event.href ? <a href={event.href}>{event.change}</a> : <span>{event.change}</span>}</>}
+          {event.kind === "knowledge" && <> · {event.artifactId
+            ? <button type="button" className="timeline-event-link" onClick={() => onOpenArtifact(event.artifactId!)}>{event.change}</button>
+            : event.href ? <a href={event.href}>{event.change}</a> : <span>{event.change}</span>}</>}
+          {event.at && <time className="timeline-event-time" dateTime={event.at}>{eventTime(event.at)}</time>}
+        </p>
+        {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className="timeline-event-detail" title={event.title}>{event.detail}</p>}
+        {event.kind === "question" && <QuestionAnswer event={event} />}
+        {event.kind === "result" && <ResultDetail event={event} />}
+        {event.kind === "origin" && event.conversationId && <OriginConversation id={event.conversationId} />}
+      </div>
+    </div>
+  );
+}
+
+type QuestionEvent = Extract<TimelineEvent, { kind: "question" }>;
+
+/** The question in full, then its answer or who it waits for. */
+function QuestionAnswer({ event }: { event: QuestionEvent }) {
+  return <div className="timeline-event-quote">
+    <MarkdownView compact content={event.question} />
+    {event.answer != null
+      ? <MarkdownView compact content={`**${event.answeredBy} answered:** ${event.answer}`} />
+      : event.waitingFor && <p className="timeline-event-detail">Waiting for {event.waitingFor}</p>}
+  </div>;
+}
+
+/** A delivery's own words, its checks and the repositories it changed, behind one disclosure. */
+function ResultDetail({ event }: { event: Extract<TimelineEvent, { kind: "result" }> }) {
+  if (!event.details && !event.checks.length && !event.repositories.length) return null;
+  return <EvidenceDisclosure label="Details">
+    {event.details && <MarkdownView compact content={paragraphs(event.details)} />}
+    {event.checks.length > 0 && <ul className="timeline-event-list" aria-label="Checks">
+      {event.checks.map(check => <li key={check.command}>{check.passed ? "Passed" : "Failed"} · <code>{check.command}</code></li>)}
+    </ul>}
+    {event.repositories.length > 0 && <ul className="timeline-event-list" aria-label="Repositories">
+      {event.repositories.map(repository => <li key={`${repository.name}:${repository.branch}`}>
+        {repository.name} · <code>{repository.branch}</code> · <code>{repository.commit}</code>
+        {repository.pullRequest && <> · <a href={repository.pullRequest} target="_blank" rel="noreferrer">Pull request</a></>}
+      </li>)}
+    </ul>}
+  </EvidenceDisclosure>;
+}
+
+/** The conversation with Chief that opened the thread, read only when the reader opens it. */
+function OriginConversation({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  return <details className="evidence-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><span className="evidence-disclosure-label">Show the conversation</span></summary>
+    <div>{open && <ConversationTranscript id={id} />}</div>
+  </details>;
+}
+
+function ConversationTranscript({ id }: { id: string }) {
+  const { messages, refusal } = useAgentConversation(id);
+  if (refusal) return <p>{refusal}</p>;
+  const shown = messages.filter(message => message.text.trim() && (message.role === "user" || message.role === "assistant"));
+  if (!shown.length) return <p>Loading the conversation…</p>;
+  return <ol className="timeline-event-transcript" aria-label="Conversation with Chief">
+    {shown.map(message => <li key={message.id}>
+      <span className="timeline-event-author">{message.role === "assistant" ? "Chief" : message.author || "You"}</span>
+      <MarkdownView compact frontmatter={false} content={message.text} />
+    </li>)}
+  </ol>;
+}

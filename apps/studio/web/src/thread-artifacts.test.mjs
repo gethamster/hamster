@@ -43,18 +43,28 @@ test('a proposal no artifact shows links to the Knowledge page at its revision; 
   assert.equal(list[1].label, 'Proposed');
   assert.equal(list[1].href, '#knowledge&project=project&doc=f9&revision=r9');
   assert.equal(list[1].proposal, proposal);
+  // Accepted at its revision, it reads Accepted though its file still says proposed.
+  const accepted = threadArtifacts({ ...base, knowledgeProposals: [{ ...proposal, current: false, acceptedAt: '2026-11-21T13:25:00Z' }] });
+  assert.equal(accepted[0].label, 'Accepted');
 });
 
-test('a change says its state and whether it came from the delivery sandbox or a person’s branch', () => {
+test('a change is named by its own words and says its state, repository and where it came from', () => {
   const sourceChanges = [
     { id: 'submission:1', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'pending', branch: `threads/${threadId}`, requestedBy: 'Delivery' },
-    { id: 'submission:2', repository: 'gethamster/shop', state: 'held', branch: 'feature/retry', requestedBy: 'Grace Hopper' },
+    { id: 'submission:2', repository: 'gethamster/shop', state: 'held', branch: 'feature/retry-failed-payments', requestedBy: 'Grace Hopper' },
+    { id: 'submission:3', repository: 'gethamster/shop', state: 'merged', sourceBranch: 'fix/x', subject: 'feat(checkout): retry a failed payment once', raisedBy: 'Ada' },
   ];
   const list = threadArtifacts({ ...base, teamWork: { ...base.teamWork, sourceChanges } });
-  assert.deepEqual(list.map(item => [item.title, item.label, item.origin.words]), [
-    ['shop', 'Awaiting approval', 'From the delivery sandbox'],
-    ['gethamster/shop', 'Needs attention', 'Raised by Grace Hopper from feature/retry'],
+  assert.deepEqual(list.map(item => [item.title, item.label, item.meta]), [
+    ['shop', 'Awaiting approval', 'shop · From the delivery sandbox'],
+    ['Retry failed payments', 'Needs attention', 'gethamster/shop · Raised by Grace Hopper from feature/retry-failed-payments'],
+    ['Retry a failed payment once', 'Merged', 'gethamster/shop · Raised by Ada from fix/x'],
   ]);
+  // The sandbox's own change takes what the delivery said it delivered, then its scope.
+  const delivered = { ...base.teamWork, sourceChanges: [sourceChanges[0]], results: [{ delivered: { title: 'Retry checkout payments', repositories: [] } }] };
+  assert.equal(threadArtifacts({ ...base, teamWork: delivered })[0].title, 'Retry checkout payments');
+  const scoped = { ...base.teamWork, sourceChanges: [sourceChanges[0]], scopeBinding: { revision: 'r', scope: { title: 'Checkout retries', path: 's.md' }, decisions: [], method: [] } };
+  assert.equal(threadArtifacts({ ...base, teamWork: scoped })[0].title, 'Checkout retries');
   assert.equal(list[0].href, '#releases?project=project&change=submission%3A1');
   // Without a project the viewer reads no changes.
   assert.deepEqual(threadArtifacts({ ...base, projectId: null, teamWork: { ...base.teamWork, sourceChanges } }), []);
@@ -68,7 +78,7 @@ test('the origin degrades to the delivery sandbox without a branch name and pref
   assert.equal(changeOrigin({ branch: 'fix/b' }).words, 'Raised from fix/b');
 });
 
-test('delegated work is one delivery sandbox with its progress, and an open preview is its link', () => {
+test('delegated work is one delivery sandbox with its status and summary, and an open preview is its link', () => {
   const work = {
     ...base.teamWork, state: 'running', progress: 'Editing files',
     attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
@@ -77,8 +87,8 @@ test('delegated work is one delivery sandbox with its progress, and an open prev
   };
   const [sandbox] = threadArtifacts({ ...base, teamWork: work });
   assert.deepEqual(sandbox, {
-    kind: 'sandbox', key: 'sandbox:2', title: 'Delivery sandbox', progress: 'Execution in progress · Editing files',
-    workspace: 'Delivery sandbox available', href: `/sandbox-previews/open/${threadId}/5173`, linkLabel: 'Open preview',
+    kind: 'sandbox', key: 'sandbox:2', title: 'Delivery sandbox', status: 'Working', summary: 'Editing files', report: null,
+    href: `/sandbox-previews/open/${threadId}/5173`, linkLabel: 'Open preview',
   });
   const [closed] = threadArtifacts({ ...base, teamWork: { ...work, previews: [{ port: 5173, active: false }] } });
   assert.equal(closed.href, null);

@@ -148,6 +148,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     result["discussions"] = json!(discussions);
     // Who is working on it from a local session (`join.rs`), beside `members`.
     result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
+    // Where the thread started: the conversation with Chief that opened it.
+    result["origin"] = origin(state, actor, org, id).await?;
     let data: Value = row.get("data");
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
@@ -709,6 +711,32 @@ pub(crate) fn lifecycle<'a>(
             },
         },
     }
+}
+
+/// The conversation with Chief that opened thread `thread`, when it was opened from one:
+/// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
+/// audit event (`team_work.rs` `record_only`). Gives when, by whom, and the conversation's id
+/// only when `actor` may read it: a conversation with Chief is its member's own.
+async fn origin(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid) -> AppResult<Value> {
+    let row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let conversation: Uuid = row.get("conversation_id");
+    let readable = state
+        .authz
+        .check(actor, org, conversation, "read")
+        .await
+        .is_ok();
+    Ok(json!({
+        "conversationId": readable.then_some(conversation),
+        "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        "by": row.get::<Option<String>, _>("name"),
+    }))
 }
 
 #[cfg(test)]

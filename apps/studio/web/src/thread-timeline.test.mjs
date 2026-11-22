@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
+import { branchTitle, subjectTitle } from './change-title.mjs';
+
+const members = [{ id: 'jh', name: 'Jeremiah Harvey', role: 'owner' }, { id: 'max', name: 'Max', role: 'member' }];
+// Foundry, 22 November 2026: the thread Max annotated. Chief opened it, a delivery sandbox bound a
+// checkout and paused, and four branches Jeremiah raised were merged.
+const progress = 'gethamster/oss-system (repository ID b7aee483-5fff-4c8d-a441-552a65b39a80) is checked out on Delivery thread 8969c4dc-6277-44c4-8856-cf45e1119ec2 on branch threads/8969c4dc-6277-44c4-8856-cf45e1119ec2. Base branch main resolves to 68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2, which is the commit the prepared correction sits on. The worktree is clean against it. No code, commit, test, build, configuration change or Source submission was made, and no prepared commit was applied.';
+const work = {
+  state: 'completed', progress, updatedAt: '2026-11-21T13:40:00Z',
+  attention: { stage: 'Execution complete', state: 'Done', waitingFor: null },
+  workspace: { phase: 'suspended', generation: 1, observedAt: '2026-11-21T13:45:00Z' },
+  startImages: [{ sandboxId: 'sb-1', source: 'thread-image', reason: 'standard-image', dependencyPreparation: { status: 'installing_normally' }, at: '2026-11-21T13:18:00Z' }],
+  results: [{ fileId: 'r1', at: '2026-11-21T13:39:00Z', delivered: { title: 'Bind oss-system checkout at main for the feedback receiver correction', details: null, repositories: [] }, validationRuns: [{ command: ['cargo', 'test'], exitCode: 0 }, { command: ['system', 'terminology-check'], exitCode: 0 }] }],
+  questions: [
+    { id: 'q1', question: 'Push the thread branch?', respondentId: 'jh', answer: 'Yes, push it.', answeredBy: 'jh', answeredAt: '2026-11-21T13:30:00Z' },
+    { id: 'q2', question: 'Close the thread?', respondentId: 'jh', answer: null, answeredBy: null, answeredAt: null },
+  ],
+  sourceChanges: [
+    { id: 'submission:a', repository: 'gethamster/oss-system', state: 'merged', sourceBranch: 'feat/instance-sends-product-reports', raisedBy: 'Jeremiah Harvey', approvedBy: 'Max', raisedAt: '2026-11-21T14:00:00Z', approvedAt: '2026-11-21T15:00:00Z', subject: 'feat(studio): an instance sends its product reports' },
+    { id: 'submission:b', repository: 'gethamster/oss-system', state: 'rejected', sourceBranch: 'fix/old', raisedBy: 'Jeremiah Harvey', raisedAt: '2026-11-21T14:05:00Z', rejectedAt: '2026-11-21T14:10:00Z' },
+  ],
+};
+const thread = {
+  id: 't', projectId: 'p', title: 'Bind checkout', members, teamWork: work,
+  origin: { conversationId: 'c1', at: '2026-11-21T13:17:00Z', by: 'Jeremiah Harvey' },
+  localSessions: [{ memberId: 'max', name: 'Max', repository: 'gethamster/oss-system', branch: 'maxtuzz/x', at: '2026-11-21T16:00:00Z' }],
+  records: { artifacts: [{ id: 'a1', title: 'Feedback receiver note', path: 'notes/f.md', at: '2026-11-21T13:50:00Z' }] },
+};
+
+test('the timeline tells the thread from its start, in time order, with an open question last', () => {
+  const events = timelineEvents(thread);
+  assert.deepEqual(events.map(event => [event.kind, event.text ?? null, event.change ?? null]), [
+    ['origin', "Started from Jeremiah Harvey's conversation with Chief", null],
+    ['sandbox', 'Delivery sandbox started', null],
+    ['question', undefined ?? null, null],
+    ['result', 'Delivery finished: Bind oss-system checkout at main for the feedback receiver correction', null],
+    ['sandbox', 'Delivery sandbox paused', null],
+    ['knowledge', 'Published knowledge', 'Feedback receiver note'],
+    ['change', 'Jeremiah Harvey raised a change', 'An instance sends its product reports'],
+    ['change', 'Jeremiah Harvey raised a change', 'Old'],
+    ['change', 'Change rejected', 'Old'],
+    ['change', 'Max merged a change', 'An instance sends its product reports'],
+    ['person', 'Max joined from a local session on gethamster/oss-system maxtuzz/x', null],
+    ['question', undefined ?? null, null],
+  ]);
+  const [answered, open] = events.filter(event => event.kind === 'question');
+  assert.equal(answered.answeredBy, 'Jeremiah Harvey');
+  assert.equal(open.waitingFor, 'Jeremiah Harvey');
+  assert.equal(events[0].conversationId, 'c1');
+  assert.equal(events[1].detail, 'Started on the standard thread image · installing dependencies normally');
+  // A delivery's own checks are kept; System's are not.
+  assert.deepEqual(events[3].checks, [{ command: 'cargo test', passed: true }]);
+  assert.equal(events.find(event => event.kind === 'change').href, '#releases?project=p&change=submission%3Aa');
+});
+
+test('a fresh thread has no timeline, and a reader who cannot read the Chief conversation gets no link', () => {
+  assert.deepEqual(timelineEvents({ id: 't', members, records: { artifacts: [] }, teamWork: null }), []);
+  const [origin] = timelineEvents({ ...thread, teamWork: null, localSessions: [], records: { artifacts: [] }, origin: { conversationId: null, at: '2026-11-21T13:17:00Z', by: null } });
+  assert.deepEqual([origin.text, origin.conversationId], ['Started from a conversation with Chief', null]);
+});
+
+test('lines sit before the first message newer than them; an open question goes last', () => {
+  const messages = [{ at: '2026-11-21T13:17:30Z' }, { at: '2026-11-21T13:35:00Z' }];
+  const placed = timelinePlacements(messages, timelineEvents(thread));
+  assert.deepEqual(placed.map(entry => entry.index), [0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+  // Chief's opening message and the start share a time; the start still comes first.
+  assert.equal(timelinePlacements([{ at: '2026-11-21T13:16:00Z' }], timelineEvents(thread))[0].index, 0);
+});
+
+test('the delivery sandbox reads as a short status and a plain summary; the report keeps its ids', () => {
+  assert.equal(sandboxStatus(work), 'Finished · paused, draft saved');
+  assert.equal(sandboxStatus({ state: 'stopped', workspace: { phase: 'suspended' } }), 'Stopped');
+  const { summary, report } = sandboxSummary(work);
+  assert.equal(summary, 'Bind oss-system checkout at main for the feedback receiver correction');
+  assert.match(report, /68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2/);
+  assert.equal(report.split('\n\n').length, 2, 'Four sentences read as two paragraphs');
+  // Without a delivered title the summary is the report's first sentence, ids made short.
+  const working = sandboxSummary({ ...work, state: 'running' });
+  assert.equal(working.summary, 'gethamster/oss-system is checked out on Delivery thread 8969c4dc on branch threads/8969c4dc.');
+  assert.equal(shortenIds('at 68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2.'), 'at 68d0e37.');
+  assert.equal(paragraphs('One.\nTwo.'), 'One.\nTwo.');
+  assert.deepEqual(sandboxSummary({ state: 'queued', progress: '' }), { summary: null, report: null });
+});
+
+test('a change title drops the commit type, and a branch reads as words', () => {
+  assert.equal(subjectTitle('fix(web)!: keep the draft'), 'Keep the draft');
+  assert.equal(subjectTitle('Merge branch main'), 'Merge branch main');
+  assert.equal(branchTitle('feat/hosted-feedback-receiver-trusts-the-manager-identity'), 'Hosted feedback receiver trusts the manager identity');
+});
+
+test('a proposal brought to the thread shows when it was proposed and who accepted it', () => {
+  const proposal = { fileId: 'f9', revision: 'r9', current: false, applicability: '', proposedAt: '2026-11-21T13:20:00Z', acceptedAt: '2026-11-21T13:25:00Z', acceptedBy: 'Max',
+    file: { id: 'f9', path: 'decisions/declined-card.md', content: '---\ntitle: Declined card shows the reason\n---\n' } };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, knowledgeProposals: [proposal] });
+  assert.deepEqual(events.map(event => [event.text, event.change, event.href]), [
+    ['Proposed knowledge', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+    ['Max accepted knowledge', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+  ]);
+});
