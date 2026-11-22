@@ -2,7 +2,7 @@ import { Activity, CircleAlert, Radio } from "lucide-react";
 import { SignalRowTitle } from "./SignalResults";
 import { Badge } from "./components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
-import { signalDuration, signalKey, signalLabel } from "./signals.mjs";
+import { evidenceTitle, signalDuration, signalKey, signalLabel } from "./signals.mjs";
 import type { SignalRecord, LegacySignalView } from "./signals-types";
 
 export function SignalStatus({ value }: { value?: string }) {
@@ -27,7 +27,7 @@ export function SignalList({ items, view, selected, onOpen }: {
     </TableRow></TableHeader>
     <TableBody>{items.map(item => {
       const key = signalKey(item);
-      const title = inference ? item.model || item.service || "Inference" : item.summary || item.evidence?.name || signalLabel(item.kind) || item.service || "Incident";
+      const title = inference ? item.model || item.service || "Inference" : item.summary || evidenceTitle(item) || signalLabel(item.kind) || item.service || "Incident";
       return <TableRow key={key} data-state={selected === key ? "selected" : undefined} onClick={() => onOpen(key)}>
         <TableCell><SignalRowTitle title={title} detail={[inference ? signalLabel(item.provider) : item.model || item.service, item.environment].filter(Boolean).join(" · ")}
           selected={selected === key} onOpen={() => onOpen(key)} icon={<Icon size={17} aria-hidden="true" />}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
+import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -65,4 +65,17 @@ test("a feedback row says whether a report is about a tool or the product", () =
   assert.equal(feedbackAbout("product"), "Product");
   assert.equal(feedbackAbout("tool"), "Tool");
   assert.equal(feedbackAbout(undefined), "Tool");
+});
+
+test("A product incident reads as its failed share or error-log count and is named by its route", () => {
+  assert.deepEqual(["gt", "gte", "lt", "lte", "eq"].map(thresholdComparison), ["Above", "At or above", "Below", "At or below", ""]);
+  assert.equal(productFailure({ value: 0.1, threshold: 0.05, operator: "gte", product: { requests: 40 } }), "4 of 40 requests failed (10%), at or above 5%");
+  assert.equal(productFailure({ value: 3, threshold: 1, operator: "gte", product: {} }), "3 error logs, at or above 1");
+  assert.equal(productFailure({ value: 1, threshold: 1, operator: "gte", product: {} }), "1 error log, at or above 1");
+  const errors = [{ error_type: "" }, { error_type: "PaymentDeclined" }];
+  assert.equal(evidenceTitle({ service: "checkout", evidence: { product: { route: "POST /orders/{id}", errors } } }), "checkout: POST /orders/{id}");
+  assert.equal(evidenceTitle({ service: "worker", evidence: { product: { route: "", errors } } }), "worker: PaymentDeclined");
+  assert.equal(evidenceTitle({ service: "mailer", evidence: { product: { route: "" } } }), "mailer");
+  assert.equal(evidenceTitle({ evidence: { name: "http.duration" } }), "http.duration");
+  assert.notEqual(errorRowKey({ group_id: "g", release: "2.4.1" }), errorRowKey({ group_id: "g", release: "2.4.0" }));
 });
