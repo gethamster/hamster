@@ -113,7 +113,8 @@ is older than the relay, the tenant manager
 answers its refusal as a retryable failure, so the instance sends the report again for up to 7
 days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
 sent before `about` and the account sender is still accepted, so tool reports keep flowing at
-every step.
+every step. This wire is not in `contracts/interfaces.json`: the account site and tenant manager
+release from oss-dashboard, outside the System release set, so the order above is the record.
 Accepted feedback goes to the project named by
 `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list, labelled
 **Tool** or **Product**, with its sender labelled `Installation <id>`, `Account user <id>`, or
@@ -140,7 +141,11 @@ The call is `feedback/supabuild` because that is the name an assistant recognise
 wire data say `product`, so the value does not depend on the product's name. Product reports
 keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
 operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
-that match those literals stay valid.
+that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
+names is the relay's name. Since 21 November it also carries product reports and reports from
+people on the account site, told apart by `about` and by `installationId` versus
+`origin`/`userId`. `create feedback/supabuild` sends `about: product` on the relay, the same value
+the account site's `send_feedback` sends when it has no `tool`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
