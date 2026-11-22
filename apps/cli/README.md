@@ -186,8 +186,8 @@ Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
 `STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings
 override the retained values. Keep this file private and outside Git. Project
-bindings and provider selections remain in the existing database. The path in
-`STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is retained in `studio-integrations.json`
+bindings and provider selections remain in the existing database. The sender list in
+`STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` is retained in `studio-integrations.json`
 as well, so the hosted feedback route stays on in later starts after the variable is
 unset. To turn it off, remove that key from `studio-integrations.json`; setting it to an
 empty value keeps the route on and makes it answer `unavailable`.

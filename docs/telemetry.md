@@ -102,8 +102,8 @@ project. An optional `traceId` links to evidence verified in that project.
 Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an active, restricted Studio project
 UUID to show new tool and product reports under **Feedback** in that project's **Suggested Threads**.
 It does not need a Signals binding or a model. A member with project create permission
-can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` as well
-to receive tool and product feedback relayed from other installations.
+can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` as well
+to receive tool and product feedback relayed from other installations by those tenant managers.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
 Each report in that project, including one relayed from another installation, is also
