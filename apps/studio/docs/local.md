@@ -87,8 +87,9 @@ Signals for a project with no backend connection uses the entry keyed
 `system-operations`, the installation's own Signals connection on standalone and
 hosted installs, when its `organizationId` is the project's organization: the Signals
 project is the Studio project UUID under that entry's `tenantId`. Entries keyed by a
-project stay authoritative, and Delivery, Releases and agent routing never use the
-`system-operations` entry for a project.
+project stay authoritative unless the project already issued a credential under the
+instance's scope, which Studio keeps (`project_telemetry_scopes`). Delivery, Releases
+and agent routing never use the `system-operations` entry for a project.
 
 An operator can set `signalsConnection` on a backend project entry to connect
 one exact Studio project to a private Signals backend. See the

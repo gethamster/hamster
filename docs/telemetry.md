@@ -36,7 +36,12 @@ that entry belongs to the project's organization: its Signals project is the Stu
 project's UUID under the entry's tenant, so each project reads only its own telemetry.
 Once such a project issues its first application credential, Studio keeps that scope
 (`project_telemetry_scopes`), so a repository connected later does not move its
-telemetry away from the credentials already writing there.
+telemetry away from the credentials already writing there. For such a project,
+Studio does not read the connected repository's own Signals project, and nothing
+moves the project off its kept scope.
+Trace, metric and error rows name no project, so isolation between projects that
+share this instance's tenant depends on Signals answering each read with the
+requested project's own reader.
 In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
