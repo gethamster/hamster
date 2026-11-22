@@ -556,26 +556,28 @@ async fn enqueue_maintenance_report(
     };
 
     // Keep original source context out of the maintenance project's report.
+    let operation = format!("studio-feedback:{id}");
+    let evidence = json!({
+        "feedbackId": id,
+        "body": report.body,
+        "kind": report.kind,
+        "about": report.about.as_str(),
+        "operation": report.tool.as_deref().and_then(tools::reported_template),
+        "sourceRevision": crate::platform_telemetry::source_revision(),
+    });
     enqueue_in_tx(
         conn,
         organization,
         &Envelope {
             resource_id: project,
             producer: maintenance::PRODUCER.into(),
-            operation_id: format!("studio-feedback:{id}"),
+            operation_id: operation.clone(),
             direction: "observe".into(),
             kind: maintenance::KIND.into(),
             payload: json!({
                 "title": report.about.title(),
                 "summary": report.about.summary(),
-                "evidence": {
-                    "feedbackId": id,
-                    "body": report.body,
-                    "kind": report.kind,
-                    "about": report.about.as_str(),
-                    "operation": report.tool.as_deref().and_then(tools::reported_template),
-                    "sourceRevision": crate::platform_telemetry::source_revision(),
-                }
+                "evidence": evidence,
             }),
             connection_id: None,
             provider_message_id: None,
@@ -584,7 +586,39 @@ async fn enqueue_maintenance_report(
         },
     )
     .await?;
+    enqueue_in_tx(
+        conn,
+        organization,
+        &discovery_intake(project, operation, report.about, evidence),
+    )
+    .await?;
     Ok(true)
+}
+
+/// The same report for the maintenance project's Discovery queue, beside its Feedback list
+/// entry. Discovery only suggests a thread from it; a person still starts the work.
+pub(super) fn discovery_intake(
+    project: Uuid,
+    operation_id: String,
+    about: About,
+    evidence: Value,
+) -> Envelope {
+    Envelope {
+        resource_id: project,
+        producer: INTAKE_PRODUCER.into(),
+        operation_id,
+        direction: "inbox".into(),
+        kind: INTAKE_KIND.into(),
+        payload: json!({
+            "title": about.title(),
+            "summary": about.summary(),
+            "evidence": evidence,
+        }),
+        connection_id: None,
+        provider_message_id: None,
+        thread_key: None,
+        body_digest: None,
+    }
 }
 
 /// What the assistant tells about a report. A tool report was the assistant's own, so it

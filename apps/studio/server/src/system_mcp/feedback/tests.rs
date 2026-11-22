@@ -433,12 +433,32 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 .await?;
         assert_eq!(
             envelopes,
-            vec![(
-                "observe".into(),
-                "feedback.tool.reported".into(),
-                "complete".into()
-            )],
+            vec![
+                (
+                    "observe".into(),
+                    "feedback.tool.reported".into(),
+                    "complete".into()
+                ),
+                (
+                    "inbox".into(),
+                    "signals.feedback.received".into(),
+                    "queued".into()
+                ),
+            ],
         );
+        let lists: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE producer=$1",
+        )
+        .bind(maintenance::PRODUCER)
+        .fetch_all(&pool)
+        .await?;
+        let discovery: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE producer=$1",
+        )
+        .bind(INTAKE_PRODUCER)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(discovery, lists);
 
         let rows: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
             "SELECT org_id, resource_id, payload FROM intelligence_events WHERE producer=$1",
@@ -529,10 +549,13 @@ async fn postgres_maintenance_click_uses_live_authority_and_reconciles() -> anyh
                 "feedbackId":id, "destination":"maintenance", "status":"started", "threadId":thread
             }));
             assert_eq!(maintenance::list(&state, reporter.actor_id, org, project).await?[0]["threadId"], thread.to_string());
+            // Its Discovery intake stays queued for a suggestion that carries the same
+            // feedbackId; starting from the list does not consume it.
             assert_eq!(sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM intelligence_events WHERE producer='studio:signals.feedback'
-                   AND direction='inbox' AND kind='signals.feedback.received' AND state='queued'",
-            ).fetch_one(&pool).await?, 0);
+                   AND direction='inbox' AND kind='signals.feedback.received' AND state='queued'
+                   AND payload->'evidence'->>'feedbackId'=$1",
+            ).bind(id.to_string()).fetch_one(&pool).await?, 1);
             assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM signals_discovery_jobs").fetch_one(&pool).await?, 0);
             Ok(())
         }).await

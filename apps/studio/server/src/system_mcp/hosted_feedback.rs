@@ -427,6 +427,12 @@ async fn accept(
             .map_err(store_failure("destination_lookup"))?
             .ok_or(Refusal::Unavailable)?;
         quota(&mut tx, sender, report.about.unwrap_or(About::Tool)).await?;
+        let intake = super::feedback::discovery_intake(
+            project,
+            operation.clone(),
+            report.about.unwrap_or(About::Tool),
+            payload["evidence"].clone(),
+        );
         let envelope = Envelope {
             resource_id: project,
             producer: maintenance::PRODUCER.into(),
@@ -440,6 +446,9 @@ async fn accept(
             body_digest: None,
         };
         enqueue_in_tx(&mut tx, org, &envelope)
+            .await
+            .map_err(store_failure("enqueue"))?;
+        enqueue_in_tx(&mut tx, org, &intake)
             .await
             .map_err(store_failure("enqueue"))?;
         sqlx::query_scalar("SELECT transaction_timestamp()")

@@ -79,7 +79,10 @@ unavailable. Discovery can propose a Thread for the project to start. A report n
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
 New tool reports show the full description and kind in **Feedback** under
-**Suggested Threads** in that project. The original report retains the source
+**Suggested Threads** in that project. Every report kept there, including one relayed from
+another installation, is also queued for the project's Discovery, which can propose a Thread
+when the project has a Discovery grant. Neither starts work. A report can therefore be started
+twice, from **Feedback** and from its suggestion, both carrying the same `feedbackId`. The original report retains the source
 project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
 The sender can `read feedback/<feedbackId>` for its destination and status, without the
 report text.
