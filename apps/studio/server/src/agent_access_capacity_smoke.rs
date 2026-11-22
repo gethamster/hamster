@@ -33,7 +33,11 @@ pub(crate) struct Member {
     pub(crate) project: Uuid,
 }
 impl Member {
-    pub(crate) async fn send(&self, method: &str, path: &str) -> anyhow::Result<axum::response::Response> {
+    pub(crate) async fn send(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> anyhow::Result<axum::response::Response> {
         let data = json!({"projectId":self.project,"clientId":"other","label":"Capacity"});
         Ok(self
             .app
