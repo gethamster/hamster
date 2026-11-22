@@ -13,7 +13,8 @@ time; `read ontology/<section>` returns one section in full.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
 problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
-person asks to share feedback with this project.
+person asks to share feedback with this project, and `create feedback/supabuild` for their
+words about Supabuild itself.
 
 - `create` makes something new: a Discovery ask, a knowledge document, a retry of a delivery,
   a suggested thread started, a project, an invitation, a role grant, feedback, or a private fact.
@@ -240,19 +241,22 @@ For structured output, say so in `body`, for example "Answer as JSON matching: â
 
 ## feedback
 
+Feedback on the person's work, Supabuild itself or these tools. A person's words about Supabuild itself (broken, clunky, a wish) use `create feedback/supabuild`, also when they ask to tell Hamster, the Supabuild team or support about it. They do not have to ask for a report: when they say Supabuild is not working for them, for example "help, it won't let me sign in", report it in their words, then tell them what the receipt says and keep helping. Never ask for a password, code or token. Use `create feedback` only for feedback they ask to share with this project about their own work, and `create feedback/tools` only for your own trouble with these tools. The `category` on project feedback does not send anything to the people who run this Supabuild installation. A report never starts work by itself. A tool or Supabuild report gets no reply. A charge or a security problem needs an answer, so it is not a report: the person contacts the people who run this Supabuild installation directly.
+
 When the person asks to share feedback with this project, describe what happened,
 what they expected, and how it affected their work. Include a trace ID if they have
 one for the operation in question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this Supabuild installation, not to this project. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, then `rate_limited`. |
+| create | `feedback/supabuild?kind=broken\|confusing\|missing\|idea` | required, up to 2,500 characters and 5,000 bytes as a JSON string | Reports the person's words about Supabuild itself to the people who run this Supabuild installation. `broken`: something failed; `confusing`: something is clunky or hard to follow; `missing`: Supabuild lacks what they need; `idea`: a wish. There is no `tool` field and no image: say in the body which part of Supabuild it is about, in the person's words, for example "search misses documents". Leave out credentials, customer data and private conversation. The words are sent as written: the byte count includes quotes and escapes, line feeds (LF) and tabs are the only control characters allowed (not CR), and a body past either limit is refused, never cut, so ask the person for a shorter report. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from tool reports, then `rate_limited`. |
+| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this Supabuild installation, not to this project. Use this only for your own trouble with these tools. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from Supabuild reports, then `rate_limited`. |
 | read | `feedback` | none | Lists your project feedback newest first, with groups by category and priority and a Studio link. |
 | read | `feedback/<feedbackId>` | none | Reads your report, dated entries, status, duplicate links and any Signals suggestion or started thread. Other members' reports return `not_found`. |
 | create | `feedback/<feedbackId>/entries?key=<key>&type=<type>[&category=<category>&priority=<priority>&status=<status>&duplicateOf=<feedbackId>]` | optional | Appends an entry without changing the original report. Types: `evidence`, `revision`, `status change`, `resolution`, `withdrawal`, `regroup`, `duplicate`. A regroup requires category and priority; a status change requires `new`, `triaged`, `in thread`, `resolved` or `withdrawn`; a duplicate links another of your reports. Evidence and revision entries require a body. |
-| create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
+| create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Use this only when the person asks to share feedback about their own work. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. The category does not send the report to the people who run this Supabuild installation. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
-For a tool report, `read feedback/<feedbackId>` returns where it was recorded
+For a tool report or a Supabuild report, `read feedback/<feedbackId>` returns where it was recorded
 and its status, without the report text.
 
 ## threads

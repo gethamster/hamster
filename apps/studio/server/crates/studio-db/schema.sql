@@ -2010,6 +2010,8 @@ CREATE TABLE public.mcp_feedback (
     image_type text,
     digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    about text DEFAULT 'tool'::text NOT NULL,
+    CONSTRAINT mcp_feedback_about_check CHECK ((about = ANY (ARRAY['tool'::text, 'product'::text]))),
     CONSTRAINT mcp_feedback_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT mcp_feedback_check CHECK (((image_ref IS NULL) = (image_type IS NULL))),
     CONSTRAINT mcp_feedback_client_name_check CHECK ((char_length(client_name) <= 128)),
