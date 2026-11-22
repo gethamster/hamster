@@ -469,8 +469,9 @@ const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// Records an incident on its Signals issue's thread and, with the hand-off's Start work on,
 /// starts work there. Returns what the hand-off member must be told, if anything.
 ///
-/// The issue's newest thread takes each recurrence until that thread's own change merges.
-/// The next recurrence then opens the issue's next thread, unless Signals shows every failing
+/// The issue's newest thread takes each recurrence. With Start work on, it does so only until
+/// that thread's own change merges, since a thread holds one piece of work: the next
+/// recurrence then opens the issue's next thread, unless Signals shows every failing
 /// instance on a revision merged before that change: the fix has not reached them, so the
 /// recurrence joins the merged thread, for up to [`FIX_HOLD`] after the merge. Past it, the
 /// next thread opens and the member is told.

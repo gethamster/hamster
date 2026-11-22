@@ -81,7 +81,7 @@ wins for the projects it names and cannot be changed in Settings. Studio reads b
 on every pass, so neither needs a restart.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
-thread until its change merges (below). Joining does not change the thread's opening text. Studio keeps the
+thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
 not complete, or not recorded. The Discovery thread opens with the analysis,
@@ -109,13 +109,13 @@ other. Who approves and merges the change does not change.
 
 With Start work on, later incidents of an issue join its newest thread until that
 thread's own change is merged; then the next incident opens the issue's next
-thread, since a thread holds one piece of work. Without Start work, every incident
-of an issue joins its newest thread. When every
+thread, since a thread holds one piece of work. When every
 failing source revision on that incident is an Our Git merge Studio recorded
 before the fix, on the fix's repository and branch, the fix has not reached the
 failing instances yet, and the incident joins the merged thread instead. That
 hold lasts 24 hours from the merge; after it, the incident opens the next thread
-and the hand-off member is told. The member is also told when a start is refused
+and the hand-off member is told. Without Start work, every incident of an issue
+joins its newest thread, merged or not. The member is also told when a start is refused
 because they lack edit or approve, or keeps failing for 2 hours; the incident
 keeps its thread without work. Studio tells them through their agent
 connections' webhooks (`setup.updated`, step `signalsHandoff`).

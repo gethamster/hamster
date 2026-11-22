@@ -803,7 +803,7 @@ the supported message-delivery setup succeeds. This optional offer does not wait
 GitHub, repositories or a coding subscription, and does not block other requests.
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) once the person says yes to the
-offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription`, `repositories`, or `signalsHandoff` when an incident on the person's Signals hand-off started no work or opened its issue's next thread), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source`, and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
+offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription`, `repositories`, or `signalsHandoff` when an incident on the person's Signals hand-off started no work or opened its issue's next thread), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source` (`read incidents` for `signalsHandoff`), and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Supabuild settings.
 
 If the host supports neither, explain once that background updates are unavailable.
