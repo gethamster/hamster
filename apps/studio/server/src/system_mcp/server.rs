@@ -664,6 +664,17 @@ impl SystemMcp {
                 .await?
             }
             Ok(tools::Resolved::Call(call))
+                if call.operation() == feedback::SUPABUILD_OPERATION =>
+            {
+                self.feedback(
+                    &call.arguments,
+                    access,
+                    context,
+                    feedback::EntryPoint::Supabuild,
+                )
+                .await?
+            }
+            Ok(tools::Resolved::Call(call))
                 if [
                     feedback::PROJECT_OPERATION,
                     feedback::LIST_OPERATION,
@@ -1601,7 +1612,13 @@ impl SystemMcp {
         context: &RequestContext<RoleServer>,
         entry_point: feedback::EntryPoint,
     ) -> Result<Value, ErrorData> {
-        let report = match feedback::request(arguments) {
+        let parsed = match entry_point {
+            feedback::EntryPoint::Supabuild => feedback::request_supabuild(arguments),
+            feedback::EntryPoint::Canonical | feedback::EntryPoint::Legacy => {
+                feedback::request(arguments)
+            }
+        };
+        let report = match parsed {
             Ok(report) => report,
             Err(refused) => return Ok(refused),
         };

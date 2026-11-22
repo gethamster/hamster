@@ -413,6 +413,7 @@ fn effect(operation: &str) -> Effect {
         | "variables.remove"
         | "secrets.remove"
         | crate::system_mcp::feedback::TOOLS_OPERATION
+        | crate::system_mcp::feedback::SUPABUILD_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION
         | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
@@ -501,6 +502,7 @@ fn search_and_read_split_queries_from_lookups() {
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.create",
@@ -1669,6 +1671,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("read threads returned 500."),
             crate::system_mcp::feedback::TOOLS_OPERATION,
             json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."}),
+        ),
+        (
+            Verb::Create,
+            "feedback/supabuild?kind=confusing".into(),
+            Some("The account site is clunky."),
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+            json!({"kind":"confusing","body":"The account site is clunky."}),
         ),
         (
             Verb::Create,
