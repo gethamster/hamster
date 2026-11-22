@@ -8,7 +8,7 @@ import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
-import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash } from "./signals.mjs";
+import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison } from "./signals.mjs";
 import type { IncidentWork, LegacySignalView, MetricEvidence, ProductEvidence, SignalIssue, SignalRecord } from "./signals-types";
 import { userMessage } from "./api-errors.mjs";
 
@@ -216,7 +216,7 @@ function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; proje
   return <section className="signal-incident-metric" aria-label="Metric evidence">
     <h3>Metric evidence</h3>
     <p><code>{name}</code> · {signalLabel(aggregation)}</p>
-    <p>{format(value)} {displayUnit} · {operator === "gt" ? "Above" : "Below"} threshold of {format(threshold)} {displayUnit}</p>
+    <p>{format(value)} {displayUnit} · {thresholdComparison(operator) || "Against"} threshold of {format(threshold)} {displayUnit}</p>
     <a className={buttonVariants({ size: "sm", variant: "outline" })} href={href}>View metric <ArrowUpRight aria-hidden="true" /></a>
   </section>;
 }

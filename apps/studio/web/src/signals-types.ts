@@ -47,7 +47,7 @@ export type MetricEvidence = SignalWindow & Pick<MetricDescriptor, "name" | "typ
   rule_id: string;
   service: string;
   aggregation: string;
-  operator: "gt" | "lt";
+  operator: string;
   threshold: number;
   value: number;
 };
