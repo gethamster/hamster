@@ -370,58 +370,68 @@ async fn postgres_every_maintenance_report_also_waits_for_discovery_once() -> an
         product["about"] = json!("product");
         let account = user_body("user_1", "product");
         let relayed = [body("hosted-team"), product, account];
-        TEST_MAINTENANCE_PROJECT.scope(target, async {
-            let input = json!({"kind":"broken","body":"Search misses documents."});
-            let report = || crate::system_mcp::feedback::request_supabuild(&input).unwrap();
-            let kept = crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
-            for delivery in &relayed {
-                post(&state, target, delivery, Some(SECRET)).await.unwrap();
-            }
-            let events = || async {
-                let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
-                    "SELECT producer, direction, state, payload FROM intelligence_events
+        TEST_MAINTENANCE_PROJECT
+            .scope(target, async {
+                let input = json!({"kind":"broken","body":"Search misses documents."});
+                let report = || crate::system_mcp::feedback::request_supabuild(&input).unwrap();
+                let kept =
+                    crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
+                for delivery in &relayed {
+                    post(&state, target, delivery, Some(SECRET)).await.unwrap();
+                }
+                let events = || async {
+                    let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+                        "SELECT producer, direction, state, payload FROM intelligence_events
                      WHERE resource_id=$1 ORDER BY producer, cursor",
-                )
-                .bind(owner.project_id)
-                .fetch_all(&pool)
-                .await?;
-                anyhow::Ok(rows)
-            };
-            let first = events().await?;
-            let (lists, intakes): (Vec<_>, Vec<_>) = first
-                .iter()
-                .partition(|row| row.0 == maintenance::PRODUCER);
-            assert_eq!((lists.len(), intakes.len()), (4, 4), "{first:?}");
-            for (list, intake) in lists.iter().zip(&intakes) {
-                assert_eq!((intake.1.as_str(), intake.2.as_str()), ("inbox", "queued"));
-                assert_eq!(intake.3["evidence"], list.3["evidence"]);
-                let about = list.3["evidence"]["about"].as_str().unwrap_or("tool");
-                let (title, summary) = if about == "product" {
-                    (About::Product.title(), About::Product.summary())
-                } else {
-                    (About::Tool.title(), About::Tool.summary())
+                    )
+                    .bind(owner.project_id)
+                    .fetch_all(&pool)
+                    .await?;
+                    anyhow::Ok(rows)
                 };
-                assert_eq!((&intake.3["title"], &intake.3["summary"]), (&json!(title), &json!(summary)));
-            }
+                let first = events().await?;
+                let (lists, intakes): (Vec<_>, Vec<_>) =
+                    first.iter().partition(|row| row.0 == maintenance::PRODUCER);
+                assert_eq!((lists.len(), intakes.len()), (4, 4), "{first:?}");
+                for (list, intake) in lists.iter().zip(&intakes) {
+                    assert_eq!((intake.1.as_str(), intake.2.as_str()), ("inbox", "queued"));
+                    assert_eq!(intake.3["evidence"], list.3["evidence"]);
+                    let about = list.3["evidence"]["about"].as_str().unwrap_or("tool");
+                    let (title, summary) = if about == "product" {
+                        (About::Product.title(), About::Product.summary())
+                    } else {
+                        (About::Tool.title(), About::Tool.summary())
+                    };
+                    assert_eq!(
+                        (&intake.3["title"], &intake.3["summary"]),
+                        (&json!(title), &json!(summary))
+                    );
+                }
 
-            let again = crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
-            assert_eq!((&again["feedbackId"], &again["replayed"]), (&kept["feedbackId"], &json!(true)));
-            for delivery in &relayed {
-                post(&state, target, delivery, Some(SECRET)).await.unwrap();
-            }
-            assert_eq!(events().await?, first);
+                let again =
+                    crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
+                assert_eq!(
+                    (&again["feedbackId"], &again["replayed"]),
+                    (&kept["feedbackId"], &json!(true))
+                );
+                for delivery in &relayed {
+                    post(&state, target, delivery, Some(SECRET)).await.unwrap();
+                }
+                assert_eq!(events().await?, first);
 
-            let items = maintenance::list(&state, owner.actor_id, owner.org_id, owner.project_id).await?;
-            assert_eq!(items.as_array().unwrap().len(), 4, "{items}");
-            assert_eq!(
-                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM signals_discovery_jobs")
-                    .fetch_one(&pool)
-                    .await?,
-                0
-            );
-            anyhow::Ok(())
-        })
-        .await
+                let items =
+                    maintenance::list(&state, owner.actor_id, owner.org_id, owner.project_id)
+                        .await?;
+                assert_eq!(items.as_array().unwrap().len(), 4, "{items}");
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM signals_discovery_jobs")
+                        .fetch_one(&pool)
+                        .await?,
+                    0
+                );
+                anyhow::Ok(())
+            })
+            .await
     })
     .await
 }
@@ -580,9 +590,11 @@ async fn postgres_hosted_feedback_receiver_stores_and_shows_the_text_as_written(
         report["reportedText"] = json!(written);
         let target = Some(owner.project_id);
         post(&state, target, &report, Some(SECRET)).await.unwrap();
-        let stored: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools'")
-            .fetch_one(&pool)
-            .await?;
+        let stored: Value = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools'",
+        )
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(stored["evidence"]["body"], written);
         TEST_MAINTENANCE_PROJECT
             .scope(target, async {

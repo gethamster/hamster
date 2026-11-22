@@ -446,18 +446,16 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 ),
             ],
         );
-        let lists: Vec<Value> = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE producer=$1",
-        )
-        .bind(maintenance::PRODUCER)
-        .fetch_all(&pool)
-        .await?;
-        let discovery: Vec<Value> = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE producer=$1",
-        )
-        .bind(INTAKE_PRODUCER)
-        .fetch_all(&pool)
-        .await?;
+        let lists: Vec<Value> =
+            sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
+                .bind(maintenance::PRODUCER)
+                .fetch_all(&pool)
+                .await?;
+        let discovery: Vec<Value> =
+            sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
+                .bind(INTAKE_PRODUCER)
+                .fetch_all(&pool)
+                .await?;
         assert_eq!(discovery, lists);
 
         let rows: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
