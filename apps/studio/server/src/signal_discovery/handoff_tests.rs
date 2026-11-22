@@ -1,0 +1,194 @@
+//! PostgreSQL contract: the incident hand-off a member turns on in Settings > Telemetry, read
+//! by the worker each pass, refused to members who may not set it, and yielding to the
+//! operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`.
+use super::{handoff, worker};
+use crate::{AppState, auth::CurrentUser, error::AppError};
+use axum::{
+    Json,
+    body::to_bytes,
+    extract::{Path, State},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use uuid::Uuid;
+
+async fn body(response: Response) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(
+        &to_bytes(response.into_body(), 1 << 20).await?,
+    )?)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("signals_handoff", |pool| async move {
+        let state = AppState {
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "signals-handoff".into(),
+                smoke_token: None,
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+            pool,
+        };
+        let (owner, member, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = state.pool.begin().await?;
+        for (id, name) in [(owner, "Project owner"), (member, "Reader")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(id).bind(name).execute(&mut *tx).await?;
+        }
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Shop','shop')")
+            .bind(project).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(member).execute(&mut *tx).await?;
+        let role = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Runs agents',ARRAY['read','create','execute'])")
+            .bind(role).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).bind(role)
+            .execute(&mut *tx).await?;
+        let connect = |actor: Uuid| {
+            let id = Uuid::new_v4();
+            (id, sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Incidents',md5($1::text),now()+interval '30 days')")
+                .bind(id).bind(actor).bind(org).bind(project))
+        };
+        let (own, insert) = connect(owner);
+        insert.execute(&mut *tx).await?;
+        let (theirs, insert) = connect(member);
+        insert.execute(&mut *tx).await?;
+        tx.commit().await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
+                    "organizationId": org, "tenantId": "workspace", "signalsToken": "instance"}})
+                .to_string(),
+            );
+            std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON");
+        }
+        let as_user = |user_id| CurrentUser { user_id, session_id: Uuid::new_v4() };
+        let read = |user_id| handoff::read(State(state.clone()), as_user(user_id), Path((org, project)));
+        let turn_on = |user_id, connection_id: Uuid| {
+            let input = serde_json::from_value(json!({"connectionId": connection_id})).unwrap();
+            handoff::turn_on(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
+        };
+
+        assert_eq!(body(read(owner).await?).await?, json!({"on":false,"canManage":true}));
+        assert!(worker::grants(&state).await?.is_empty());
+
+        // Only the member's own connection, and only a member who manages the project's access.
+        assert!(matches!(turn_on(owner, theirs).await, Err(AppError::Invalid(_))));
+        assert!(matches!(turn_on(member, theirs).await, Err(AppError::Forbidden)));
+
+        let on = body(turn_on(owner, own).await?).await?;
+        assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
+        assert_eq!(on["connection"]["id"], json!(own));
+        assert_eq!(on["turnedOnBy"]["id"], json!(owner));
+        assert_eq!(worker::grants(&state).await?.get(&project), Some(&own), "the worker reads it on its next pass");
+        let shown = body(read(member).await?).await?;
+        assert_eq!((shown["on"].clone(), shown["canManage"].clone()), (json!(true), json!(false)));
+        assert!(matches!(
+            handoff::turn_off(State(state.clone()), as_user(member), Path((org, project))).await,
+            Err(AppError::Forbidden)
+        ));
+
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(project).bind(own).execute(&state.pool).await?;
+        let off = body(handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?).await?;
+        assert_eq!(off, json!({"on":false,"canManage":true}));
+        assert!(worker::grants(&state).await?.is_empty());
+        let cursors: i64 = sqlx::query_scalar("SELECT count(*) FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursors, 0, "turning it on again starts at the current event");
+
+        // The operator's setting for a project wins and cannot be changed from Settings.
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id": project, "grant_id": theirs}]).to_string(),
+            );
+        }
+        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false}));
+        assert!(matches!(turn_on(owner, own).await, Err(AppError::Conflict(_))));
+        assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_reconnecting_moves_only_the_member_handoff() -> anyhow::Result<()> {
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_handoff_reconnect", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (old, _) = member.connect().await?;
+        let (org, actor): (Uuid, Uuid) =
+            sqlx::query_as("SELECT org_id,actor_id FROM agent_connections WHERE id=$1")
+                .bind(old)
+                .fetch_one(&state.pool)
+                .await?;
+        let (member_set, operator_set) = (member.project, Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Operated','operated')")
+            .bind(operator_set).bind(org).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
+            .bind(member_set).bind(org).bind(old).bind(actor).execute(&state.pool).await?;
+        for project in [member_set, operator_set] {
+            sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+                .bind(project).bind(old).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,grant_id) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5)")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(format!("incident:{project}")).bind(old)
+                .execute(&state.pool).await?;
+        }
+
+        let rotated = member
+            .send("POST", &format!("/api/v1/agent-connections/{old}/reconnect"))
+            .await?;
+        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+        let new: Uuid = body(rotated).await?["connection"]["id"].as_str().unwrap().parse()?;
+
+        let grant_of = |table: &'static str, project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(&format!("SELECT grant_id FROM {table} WHERE project_id=$1"))
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        for table in [
+            "signals_discovery_settings",
+            "signals_discovery_cursors",
+            "signals_discovery_jobs",
+        ] {
+            assert_eq!(grant_of(table, member_set).await?, new, "{table} follows the member's hand-off");
+        }
+        for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
+            assert_eq!(
+                grant_of(table, operator_set).await?,
+                old,
+                "{table} of a project the operator set keeps the connection its configuration names"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
