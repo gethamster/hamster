@@ -189,12 +189,24 @@ export interface TeamWorkStatus {
   progress: string | null;
   /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
    * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
-  sourceChanges?: { id: string; repository: string; state: string; branch?: string; sourceBranch?: string | null; requestedBy?: string; raisedBy?: string | null }[];
+  sourceChanges?: {
+    id: string; repository: string; state: string; branch?: string; sourceBranch?: string | null; requestedBy?: string; raisedBy?: string | null;
+    approvedBy?: string; approvedAt?: string;
+    /** The change's own summary: its first commit's subject (`our_git::kept_stats`), once Studio has read it. */
+    subject?: string | null;
+    /** When it was raised, last moved and rejected (`team_work.rs` `attribute`), for the timeline. */
+    raisedAt?: string; updatedAt?: string; rejectedAt?: string;
+  }[];
+  /** When the work last changed state or progress (`team_work.updated_at`). */
+  updatedAt?: string | null;
   /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
   pullRequest?: string | null;
   /** The thread's Delivery results, oldest first (`team_work/completion.rs` `results`): each
    * cites its validation runs and, from level 8 of studio-agent-api, what the status card shows. */
   results?: {
+    fileId?: string;
+    /** When the delivery reported it. */
+    at?: string;
     validationRuns?: { command: string[]; exitCode: number | null }[];
     delivered?: {
       title: string | null;
@@ -205,7 +217,8 @@ export interface TeamWorkStatus {
   /** What the thread's hosted model calls and sandbox time add to the bill (`team_work/spend.rs`); absent with neither. */
   spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 
-  workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
+  /** `observedAt`: when the runtime reported this phase; absent on an observation older than it. */
+  workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean; observedAt?: string } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];
   questions: { id: string; question: string; respondentId: string; answer: string | null; answeredBy: string | null; answeredAt: string | null }[];
   /** The thread's latest environment recovery (`team_work/recovery.rs::latest`). */
@@ -257,6 +270,10 @@ export interface KnowledgeProposal {
   headRevision: string | null;
   applicability: string;
   file: { id: string; path: string; content: string };
+  /** When this revision was published, and when and by whom it was accepted (`acceptance.rs` `proposals`). */
+  proposedAt?: string | null;
+  acceptedAt?: string | null;
+  acceptedBy?: string | null;
 }
 
 /** The commit, preview and validation ids a delivery readback ties a preview or acceptance to. */
@@ -322,6 +339,9 @@ export interface ThreadDetail extends ThreadFields {
   acceptedKnowledge?: AcceptedKnowledge[];
   /** The local sessions working on the thread, from joining it; absent where Studio does not record them. */
   localSessions?: LocalSession[];
+  /** The conversation with Chief that opened the thread (`projection.rs` `origin`); its id only
+   * for a reader who may read it. Absent or null for a thread not opened from one. */
+  origin?: { conversationId: string | null; at: string; by: string | null } | null;
 }
 
 /** A member working on a thread from a local session (Claude Code, Codex) on a repository and branch. */
@@ -330,6 +350,8 @@ export interface LocalSession {
   name?: string;
   repository?: string;
   branch?: string;
+  /** When the session joined. */
+  at?: string;
 }
 
 /** What a conversation is about when it is not a thread's own or a discussion. */

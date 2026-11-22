@@ -1,0 +1,168 @@
+// The thread page's timeline: what happened around the thread, as lines placed among its
+// messages by time. Built only from the thread's detail (`workspace/projection.rs`) and its
+// work status (`team_work.rs` `status_with`); nothing here asks for more. A line without a
+// time it can be placed at is left out, except an open question, which waits at the end.
+import { timelineIndex } from './timeline-placement.mjs';
+import { repositoryLabel } from './repository-label.mjs';
+import { changeTitle, changeOrigin } from './change-title.mjs';
+import { memberName } from './member-name.mjs';
+import { startImageLine } from './start-image.mjs';
+import { displayTitle } from './display-title.mjs';
+import { splitFrontmatter } from './markdown.mjs';
+import { knowledgeHash } from './knowledge.mjs';
+
+const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
+const changeHref = (projectId, id) => projectId ? `#releases?${new URLSearchParams({ project: projectId, change: id })}` : null;
+
+/** The conversation with Chief that opened the thread. */
+function origin(thread) {
+  const start = thread.origin;
+  if (!start || !valid(start.at)) return [];
+  const by = start.by ? `${start.by}'s conversation with Chief` : 'a conversation with Chief';
+  return [{ key: 'origin', kind: 'origin', at: start.at, text: `Started from ${by}`, conversationId: start.conversationId ?? null }];
+}
+
+/** Each local session that joined the thread. */
+function sessions(thread) {
+  return (Array.isArray(thread.localSessions) ? thread.localSessions : []).filter(session => session && valid(session.at)).map(session => {
+    const where = [session.repository && repositoryLabel(session.repository), session.branch].filter(Boolean).join(' ');
+    return {
+      key: `session:${session.memberId ?? ''}:${session.branch ?? ''}`, kind: 'person', at: session.at,
+      text: `${session.name || 'A teammate'} joined from a local session${where ? ` on ${where}` : ''}`,
+    };
+  });
+}
+
+/** Each delivery sandbox start, with the image it started from. */
+function starts(work) {
+  return (work?.startImages ?? []).filter(start => start && valid(start.at)).map(start => ({
+    key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', at: start.at, text: 'Delivery sandbox started',
+    detail: startImageLine(start), title: start.image,
+  }));
+}
+
+/** The delivery sandbox's last reported pause; earlier pauses are not recorded. */
+function pause(work) {
+  const workspace = work?.workspace;
+  if (work?.state === 'stopped' || workspace?.phase !== 'suspended' || !valid(workspace.observedAt)) return [];
+  return [{ key: `pause:${workspace.generation ?? 0}`, kind: 'sandbox', at: workspace.observedAt, text: 'Delivery sandbox paused', detail: 'Private draft saved' }];
+}
+
+/** Each result a delivery reported, with its title, its own words and the checks it cites. */
+function results(work) {
+  return (work?.results ?? []).filter(result => result && valid(result.at)).map(result => {
+    const delivered = result.delivered ?? null;
+    const checks = (result.validationRuns ?? [])
+      .filter(run => Array.isArray(run.command) && run.command[0] !== 'system')
+      .map(run => ({ command: run.command.join(' '), passed: run.exitCode === 0 }));
+    return {
+      key: `result:${result.fileId ?? result.at}`, kind: 'result', at: result.at,
+      text: delivered?.title ? `Delivery finished: ${delivered.title}` : 'Delivery finished',
+      details: delivered?.details ?? null, checks,
+      repositories: (delivered?.repositories ?? []).map(repository => ({ ...repository, commit: String(repository.commit ?? '').slice(0, 7) })),
+    };
+  });
+}
+
+/** A stop or failure ends the work at its last update. */
+function ending(work) {
+  if (!valid(work?.updatedAt) || !['stopped', 'failed'].includes(work?.state)) return [];
+  return [{ key: `end:${work.state}`, kind: 'sandbox', at: work.updatedAt, text: work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed' }];
+}
+
+/** Each change's moves: raised, then merged, rejected or held. */
+function changes(thread) {
+  const work = thread.teamWork;
+  return (work?.sourceChanges ?? []).flatMap(change => {
+    const title = changeTitle(change, work, thread.title);
+    const href = changeHref(thread.projectId, change.id);
+    const from = changeOrigin(change);
+    const line = (suffix, at, text) => valid(at) ? [{ key: `change:${change.id}:${suffix}`, kind: 'change', at, text, change: title, href }] : [];
+    const raisedBy = from.raisedBy ?? change.requestedBy;
+    return [
+      ...line('raised', change.raisedAt, `${raisedBy ? `${raisedBy} raised` : 'Raised'} a change`),
+      ...(change.state === 'merged' ? line('merged', change.approvedAt ?? change.updatedAt, `${change.approvedBy ? `${change.approvedBy} merged` : 'Merged'} a change`) : []),
+      ...(change.state === 'rejected' ? line('rejected', change.rejectedAt ?? change.updatedAt, 'Change rejected') : []),
+      ...(change.state === 'held' ? line('held', change.updatedAt, 'Change held: its base branch moved') : []),
+    ];
+  });
+}
+
+/** Each knowledge document the thread published, and each proposal brought to it and accepted. */
+function knowledge(thread) {
+  const documents = (thread.records?.artifacts ?? []).filter(artifact => valid(artifact.at)).map(artifact => ({
+    key: `knowledge:${artifact.id}`, kind: 'knowledge', at: artifact.at,
+    text: 'Published knowledge', change: displayTitle({ title: artifact.title, path: artifact.path }, 'Document'), artifactId: artifact.id, href: null,
+  }));
+  const proposals = (thread.knowledgeProposals ?? []).flatMap(proposal => {
+    const title = proposalTitle(proposal);
+    const href = thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null;
+    const line = (suffix, at, text) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href }] : [];
+    return [
+      ...line('proposed', proposal.proposedAt, 'Proposed knowledge'),
+      ...line('accepted', proposal.acceptedAt, `${proposal.acceptedBy ? `${proposal.acceptedBy} accepted` : 'Accepted'} knowledge`),
+    ];
+  });
+  return [...documents, ...proposals];
+}
+
+/** A proposal's title from its frontmatter, else its file name. */
+function proposalTitle(proposal) {
+  const title = splitFrontmatter(proposal.file?.content ?? '').meta.find(([key]) => key === 'title')?.[1];
+  return title || String(proposal.file?.path ?? '').split('/').pop() || 'Document';
+}
+
+/**
+ * The delivery sandbox's questions: an answered one at its answer, with both; an open one at the
+ * end, with who it waits for. The question's own time is not recorded.
+ */
+function questions(thread) {
+  const work = thread.teamWork;
+  return (work?.questions ?? []).flatMap(question => {
+    if (question.answer != null) {
+      return valid(question.answeredAt) ? [{
+        key: `question:${question.id}`, kind: 'question', at: question.answeredAt, question: question.question,
+        answer: question.answer, answeredBy: memberName(thread.members, question.answeredBy),
+      }] : [];
+    }
+    const waiting = work?.state !== 'stopped' && work?.state !== 'failed';
+    return [{
+      key: `question:${question.id}`, kind: 'question', at: null, question: question.question, answer: null,
+      waitingFor: waiting ? memberName(thread.members, question.respondentId, 'an authorized teammate') : null,
+    }];
+  });
+}
+
+/** Every line, oldest first; an open question last. */
+export function timelineEvents(thread) {
+  if (!thread) return [];
+  const work = thread.teamWork;
+  const timed = [
+    ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(work),
+    ...changes(thread), ...knowledge(thread), ...questions(thread),
+  ];
+  return [
+    ...timed.filter(event => event.at).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+    ...timed.filter(event => !event.at),
+  ];
+}
+
+/**
+ * Where each line goes among `messages` (see `timelineIndex`): the thread's start always first,
+ * since Chief opens the thread with its first message; an untimed line last.
+ */
+export function timelinePlacements(messages, events) {
+  return events.map(event => ({
+    event, index: event.kind === 'origin' ? 0 : event.at ? timelineIndex(messages, event.at) : messages.length,
+  }));
+}
+
+/** A line's time as a reader scans it: the time today, else the day and time. */
+export function eventTime(at, now = new Date()) {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '';
+  const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  if (date.toDateString() === now.toDateString()) return time;
+  const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return `${day}, ${time}`;
+}

@@ -45,6 +45,7 @@
     "test:project-switcher": "node tests/project-switcher.browser.mjs",
     "test:thread-artifact-list": "node tests/thread-artifact-list.browser.mjs",
     "test:thread-artifacts": "node tests/thread-artifacts.browser.mjs",
+    "test:thread-timeline": "node tests/thread-timeline.browser.mjs",
     "test:lifecycle-composers": "node tests/lifecycle-composers.browser.mjs",
     "test:thread-actions": "node tests/thread-actions.browser.mjs",
     "test:thread-outcomes": "node tests/thread-outcomes.browser.mjs",
