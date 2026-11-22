@@ -96,7 +96,9 @@ async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let app = app().await?;
     let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
     let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
-    for body in [INITIALIZE, root, subscription] {
+    // Without a connection, a report from a person who cannot sign in is challenged like any call.
+    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/supabuild?kind=broken","body":"Help, it won't let me sign in."}}}"#;
+    for body in [INITIALIZE, root, subscription, report] {
         let missing = app.clone().oneshot(post(body, &[])).await?;
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
