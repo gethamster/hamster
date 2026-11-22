@@ -810,7 +810,7 @@ fn incident_evidence(value: &Value, metric: Value) -> Value {
     let mut evidence = json!({"incident":incident,"metric":metric});
     let product = &value["evidence"]["product"];
     let errors = if product.is_object() {
-        evidence["product"] = product_evidence(product);
+        evidence["product"] = product_evidence(product, &value["evidence"]["value"]);
         product
     } else {
         &value["evidence"]["fleet"]
@@ -821,9 +821,10 @@ fn incident_evidence(value: &Value, metric: Value) -> Value {
     evidence
 }
 
-/// The route a product incident describes, its status class, and its request count in the
-/// failing minute.
-fn product_evidence(product: &Value) -> Value {
+/// The route a product incident describes, its status class, and its total and failed
+/// request counts in the failing minute. The failed count comes from the incident's failure
+/// share, as on the incident page.
+fn product_evidence(product: &Value, failure_share: &Value) -> Value {
     let mut item = serde_json::Map::new();
     for (key, limit) in [("route", 200), ("status_class", 8)] {
         if let Some(value) = product[key].as_str() {
@@ -834,7 +835,11 @@ fn product_evidence(product: &Value) -> Value {
         }
     }
     if let Some(requests) = product["requests"].as_u64() {
-        item.insert("requests".into(), json!(requests));
+        item.insert("total_requests".into(), json!(requests));
+        if let Some(share) = failure_share.as_f64() {
+            let failed = (share * requests as f64).round() as u64;
+            item.insert("failed_requests".into(), json!(failed));
+        }
     }
     Value::Object(item)
 }
@@ -1203,7 +1208,7 @@ mod tests {
         let incident = json!({
             "id":"incident","kind":"service.http_5xx","status":"open","service":"checkout",
             "scope":"product","environment":"production",
-            "evidence":{"product":{"route":"POST /orders","status_class":"5xx","requests":40,
+            "evidence":{"value":0.1,"product":{"route":"POST /orders","status_class":"5xx","requests":40,
                 "errors":[{"error_type":"TypeError","release":"web@1.4.2",
                     "source_revision":revision,"trace_id":"c".repeat(32),"group_id":group,
                     "count":12,"first_seen":"2026-11-22T01:00:00Z","last_seen":"2026-11-22T01:01:00Z"},
@@ -1213,7 +1218,7 @@ mod tests {
         let evidence = incident_evidence(&incident, Value::Null);
         assert_eq!(
             evidence["product"],
-            json!({"route":"POST /orders","status_class":"5xx","requests":40})
+            json!({"route":"POST /orders","status_class":"5xx","total_requests":40,"failed_requests":4})
         );
         let errors = &evidence["error_diagnostics"]["items"];
         assert_eq!(errors[0]["release"], "web@1.4.2");
