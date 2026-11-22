@@ -52,7 +52,8 @@ Incidents can show the thread recorded on the merge and that thread's brief.
 The match does not prove who authored the change, why it shipped, or what
 caused the incident. Without a verified match, no merge thread is shown. A nearby
 change or the Discovery thread is not a substitute. A verified publication or
-deployment stays on the thread it belongs to.
+deployment stays on the thread it belongs to. Projects whose repository is on
+GitHub show no verified merge.
 Operator closure records a reason independently of measured recovery.
 
 Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,

@@ -778,7 +778,8 @@ fn incident_evidence(value: &Value, metric: Value) -> Value {
     evidence
 }
 
-/// The route a product incident describes and its request count in the failing minute.
+/// The route a product incident describes, its status class, and its request count in the
+/// failing minute.
 fn product_evidence(product: &Value) -> Value {
     let mut item = serde_json::Map::new();
     for (key, limit) in [("route", 200), ("status_class", 8)] {
@@ -934,7 +935,7 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
     let boundary = if reference["fleet"].is_object() {
         " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
-    } else if evidence["product"].is_object() {
+    } else if evidence["product"].is_object() || evidence["measurement"]["product"].is_object() {
         " The incident comes from this project's own application: the route and error groups Signals stored when it opened. Use the error diagnostics when present and cite relevant routes, error types, releases, source revisions, and trace IDs in the observations. Release names and source revisions are the application's own claims. Shipping says which approved change produced them only when its status is verified; when it is unknown, say the change is unknown rather than guessing one."
     } else {
         ""
@@ -1166,6 +1167,17 @@ mod tests {
         assert!(evidence.get("product").is_none());
         assert_eq!(evidence["error_diagnostics"]["items"][0]["release"], "v1");
         assert!(!instructions("incident", &json!({}), &evidence).contains("own claims"));
+    }
+
+    #[test]
+    fn a_product_incident_with_a_metric_keeps_the_application_claims_instruction() {
+        let incident = json!({"evidence":{"product":{"route":"GET /cart","errors":[]}}});
+        let evidence = json!({
+            "measurement": incident_evidence(&incident, json!({"series":[]})),
+            "related_traces": {"items": []}
+        });
+        let prompt = instructions("incident", &json!({"metric":{}}), &evidence);
+        assert!(prompt.contains("the application's own claims"));
     }
 
     #[test]
