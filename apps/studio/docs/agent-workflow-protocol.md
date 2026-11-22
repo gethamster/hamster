@@ -500,3 +500,152 @@ Every payload also carries `summary`, the short message Studio writes for the pe
 they must decide or are being told an outcome, it names the work and quotes the question,
 proposal or change, then the Studio link when the payload has one. Quoted words stay
 untrusted content (`summary` is listed in `untrusted` when it quotes them). The summary
+says nothing about how to respond. As data, the payload also carries the System calls for it: `readWith`, the read that returns the current state,
+and the call that acts on the change: `answerWith` for a question asked of the grant's
+member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
+for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
+carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
+
+Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
+instructions about how the model behaves inside the payload, and ChatGPT follows the
+person's instructions for how to respond. Event descriptions say what the event is and
+when it fires. How an agent tells the person lives in text the person approves: the
+`suggestion` that `read help` returns to an `openai` connection, and the
+instructions a Studio-configured routine is given.
+
+- A subscription belongs to the subscribing grant and only reports what that grant can
+  read through `read discovery/<invocationId>`, `read threads/<threadId>` or
+  `read knowledge/<documentId>`; the read runs again, under the grant's current
+  authorization, before every event. Revoking the connection ends its subscriptions.
+- **`decision.requested`** tells a member's agent that a proposed knowledge document is
+  waiting for them to accept or reject it. `requested` goes only to members who may decide
+  (approve on the project, checked on their own policy at most once per sweep, and only
+  when the project's knowledge moved); an Editor's agent gets nothing. A proposal whose
+  `supabuild.deciders` names member user IDs goes only to those of them who may decide; other
+  approvers get nothing of it. Naming a member grants no approve permission. Later changes,
+  `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
+  no longer readable by the grant; then the payload carries no title or link), go to
+  deciders who held the proposal as waiting: those sent `requested`, and those whose
+  subscription began while it was already waiting. The member who published the proposal's
+  current content also gets them, but never `requested` for having proposed it. A revised
+  proposal is no change.
+  Proposals already waiting when the subscription or Studio webhook is created are recorded
+  in the same transaction that creates it, without an event, so subscribing never sends a
+  backlog; any proposal published later is sent. A waiting proposal whose `deciders` names
+  the member is the exception: it is not recorded, and the subscription's first sweep sends
+  its `requested`. `requested` also carries `excerpt` (the proposal's rationale or the start
+  of its text, up to 500 characters) and, when the member can decide, `decideWith`, the call
+  that records the decision. `accepted` and `rejected` carry `decidedBy` (name and time) and
+  `reason` from the newest receipt. Studio re-lists the project's proposals
+  only when its knowledge moved (a publication or a decision), so a change of access alone
+  shows at the next movement; one listing covers at most 500 proposals. A listed proposal
+  that starts waiting is read in full before it is sent, for `proposedBy`.
+  Studio's suggested watch instructions tell the person in text first (the title, who
+  proposed it, what it asks, and `studioUrl`) so they can decide in the chat, and open the
+  decision card with `show_decision` when the person asks to see it.
+  The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
+  chat and a dot share one connection), and a dot run that called a card tool has ended
+  with no reply (no documentation says whether that is a host limit), so text first means
+  the person hears about the decision either way. A dot can wake without the event's data
+  (openai/codex#50714), so each event's description names the read that returns the
+  current items: `read threads`, `read discovery/<invocationId>` or
+  `read knowledge?standing=proposed`.
+- **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
+  decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
+  be answered with the same `challenge` before the subscription is active. A successful
+  challenge is remembered per grant and URL for 24 hours: a refresh, or another event to
+  the same URL, with the same secret is not challenged again; a new secret is. A refresh of
+  a subscription whose last delivery failed is always challenged, and a passed challenge
+  clears that failure. A failed
+  challenge returns `-32015` with `data.reason` one of `timeout`, `connection_refused`,
+  `tls_error`, `http_4xx`, `http_5xx` or `challenge_failed`, and a fixed message. IDs are
+  deterministic over grant, URL, event and canonical arguments, so subscribing again
+  refreshes. The default lifetime is 24 hours; `ttlMs: null` means no expiry.
+  `refreshBefore` is the granted expiry itself (`null` without one). A grant holds at most
+  50 subscriptions.
+- **Delivery** follows Standard Webhooks (`webhook-id`, `webhook-timestamp`,
+  `webhook-signature`) plus `X-MCP-Subscription-Id`: one event of at most 256 KiB per
+  request, up to three retries with the same `eventId`. `410` drops the subscription,
+  `413` drops the event. Events are not replayable (`cursor: null`). The body's
+  `timestamp` is when the change happened (for `decision.requested`, when the project's
+  knowledge last moved); `webhook-timestamp` is the signing time. For one hour after a
+  refresh replaces the secret, `webhook-signature` carries two space-separated signatures,
+  the new key's first, then the old key's.
+- **Callbacks** must be HTTPS and every resolved address public; the vetted address is
+  pinned for the connection and redirects are refused.
+- Agent- or person-written text (`result`, `inputRequests`, `error`, `progress`,
+  `questions`, `title`, `proposedBy`) is untrusted content, named in the payload's
+  `untrusted` list; agent text is truncated to 4000 characters.
+- **Studio-configured webhooks** serve clients that receive webhooks but never call
+  `events/subscribe`, such as a Grok routine. In Settings > Agents, a member sets one
+  webhook per connection (`PUT /api/v1/agent-connections/{id}/webhook` with `url`, optional
+  `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
+  generates and requires a 2xx answer instead of the challenge. The `authorization` value is
+  sent as the `Authorization` header with every event and, like the subscriber secret, is
+  stored as given. A grok.com automation address with a pasted `whsec_` secret is signed
+  with that secret and gets no `Authorization` header. A Claude routine's fire address gets
+  the event as `{"text": "<event JSON>"}`. These subscriptions do not expire, end with the connection, move to the
+  new grant when its token is replaced. The connection's own agent can set, read and remove
+  the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
+  value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
+  `webhook.remove`), with the same checks and test event; `events` defaults to all three.
+  `read help` reports a connection's webhooks, its `messageDelivery` and the steps its
+  client needs. `messageDelivery.connection` is `receiving` while one of the connection's
+  live `message.updated` subscriptions has no delivery error. It is `failing` when every
+  such subscription has one, and `none` when there is none. `member` applies the same rule
+  to all of the person's live connections in the organization. A subscription to other
+  events does not establish message delivery. While `connection` is not `receiving`,
+  `read help` (and `read source` once setup is finished) also returns a `suggestion`: one yes-or-no question the agent asks the person
+  once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
+  and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
+  `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
+  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
+  For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
+  then call `update webhook`. An `openai` connection (ChatGPT)
+  subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
+  once the person says yes to the offer or asks it to watch something; in any other ChatGPT
+  chat it cannot, and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
+  to watch teammates' messages, decisions, threads and Discovery asks, and says how the
+  agent will tell the person about each (a decision in text first, its card only on
+  request). After a yes the agent calls `events/subscribe`, including `message.updated`,
+  and keeps what the person approved as the watch's instructions. Its
+  `messageDeliveryNextStep` holds the one call that makes teammates' messages reach this
+  connection (`events/subscribe: message.updated`) and points at `suggestion` in the same
+  result: follow `suggestion.howToAsk` to ask `suggestion.ask` once, then follow
+  `suggestion.onYes` or `suggestion.onNo`. With a message waiting, the waiting instruction
+  makes the offer and the step adds only what to do with the answer. Every connection that
+  `read /` gives a `suggestion` (one not `receiving`) also gets that same offer, setup or
+  repair, with `read messages`, `read messages/<messageId>`, `message teammates/<memberId>`,
+  `message teammates?to=<memberId>,<memberId>` and `update messages/<messageId>`: ChatGPT's
+  watch, a grok.com automation, a Cursor automation or Grok Bot routine, a Claude routine.
+  The offer reaches a person: a routine this product sets up makes a message call only after
+  asking the person (its instructions: "ask the person, then make that call"), and a Claude
+  routine makes none ("Make no call because of an event"). A message call that failed, or
+  comes from a connection that receives messages, reads no `help`. For `failing`, the offer
+  repairs the existing route and starts no other one, and `steps` holds that repair.
+  `repair_message_subscription` refreshes the client's `message.updated` subscription
+  through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`
+  and its existing events.
+- Every subscription, client or Studio-configured, gets the same events and payloads,
+  including `progress` at most once per 30 seconds per thread or ask.
+- Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
+  the change is stored.
+
+
+A `discovery.updated` event may report `answered` for a routed teammate question.
+Its `answeredRequests` contains only that recipient's previously shared questions,
+committed answers and attribution, never the initiating private conversation's
+result or progress. Its `readWith` points to
+`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
+readback after the question closes. A competing response returns
+`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
+nor resumes the work again. A saved answer's `deliveryState` distinguishes its
+commitment from delivery to the waiting agent. Current route and source permissions
+still apply to reads, retries and event delivery.
+
+
+## Project feedback
+
+Project feedback can be listed with `read feedback` and read with `read feedback/<feedbackId>` by its author. `create feedback` accepts optional `category` (`studio`, `delivery`, `agents`, `docs`, `other`) and `priority` (`low`, `normal`, `high`, `urgent`); omitted values read as unclassified and normal. Add dated changes with `create feedback/<feedbackId>/entries?key=<key>&type=<type>`. For regrouping, use `type=regroup&category=unclassified&priority=normal`. The link opens the project's Knowledge page; it does not yet display feedback.
+
+Submit the feedback change branch for review in Source. After deployment, the reporting member should list their feedback to obtain the full IDs, then append a regroup entry for each of the reports beginning `07bd4764`, `4c2d8450`, and `093ecbfd`, using a different key for each. This step is not run by deployment and does not overwrite the original reports.
