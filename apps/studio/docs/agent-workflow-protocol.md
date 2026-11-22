@@ -29,24 +29,52 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-Use `create feedback/tools?kind=broken|confusing|missing|idea` with a report in
-`body`. Call it once per problem when a Supabuild tool errors, returns something wrong or
-confusing, lacks what the task needs, or has a misleading description, and when the person
-asks to report a tool problem. The call optionally names the operation with `tool`. The
-older `submit_feedback` call still takes `expected`, `error` and `image` (base64 `data`
-with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores that image
-in knowledge object storage.
+Use `create feedback/supabuild?kind=broken|confusing|missing|idea` with the person's words in
+`body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
+they ask to tell Hamster, the Supabuild team or support. The person does not have to ask for a
+report: "help, it won't let me sign in" is one. The assistant never asks for a password, code or
+token, and tells the person what the receipt says. A report gets no reply. A charge or a security
+problem needs an answer, so it is not a report: the person contacts the people who run this
+Supabuild installation directly. Use
+`create feedback/tools?kind=broken|confusing|missing|idea` once per problem
+only for the assistant's own trouble with these tools: a tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description. That call optionally names
+the operation with `tool`. The older `submit_feedback` call still takes `expected`, `error` and
+`image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
+that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
+image, so its body names the part of Supabuild in the person's words, for example "search misses
+documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
+recorded: at most 2,500 characters and at most 5,000 bytes as a JSON string (the quotes and each
+escape count), with no control characters other than line feeds (LF) and tabs; a CR, so also a
+CRLF line break, is refused. A body past either limit is refused before anything is recorded, so
+the assistant can ask the person for a shorter report; nothing is cut.
 Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
 client and the MCP client's name and version, and audits the call as `feedback.send`.
-An identical report from the same member and project within a day
-is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+The row's `about` is `tool` or `product`. An identical report with the same `about` from the same
+member and project within a day is recorded once, and a member may send 20 an hour for each
+`about` (`rate_limited` past that). A tool report keeps the same fingerprint it had before `about`
+existed, so a retry across an upgrade is still recorded once.
+The receipt's `message` says where the report went: to a maintenance project, waiting to be sent
+to the people who run this Supabuild installation (with delivery not confirmed: an earlier attempt
+may already have reached them), delivered to them, not confirmed, or saved on
+this installation only. For a tool report it then says to carry on with the task; for a product
+report it tells the assistant to tell the person where it went and that a report gets no reply.
+Only a status that can still change (waiting to be sent, not confirmed) points to
+`read feedback/<feedbackId>`.
+When a product report is saved on this installation only, because nothing is set up to send it or
+the relay refused it for good and no earlier attempt may have delivered it, the receipt and
+`read feedback/<feedbackId>` also tell the assistant to say: "For help, contact the people who run
+this Supabuild installation." If an earlier attempt may have delivered it, the status stays
+`not_confirmed` and this sentence is not added.
 
-To share feedback with the connected project, use `create` with
-`feedback?key=<key>[&traceId=<traceId>]` and a report of up to 4,000 characters.
+To share feedback the person asks to give this project about their own work, use `create` with
+`feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` and a report of up to 4,000 characters.
 Studio records the report and returns `feedbackId` and `replayed`. Retries with
-the same key and input return the same report. Studio attaches a trace reference
+the same key and input return the same report. The category does not send the report to the
+people who run this Supabuild installation.
+Studio attaches a trace reference
 after verifying it in that project and accepts the report when trace data is
-unavailable. Discovery can propose a Thread for the project to start.
+unavailable. Discovery can propose a Thread for the project to start. A report never starts work by itself.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
@@ -86,7 +114,8 @@ is older than the relay, the tenant manager
 answers its refusal as a retryable failure, so the instance sends the report again for up to 7
 days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
 sent before `about` and the account sender is still accepted, so tool reports keep flowing at
-every step.
+every step. This wire is not in `contracts/interfaces.json`: the account site and tenant manager
+release from oss-dashboard, outside the System release set, so the order above is the record.
 Accepted feedback goes to the project named by
 `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list, labelled
 **Tool** or **Product**, with its sender labelled `Installation <id>`, `Account user <id>`, or
@@ -99,13 +128,24 @@ project it refuses new reports as `unavailable`. A retry of a report it already 
 gets the original receipt, including a retry that adds `"about":"tool"` or leaves it out; the
 same report ID with different content, or another `about`, is refused as `conflict`.
 
-A managed installation without an active maintenance project queues new tool reports for
-its hosted operators and sends them through the account site, whose tenant manager relays
-them to the receiver above with an ID token for its own service account, fetched from the
-metadata server for the receiver's origin.
-A report carries its ID, time, build revision, normalized operation, kind and the text as
+A managed installation without an active maintenance project queues new tool reports and product
+reports for the people who run this Supabuild installation and sends them through the account site,
+whose tenant manager relays them to the receiver above with an ID token for its own service account,
+fetched from the metadata server for the receiver's origin.
+A tool report's body omits `about`. A product report sends `"about":"product"`. The body also
+carries its ID, time, build revision, normalized operation, kind and the text as
 written, without the local connection or attachment details. Project feedback stays on
 the installation. An installation without managed platform bindings sends nothing.
+
+The call is `feedback/supabuild` because that is the name an assistant recognises; stored and
+wire data say `product`, so the value does not depend on the product's name. Product reports
+keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
+operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
+that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
+names is the relay's name. Since 21 November it also carries product reports and reports from
+people on the account site, told apart by `about` and by `installationId` versus
+`origin`/`userId`. `create feedback/supabuild` sends `about: product` on the relay, the same value
+the account site's `send_feedback` sends when it has no `tool`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
@@ -458,152 +498,3 @@ Every payload also carries `summary`, the short message Studio writes for the pe
 they must decide or are being told an outcome, it names the work and quotes the question,
 proposal or change, then the Studio link when the payload has one. Quoted words stay
 untrusted content (`summary` is listed in `untrusted` when it quotes them). The summary
-says nothing about how to respond. As data, the payload also carries the System calls for it: `readWith`, the read that returns the current state,
-and the call that acts on the change: `answerWith` for a question asked of the grant's
-member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
-for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
-carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
-
-Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
-instructions about how the model behaves inside the payload, and ChatGPT follows the
-person's instructions for how to respond. Event descriptions say what the event is and
-when it fires. How an agent tells the person lives in text the person approves: the
-`suggestion` that `read help` returns to an `openai` connection, and the
-instructions a Studio-configured routine is given.
-
-- A subscription belongs to the subscribing grant and only reports what that grant can
-  read through `read discovery/<invocationId>`, `read threads/<threadId>` or
-  `read knowledge/<documentId>`; the read runs again, under the grant's current
-  authorization, before every event. Revoking the connection ends its subscriptions.
-- **`decision.requested`** tells a member's agent that a proposed knowledge document is
-  waiting for them to accept or reject it. `requested` goes only to members who may decide
-  (approve on the project, checked on their own policy at most once per sweep, and only
-  when the project's knowledge moved); an Editor's agent gets nothing. A proposal whose
-  `supabuild.deciders` names member user IDs goes only to those of them who may decide; other
-  approvers get nothing of it. Naming a member grants no approve permission. Later changes,
-  `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
-  no longer readable by the grant; then the payload carries no title or link), go to
-  deciders who held the proposal as waiting: those sent `requested`, and those whose
-  subscription began while it was already waiting. The member who published the proposal's
-  current content also gets them, but never `requested` for having proposed it. A revised
-  proposal is no change.
-  Proposals already waiting when the subscription or Studio webhook is created are recorded
-  in the same transaction that creates it, without an event, so subscribing never sends a
-  backlog; any proposal published later is sent. A waiting proposal whose `deciders` names
-  the member is the exception: it is not recorded, and the subscription's first sweep sends
-  its `requested`. `requested` also carries `excerpt` (the proposal's rationale or the start
-  of its text, up to 500 characters) and, when the member can decide, `decideWith`, the call
-  that records the decision. `accepted` and `rejected` carry `decidedBy` (name and time) and
-  `reason` from the newest receipt. Studio re-lists the project's proposals
-  only when its knowledge moved (a publication or a decision), so a change of access alone
-  shows at the next movement; one listing covers at most 500 proposals. A listed proposal
-  that starts waiting is read in full before it is sent, for `proposedBy`.
-  Studio's suggested watch instructions tell the person in text first (the title, who
-  proposed it, what it asks, and `studioUrl`) so they can decide in the chat, and open the
-  decision card with `show_decision` when the person asks to see it.
-  The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
-  chat and a dot share one connection), and a dot run that called a card tool has ended
-  with no reply (no documentation says whether that is a host limit), so text first means
-  the person hears about the decision either way. A dot can wake without the event's data
-  (openai/codex#50714), so each event's description names the read that returns the
-  current items: `read threads`, `read discovery/<invocationId>` or
-  `read knowledge?standing=proposed`.
-- **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
-  decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
-  be answered with the same `challenge` before the subscription is active. A successful
-  challenge is remembered per grant and URL for 24 hours: a refresh, or another event to
-  the same URL, with the same secret is not challenged again; a new secret is. A refresh of
-  a subscription whose last delivery failed is always challenged, and a passed challenge
-  clears that failure. A failed
-  challenge returns `-32015` with `data.reason` one of `timeout`, `connection_refused`,
-  `tls_error`, `http_4xx`, `http_5xx` or `challenge_failed`, and a fixed message. IDs are
-  deterministic over grant, URL, event and canonical arguments, so subscribing again
-  refreshes. The default lifetime is 24 hours; `ttlMs: null` means no expiry.
-  `refreshBefore` is the granted expiry itself (`null` without one). A grant holds at most
-  50 subscriptions.
-- **Delivery** follows Standard Webhooks (`webhook-id`, `webhook-timestamp`,
-  `webhook-signature`) plus `X-MCP-Subscription-Id`: one event of at most 256 KiB per
-  request, up to three retries with the same `eventId`. `410` drops the subscription,
-  `413` drops the event. Events are not replayable (`cursor: null`). The body's
-  `timestamp` is when the change happened (for `decision.requested`, when the project's
-  knowledge last moved); `webhook-timestamp` is the signing time. For one hour after a
-  refresh replaces the secret, `webhook-signature` carries two space-separated signatures,
-  the new key's first, then the old key's.
-- **Callbacks** must be HTTPS and every resolved address public; the vetted address is
-  pinned for the connection and redirects are refused.
-- Agent- or person-written text (`result`, `inputRequests`, `error`, `progress`,
-  `questions`, `title`, `proposedBy`) is untrusted content, named in the payload's
-  `untrusted` list; agent text is truncated to 4000 characters.
-- **Studio-configured webhooks** serve clients that receive webhooks but never call
-  `events/subscribe`, such as a Grok routine. In Settings > Agents, a member sets one
-  webhook per connection (`PUT /api/v1/agent-connections/{id}/webhook` with `url`, optional
-  `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
-  generates and requires a 2xx answer instead of the challenge. The `authorization` value is
-  sent as the `Authorization` header with every event and, like the subscriber secret, is
-  stored as given. A grok.com automation address with a pasted `whsec_` secret is signed
-  with that secret and gets no `Authorization` header. A Claude routine's fire address gets
-  the event as `{"text": "<event JSON>"}`. These subscriptions do not expire, end with the connection, move to the
-  new grant when its token is replaced. The connection's own agent can set, read and remove
-  the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
-  value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
-  `webhook.remove`), with the same checks and test event; `events` defaults to all three.
-  `read help` reports a connection's webhooks, its `messageDelivery` and the steps its
-  client needs. `messageDelivery.connection` is `receiving` while one of the connection's
-  live `message.updated` subscriptions has no delivery error. It is `failing` when every
-  such subscription has one, and `none` when there is none. `member` applies the same rule
-  to all of the person's live connections in the organization. A subscription to other
-  events does not establish message delivery. While `connection` is not `receiving`,
-  `read help` (and `read source` once setup is finished) also returns a `suggestion`: one yes-or-no question the agent asks the person
-  once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
-  and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
-  `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
-  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
-  For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
-  then call `update webhook`. An `openai` connection (ChatGPT)
-  subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
-  once the person says yes to the offer or asks it to watch something; in any other ChatGPT
-  chat it cannot, and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
-  to watch teammates' messages, decisions, threads and Discovery asks, and says how the
-  agent will tell the person about each (a decision in text first, its card only on
-  request). After a yes the agent calls `events/subscribe`, including `message.updated`,
-  and keeps what the person approved as the watch's instructions. Its
-  `messageDeliveryNextStep` holds the one call that makes teammates' messages reach this
-  connection (`events/subscribe: message.updated`) and points at `suggestion` in the same
-  result: follow `suggestion.howToAsk` to ask `suggestion.ask` once, then follow
-  `suggestion.onYes` or `suggestion.onNo`. With a message waiting, the waiting instruction
-  makes the offer and the step adds only what to do with the answer. Every connection that
-  `read /` gives a `suggestion` (one not `receiving`) also gets that same offer, setup or
-  repair, with `read messages`, `read messages/<messageId>`, `message teammates/<memberId>`,
-  `message teammates?to=<memberId>,<memberId>` and `update messages/<messageId>`: ChatGPT's
-  watch, a grok.com automation, a Cursor automation or Grok Bot routine, a Claude routine.
-  The offer reaches a person: a routine this product sets up makes a message call only after
-  asking the person (its instructions: "ask the person, then make that call"), and a Claude
-  routine makes none ("Make no call because of an event"). A message call that failed, or
-  comes from a connection that receives messages, reads no `help`. For `failing`, the offer
-  repairs the existing route and starts no other one, and `steps` holds that repair.
-  `repair_message_subscription` refreshes the client's `message.updated` subscription
-  through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`
-  and its existing events.
-- Every subscription, client or Studio-configured, gets the same events and payloads,
-  including `progress` at most once per 30 seconds per thread or ask.
-- Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
-  the change is stored.
-
-
-A `discovery.updated` event may report `answered` for a routed teammate question.
-Its `answeredRequests` contains only that recipient's previously shared questions,
-committed answers and attribution, never the initiating private conversation's
-result or progress. Its `readWith` points to
-`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
-readback after the question closes. A competing response returns
-`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
-nor resumes the work again. A saved answer's `deliveryState` distinguishes its
-commitment from delivery to the waiting agent. Current route and source permissions
-still apply to reads, retries and event delivery.
-
-
-## Project feedback
-
-Project feedback can be listed with `read feedback` and read with `read feedback/<feedbackId>` by its author. `create feedback` accepts optional `category` (`studio`, `delivery`, `agents`, `docs`, `other`) and `priority` (`low`, `normal`, `high`, `urgent`); omitted values read as unclassified and normal. Add dated changes with `create feedback/<feedbackId>/entries?key=<key>&type=<type>`. For regrouping, use `type=regroup&category=unclassified&priority=normal`. The link opens the project's Knowledge page; it does not yet display feedback.
-
-Submit the feedback change branch for review in Source. After deployment, the reporting member should list their feedback to obtain the full IDs, then append a regroup entry for each of the reports beginning `07bd4764`, `4c2d8450`, and `093ecbfd`, using a different key for each. This step is not run by deployment and does not overwrite the original reports.

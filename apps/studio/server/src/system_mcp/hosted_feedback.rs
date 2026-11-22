@@ -419,6 +419,7 @@ fn sender_of(body: &Delivery) -> Result<Sender, Refusal> {
     }
 }
 
+// Same rule as `user_id_ok` in oss-dashboard `crates/tenant-tool-feedback/src/lib.rs`.
 fn valid_user(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id

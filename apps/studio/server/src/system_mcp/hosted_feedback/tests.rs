@@ -839,3 +839,120 @@ fn senders_setting_takes_only_google_service_accounts() {
         assert_eq!(parse_senders(invalid), None, "{invalid}");
     }
 }
+
+/// "Help, it won't let me sign in", reported by an assistant whose connection still works:
+/// an MCP connection authenticates with its own token, not the person's web sign-in. The
+/// `create feedback/supabuild` call goes through the MCP service once; the configured framings
+/// call `record`, which that call runs, because the service handles each call on its own task
+/// and the test settings are task-local. Each receipt says where the report is: nowhere else,
+/// a local maintenance project, or the hosted receiver.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("hosted_feedback_sign_in", |pool| async move {
+        use crate::tenant_activity::hosted_feedback::{OUTBOX_PRODUCER, with_test_bindings};
+        let state = state_for(pool.clone()).await?;
+        let maintainer = member(&state, "Maintainer").await?;
+        let words = "Help, it won't let me sign in.";
+        let report = |grant: crate::agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let guard = crate::agent_access::operation_guard(&state, grant.id).await?;
+                let arguments = json!({"path":"feedback/supabuild?kind=broken","body":words});
+                let response =
+                    crate::system_mcp::tests::call_as(state, grant, Some(guard), "create", arguments)
+                        .await?;
+                assert_eq!(response["result"]["isError"], false, "{response}");
+                anyhow::Ok(response["result"]["structuredContent"].clone())
+            }
+        };
+        let record = |grant: crate::agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let input = json!({"kind":"broken","body":words});
+                let report = crate::system_mcp::feedback::request_supabuild(&input).unwrap();
+                crate::system_mcp::feedback::record(&state, &grant, None, report).await
+            }
+        };
+        let read = |grant: crate::agent_access::Grant, id: Value| {
+            let state = state.clone();
+            async move {
+                let guard = crate::agent_access::operation_guard(&state, grant.id).await?;
+                let path = format!("feedback/{}", id.as_str().unwrap());
+                let response =
+                    crate::system_mcp::tests::call_as(state, grant, Some(guard), "read", json!({"path":path}))
+                        .await?;
+                assert_eq!(response["result"]["isError"], false, "{response}");
+                anyhow::Ok(response["result"]["structuredContent"].clone())
+            }
+        };
+        let tell = " Tell the person where it went, and that a report gets no reply.";
+        let help = "Also tell them: \"For help, contact the people who run this Supabuild installation.\"";
+        let kept_here = format!("This report is saved on this installation only. Nobody else has it. {help}");
+        let listed = |sender: &'static str| {
+            let state = state.clone();
+            let maintainer = maintainer.clone();
+            TEST_MAINTENANCE_PROJECT.scope(Some(maintainer.project_id), async move {
+                let items = maintenance::list(&state, maintainer.actor_id, maintainer.org_id, maintainer.project_id).await?;
+                let rows: Vec<&Value> = items.as_array().unwrap().iter().filter(|item| item["sender"] == sender).collect();
+                assert_eq!(rows.len(), 1, "{items}");
+                assert_eq!((&rows[0]["about"], &rows[0]["body"], &rows[0]["kind"]), (&json!("product"), &json!(words), &json!("broken")));
+                anyhow::Ok(())
+            })
+        };
+
+        // Self-hosted with nobody to send to, through the MCP service: kept here as a product
+        // report. The receipt claims no one has it and points the person to help, and so does
+        // a later status read.
+        let alone = member(&state, "Alone").await?;
+        let saved = TEST_MAINTENANCE_PROJECT.scope(None, report(alone.clone())).await?;
+        assert_eq!((&saved["destination"], &saved["status"]), (&json!("installation"), &json!("saved")));
+        assert_eq!(saved["message"], format!("This report is saved on this installation only. Nobody else has it.{tell} {help}"));
+        let status = read(alone.clone(), saved["feedbackId"].clone()).await?;
+        assert_eq!((&status["destination"], &status["status"], &status["message"]), (&json!("installation"), &json!("saved"), &json!(kept_here)));
+        let stored: (String, String, String) = sqlx::query_as("SELECT about, kind, body FROM mcp_feedback WHERE actor_id=$1")
+            .bind(alone.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, ("product".into(), "broken".into(), words.into()));
+
+        // Self-hosted with a maintenance project: its people see it in Feedback.
+        let local = member(&state, "Local").await?;
+        let kept = TEST_MAINTENANCE_PROJECT.scope(Some(maintainer.project_id), record(local)).await?;
+        assert_eq!((&kept["destination"], &kept["status"]), (&json!("maintenance"), &json!("available")));
+        assert_eq!(kept["message"], format!("The people who run this Supabuild installation have this report in their maintenance project. They decide whether to start work.{tell}"));
+        listed("This installation").await?;
+
+        // Hosted: queued for the account site's relay, then accepted by the receiver API as
+        // the relay delivers it, and listed with the installation as its sender.
+        let hosted = member(&state, "Hosted").await?;
+        let queued = with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, record(hosted))).await?;
+        assert_eq!((&queued["destination"], &queued["status"]), (&json!("hosted_operators"), &json!("queued")));
+        assert_eq!(queued["message"], format!("This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.{tell} Read feedback/<feedbackId> in the same project for its status."));
+        let mut delivery: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
+            .bind(OUTBOX_PRODUCER)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((&delivery["about"], &delivery["reportedText"]), (&json!("product"), &json!(words)));
+        delivery["installationId"] = json!("fixture-tenant");
+        post(&state, Some(maintainer.project_id), &delivery, Some(&SIGNED)).await.unwrap();
+        listed("Installation fixture-tenant").await?;
+
+        // Hosted, but the relay refused the report for good: the sender marks its outbox row
+        // `suppressed`, as it does on such a refusal, and the status read now gives the same
+        // help as a report that never left.
+        let refused = member(&state, "Refused").await?;
+        let waiting = with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, record(refused.clone()))).await?;
+        assert_eq!(waiting["status"], "queued");
+        sqlx::query("UPDATE intelligence_events SET state='suppressed', payload='{}' WHERE producer=$1 AND resource_id=$2")
+            .bind(OUTBOX_PRODUCER)
+            .bind(refused.project_id)
+            .execute(&pool)
+            .await?;
+        let closed = read(refused, waiting["feedbackId"].clone()).await?;
+        assert_eq!((&closed["destination"], &closed["status"], &closed["message"]), (&json!("installation"), &json!("saved"), &json!(kept_here)));
+        Ok(())
+    })
+    .await
+}
