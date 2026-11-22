@@ -240,6 +240,6 @@ function ProductIncident({ evidence, onTrace }: { evidence: ProductEvidence; onT
         </div>{trace && <Button variant="ghost" size="sm" onClick={() => onTrace(trace, group.last_seen)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}</li>;
       })}</ul>
     </>}
-    {evidence.product.errors_truncated && <p className="signal-evidence">Signals kept only some of this minute's error groups.</p>}
+    {evidence.product.errors_truncated && <p className="signal-evidence">{errors.length > 0 ? "Signals kept only some of this minute’s error groups." : "Signals kept none of this minute’s error groups."}</p>}
   </section>;
 }

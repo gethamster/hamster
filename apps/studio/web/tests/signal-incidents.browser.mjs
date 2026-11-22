@@ -60,7 +60,7 @@ try {
   await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
   await page.getByRole("button", { name: "Open worker: TimeoutError" }).click();
   await detailPanel.getByText("3 error logs, at or above 1", { exact: true }).waitFor();
-  await detailPanel.getByText("Signals kept only some of this minute's error groups.", { exact: true }).waitFor();
+  await detailPanel.getByText("Signals kept only some of this minute’s error groups.", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Open mailer", exact: true }).click();
   await detailPanel.getByText("1 error log, at or above 1", { exact: true }).waitFor();
