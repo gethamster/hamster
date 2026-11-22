@@ -2754,7 +2754,8 @@ CREATE TABLE public.signals_discovery_settings (
     org_id uuid NOT NULL,
     grant_id uuid NOT NULL,
     updated_by uuid NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    start_work boolean DEFAULT false NOT NULL
 );
 
 --

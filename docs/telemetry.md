@@ -81,7 +81,7 @@ wins for the projects it names and cannot be changed in Settings. Studio reads b
 on every pass, so neither needs a restart.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
-thread. Joining does not change the thread's opening text. Studio keeps the
+thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
 not complete, or not recorded. The Discovery thread opens with the analysis,
@@ -89,8 +89,38 @@ not the brief attached to an earlier recorded merge. Chief's analysis of an
 incident gets the error groups Signals stored when it opened (for an application
 incident, its route, error types, releases, source revisions, and trace IDs) and
 the same shipping verdict as the incident page: the verified merge, or unknown.
-Releases and revisions are the application's own claims. This hand-off does not
-start delivery. It also queues suggestions for project feedback, opt-in metric
+Releases and revisions are the application's own claims. The hand-off starts no
+work unless **Start work** is on.
+
+**Start work** is off by default. The member who turned the hand-off on turns it
+on or off on the same card, since work starts in their name. Turning the
+hand-off off and on again, or another member taking it over, leaves it off. An
+operator's hand-off has no Start work. With it on, an incident starts work on its issue's thread when Chief's
+analysis recommends work, Signals still has the incident open, and the thread has
+no work yet: a thread holds one piece of work. The start uses the steps Chief's
+delegation uses: a scope drafted from the incident, accepted in the hand-off
+member's name with their approve permission and recorded as the system's
+acceptance, the knowledge bound to it, then the work. The member also needs edit.
+An incident that reports Discovery's own failure starts nothing: Studio's
+platform telemetry under the `discovery` service on `analysis.complete` or
+`signals.advance`, the two operations Signals Discovery reports its failures under.
+Other `discovery` incidents, such as a failed Chief turn, start work like any
+other. Who approves and merges the change does not change.
+
+With Start work on, later incidents of an issue join its newest thread until that
+thread's own change is merged; then the next incident opens the issue's next
+thread, since a thread holds one piece of work. When every
+failing source revision on that incident is an Our Git merge Studio recorded
+before the fix, on the fix's repository and branch, the fix has not reached the
+failing instances yet, and the incident joins the merged thread instead. That
+hold lasts 24 hours from the merge; after it, the incident opens the next thread
+and the hand-off member is told. Without Start work, every incident of an issue
+joins its newest thread, merged or not. The member is also told when a start is refused
+because they lack edit or approve, or keeps failing for 2 hours; the incident
+keeps its thread without work. Studio tells them through their agent
+connections' webhooks (`setup.updated`, step `signalsHandoff`).
+
+The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
 through **Investigate**.
 Members with project create permission can start a suggested Thread. Revoking

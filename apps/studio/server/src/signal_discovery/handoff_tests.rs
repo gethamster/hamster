@@ -90,6 +90,13 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             let input = serde_json::from_value(json!({"connectionId": connection_id})).unwrap();
             handoff::turn_on(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
         };
+        let start_work = |user_id, on: bool| {
+            let input = serde_json::from_value(json!({"on": on})).unwrap();
+            handoff::set_start_work(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
+        };
+        let starts_work = || async {
+            anyhow::Ok(body(read(owner).await?).await?["startWork"].clone())
+        };
 
         assert_eq!(body(read(owner).await?).await?, json!({"on":false,"canManage":true}));
         assert!(worker::grants(&state).await?.is_empty());
@@ -102,6 +109,25 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["connection"]["id"], json!(own));
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
+
+        // Start work is off until the member who may manage the hand-off turns it on, stays
+        // with that member's hand-off, and goes when the hand-off goes or changes hands.
+        assert_eq!((on["startWork"].clone(), on["canStartWork"].clone()), (json!(false), json!(true)));
+        assert!(matches!(start_work(member, true).await, Err(AppError::Forbidden)));
+        assert_eq!(body(start_work(owner, true).await?).await?["startWork"], json!(true));
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(true), "turning it on again as the same member keeps it");
+        sqlx::query("UPDATE signals_discovery_settings SET updated_by=$2 WHERE project_id=$1")
+            .bind(project).bind(member).execute(&state.pool).await?;
+        assert!(matches!(start_work(owner, false).await, Err(AppError::Conflict(_))), "only the hand-off's member changes it");
+        assert_eq!(body(read(owner).await?).await?["canStartWork"], json!(false));
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(false), "another member's take-over starts with it off");
+        start_work(owner, true).await?;
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "no hand-off, no Start work");
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(false), "turning the hand-off off and on again leaves it off");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&own), "the worker reads it on its next pass");
         let shown = body(read(member).await?).await?;
         assert_eq!((shown["on"].clone(), shown["canManage"].clone()), (json!(true), json!(false)));
@@ -160,6 +186,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         }
         assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false}));
         assert!(matches!(turn_on(owner, own).await, Err(AppError::Conflict(_))));
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
         Ok(())
     })

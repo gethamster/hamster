@@ -26,7 +26,7 @@ mod signal_releases;
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
-    WINDOW, browse, read_incident, shipping_for, sources_for, work_for,
+    WINDOW, browse, fix_not_deployed, read_incident, shipping_for, sources_for, work_for,
 };
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
