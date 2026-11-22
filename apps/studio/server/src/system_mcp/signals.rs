@@ -116,6 +116,12 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
             "a member hands their project's incidents to Chief through their own agent connection in Supabuild; an agent never grants itself the hand-off",
         ),
     ),
+    (
+        "/handoff/start-work",
+        Parity::Excluded(
+            "the member who turned the hand-off on lets incidents start work in their name in Supabuild; an agent never grants itself that",
+        ),
+    ),
 ];
 
 #[cfg(test)]
