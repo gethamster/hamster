@@ -1,0 +1,77 @@
+// The incident page for product incidents, in the shape Signals 0.4.2 serves them
+// (tests/product-incidents.json, marshalled by oss-signals 1badccb's own Incident type), beside
+// a metric incident.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+const [route, logs, empty] = JSON.parse(readFileSync(new URL("./product-incidents.json", import.meta.url), "utf8"));
+const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { host: "127.0.0.1", port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
+const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+page.setDefaultTimeout(10000);
+const errors = [];
+page.on("pageerror", error => errors.push(error.message));
+const reply = (request, data) => request.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
+const projectId = "11111111-1111-4111-8111-111111111111";
+const base = `/api/v1/organizations/org-1/projects/${projectId}/telemetry`;
+const detailPanel = page.locator('[data-panel-id="detail"]');
+const metric = {
+  id: "metric-1", issue_id: "issue-metric-1", status: "open", opened_at: "2026-11-22T14:04:00Z", scope: "product", environment: "production", service: "api",
+  evidence: { start: "2026-11-22T14:03:00Z", end: "2026-11-22T14:04:00Z", scope: "product", environment: "production", rule_id: "rule-1", name: "latency.p95", type: "gauge", unit: "ms", service: "api", aggregation: "avg", operator: "gt", threshold: 500, value: 900 },
+};
+const incidents = [route, logs, empty, metric];
+
+await page.route("**/api/**", request => reply(request, []));
+await page.route("**/auth/session", request => reply(request, {
+  user: { id: "owner", name: "Owner" }, csrfToken: "fixture", organizations: [{ id: "org-1", name: "Fixture" }],
+  projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true }],
+}));
+await page.route(url => url.pathname.startsWith(base), request => {
+  const url = new URL(request.request().url());
+  const path = url.pathname.slice(base.length);
+  if (path === "" && url.searchParams.get("view") === "incidents") return reply(request, { items: incidents });
+  if (path.endsWith("/work")) return reply(request, { releases: [] });
+  const incident = incidents.find(item => path === `/incidents/${item.id}`);
+  if (incident) return reply(request, incident);
+  if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
+  return reply(request, { items: [] });
+});
+
+try {
+  await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  const evidence = detailPanel.getByRole("region", { name: "Error evidence" });
+  await evidence.getByText("4 of 40 requests failed (10%), at or above 5%", { exact: true }).waitFor();
+  assert.equal(await evidence.getByText("PaymentDeclined · 3 errors", { exact: true }).count(), 1);
+  assert.equal(await evidence.getByText("PaymentDeclined · 1 error", { exact: true }).count(), 1, "one exception type on two releases is two rows");
+  assert.equal(await evidence.getByText("Unnamed error · 1 error", { exact: true }).count(), 1);
+  assert.equal(await evidence.getByText("aaaaaaa", { exact: true }).count(), 1, "the revision shows as its short hash");
+  assert.equal(await evidence.getByRole("button", { name: "View trace" }).count(), 1, "only the group with a trace offers one");
+  assert.equal(await detailPanel.getByText("Metric evidence", { exact: true }).count(), 0, "a product incident has no metric card");
+  assert.equal(await detailPanel.getByRole("link", { name: "View metric" }).count(), 0);
+  await evidence.getByRole("button", { name: "View trace" }).click();
+  await page.waitForURL(/view=traces/);
+  assert.match(page.url(), /0af7651916cd43dd8448eb211c80319c/);
+
+  await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
+  await page.getByRole("button", { name: "Open worker: TimeoutError" }).click();
+  await detailPanel.getByText("3 error logs, at or above 1", { exact: true }).waitFor();
+  await detailPanel.getByText("Signals kept only some of this minute's error groups.", { exact: true }).waitFor();
+
+  await page.getByRole("button", { name: "Open mailer", exact: true }).click();
+  await detailPanel.getByText("1 error log, at or above 1", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByText("Error groups", { exact: true }).count(), 0, "no groups, no group list");
+
+  await page.getByRole("button", { name: "Open latency.p95", exact: true }).click();
+  await detailPanel.getByText("Metric evidence", { exact: true }).waitFor();
+  await detailPanel.getByText("900 ms · Above threshold of 500 ms", { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log("Product and metric incident pages passed.");
+} finally {
+  await browser.close();
+  await server.close();
+}

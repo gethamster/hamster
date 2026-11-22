@@ -8,8 +8,8 @@ import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
-import { inferenceReference, metricKey, signalDuration, signalKey, signalLabel, signalsHash } from "./signals.mjs";
-import type { IncidentWork, LegacySignalView, MetricEvidence, SignalIssue, SignalRecord } from "./signals-types";
+import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash } from "./signals.mjs";
+import type { IncidentWork, LegacySignalView, MetricEvidence, ProductEvidence, SignalIssue, SignalRecord } from "./signals-types";
 import { userMessage } from "./api-errors.mjs";
 
 type Section = "overview" | "history" | "investigations" | "fixes";
@@ -33,7 +33,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const inference = view === "inference";
   const incident = view === "incidents";
   const issueId = item.issue_id || item.id;
-  const title = inference ? item.model || "Inference" : item.summary || item.evidence?.name || signalLabel(item.kind) || (incident ? "Incident" : "Issue");
+  const title = inference ? item.model || "Inference" : item.summary || evidenceTitle(item) || signalLabel(item.kind) || (incident ? "Incident" : "Issue");
   const issue = useSignalRead<SignalIssue>(!inference && issueId && !initialDetail ? `${base}/issues/${encodeURIComponent(issueId)}` : null);
   const work = useSignalRead<IncidentWork>(incident && item.id ? `${base}/incidents/${encodeURIComponent(item.id)}/work` : null, 10000);
   const detail = initialDetail ?? issue.data;
@@ -101,7 +101,9 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
     </> : <>
       {summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>}
       {incident && <IncidentMilestones item={item} work={work} />}
-      {item.evidence && <IncidentMetric evidence={item.evidence} project={project} />}
+      {item.evidence && ("product" in item.evidence
+        ? <ProductIncident evidence={item.evidence} onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
+        : <IncidentMetric evidence={item.evidence} project={project} />)}
       <dl className="signal-properties">
         {item.model && <div><dt>Model</dt><dd>{item.model}</dd></div>}
         {detail?.finding.severity && <div><dt>Severity</dt><dd>{signalLabel(detail.finding.severity)}</dd></div>}
@@ -216,5 +218,28 @@ function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; proje
     <p><code>{name}</code> · {signalLabel(aggregation)}</p>
     <p>{format(value)} {displayUnit} · {operator === "gt" ? "Above" : "Below"} threshold of {format(threshold)} {displayUnit}</p>
     <a className={buttonVariants({ size: "sm", variant: "outline" })} href={href}>View metric <ArrowUpRight aria-hidden="true" /></a>
+  </section>;
+}
+
+/** A failing route or error logs in the project's own software: the failure and each error group Signals stored. */
+function ProductIncident({ evidence, onTrace }: { evidence: ProductEvidence; onTrace: (traceId: string, seen: string) => void }) {
+  const errors = evidence.product.errors ?? [];
+  const target = evidence.product.route || errors.find(group => group.error_type)?.error_type;
+  return <section className="signal-incident-metric" aria-label="Error evidence">
+    <h3>Error evidence</h3>
+    <p>{evidence.service}{target && <> · <code>{target}</code></>}</p>
+    <p>{productFailure(evidence)}</p>
+    {errors.length > 0 && <>
+      <h4>Error groups</h4>
+      <ul className="signal-timeline">{errors.map(group => {
+        const { release, source_revision: revision, trace_id: trace } = group;
+        return <li key={errorRowKey(group)}><span className="signal-event-dot is-failure" /><div>
+          <strong>{group.error_type || "Unnamed error"} · {group.count === 1 ? "1 error" : `${group.count} errors`}</strong>
+          {(release || revision) && <p className="signal-evidence">{release && `Release ${release}`}{release && revision && " · "}{revision && <>Revision <code>{revision.slice(0, 7)}</code></>}</p>}
+          <p className="signal-evidence">First seen <SignalTime value={group.first_seen} /> · Last seen <SignalTime value={group.last_seen} /></p>
+        </div>{trace && <Button variant="ghost" size="sm" onClick={() => onTrace(trace, group.last_seen)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}</li>;
+      })}</ul>
+    </>}
+    {evidence.product.errors_truncated && <p className="signal-evidence">Signals kept only some of this minute's error groups.</p>}
   </section>;
 }
