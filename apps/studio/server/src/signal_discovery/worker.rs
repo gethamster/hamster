@@ -316,11 +316,7 @@ fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'sta
         "signal.incident.opened.v1" => {
             let incident: Uuid =
                 serde_json::from_value(event.payload["incident_id"].clone()).ok()?;
-            let title = if let Some(service) = event.payload["service"].as_str() {
-                format!("Investigate {} incident", clipped(service, 64))
-            } else {
-                "Investigate Signals incident".to_owned()
-            };
+            let title = incident_title(event.payload["service"].as_str());
             (
                 format!("incident:{incident}"),
                 "incident",
@@ -362,6 +358,24 @@ fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'sta
         summary: String::new(),
         analysis_input: None,
     })
+}
+
+fn incident_title(service: Option<&str>) -> String {
+    match service.filter(|service| !service.is_empty()) {
+        Some(service) => format!("Investigate {} incident", clipped(service, 64)),
+        None => "Investigate Signals incident".to_owned(),
+    }
+}
+
+/// Signals' opened event carries no service, but its incident record does. The title
+/// names it once that record is part of the evidence frozen for analysis.
+fn analysed_incident_title(evidence: &Value) -> Option<String> {
+    let service = evidence
+        .pointer("/incident/service")
+        .or_else(|| evidence.pointer("/measurement/incident/service"))?
+        .as_str()
+        .filter(|service| !service.is_empty())?;
+    Some(incident_title(Some(service)))
 }
 
 fn metric_reference(evidence: &Value) -> Option<Value> {
@@ -645,9 +659,15 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         }
         // The original dispatch may have succeeded after a lost response. Freeze
         // its full evidence before reserving the stable native operation.
-        sqlx::query("UPDATE signals_discovery_jobs SET analysis_input=$2 WHERE id=$1")
-            .bind(job.id)
-            .bind(&evidence)
+        let title = (job.kind == "incident")
+            .then(|| analysed_incident_title(&evidence))
+            .flatten();
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET analysis_input=$2,title=COALESCE($3,title) WHERE id=$1",
+        )
+        .bind(job.id)
+        .bind(&evidence)
+        .bind(title)
             .execute(&state.pool)
             .await?;
         evidence
@@ -1114,6 +1134,31 @@ fn describe(analysis: &Analysis, reference: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_analysed_incident_is_titled_by_the_service_signals_recorded() {
+        let record =
+            json!({"id":"incident","kind":"platform.fleet.error","service":"tenant-ingress"});
+        let evidence = incident_evidence(&record, Value::Null);
+        assert_eq!(
+            analysed_incident_title(&evidence).as_deref(),
+            Some("Investigate tenant-ingress incident")
+        );
+        let metric = json!({"measurement":evidence,"related_traces":{}});
+        assert_eq!(
+            analysed_incident_title(&metric).as_deref(),
+            Some("Investigate tenant-ingress incident"),
+            "a metric incident's record sits under its measurement"
+        );
+        let unnamed = incident_evidence(&json!({"id":"incident","service":""}), Value::Null);
+        assert_eq!(analysed_incident_title(&unnamed), None);
+        assert_eq!(
+            analysed_incident_title(
+                &json!({"limitations":"Signals could not read details for the recorded incident."})
+            ),
+            None
+        );
+    }
 
     #[test]
     fn fleet_incident_evidence_keeps_counts_and_omits_reporter_ids() {
