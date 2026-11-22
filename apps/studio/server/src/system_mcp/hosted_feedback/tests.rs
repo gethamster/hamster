@@ -216,10 +216,55 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
                 (status, accepted)
             );
 
+            // `about` may be left out, but an explicit `null` is not omission: it is refused at
+            // decode, also as a retry of a report stored with `"about":"tool"`. `sourceRevision`
+            // and `operation` are nullable by contract and still take `null`.
+            let mut null_about = report.clone();
+            null_about["about"] = Value::Null;
+            assert_refusal(
+                &app,
+                null_about.to_string(),
+                Some(SECRET),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                false,
+            )
+            .await?;
+            let mut nullable = body("hosted-team");
+            nullable["sourceRevision"] = Value::Null;
+            nullable["operation"] = Value::Null;
+            assert_eq!(
+                post_route(&app, nullable.to_string(), Some(SECRET))
+                    .await?
+                    .0,
+                StatusCode::OK
+            );
+            let mut named = body("hosted-team");
+            named["about"] = json!("tool");
+            let first = post_route(&app, named.to_string(), Some(SECRET)).await?;
+            assert_eq!(first.0, StatusCode::OK);
+            let mut omitted = named.clone();
+            omitted.as_object_mut().unwrap().remove("about");
+            assert_eq!(
+                post_route(&app, omitted.to_string(), Some(SECRET)).await?,
+                first
+            );
+            let mut nulled = named.clone();
+            nulled["about"] = Value::Null;
+            assert_refusal(
+                &app,
+                nulled.to_string(),
+                Some(SECRET),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                false,
+            )
+            .await?;
+
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_events")
                 .fetch_one(&pool)
                 .await?;
-            assert_eq!(count, 1);
+            assert_eq!(count, 3);
             anyhow::Ok(())
         };
         TEST_MAINTENANCE_PROJECT
@@ -512,6 +557,33 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         .fetch_one(&pool)
         .await?;
         assert_eq!(stored["evidence"]["about"], "tool");
+
+        // A missing `about` means `tool`: a retry of one report ID in the other encoding gets the
+        // original receipt, in both directions, and the stored row keeps its first form. Changing
+        // the subject to `product` is still a different report.
+        let omitted = body("hosted-team");
+        let original = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        let mut explicit = omitted.clone();
+        explicit["about"] = json!("tool");
+        let retried = post(&state, target, &explicit, Some(SECRET)).await.unwrap();
+        assert_eq!((retried.report_id, retried.received_at), (original.report_id, original.received_at));
+        let again = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
+        assert_eq!(again.received_at, original.received_at);
+        let stored: Value = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+        )
+        .bind(format!("hosted-tool-feedback:hosted-team:{}", original.report_id))
+        .fetch_one(&pool)
+        .await?;
+        assert!(stored["evidence"].get("about").is_none());
+        let named_first = post(&state, target, &as_tool, Some(SECRET)).await.unwrap();
+        let mut unnamed = as_tool.clone();
+        unnamed.as_object_mut().unwrap().remove("about");
+        let unnamed = post(&state, target, &unnamed, Some(SECRET)).await.unwrap();
+        assert_eq!(unnamed.received_at, named_first.received_at);
+        let mut product = omitted.clone();
+        product["about"] = json!("product");
+        assert!(matches!(post(&state, target, &product, Some(SECRET)).await, Err(Refusal::Conflict)));
 
         let mut both = body("hosted-team");
         both["origin"] = json!("account");
