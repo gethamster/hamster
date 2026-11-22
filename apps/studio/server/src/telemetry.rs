@@ -275,15 +275,10 @@ pub(crate) async fn revoke_credential(
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let id = credential.to_string();
-    let record = client
+    // The read refuses a credential that is not this project's (`signals_scope`).
+    client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
-    if record["project_id"] != backend
-        || record["tenant_id"] != tenant
-        || record["scope"] != "product"
-    {
-        return Err(AppError::Forbidden);
-    }
     client
         .signals(
             &backend,
@@ -391,14 +386,10 @@ pub(crate) async fn issue(
     issue: Uuid,
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
-    let data = Clients::configured(org)?
+    Clients::configured(org)?
         .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
-        .await?;
-    if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
-        return Err(AppError::Forbidden);
-    }
-    Ok(data)
+        .await
 }
 
 async fn issue_detail(
@@ -424,12 +415,10 @@ pub(crate) async fn close(
     let (tenant, backend) = scope(state, actor, org, project, true).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     let id = incident.to_string();
-    let record = client
+    // The read refuses an incident that is not this project's (`signals_scope`).
+    client
         .signals_read(&backend, &tenant, &["v1", "incidents", &id])
         .await?;
-    if record["tenant_id"] != tenant || record["project_id"] != backend {
-        return Err(AppError::Forbidden);
-    }
     client
         .signals(
             &backend,

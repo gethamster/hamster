@@ -423,6 +423,9 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
+        if !signals_scope::named(segments) {
+            return Err(AppError::Forbidden);
+        }
         if query
             .iter()
             .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
@@ -455,7 +458,7 @@ impl Clients {
         if product {
             signals_scope::response(data, segments, tenant, project)
         } else {
-            Ok(data)
+            signals_scope::private_response(data, segments, tenant, project)
         }
     }
 }

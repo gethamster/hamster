@@ -154,7 +154,11 @@ async fn authorize(state: &AppState, actor: Uuid, input: &Definition) -> AppResu
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     let projects = sqlx::query("SELECT id,org_id,name,backend_tenant_id,backend_project_id FROM projects WHERE archived_at IS NULL AND authz_permission_valid(org_id,$1,id,'manage_access',false,ARRAY[]::uuid[]) ORDER BY name,id LIMIT 200")
         .bind(user.user_id).fetch_all(&state.pool).await?;
-    let instance = InstanceSignals::configured()?;
+    // As the session does: an unreadable value only leaves projects without telemetry.
+    let instance = InstanceSignals::configured().unwrap_or_else(|error| {
+        tracing::warn!(%error, "Studio could not read this instance's Signals connection");
+        None
+    });
     let mut visible = Vec::new();
     for p in projects {
         let org: Uuid = p.get("org_id");
