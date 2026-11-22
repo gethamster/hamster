@@ -502,6 +502,77 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .is_none_or(Vec::is_empty)
     );
 
+    // A Signals incident starts work in the thread it already recorded, with the same steps:
+    // a member without approve is refused before any scope is drafted, the hand-off member's
+    // approve accepts it as the system's acceptance, and a thread holds one piece of work.
+    let recorded = crate::workspace::create_thread_in_context(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Route errors\n\nSignals incident".into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: "signals-incident-thread".into(),
+            attachment_ids: vec![],
+        },
+        Some(project),
+    )
+    .await?;
+    let incident_thread: Uuid = serde_json::from_value(recorded["id"].clone())?;
+    let start = |grant: &Grant| {
+        let (state, grant) = (&state, grant.clone());
+        async move {
+            start_in_thread(
+                state,
+                &grant,
+                incident_thread,
+                "signals-incident:route",
+                "Fix the route errors",
+                "Route errors started after the last release.",
+            )
+            .await
+        }
+    };
+    let before_scopes = scopes(
+        &knowledge_files::load_unchecked(&state, project, None, &storage)
+            .await?
+            .files,
+    );
+    assert_eq!(
+        start(&author.grant).await?,
+        ThreadStart::MemberLacks("approve")
+    );
+    assert_eq!(
+        scopes(
+            &knowledge_files::load_unchecked(&state, project, None, &storage)
+                .await?
+                .files
+        ),
+        before_scopes,
+        "a refused start drafts nothing"
+    );
+    assert_eq!(start(&approver.grant).await?, ThreadStart::Started);
+    let bound: Value = sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+        .bind(incident_thread)
+        .fetch_one(&pool)
+        .await?;
+    let incident_scope: Uuid = serde_json::from_value(bound["scope"]["fileId"].clone())?;
+    let receipts = knowledge_files::acceptance::receipts(&state, project, incident_scope).await?;
+    assert_eq!(receipts[0]["actorId"], json!(owner), "{receipts}");
+    assert_eq!(
+        receipts[0]["channel"],
+        knowledge_files::acceptance::Channel::System.as_str(),
+        "{receipts}"
+    );
+    assert_eq!(start(&approver.grant).await?, ThreadStart::AlreadyHasWork);
+    let work: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work WHERE thread_id=$1")
+        .bind(incident_thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(work, 1);
+
     // Past the newest 20 delegations, Chief's list says it was cut.
     for n in 0..20 {
         sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id,created_at) VALUES($1,$2,'',$3,now()-interval '1 day')")

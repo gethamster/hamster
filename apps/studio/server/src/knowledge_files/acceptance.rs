@@ -372,7 +372,9 @@ async fn record_tx(
 }
 
 /// The member's own human authority for `action` in the grant's project, never the grant's:
-/// their unscoped policy, when they hold the action and are present. Acceptance needs
+/// their unscoped policy, when they hold the action. They are present for every caller but
+/// a Signals incident's start (`team_work::start_in_thread`), which accepts its scope in the
+/// hand-off member's name as the system's acceptance. Acceptance needs
 /// `approve`; a capture needs `edit`, because Chief publishes its proposal as them
 /// (`super::publish`). Returns the member's state to act in.
 pub(crate) async fn member_may(
