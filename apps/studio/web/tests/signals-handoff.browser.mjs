@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
+const connection = { id: 'connection-1', label: 'Incidents', projectId: 'project-1', alsoProjects: [], status: 'connected', expiresAt: '2026-12-21T00:00:00Z' };
+const on = { on: true, operator: false, canManage: true, active: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' }, connection };
+
+// The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
+async function open(handoff, canManageAccess = true) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  const sent = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/auth/session', route => reply(route, {
+    user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: null, telemetryConfigured: true, canManageAccess }],
+  }));
+  await page.route('**/api/**', route => reply(route, []));
+  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [connection, { ...connection, id: 'connection-2', label: 'Elsewhere', projectId: 'project-2' }] }));
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items: [], endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' }));
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry/handoff', route => {
+    const method = route.request().method();
+    sent.push({ method, body: route.request().postData() });
+    if (method === 'PUT') return reply(route, on);
+    if (method === 'DELETE') return reply(route, { on: false, canManage: true });
+    return reply(route, handoff);
+  });
+  await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
+  await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  return { page, errors, sent, section: page.getByRole('region', { name: 'Incident hand-off', exact: true }) };
+}
+try {
+  const off = await open({ on: false, canManage: true });
+  await off.section.getByText(/^Off\./).waitFor();
+  await off.section.getByRole('combobox', { name: 'Agent connection' }).click();
+  assert.equal(await off.page.getByRole('option', { name: 'Elsewhere' }).count(), 0, 'Only connections that reach this project are offered');
+  await off.page.getByRole('option', { name: 'Incidents' }).click();
+  await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await off.section.getByText(/^Member, with the agent connection Incidents/).waitFor();
+  assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
+  await off.section.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await off.section.getByText(/^Off\./).waitFor();
+  assert.deepEqual(off.errors, []);
+  await off.page.close();
+
+  const operator = await open({ on: true, operator: true, canManage: false });
+  await operator.section.getByText(/operator set it/).waitFor();
+  assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
+  await operator.page.close();
+
+  const reader = await open({ ...on, canManage: false }, false);
+  await reader.section.getByText(/^On\./).waitFor();
+  assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
+  await reader.page.close();
+  console.log('PASS A member who manages access turns the incident hand-off on with their own connection and off; others only read it.');
+} finally {
+  await browser.close();
+  await server.close();
+}

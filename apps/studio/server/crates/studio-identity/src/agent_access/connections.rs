@@ -342,6 +342,26 @@ pub(super) async fn reconnect(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    // The member turned the incident hand-off on with this connection in Studio; the new
+    // token keeps it, reading on from the same cursor with the incidents it has not ended.
+    for table in [
+        "signals_discovery_settings",
+        "signals_discovery_cursors",
+        "signals_discovery_jobs",
+    ] {
+        let unended = if table == "signals_discovery_jobs" {
+            " AND state IN ('pending','thread_pending')"
+        } else {
+            ""
+        };
+        sqlx::query(&format!(
+            "UPDATE {table} SET grant_id=$1 WHERE grant_id=$2{unended}"
+        ))
+        .bind(grant.id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
     audit(
         &mut tx,
         &Grant {

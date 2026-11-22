@@ -1,4 +1,7 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod worker;
 
 use crate::{
@@ -39,6 +42,12 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback",
             get(list_feedback),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+            get(handoff::read)
+                .put(handoff::turn_on)
+                .delete(handoff::turn_off),
         )
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback/{id}/start",
@@ -198,8 +207,8 @@ pub(crate) async fn investigate(
         ));
     }
     state.authz.check(actor, org, project, "execute").await?;
-    let grant_id = worker::grants()
-        .map_err(AppError::Internal)?
+    let grant_id = worker::grants(state)
+        .await?
         .get(&project)
         .copied()
         .ok_or_else(|| {

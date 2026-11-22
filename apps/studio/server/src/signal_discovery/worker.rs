@@ -27,7 +27,8 @@ struct Binding {
     grant_id: Uuid,
 }
 
-pub(super) fn grants() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
+/// The operator's hand-offs from `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, by project.
+pub(super) fn configured() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
     let Ok(raw) = studio_core::env::var(CONFIG) else {
         return Ok(BTreeMap::new());
     };
@@ -46,11 +47,24 @@ pub(super) fn grants() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
     Ok(result)
 }
 
-pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
-    let grants = grants()?;
-    if grants.is_empty() {
-        return Ok(None);
+/// Every project's incident hand-off: the operator's, then each one a member turned on in
+/// Settings > Telemetry (`signals_discovery_settings`). The operator's wins for a project.
+pub(super) async fn grants(state: &AppState) -> AppResult<BTreeMap<Uuid, Uuid>> {
+    let mut grants = configured().map_err(AppError::Internal)?;
+    let settings: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.project_id,s.grant_id FROM signals_discovery_settings s
+         JOIN projects p ON p.id=s.project_id AND p.archived_at IS NULL",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for (project, grant) in settings {
+        grants.entry(project).or_insert(grant);
     }
+    Ok(grants)
+}
+
+pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
+    configured()?;
     let worker_started_at = Utc::now();
     Ok(Some(tokio::spawn(async move {
         use futures::StreamExt;
@@ -58,6 +72,13 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            let grants = match grants(&state).await {
+                Ok(grants) => grants,
+                Err(error) => {
+                    tracing::warn!(%error, "Signals Discovery could not read its hand-offs");
+                    continue;
+                }
+            };
             futures::stream::iter(&grants)
                 .for_each_concurrent(4, |(&project, &grant)| {
                     let state = &state;

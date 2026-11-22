@@ -59,12 +59,20 @@ Incidents can show the thread recorded on the merge and that thread's brief.
 The match does not prove who authored the change, why it shipped, or what
 caused the incident. Without a verified match, no merge thread is shown. A nearby
 change or the Discovery thread is not a substitute. A verified publication or
-deployment stays on the thread it belongs to.
+deployment stays on the thread it belongs to. Projects whose repository is on
+GitHub show no verified merge.
 Operator closure records a reason independently of measured recovery.
 
-Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,
-an array of exact `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}`
-bindings. Use a live project grant whose member can create project Threads.
+A member who manages a project's access, and may create its Threads and run its
+agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**
+with one of their own agent connections that reaches the project. Chief then works
+in that member's name; turning it off drops the project's event cursor and ends
+incidents still waiting for analysis, and reconnecting the connection keeps the
+hand-off. An operator can also set it with private
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
+`{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
+wins for the projects it names and cannot be changed in Settings. Studio reads both
+on every pass, so neither needs a restart.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
 thread. Joining does not change the thread's opening text. Studio keeps the
