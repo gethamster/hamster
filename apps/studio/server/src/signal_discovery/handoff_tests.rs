@@ -71,6 +71,8 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         insert.execute(&mut *tx).await?;
         let (theirs, insert) = connect(member);
         insert.execute(&mut *tx).await?;
+        let (another, insert) = connect(owner);
+        insert.execute(&mut *tx).await?;
         tx.commit().await?;
         // SAFETY: database tests run one per process (scripts/database_tests.py).
         unsafe {
@@ -116,6 +118,28 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let cursors: i64 = sqlx::query_scalar("SELECT count(*) FROM signals_discovery_cursors WHERE project_id=$1")
             .bind(project).fetch_one(&state.pool).await?;
         assert_eq!(cursors, 0, "turning it on again starts at the current event");
+
+        // Taking the hand-off over with another connection reads on from the same cursor
+        // with the incidents it has not ended, as a reconnect does.
+        turn_on(owner, own).await?;
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,'last-read')")
+            .bind(project).bind(own).execute(&state.pool).await?;
+        for (key, job_state) in [("incident:waiting", "pending"), ("incident:recorded", "suggested")] {
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,grant_id,dispatched_at) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5,$6,now())")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(key).bind(job_state).bind(own)
+                .execute(&state.pool).await?;
+        }
+        turn_on(owner, another).await?;
+        let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, (another, "last-read".to_owned()), "no incident opened since the last read is skipped");
+        let jobs: Vec<(String, Option<Uuid>, bool)> = sqlx::query_as("SELECT source_key,grant_id,dispatched_at IS NULL FROM signals_discovery_jobs WHERE project_id=$1 ORDER BY source_key")
+            .bind(project).fetch_all(&state.pool).await?;
+        assert_eq!(jobs, vec![
+            ("incident:recorded".to_owned(), Some(own), false),
+            ("incident:waiting".to_owned(), Some(another), true),
+        ], "the new connection asks again about the incident still waiting; ended ones keep theirs");
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
 
         // The operator's setting for a project wins and cannot be changed from Settings.
         // SAFETY: as above.
