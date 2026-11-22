@@ -64,8 +64,7 @@ Incidents can show the thread recorded on the merge and that thread's brief.
 The match does not prove who authored the change, why it shipped, or what
 caused the incident. Without a verified match, no merge thread is shown. A nearby
 change or the Discovery thread is not a substitute. A verified publication or
-deployment stays on the thread it belongs to. Projects whose repository is on
-GitHub show no verified merge.
+deployment stays on the thread it belongs to.
 Operator closure records a reason independently of measured recovery.
 
 A member who manages a project's access, and may create its Threads and run its
@@ -73,7 +72,8 @@ agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off*
 with one of their own agent connections that reaches the project. Chief then works
 in that member's name; turning it off drops the project's event cursor and ends
 incidents still waiting for analysis, and reconnecting the connection keeps the
-hand-off. An operator can also set it with private
+hand-off. Once it is on, any member who presses **Investigate** runs Chief in the
+name of the member who turned it on. An operator can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both

@@ -132,3 +132,63 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_reconnecting_moves_only_the_member_handoff() -> anyhow::Result<()> {
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_handoff_reconnect", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (old, _) = member.connect().await?;
+        let (org, actor): (Uuid, Uuid) =
+            sqlx::query_as("SELECT org_id,actor_id FROM agent_connections WHERE id=$1")
+                .bind(old)
+                .fetch_one(&state.pool)
+                .await?;
+        let (member_set, operator_set) = (member.project, Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Operated','operated')")
+            .bind(operator_set).bind(org).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
+            .bind(member_set).bind(org).bind(old).bind(actor).execute(&state.pool).await?;
+        for project in [member_set, operator_set] {
+            sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+                .bind(project).bind(old).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,grant_id) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5)")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(format!("incident:{project}")).bind(old)
+                .execute(&state.pool).await?;
+        }
+
+        let rotated = member
+            .send("POST", &format!("/api/v1/agent-connections/{old}/reconnect"))
+            .await?;
+        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+        let new: Uuid = body(rotated).await?["connection"]["id"].as_str().unwrap().parse()?;
+
+        let grant_of = |table: &'static str, project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(&format!("SELECT grant_id FROM {table} WHERE project_id=$1"))
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        for table in [
+            "signals_discovery_settings",
+            "signals_discovery_cursors",
+            "signals_discovery_jobs",
+        ] {
+            assert_eq!(grant_of(table, member_set).await?, new, "{table} follows the member's hand-off");
+        }
+        for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
+            assert_eq!(
+                grant_of(table, operator_set).await?,
+                old,
+                "{table} of a project the operator set keeps the connection its configuration names"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
