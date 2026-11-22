@@ -2746,6 +2746,18 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
+-- Name: signals_discovery_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_discovery_settings (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5087,6 +5099,13 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_project_id_source_key_key UNIQUE (project_id, source_key);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -8056,6 +8075,34 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

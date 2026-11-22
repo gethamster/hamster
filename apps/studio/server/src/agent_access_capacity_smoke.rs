@@ -26,14 +26,18 @@ async fn postgres_agent_lock_capacity() -> anyhow::Result<()> {
     result
 }
 
-struct Member {
-    app: Router,
-    cookie: String,
-    csrf: String,
-    project: Uuid,
+pub(crate) struct Member {
+    pub(crate) app: Router,
+    pub(crate) cookie: String,
+    pub(crate) csrf: String,
+    pub(crate) project: Uuid,
 }
 impl Member {
-    async fn send(&self, method: &str, path: &str) -> anyhow::Result<axum::response::Response> {
+    pub(crate) async fn send(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> anyhow::Result<axum::response::Response> {
         let data = json!({"projectId":self.project,"clientId":"other","label":"Capacity"});
         Ok(self
             .app
@@ -42,7 +46,7 @@ impl Member {
             .await?)
     }
     /// A new connection's id and token.
-    async fn connect(&self) -> anyhow::Result<(Uuid, String)> {
+    pub(crate) async fn connect(&self) -> anyhow::Result<(Uuid, String)> {
         let created = self.send("POST", "/api/v1/agent-connections").await?;
         assert_eq!(created.status(), StatusCode::CREATED);
         let created = body(created).await;
@@ -137,7 +141,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
+pub(crate) async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
     let config = crate::config::Config {
         local_auth: Default::default(),
         federation: Default::default(),
@@ -161,7 +165,7 @@ async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
     })
 }
 
-async fn sign_in(state: &AppState) -> anyhow::Result<Member> {
+pub(crate) async fn sign_in(state: &AppState) -> anyhow::Result<Member> {
     let app = crate::router(state.clone());
     let login = app
         .clone()

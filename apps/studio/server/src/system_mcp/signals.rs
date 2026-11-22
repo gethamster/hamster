@@ -110,6 +110,12 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
         "/investigate",
         Parity::Excluded("an agent asks Chief to investigate with create discovery"),
     ),
+    (
+        "/handoff",
+        Parity::Excluded(
+            "a member hands their project's incidents to Chief through their own agent connection in Supabuild; an agent never grants itself the hand-off",
+        ),
+    ),
 ];
 
 #[cfg(test)]
