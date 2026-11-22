@@ -38,7 +38,7 @@ test('the timeline tells the thread from its start, in time order, with an open 
     ['question', undefined ?? null, null],
     ['result', 'Delivery finished: Bind oss-system checkout at main for the feedback receiver correction', null],
     ['sandbox', 'Delivery sandbox paused', null],
-    ['knowledge', 'Published knowledge', 'Feedback receiver note'],
+    ['knowledge', 'Published a document', 'Feedback receiver note'],
     ['change', 'Jeremiah Harvey raised a change', 'An instance sends its product reports'],
     ['change', 'Jeremiah Harvey raised a change', 'Old'],
     ['change', 'Change rejected', 'Old'],
@@ -96,7 +96,27 @@ test('a proposal brought to the thread shows when it was proposed and who accept
     file: { id: 'f9', path: 'decisions/declined-card.md', content: '---\ntitle: Declined card shows the reason\n---\n' } };
   const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, knowledgeProposals: [proposal] });
   assert.deepEqual(events.map(event => [event.text, event.change, event.href]), [
-    ['Proposed knowledge', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
-    ['Max accepted knowledge', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+    ['Proposed a document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+    ['Max accepted the document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+  ]);
+});
+
+// Foundry, 22 November 2026: a local session on thread 50c9f105 published a lesson, a result and a
+// decision proposal, and the thread showed none of them.
+test('knowledge a member put on the thread reads as who published or proposed it, and its acceptance', () => {
+  const note = (type, title, status) => `---\ntype: ${type}\ntitle: ${title}\n${status ? `supabuild:\n  status: ${status}\n` : ''}---\n`;
+  const artifacts = [
+    { id: 'l', fileId: 'l', title: 'Proposals stay off their thread', path: 'notes/lessons/proposals.md', content: note('note', 'Proposals stay off their thread'), at: '2026-11-22T20:40:00Z', attachedBy: 'Max' },
+    { id: 'd', fileId: 'd', title: 'Knowledge goes on its thread', path: 'decisions/knowledge-on-thread.md', content: note('decision', 'Knowledge goes on its thread', 'accepted'), at: '2026-11-22T20:50:00Z', attachedBy: 'Max', acceptedAt: '2026-11-22T21:00:00Z', acceptedBy: 'Ada' },
+    { id: 'r', fileId: 'r', title: 'Result: thread timeline', path: 'notes/results/oss-system--x.md', content: note('note', 'Result: thread timeline'), at: '2026-11-22T21:40:00Z', attachedBy: null },
+  ];
+  // The decision's own proposal is not told again.
+  const proposal = { fileId: 'd', revision: 'r1', current: false, applicability: '', proposedAt: '2026-11-22T20:50:00Z', acceptedAt: '2026-11-22T21:00:00Z', acceptedBy: 'Ada', file: { id: 'd', path: 'decisions/knowledge-on-thread.md', content: note('decision', 'Knowledge goes on its thread', 'proposed') } };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts }, teamWork: null, knowledgeProposals: [proposal] });
+  assert.deepEqual(events.map(event => [event.text, event.change]), [
+    ['Max published a lesson', 'Proposals stay off their thread'],
+    ['Max proposed a decision', 'Knowledge goes on its thread'],
+    ['Ada accepted the decision', 'Knowledge goes on its thread'],
+    ['Published a result', 'Result: thread timeline'],
   ]);
 });

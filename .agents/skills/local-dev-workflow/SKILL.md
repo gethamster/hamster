@@ -141,6 +141,16 @@ is older than local joins: check live claim notes as
 
 ## 3. Capture as you go
 
+**With a thread, everything goes on it.** When the work file has `thread:`, publish every
+lesson, result note and decision proposal with that thread:
+`create knowledge/<path>?key=<key>&thread=<threadId>`. It then shows in the thread's
+artifacts and on its timeline, with its type and standing. A note published without it
+can still be put on the thread: `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
+Every Discovery ask from this session names the thread (its title and link), so Chief
+works in its context. Chief cannot put documents on a thread itself: when the ask's result
+lists documents in `published`, put each on the thread with
+`create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
+
 - **Lessons.** Whatever cost time: an environment trap, a misleading error, a
   non-obvious invariant, a flaky check, a workaround. Add it to the work file's
   Lessons as `unsaved` when it happens. Before publishing, `search knowledge?q=` for
@@ -169,7 +179,7 @@ is older than local joins: check live claim notes as
 4. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
 5. A short result note is optional ([notes](references/notes.md#result)); the change
-   on the thread already shows what came of the work.
+   on the thread already shows what came of the work. Publish it with the thread.
 6. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
 7. Tick the close-out items. Give the developer the links.

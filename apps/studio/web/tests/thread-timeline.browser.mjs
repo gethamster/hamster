@@ -132,16 +132,16 @@ try {
   {
     await open(thread({ delegated: false, stage: 'Idea', state: null }, {
       origin: { conversationId: null, at: '2026-11-21T00:16:00.000Z', by: 'Jeremiah Harvey' },
-      records: { artifacts: [{ id: 'artifact-1', documentId: 'artifact-1', fileId: 'file-1', threadId, kind: 'decision', title: 'Hosted feedback trusts the manager identity', path: 'decisions/feedback-identity.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'The receiver trusts the manager identity.', content: '---\ntype: decision\ntitle: Hosted feedback trusts the manager identity\nsupabuild:\n  status: proposed\n---\n\nThe receiver trusts the manager identity.\n', permissions: { read: true }, at: '2026-11-21T00:20:00.000Z', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null }], prototypes: [], releases: [], approvals: [] },
+      records: { artifacts: [{ id: 'artifact-1', documentId: 'artifact-1', fileId: 'file-1', threadId, kind: 'decision', title: 'Hosted feedback trusts the manager identity', path: 'decisions/feedback-identity.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'The receiver trusts the manager identity.', content: '---\ntype: decision\ntitle: Hosted feedback trusts the manager identity\nsupabuild:\n  status: proposed\n---\n\nThe receiver trusts the manager identity.\n', permissions: { read: true }, at: '2026-11-21T00:20:00.000Z', attachedBy: 'Jeremiah Harvey', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null }], prototypes: [], releases: [], approvals: [] },
     }));
     assert.deepEqual(await texts(), [
       "Started from Jeremiah Harvey's conversation with Chief",
-      'Published knowledge · Hosted feedback trusts the manager identity',
+      'Jeremiah Harvey proposed a decision · Hosted feedback trusts the manager identity',
     ]);
     // A reader who cannot read the Chief conversation gets no way to open it.
     assert.equal(await conversation.getByText('Show the conversation').count(), 0);
     await capture('knowledge');
-    console.log('PASS knowledge only: the start and the published document; no conversation link without access.');
+    console.log('PASS knowledge only: the start and who proposed the decision; no conversation link without access.');
   }
 
   // An outside change raised from a person's branch, held because its base moved.

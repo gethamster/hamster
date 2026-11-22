@@ -19,6 +19,7 @@ pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;
+pub(crate) mod thread;
 pub(crate) mod vocabulary;
 use crate::{
     AppState,
@@ -680,10 +681,31 @@ async fn execute_authorized(
             publish(state, grant, input, storage).await
         }
         "knowledge.create" => {
+            if args.get("threadId").is_some_and(|id| {
+                !id.is_null()
+                    && id
+                        .as_str()
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .is_none()
+            }) {
+                return Err(invalid("Give thread as a thread ID from read threads."));
+            }
             let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
                 invalid("Provide operationId, a relative Markdown path and the document content.")
             })?;
             create::create(state, grant, input, storage).await
+        }
+        "knowledge.attach" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Attach {
+                thread_id: Uuid,
+                document_id: Uuid,
+            }
+            let input: Attach = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Give document as a document ID from read knowledge, and the thread's ID.")
+            })?;
+            thread::attach(state, grant, input.thread_id, input.document_id).await
         }
         "knowledge.revise" => {
             let input: own::Revise = serde_json::from_value(args.clone()).map_err(|_| {

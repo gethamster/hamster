@@ -1,4 +1,5 @@
 import type { KnowledgeProposal, LocalSession, ThreadDetail } from './thread-shapes';
+import type { KnowledgeKind } from './knowledge-kind.mjs';
 
 export type KnowledgeStanding = 'proposed' | 'accepted' | 'rejected' | 'superseded' | 'retired' | 'reference';
 
@@ -7,7 +8,9 @@ export type ChangeOrigin =
   | { from: 'branch'; branch: string; raisedBy: string | null; words: string };
 
 export type KnowledgeArtifact = {
-  kind: 'knowledge'; key: string; title: string; path: string | null; standing: KnowledgeStanding; label: string;
+  kind: 'knowledge'; key: string; title: string; path: string | null;
+  /** What kind of knowledge it is, and "<Kind> · <path>" for its row. */
+  type: KnowledgeKind; meta: string; standing: KnowledgeStanding; label: string;
   /** Opens in the thread's document view; null for a proposal no artifact shows. */
   artifactId: string | null;
   /** The Knowledge page at the proposed revision, for a proposal. */

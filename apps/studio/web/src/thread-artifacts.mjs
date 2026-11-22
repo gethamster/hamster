@@ -9,6 +9,7 @@ import { repositoryLabel } from './repository-label.mjs';
 import { previewLine } from './preview-line.mjs';
 import { changeMeta, changeOrigin, changeTitle } from './change-title.mjs';
 import { sandboxStatus, sandboxSummary } from './sandbox-summary.mjs';
+import { kindLabel, knowledgeKind } from './knowledge-kind.mjs';
 
 export { changeOrigin };
 
@@ -22,6 +23,11 @@ const STANDING_LABELS = {
 function standingOf(content, fallback) {
   const status = splitFrontmatter(content).meta.find(([key]) => key === 'supabuild.status')?.[1];
   return status && STANDING_LABELS[status] ? status : fallback;
+}
+
+/** What kind of knowledge it is, then where it lives: "Lesson · notes/lessons/x.md". */
+function metaOf(type, path) {
+  return [kindLabel(type), path].filter(Boolean).join(' · ');
 }
 
 function titleOf(content, path) {
@@ -44,21 +50,24 @@ function knowledge(thread) {
     ...artifacts.map(artifact => {
       const proposal = (artifact.fileId && proposals.find(proposal => proposal.fileId === artifact.fileId)) || null;
       const standing = proposal?.acceptedAt ? 'accepted' : standingOf(artifact.content, proposed.has(artifact.fileId) ? 'proposed' : 'reference');
+      const type = knowledgeKind(artifact.content, artifact.path);
       return {
         kind: 'knowledge', key: `artifact:${artifact.id}`, title: artifact.title || titleOf(artifact.content, artifact.path),
-        path: artifact.path ?? null, standing, label: STANDING_LABELS[standing], artifactId: artifact.id, href: null,
-        proposal,
+        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: STANDING_LABELS[standing],
+        // A decided proposal offers no decision; its standing says how it was decided.
+        artifactId: artifact.id, href: null, proposal: standing === 'proposed' ? proposal : null,
       };
     }),
     ...proposals.filter(proposal => !shown.has(proposal.fileId)).map(proposal => {
       // A proposal accepted at its revision is accepted, though its file still says proposed.
       const standing = proposal.acceptedAt ? 'accepted' : standingOf(proposal.file?.content, 'proposed');
+      const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
       return {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,
         title: titleOf(proposal.file?.content, proposal.file?.path), path: proposal.file?.path ?? null,
-        standing, label: STANDING_LABELS[standing], artifactId: null,
+        type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], artifactId: null,
         href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null,
-        proposal,
+        proposal: standing === 'proposed' ? proposal : null,
       };
     }),
   ];

@@ -175,6 +175,18 @@ class HooksTest(unittest.TestCase):
         self.assertIn("thread: https://foundry.tryhamster.dev/#thread=t1; 1 unsaved lesson(s)", text)
         self.assertIn("Read the thread", text)
         self.assertNotIn("claim", text)
+        self.assertIn("&thread=<the thread's ID>", text)
+
+    def test_a_session_on_a_thread_publishes_onto_it(self):
+        self.connect_claude()
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        self.work_file(f"thread: https://foundry.tryhamster.dev/#thread={thread}")
+        text = self.context()
+        self.assertIn(f"create knowledge/<path>?key=<key>&thread={thread}", text)
+        self.assertIn("Name the thread in every Discovery ask", text)
+        self.write("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
 
     def test_start_resumes_a_fallback_claim(self):
         self.connect_claude()

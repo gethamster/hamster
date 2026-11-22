@@ -135,6 +135,13 @@ export interface ArtifactDetail extends ArtifactSummary {
   versions: { id: string; checkpointId: string; revision: string; version: number; title: string | null; body: string; at: string }[];
   reviewEvents: { id: string; reviewerId: string | null; version: number; status: string; comment: string; at: string }[];
   conversationId: string | null;
+  /** The knowledge file it shows. */
+  fileId?: string;
+  /** Who put it on the thread, when a member did (`knowledge_files/thread.rs`). */
+  attachedBy?: string | null;
+  /** Its latest acceptance, when accepted. */
+  acceptedAt?: string | null;
+  acceptedBy?: string | null;
 }
 
 export interface PrototypeDetail extends PrototypeSummary {

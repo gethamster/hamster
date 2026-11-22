@@ -89,7 +89,7 @@ impl Verb {
                 r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
@@ -389,8 +389,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.create",
             object(
-                json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576},"threadId":uuid()}),
                 &["operationId", "path", "content"],
+            ),
+        ),
+        (
+            "knowledge.attach",
+            object(
+                json!({"operationId":key(),"threadId":uuid(),"documentId":uuid()}),
+                &["operationId", "threadId", "documentId"],
             ),
         ),
         (
@@ -1209,6 +1216,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         // Sign-in attempts live in the server process, so a restart (such as a release
         // rollout) drops them along with any code already pasted.
         ("not_found", _) if route.entity() == "providers" => "This sign-in no longer exists, for example because Supabuild restarted. Tell the person the sign-in has to start again, call update providers/subscription again, and send the new authorizationUrl. A code from the old sign-in does not work.".into(),
+        ("not_found", _) if ["knowledge.attach", "knowledge.create"].contains(&route.operation) => "Check the thread's ID with read threads and the document's ID with read knowledge. Only threads you can read in this connector's project are visible; a document is published before it goes on a thread.".into(),
         ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) if ["variables", "secrets"].contains(&route.entity()) => "Check the ID and kind with read variables. A plain variable's paths start with variables/<variableId>, a secret's with secrets/<secretId>. Only this project's variables and secrets are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
@@ -1235,7 +1243,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 13] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 14] = [
     "title",
     "results",
     "progress",
@@ -1252,6 +1260,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 13] = [
     "sourceChanges",
     // Members' names and what their local sessions said they work on.
     "involved",
+    // Its knowledge documents' titles and paths are their authors'.
+    "knowledge",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:

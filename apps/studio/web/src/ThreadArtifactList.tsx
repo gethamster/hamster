@@ -76,7 +76,7 @@ function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
   if (artifact.kind === "knowledge") return <DetailRow
     icon={<FileText size={18} aria-hidden="true" />}
     title={artifact.title}
-    meta={artifact.path ?? undefined}
+    meta={artifact.meta}
     actions={<>
       <StatusPill>{artifact.label}</StatusPill>
       {artifact.artifactId

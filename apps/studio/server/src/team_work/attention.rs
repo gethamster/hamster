@@ -19,7 +19,8 @@ struct Signals {
     /// The starter can run a coding session: the hosted model is available, or they have a
     /// coding subscription.
     can_code: bool,
-    /// Knowledge files brought to this thread and still awaiting a decision, by ID.
+    /// Knowledge files brought to this thread and still awaiting a decision, by ID: a proposal
+    /// decided away from the thread keeps its row but waits for nobody (`PROPOSAL_DECIDED`).
     proposals: Vec<Uuid>,
     environment: Option<String>,
     lost_reason: Option<String>,
@@ -47,10 +48,11 @@ struct Delivery {
 }
 
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use crate::knowledge_files::acceptance::PROPOSAL_DECIDED as DECIDED;
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
- ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
+ ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\

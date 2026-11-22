@@ -10,6 +10,7 @@ import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
 import { knowledgeHash } from './knowledge.mjs';
+import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs';
 
 const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const changeHref = (projectId, id) => projectId ? `#releases?${new URLSearchParams({ project: projectId, change: id })}` : null;
@@ -88,22 +89,47 @@ function changes(thread) {
   });
 }
 
-/** Each knowledge document the thread published, and each proposal brought to it and accepted. */
+/**
+ * Each knowledge document on the thread, as who put it there said it ("Max published a lesson",
+ * "Max proposed a decision"), and its acceptance; then each proposal brought to the thread that no
+ * document on it already shows. A document and its own proposal read as one story.
+ */
 function knowledge(thread) {
-  const documents = (thread.records?.artifacts ?? []).filter(artifact => valid(artifact.at)).map(artifact => ({
-    key: `knowledge:${artifact.id}`, kind: 'knowledge', at: artifact.at,
-    text: 'Published knowledge', change: displayTitle({ title: artifact.title, path: artifact.path }, 'Document'), artifactId: artifact.id, href: null,
-  }));
-  const proposals = (thread.knowledgeProposals ?? []).flatMap(proposal => {
+  const proposals = thread.knowledgeProposals ?? [];
+  const artifacts = thread.records?.artifacts ?? [];
+  const shown = new Set(artifacts.map(artifact => artifact.fileId).filter(Boolean));
+  const documents = artifacts.flatMap(artifact => {
+    const proposal = (artifact.fileId && proposals.find(item => item.fileId === artifact.fileId)) || null;
+    const type = knowledgeKind(artifact.content, artifact.path);
+    const title = displayTitle({ title: artifact.title, path: artifact.path }, 'Document');
+    const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
+    const verb = type === 'decision' || proposal ? 'proposed' : 'published';
+    return [
+      ...line('on', artifact.at, said(artifact.attachedBy, verb, kindWithArticle(type))),
+      ...line('accepted', artifact.acceptedAt ?? proposal?.acceptedAt, accepted(artifact.acceptedBy ?? proposal?.acceptedBy, type)),
+    ];
+  });
+  const brought = proposals.filter(proposal => !shown.has(proposal.fileId)).flatMap(proposal => {
     const title = proposalTitle(proposal);
+    const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
     const href = thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null;
     const line = (suffix, at, text) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href }] : [];
     return [
-      ...line('proposed', proposal.proposedAt, 'Proposed knowledge'),
-      ...line('accepted', proposal.acceptedAt, `${proposal.acceptedBy ? `${proposal.acceptedBy} accepted` : 'Accepted'} knowledge`),
+      ...line('proposed', proposal.proposedAt, said(null, 'proposed', kindWithArticle(type))),
+      ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)),
     ];
   });
-  return [...documents, ...proposals];
+  return [...documents, ...brought];
+}
+
+/** "Max published a lesson", or "Published a lesson" without a name. */
+function said(by, verb, what) {
+  return by ? `${by} ${verb} ${what}` : `${kindLabel(verb)} ${what}`;
+}
+
+/** "Max accepted the decision", or "Decision accepted" without a name. */
+function accepted(by, type) {
+  return by ? `${by} accepted the ${type}` : `${kindLabel(type)} accepted`;
 }
 
 /** A proposal's title from its frontmatter, else its file name. */

@@ -14,6 +14,9 @@ pub(super) struct Create {
     operation_id: String,
     path: String,
     content: String,
+    /// A thread the member can read, which the new document goes on (`thread.rs`).
+    #[serde(default)]
+    thread_id: Option<Uuid>,
 }
 
 /// The document's stable ID: its frontmatter `id` when that is a UUID, so a document that
@@ -40,6 +43,24 @@ fn receipt(id: Uuid, path: &str, revision: Uuid) -> Value {
 }
 
 pub(super) async fn create(
+    state: &AppState,
+    grant: &Authority<'_>,
+    input: Create,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let Some(thread) = input.thread_id else {
+        return publish_new(state, grant, input, storage).await;
+    };
+    // Refused before anything is published when the thread can't be read. A retry with the
+    // same key finds its document and puts it on the thread then.
+    super::thread::readable_thread(state, grant, thread).await?;
+    let mut receipt = publish_new(state, grant, input, storage).await?;
+    let id = serde_json::from_value(receipt["documentId"].clone()).map_err(anyhow::Error::from)?;
+    receipt["thread"] = super::thread::attach(state, grant, thread, id).await?;
+    Ok(receipt)
+}
+
+async fn publish_new(
     state: &AppState,
     grant: &Authority<'_>,
     input: Create,

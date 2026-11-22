@@ -96,6 +96,19 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["status"] = json!(status);
                 doc["revision"] = json!(row.get::<i32, _>("revision"));
                 doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
+                // Who put it on the thread (`knowledge_files/thread.rs`) and its latest
+                // acceptance, for the thread page's timeline.
+                let story = sqlx::query("SELECT (SELECT u.name FROM audit_events e JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=$2 AND e.action=$3 AND e.data->>'threadId'=$4 ORDER BY e.id LIMIT 1) AS attached_by,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE file_id=$2 AND action='accept' ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+                    .bind(org)
+                    .bind(doc_id)
+                    .bind(crate::knowledge_files::thread::ATTACHED)
+                    .bind(id.to_string())
+                    .fetch_one(&state.pool)
+                    .await?;
+                doc["attachedBy"] = json!(story.get::<Option<String>, _>("attached_by"));
+                doc["acceptedAt"] =
+                    json!(story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accepted_at"));
+                doc["acceptedBy"] = json!(story.get::<Option<String>, _>("accepted_by"));
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
                 doc["producer"] = json!("Studio");
                 doc["pinned"] = json!(pins.contains(&doc_id));

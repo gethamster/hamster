@@ -46,9 +46,10 @@ pub(super) async fn outside(
                 requested_by: row.get("requested_by"),
             });
     }
-    let proposals = sqlx::query(
-        "SELECT p.thread_id,p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=ANY($1) ORDER BY p.thread_id,p.file_id",
-    )
+    let proposals = sqlx::query(&format!(
+        "SELECT p.thread_id,p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=ANY($1) AND NOT {} ORDER BY p.thread_id,p.file_id",
+        crate::knowledge_files::acceptance::PROPOSAL_DECIDED
+    ))
     .bind(threads)
     .fetch_all(&mut *conn)
     .await?;
