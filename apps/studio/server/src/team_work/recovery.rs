@@ -231,12 +231,12 @@ impl Fold {
         }
         let head = if newest.restarted {
             format!(
-                "Environment restarted in place after generation {} stopped serving",
+                "Delivery sandbox restarted in place after generation {} stopped serving",
                 newest.lost_generation
             )
         } else {
             format!(
-                "Environment replaced after provider-confirmed loss of generation {}",
+                "Delivery sandbox replaced after provider-confirmed loss of generation {}",
                 newest.lost_generation
             )
         };
@@ -508,7 +508,7 @@ pub(super) async fn reconcile(
         .any(|run| run["generation"].as_i64().is_some_and(|g| g >= recovered))
     {
         return Err(AppError::Conflict(format!(
-            "This thread's environment was recovered as generation {recovered}; validation recorded before the recovery does not show the recovered code works. Rerun validation in the recovered environment and cite that run."
+            "This thread's delivery sandbox was recovered as generation {recovered}; validation recorded before the recovery does not show the recovered code works. Rerun validation in the recovered delivery sandbox and cite that run."
         )));
     }
     sqlx::query("UPDATE team_delivery_recoveries SET reconciled_at=COALESCE(reconciled_at,now()) WHERE thread_id=$1 AND generation<=$2")
@@ -590,7 +590,7 @@ mod tests {
         );
         assert_eq!(
             fold.progress(),
-            "Environment restarted in place after generation 3 stopped serving, following the earlier losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+            "Delivery sandbox restarted in place after generation 3 stopped serving, following the earlier losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
         );
         assert_eq!((fold.earlier(), fold.unrecovered()), (&[1, 2][..], true));
         assert_eq!(fold.restored().map(|r| r.saved_at), Some(saved));
@@ -606,7 +606,7 @@ mod tests {
         );
         assert_eq!(
             fold.progress(),
-            "Environment replaced after provider-confirmed loss of generation 4; a lost sandbox had no code checkpoint, so its files were not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound."
+            "Delivery sandbox replaced after provider-confirmed loss of generation 4; a lost sandbox had no code checkpoint, so its files were not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound."
         );
         assert!(Fold::new(Vec::new()).is_none());
         let one = Fold::new(vec![

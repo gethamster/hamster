@@ -84,7 +84,8 @@ pub(crate) fn strip_lifecycle(metadata: &mut serde_yaml::Mapping, keep_status: b
 
 /// What a requested decision does to a document in its current standing. A request never
 /// fails for the standing: an accept promotes reference or historical text, a reject of
-/// accepted guidance retires it, and a request the document already satisfies changes nothing.
+/// accepted guidance retires it, a retire of reference text retires it, and a request the
+/// document already satisfies changes nothing.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
     status: Status,
@@ -102,7 +103,8 @@ impl Outcome {
             (Accepted, Some(_)) => (Accepted, Some("promoted from historical")),
             (Rejected | Retired, Some(Accepted)) => (Retired, None),
             (Rejected | Retired, Some(Proposed)) => (Rejected, None),
-            (Rejected | Retired, None) => (Rejected, Some("rejected reference text")),
+            (Retired, None) => (Retired, Some("retired reference text")),
+            (Rejected, None) => (Rejected, Some("rejected reference text")),
             (Rejected | Retired, Some(_)) => return None,
             (Proposed | Superseded, _) => return None,
         };
@@ -132,6 +134,15 @@ pub(crate) fn action_named(words: &str) -> Option<&'static str> {
 /// The longest decision rationale, in UTF-8 bytes.
 pub(crate) const RATIONALE_MAX_BYTES: usize = 4000;
 
+/// The authority a decision runs under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Right {
+    /// The person's approve permission: any decision.
+    Approve,
+    /// The person's edit permission: only a retire of reference text they wrote (`own`).
+    OwnReference,
+}
+
 /// Accept or reject one proposal at the reviewed head, inside the caller's transaction.
 /// Accepting supersedes every accepted record the proposal names in `supersedes`.
 #[allow(clippy::too_many_arguments)]
@@ -146,6 +157,43 @@ pub(crate) async fn decide_tx(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
+    let scope = Scope {
+        actor,
+        org,
+        project,
+        thread,
+    };
+    record_tx(state, tx, scope, operation, input, channel, Right::Approve).await
+}
+
+/// Who decides, where.
+#[derive(Clone, Copy)]
+struct Scope {
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+}
+
+async fn record_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    operation: &str,
+    input: Decide,
+    channel: Channel,
+    right: Right,
+) -> AppResult<Value> {
+    let Scope {
+        actor,
+        org,
+        project,
+        thread,
+    } = scope;
+    let permission = match right {
+        Right::Approve => "approve",
+        Right::OwnReference => "edit",
+    };
     if state.authz.external_grant_id().is_some() {
         return Err(AppError::Forbidden);
     }
@@ -162,9 +210,12 @@ pub(crate) async fn decide_tx(
             "Keep the decision rationale under {RATIONALE_MAX_BYTES} bytes."
         )));
     }
+    if right == Right::OwnReference && status != Status::Retired {
+        return Err(AppError::Forbidden);
+    }
     state
         .authz
-        .check_in_tx(tx, actor, org, project, "approve")
+        .check_in_tx(tx, actor, org, project, permission)
         .await?;
     let authority = Authority {
         actor_id: actor,
@@ -173,7 +224,7 @@ pub(crate) async fn decide_tx(
         grant: None,
         native: None,
     };
-    authorize_file(state, &authority, input.file_id, "approve").await?;
+    authorize_file(state, &authority, input.file_id, permission).await?;
     // Serialize decisions with publications before checking receipts or standing. A stale
     // no-op is still stale, and simultaneous retries must observe the first receipt.
     let head: Option<Uuid> = sqlx::query_scalar(
@@ -210,6 +261,22 @@ pub(crate) async fn decide_tx(
     );
     let node = graph.nodes.get(&input.file_id).ok_or(AppError::NotFound)?;
     let current = node.concept.as_ref().and_then(|c| c.status);
+    if right == Right::OwnReference {
+        // Anything but reference text needs approve, which this person lacks.
+        if current.is_some() {
+            return Err(AppError::Forbidden);
+        }
+        super::own::require_own_reference(
+            state,
+            project,
+            actor,
+            node.id,
+            input.revision,
+            &node.content,
+            &storage,
+        )
+        .await?;
+    }
     // A decision adapts to the document's standing instead of refusing it.
     let Some(outcome) = Outcome::of(status, current) else {
         return Ok(
@@ -325,7 +392,8 @@ pub(crate) async fn member_may(
     }
 }
 
-/// A member decides one proposal from their agent host, with their own approve authority.
+/// A member decides one proposal from their agent host, with their own approve authority, or
+/// retires reference text they wrote with their own edit authority.
 pub(crate) async fn decide_as_member(
     state: &AppState,
     grant: &Grant,
@@ -333,10 +401,35 @@ pub(crate) async fn decide_as_member(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
-    let member = member_may(state, grant, "approve")
+    if let Some(member) = member_may(state, grant, "approve").await? {
+        return decide_approved(&member, grant, operation, input, channel).await;
+    }
+    // Without approve, a person still retires reference text they wrote, under edit.
+    if input.action != "retire" {
+        return Err(AppError::Forbidden);
+    }
+    let member = member_may(state, grant, "edit")
         .await?
         .ok_or(AppError::Forbidden)?;
-    decide_approved(&member, grant, operation, input, channel).await
+    let mut tx = member.pool.begin().await?;
+    let scope = Scope {
+        actor: grant.actor_id,
+        org: grant.org_id,
+        project: grant.project_id,
+        thread: None,
+    };
+    let result = record_tx(
+        &member,
+        &mut tx,
+        scope,
+        operation,
+        input,
+        channel,
+        Right::OwnReference,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// Discovery records an explicit decision by its requesting member, using the
@@ -704,6 +797,12 @@ mod outcome_tests {
         assert_eq!(of(Rejected, Some(Accepted)), Some((Retired, false)));
         assert_eq!(of(Retired, Some(Proposed)), Some((Rejected, false)));
         assert_eq!(of(Rejected, Some(Rejected)), None);
+        assert_eq!(of(Retired, None), Some((Retired, true)));
+        assert_eq!(of(Rejected, None), Some((Rejected, true)));
+        assert_eq!(
+            Outcome::of(Retired, None).unwrap().repair,
+            Some("retired reference text")
+        );
     }
 
     #[test]

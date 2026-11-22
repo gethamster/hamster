@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
+pub(super) fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -22,11 +22,14 @@ fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
         .env("GIT_COMMITTER_NAME", "Source fixture")
         .env("GIT_COMMITTER_EMAIL", "source@localhost")
         .output()?;
-    anyhow::ensure!(output.status.success(), "fixture Git operation failed");
+    anyhow::ensure!(
+        output.status.success(),
+        "fixture Git operation failed: {args:?}"
+    );
     Ok(String::from_utf8(output.stdout)?.trim().into())
 }
 
-fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
+pub(super) fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
     std::fs::write(root.join("file with spaces.txt"), contents)?;
     git(root, &["add", "."])?;
     git(root, &["commit", "--quiet", "-m", contents])?;
@@ -808,7 +811,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(conflict.held_reason.as_deref(), Some("conflict"));
     assert!(
         conflict.blockers[0].contains("conflicts with the current main in owner.rs")
-            && conflict.blockers[0].contains("No delivery agent works on this thread"),
+            && conflict.blockers[0].contains("No delivery sandbox is working on this thread"),
         "{:?}",
         conflict.blockers
     );
@@ -1211,7 +1214,7 @@ struct HttpFixture {
     git_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-async fn http_fixture(
+pub(super) async fn http_fixture(
     root: std::path::PathBuf,
     repo: std::path::PathBuf,
     name: &'static str,

@@ -66,10 +66,10 @@ export const AGENT_TAKES_TEXT_ONLY = 'The delivery agent takes text only. Remove
 export function workspaceLine(work) {
   const workspace = work?.workspace;
   if (!workspace || work.state === 'stopped') return null;
-  if (workspace.previewHeld) return 'Preview in use · the environment pauses when no one uses it';
-  if (workspace.phase === 'suspended') return 'Environment paused · private draft saved';
-  if (workspace.phase === 'suspending') return 'Saving draft and pausing environment…';
-  return 'Environment available';
+  if (workspace.previewHeld) return 'Preview in use · the delivery sandbox pauses when no one uses it';
+  if (workspace.phase === 'suspended') return 'Delivery sandbox paused · private draft saved';
+  if (workspace.phase === 'suspending') return 'Saving draft and pausing the delivery sandbox…';
+  return 'Delivery sandbox available';
 }
 
 /**
@@ -129,7 +129,7 @@ export function spendLine(work) {
   if (!spend) return null;
   const parts = [
     spend.tokens > 0 && `models ${money(spend.modelUsd)} (${tokens(spend.tokens)} tokens)`,
-    spend.sandboxSeconds > 0 && `environment ${money(spend.sandboxUsd)} (${hours(spend.sandboxSeconds)})`,
+    spend.sandboxSeconds > 0 && `delivery sandbox ${money(spend.sandboxUsd)} (${hours(spend.sandboxSeconds)})`,
   ].filter(Boolean);
   return `Cost on your bill: ${money(spend.billedUsd)} · ${parts.join(' · ')} · estimate`;
 }

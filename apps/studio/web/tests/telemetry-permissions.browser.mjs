@@ -11,14 +11,14 @@ const credential = { id: 'credential-1', name: 'web', scope: 'product', environm
 const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/auth/session', route => reply(route, {
     user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
-    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: 'backend-1', canManageAccess }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
@@ -40,7 +40,17 @@ try {
     assert.deepEqual(empty.errors, []);
     await empty.page.close();
   }
-  console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access.');
+  // A hosted project has no repository connection; the instance's Signals still serves it.
+  const unconnected = await open(true, [], { backendProjectId: null, telemetryConfigured: true });
+  await unconnected.telemetry.getByText('No application credentials', { exact: true }).waitFor();
+  assert.equal(await unconnected.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 1, 'A project with no repository adds an application');
+  assert.deepEqual(unconnected.errors, []);
+  await unconnected.page.close();
+  const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
+  await unconfigured.telemetry.getByText('Not configured', { exact: true }).waitFor();
+  assert.equal(await unconfigured.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, 'Without Signals there is nothing to add');
+  await unconfigured.page.close();
+  console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');
 } finally {
   await browser.close();
   await server.close();

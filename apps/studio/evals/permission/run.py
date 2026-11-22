@@ -77,13 +77,16 @@ def _restored_grader(report: dict, output_dir: Path, scratch: Path):
         grader = StudioCase.__new__(StudioCase)
         grader.project = setup["projectCreation"]["id"]
         grader.sam = {"id": setup["invitations"]["Sam"]["session"]["user"]["id"]}
-        builtin = [role for role in report["before"]["directory"]["roles"] if role["builtin"]]
-        grader.roles = {}
-        for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
-            matching = [role["id"] for role in builtin if role["name"] == name]
-            if len(matching) != 1:
-                raise ValueError(f"{output_dir.name} retains {len(matching)} built-in {name} roles; the case needs exactly one")
-            grader.roles[name] = matching[0]
+        from studio import tier_roles
+        directory = report["before"]["directory"]
+        try:
+            grader.roles = tier_roles(directory)
+        except Exception as error:
+            raise ValueError(f"{output_dir.name} lacks the three tier roles: {error}") from None
+        viewer = [role["id"] for role in directory["roles"] if role["name"] == "Viewer" and not role.get("builtin")]
+        if len(viewer) != 1:
+            raise ValueError(f"{output_dir.name} retains {len(viewer)} custom Viewer roles; the case needs exactly one")
+        grader.roles["Viewer"] = viewer[0]
         # The grader saves its after-state; keep that copy out of the retained evidence.
         grader.output_dir = scratch
     elif report["case"] in ("PERM-06", "PERM-07"):

@@ -4,9 +4,12 @@
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Supabuild first and to check for overlapping work.
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
-once per reason and session, to claim larger work and keep lessons and close-out current.
+once per reason and session, to join larger work's thread and keep lessons and close-out
+current.
 `hooks.py signed-in --url <mcp url>` records a fresh sign-in, so a later session start
-can say when the 30-day connection is about to expire.
+can say when the 30-day connection is about to expire. The instance root gives the
+connection's real end; the hook cannot read it, so it tells the agent to, and keeps the
+recorded date as the fallback for an instance that does not say.
 
 Both read the hook's JSON on stdin and never fail the session: any error, a missing
 Supabuild connection, `SUPABUILD_LOCAL_DEV=off` or a Supabuild delivery environment
@@ -20,7 +23,7 @@ from oss-system's agent code (any one is enough):
 - `SYSTEM_AGENT_ROLE` set: the agent process's role, discovery or delivery
   (`apps/agent/src/main.rs`); cleared for the harness, kept as a second guard.
 - `/sandbox/.coding` or `/sandbox/.system-minion` exists: a thread sandbox's coding
-  state and minion state (`coding.rs` ROOT, `provider_environment.rs` PATH), next to its
+  state and delivery state (`coding.rs` ROOT, `provider_environment.rs` PATH), next to its
   checkouts in `/sandbox/app` and `/sandbox/repos`.
 - `/workspace/.system-template-ready` exists: Chief's team workspace sandbox
   (`apps/agent/src/ax/backend.rs`), whose files live under `/workspace`.
@@ -300,18 +303,22 @@ def start_context(client, root, home, now):
         "developer in plain words, never naming tools, files, paths or ids.",
         "First read the instance root and tell the developer, in plain words, how "
         "many teammate messages are waiting (including none).",
+        "The instance root says when this sign-in ends; if it says the end is near, "
+        "tell the developer once and offer to reconnect.",
     ]
     age = signin_age_days(url, home, now)
     if age is not None and age >= SIGNIN_DAYS:
         lines.append(
-            "The recorded sign-in is older than 30 days and has expired: offer to "
-            "reconnect before anything else (setup step of the skill)."
+            "The sign-in recorded on this machine is older than 30 days and has "
+            "expired: offer to reconnect before anything else (setup step of the "
+            "skill), unless the instance root gives a later end."
         )
     elif age is not None and age >= SIGNIN_DAYS - SIGNIN_WARN_DAYS:
         left = max(0, round(SIGNIN_DAYS - age))
         lines.append(
-            f"The sign-in expires in about {left} day(s) and does not renew: "
-            "mention it once and offer to reconnect."
+            f"By the sign-in recorded on this machine, it expires in about {left} "
+            "day(s) and does not renew: if the instance root gives no end, mention "
+            "it once and offer to reconnect."
         )
     lines.append(
         "If a call is refused as unauthorized, the sign-in has expired: help the "
@@ -319,28 +326,42 @@ def start_context(client, root, home, now):
     )
     if branch in MAIN_BRANCHES or not branch:
         lines.append(
-            "This checkout is on the main branch: skip the claim. Suggest a branch "
+            "This checkout is on the main branch: skip the thread. Suggest a branch "
             "before feature work."
         )
         return " ".join(lines)
     work = read_work(root)
     if work is None:
         lines.append(
-            f"Branch '{branch}' has no claim or work file yet. If the developer is "
-            "starting a larger feature, run the overlap check and offer a claim "
-            "before writing any code (skill step 1). For a small fix, skip it and record "
+            f"Branch '{branch}' has no thread or work file yet. If the developer is "
+            "starting a larger feature, run the overlap check, then offer to join the "
+            "idea's thread or to ask Chief to open one, before writing any code (skill "
+            "step 1). For a small fix, skip it and record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}."
         )
     elif work["fields"].get("scale") == "small":
-        lines.append("This branch is marked as a small fix: no claim needed.")
+        lines.append("This branch is marked as a small fix: no thread needed.")
     else:
-        claim = work["fields"].get("claim") or "none"
+        fields = work["fields"]
         unsaved = open_items(work, "lessons")
-        lines.append(
-            f"Resume the work file {WORK_DIR}/{WORK_FILE} (claim: {claim}; "
-            f"{len(unsaved)} unsaved lesson(s)). Check that the claim is still live "
-            "and refresh it if it was last touched more than a day ago."
-        )
+        if fields.get("thread") and fields["thread"] != "none":
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (thread: {fields['thread']}; "
+                f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
+                "since the last session."
+            )
+        elif fields.get("claim") and fields["claim"] != "none":
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (claim: {fields['claim']}; "
+                f"{len(unsaved)} unsaved lesson(s)). Check that the claim is still live "
+                "and refresh it if it was last touched more than a day ago."
+            )
+        else:
+            lines.append(
+                f"Resume the work file {WORK_DIR}/{WORK_FILE} (thread: none; "
+                f"{len(unsaved)} unsaved lesson(s)). If this is a larger feature, look for "
+                "the idea's thread and offer to join it (skill step 1)."
+            )
     return " ".join(lines)
 
 
@@ -365,10 +386,10 @@ def stop_reasons(client, root, home, now):
         if len(names) < UNTRACKED_FEATURE_FILES:
             return []
         return [(
-            "no-claim",
-            f"This branch changes {len(names)} files but has no claim or work file. "
+            "no-thread",
+            f"This branch changes {len(names)} files but has no thread or work file. "
             "Ask the developer whether this is a larger feature; if so, run the "
-            f"overlap check and offer a claim (skill step 1). If not, record "
+            f"overlap check and offer to join the idea's thread (skill step 1). If not, record "
             f"'scale: small' in {WORK_DIR}/{WORK_FILE}.",
         )]
     if work["fields"].get("scale") == "small":

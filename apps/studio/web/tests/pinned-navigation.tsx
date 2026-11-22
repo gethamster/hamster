@@ -19,8 +19,8 @@ function Sidebar() {
   });
   return <UncertainLinesContext.Provider value={lines}>
     <div className="app-shell has-navigation">
-      <WorkspaceNavigation creating={false} systemActive={false} threadsActive pins={[{ target, title: target.title, description: 'Thread', active: false }]}
-        onNewThread={noop} onSystem={noop} onThreads={noop} onOpenPin={noop} onUnpin={noop} onSettings={noop}
+      <WorkspaceNavigation systemActive={false} threadsActive pins={[{ target, title: target.title, description: 'Thread', active: false }]}
+        onSystem={noop} onThreads={noop} onOpenPin={noop} onUnpin={noop} onSettings={noop}
         orgId="org" onOrganizationChange={noop} projects={[{ id: 'project', name: 'Studio' }]} projectId="project" onProjectChange={noop} />
     </div>
   </UncertainLinesContext.Provider>;

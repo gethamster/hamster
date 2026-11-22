@@ -1,0 +1,328 @@
+//! A member raises a branch they pushed to Our Git as a change on a thread: a submission like
+//! any other, frozen at the exact head, base and tree, that also names the branch. The
+//! branch stays the member's: Studio fetches it to freeze, review and merge the change, and
+//! never writes to it or deletes it. When its base moves, the change is held until the
+//! member merges the base and raises it again.
+use super::{RepositoryBinding, config::valid_branch, git::Checkout, submissions};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+use serde_json::json;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// What a member asks to raise: `branch` in `repository` at exactly `head_sha`, on `thread`.
+/// `operation_id` names the raise, so a retry returns the same change.
+pub(super) struct Raise {
+    pub(super) operation_id: Uuid,
+    pub(super) thread_id: Uuid,
+    pub(super) repository_id: Uuid,
+    pub(super) branch: String,
+    pub(super) head_sha: String,
+}
+
+/// The blocker of a raised change whose base moved: Studio does not write to the branch.
+/// The words are the accepted decision's (ee25dd77, rule 3.5); `base_branch` is not named.
+pub(crate) fn held_blocker(branch: &str, _base_branch: &str) -> String {
+    format!("Merge the base branch into {branch}, push, and raise it again.")
+}
+
+/// The blocker of a raised change whose branch moved past the commit it was frozen at.
+pub(crate) fn moved_blocker(branch: &str) -> String {
+    format!("{branch} moved since this change was raised. Raise it again at its new head.")
+}
+
+/// The refusal to approve a raised change that is held.
+pub(super) fn held(branch: &str, base_branch: &str) -> AppError {
+    refused(
+        format!("{base_branch} moved after {branch} was raised, so this change is held."),
+        held_blocker(branch, base_branch),
+    )
+}
+
+fn refused(message: String, recovery: String) -> AppError {
+    AppError::ConflictWithRecovery { message, recovery }
+}
+
+/// Why the branch can't be raised as it is named, if it can't: each refusal names the one
+/// next step.
+fn check_branch(branch: &str, base_branch: Option<&str>) -> Option<AppError> {
+    if branch.starts_with("threads/") {
+        return Some(refused(
+            format!("{branch} is a delivery sandbox’s branch, so it can’t be raised as your change."),
+            "Push your work to a branch of your own, such as <your-name>/<topic>, and raise that branch.".into(),
+        ));
+    }
+    if !valid_branch(branch) {
+        return Some(refused(
+            format!("{branch} is not a branch name Studio can raise."),
+            "Push your work to a branch named with letters, digits, '-', '_', '.' and '/', then raise that branch.".into(),
+        ));
+    }
+    if Some(branch) == base_branch {
+        return Some(refused(
+            format!("{branch} is the base branch, so it can’t be raised as a change to itself."),
+            "Push your work to a branch of your own and raise that branch.".into(),
+        ));
+    }
+    None
+}
+
+/// Raise `raise.branch` at `raise.head_sha` as a change on `raise.thread_id`, as `actor`, who
+/// needs to read the thread and to hold Write Git on the project and on the repository.
+/// Returns the submission's id. Raising the same branch again on the same thread, while its
+/// change is open, freezes that change again at the new head and drops an approval of the
+/// earlier head.
+pub(super) async fn raise_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    raise: Raise,
+) -> AppResult<Uuid> {
+    state.authz.check(actor, org, project, "git_write").await?;
+    state
+        .authz
+        .check(actor, org, raise.thread_id, "read")
+        .await?;
+    let thread: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM resources WHERE id=$1 AND project_id=$2 AND org_id=$3 AND kind='thread'",
+    )
+    .bind(raise.thread_id)
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    thread.ok_or(AppError::NotFound)?;
+    if !matches!(raise.head_sha.len(), 40 | 64)
+        || !raise.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(AppError::Invalid(
+            "Give head as the full commit id of the branch you pushed.".into(),
+        ));
+    }
+    if let Some(refusal) = check_branch(&raise.branch, None) {
+        return Err(refusal);
+    }
+    let binding = submissions::project_repository(state, org, project, raise.repository_id)
+        .await?
+        .ok_or_else(|| {
+            refused(
+                "This project has no Our Git repository with that id.".into(),
+                "Read source for the project's repositories, and raise the branch with the repositoryId of the one you pushed to.".into(),
+            )
+        })?;
+    if let Some(refusal) = check_branch(&raise.branch, Some(&binding.base_branch)) {
+        return Err(refusal);
+    }
+    super::require_repository_access(state, actor, org, project, &binding, "git_write").await?;
+    if let Some(id) = replayed(state, project, &raise).await? {
+        return Ok(id);
+    }
+    let frozen = freeze(&binding, &raise).await?;
+    record(state, actor, org, project, &binding, &raise, frozen).await
+}
+
+/// The change this raise already made, when its operation was recorded before.
+async fn replayed(state: &AppState, project: Uuid, raise: &Raise) -> AppResult<Option<Uuid>> {
+    let row = sqlx::query(
+        "SELECT project_id,thread_id,repository_id,source_branch FROM source_submissions WHERE id=$1",
+    )
+    .bind(raise.operation_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let same = row.get::<Uuid, _>("project_id") == project
+        && row.get::<Uuid, _>("thread_id") == raise.thread_id
+        && row.get::<Uuid, _>("repository_id") == raise.repository_id
+        && row.get::<Option<String>, _>("source_branch").as_deref() == Some(&raise.branch);
+    match same {
+        true => Ok(Some(raise.operation_id)),
+        false => Err(AppError::Conflict(
+            "This key was used for another change. Use a new key.".into(),
+        )),
+    }
+}
+
+/// The exact commits a raise freezes.
+struct Frozen {
+    base: String,
+    head: String,
+    tree: String,
+    state: &'static str,
+    file_stats: Option<serde_json::Value>,
+}
+
+/// Read the branch and its base from Our Git, and check the branch is still at the head the
+/// member named and holds commits beyond the base.
+async fn freeze(binding: &RepositoryBinding, raise: &Raise) -> AppResult<Frozen> {
+    let branch = &raise.branch;
+    let checkout = Checkout::fetch_if_exists(
+        binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+        &binding.base_branch,
+        branch,
+    )
+    .await?
+    .ok_or_else(|| {
+        refused(
+            format!("{branch} is not in {} on Our Git.", binding.full_name),
+            format!("Push {branch} to Our Git, then raise it again."),
+        )
+    })?;
+    let base = checkout
+        .run(&["rev-parse", "refs/heads/base"], None, None)
+        .await?;
+    let head = checkout
+        .run(&["rev-parse", "refs/heads/submission"], None, None)
+        .await?;
+    if head != raise.head_sha {
+        return Err(refused(
+            format!("{branch} is now at {head}, not at the commit you named."),
+            format!("Read the head of {branch} again, and raise it at that commit."),
+        ));
+    }
+    let no_commits = || {
+        refused(
+            format!("{branch} has no commits beyond {}.", binding.base_branch),
+            format!("Commit your change on {branch}, push it, and raise it again."),
+        )
+    };
+    if head == base {
+        return Err(no_commits());
+    }
+    let state = match checkout
+        .exit(&["merge-base", "--is-ancestor", &base, &head], None, None)
+        .await?
+    {
+        (0, _) => "pending",
+        (1, _) => {
+            // The base already contains the whole branch: there is nothing to merge.
+            if let (0, _) = checkout
+                .exit(&["merge-base", "--is-ancestor", &head, &base], None, None)
+                .await?
+            {
+                return Err(no_commits());
+            }
+            "held"
+        }
+        _ => {
+            return Err(AppError::Conflict(
+                "Our Git could not be read. Raise the branch again.".into(),
+            ));
+        }
+    };
+    let tree = checkout
+        .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
+        .await?;
+    let file_stats = match state {
+        "pending" => super::changes::our_git::file_stats(&checkout, &base, &head)
+            .await
+            .ok()
+            .map(|files| json!({"base": base, "head": head, "files": files})),
+        _ => None,
+    };
+    Ok(Frozen {
+        base,
+        head,
+        tree,
+        state,
+        file_stats,
+    })
+}
+
+/// Record the frozen change: the open change of this branch frozen again, or a new one.
+async fn record(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    binding: &RepositoryBinding,
+    raise: &Raise,
+    frozen: Frozen,
+) -> AppResult<Uuid> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, project, "git_write")
+        .await?;
+    super::require_repository_access_in(state, &mut tx, actor, org, project, binding, "git_write")
+        .await?;
+    submissions::require_live(&mut tx, org, project, binding).await?;
+    // An approved change that has no merge commit yet is still this branch's open change: the
+    // merge worker locks it the same way, so a new head reaches it before or after its merge.
+    let open: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,merge_sha IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch=$4 AND state IN ('pending','held','approved') ORDER BY created_at DESC LIMIT 1 FOR UPDATE")
+        .bind(raise.thread_id).bind(project).bind(raise.repository_id).bind(&raise.branch)
+        .fetch_optional(&mut *tx).await?;
+    let id = match open {
+        // The same head again changes nothing, and keeps an approval of it.
+        Some((id, _, head, _)) if head == frozen.head => id,
+        Some((_, recorded, _, true)) if recorded == "approved" => {
+            return Err(refused(
+                format!("The change of {} is merging now.", raise.branch),
+                "Read the change again. Once it is merged, raise the new commits as a new change."
+                    .into(),
+            ));
+        }
+        Some((id, _, _, _)) => {
+            sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,updated_at=now() WHERE id=$1")
+                .bind(id).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
+                .bind(frozen.state).bind(&frozen.file_stats).bind(actor)
+                .execute(&mut *tx).await?;
+            id
+        }
+        None => {
+            let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,source_branch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
+                .bind(raise.operation_id).bind(project).bind(raise.thread_id).bind(raise.repository_id)
+                .bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree).bind(actor)
+                .bind(frozen.state).bind(&frozen.file_stats).bind(&raise.branch)
+                .execute(&mut *tx).await?;
+            if inserted.rows_affected() == 0 {
+                // Another raise of this branch, or of this key, won the race.
+                return Err(AppError::Conflict(
+                    "This branch was raised at the same time. Read the thread's changes, then raise it again if it is still needed.".into(),
+                ));
+            }
+            raise.operation_id
+        }
+    };
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        actor,
+        project,
+        "source.raise",
+        json!({"submissionId":id,"threadId":raise.thread_id,"repositoryId":raise.repository_id,"branch":raise.branch,"headSha":frozen.head}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each refusal of a branch name says what to push instead.
+    #[test]
+    fn a_branch_that_cannot_be_raised_names_the_next_step() {
+        let recovery = |branch: &str, base: Option<&str>| match check_branch(branch, base) {
+            Some(AppError::ConflictWithRecovery { recovery, .. }) => Some(recovery),
+            _ => None,
+        };
+        assert!(recovery("threads/7f1c", None).is_some_and(|r| r.contains("branch of your own")));
+        assert!(recovery("-x", None).is_some_and(|r| r.contains("Push your work")));
+        assert!(recovery("main", Some("main")).is_some_and(|r| r.contains("branch of your own")));
+        assert!(recovery("max/pc1", Some("main")).is_none());
+    }
+
+    #[test]
+    fn a_held_raised_change_names_the_merge_to_do() {
+        assert_eq!(
+            held_blocker("max/pc1", "main"),
+            "Merge the base branch into max/pc1, push, and raise it again."
+        );
+    }
+}

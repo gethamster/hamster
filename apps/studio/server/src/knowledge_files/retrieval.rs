@@ -12,6 +12,8 @@ struct Search {
     standing: Option<String>,
     #[serde(default)]
     types: Vec<String>,
+    /// Only documents whose path starts with this.
+    path: Option<String>,
     limit: Option<usize>,
 }
 
@@ -24,6 +26,8 @@ struct List {
     standing: Option<String>,
     /// `any`: also every proposed document, whatever its type.
     proposed: Option<Proposed>,
+    /// Only documents whose path starts with this, whatever else lists them.
+    path: Option<String>,
     limit: Option<usize>,
 }
 
@@ -110,6 +114,20 @@ pub(crate) async fn graph_at(
     )))
 }
 
+/// A listing's or search's `path` filter: a document path prefix, with any leading `/`
+/// dropped, as `knowledge/<document path>` takes it.
+fn path_prefix(path: Option<&str>) -> AppResult<Option<&str>> {
+    let Some(path) = path.map(|p| p.trim_start_matches('/')) else {
+        return Ok(None);
+    };
+    if path.is_empty() || path.len() > 512 {
+        return Err(invalid(
+            "Give path as a document path prefix up to 512 characters, for example notes/claims/.",
+        ));
+    }
+    Ok(Some(path))
+}
+
 pub(super) async fn execute(
     state: &AppState,
     authority: &Authority<'_>,
@@ -119,8 +137,9 @@ pub(super) async fn execute(
 ) -> AppResult<Value> {
     match operation {
         "knowledge.search" => {
-            let input: Search = serde_json::from_value(args.clone())
-                .map_err(|_| invalid("Provide query and optional revision, standing, limit."))?;
+            let input: Search = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide query and optional revision, types, standing, path, limit.")
+            })?;
             if input.query.trim().is_empty() || input.query.len() > 2000 {
                 return Err(invalid("Provide a search query up to 2000 characters."));
             }
@@ -133,13 +152,25 @@ pub(super) async fn execute(
                     "Standing is accepted, proposed, historical or reference.",
                 ));
             }
+            let prefix = path_prefix(input.path.as_deref())?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
-            let hits = graph.search(
-                &input.query,
-                input.standing.as_deref(),
-                &input.types,
-                input.limit.unwrap_or(10).clamp(1, 50),
-            );
+            let limit = input.limit.unwrap_or(10).clamp(1, 50);
+            // A path filter applies before the limit, so rank every match, then keep the limit.
+            let hits: Vec<_> = graph
+                .search(
+                    &input.query,
+                    input.standing.as_deref(),
+                    &input.types,
+                    if prefix.is_some() {
+                        graph.nodes.len()
+                    } else {
+                        limit
+                    },
+                )
+                .into_iter()
+                .filter(|(id, _)| graph.under(*id, prefix))
+                .take(limit)
+                .collect();
             Ok(json!({
                 "revision": graph.revision,
                 "results": hits.iter().map(|(id, score)| {
@@ -153,14 +184,16 @@ pub(super) async fn execute(
         }
         "knowledge.list" => {
             let input: List = serde_json::from_value(args.clone()).map_err(|_| {
-                invalid("Provide optional revision, types, standing, proposed, limit.")
+                invalid("Provide optional revision, types, standing, proposed, path, limit.")
             })?;
+            let prefix = path_prefix(input.path.as_deref())?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
             let proposed = matches!(input.proposed, Some(Proposed::Any));
             let mut documents: Vec<Value> = graph
                 .nodes
                 .values()
                 .filter(|n| graph.lists(n.id, &input.types, input.standing.as_deref(), proposed))
+                .filter(|n| graph.under(n.id, prefix))
                 .take(input.limit.unwrap_or(100).clamp(1, 500))
                 // The body is already in the graph, so a one-line summary costs no read.
                 .map(|n| {

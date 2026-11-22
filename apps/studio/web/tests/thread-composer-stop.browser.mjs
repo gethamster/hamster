@@ -4,7 +4,7 @@ import { activeLabel, createActivityFixture, evidenceDirectory, evidenceThemes, 
 import { toastGone, toastWith } from './toasts.mjs';
 import { THREAD_WORDS } from '../src/mcp-apps-cards.mjs';
 
-const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
+const warning = 'Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.';
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -105,7 +105,7 @@ try {
   assert.deepEqual(await composerGuide(), toThread, "Running work: the composer keeps the thread's own text");
   assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
   assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
-  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'Shared work does not repeat the status line');
+  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'The artifacts list does not repeat the status line');
   assert.deepEqual(await stop.evaluate(button => {
     const style = getComputedStyle(button);
     return {

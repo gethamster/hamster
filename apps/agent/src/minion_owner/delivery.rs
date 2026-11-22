@@ -248,7 +248,7 @@ pub async fn deliver(
     if contract != agent.contract.to_string() {
         bail!(
             "the sandbox image offers sandbox contract {contract}; the installed agent needs \
-             contract {}. Install delivery thread images that declare it.",
+             contract {}. Install delivery sandbox images that declare it.",
             agent.contract
         );
     }

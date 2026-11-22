@@ -5,10 +5,10 @@ description: >-
   already runs this loop. Use in a developer's own Claude Code, Codex or other
   agent session on an oss-system branch, at session start and whenever a
   larger feature is built locally outside Supabuild delivery. Connects the
-  team's Supabuild over MCP, checks for overlapping work and claims the idea
-  before any code, pulls the guidance and terms it must follow, saves lessons
-  and design choices as they happen, and closes out with a change, a result
-  and the claim released.
+  team's Supabuild over MCP, checks for overlapping work and joins the idea's
+  thread before any code, pulls the guidance and terms it must follow, saves
+  lessons and design choices as they happen, and closes out by raising the
+  pushed branch as a change on that thread.
 metadata:
   audience: "contributors"
 ---
@@ -21,8 +21,8 @@ workspace (for example `IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE` set, or a checkout un
 
 Local sessions build work the team cannot see. This skill makes that work show up in
 the team's Supabuild as it happens: who is on which idea, what it must follow, what
-cost time, and what came of it. It adds no review or approval round. Delivery threads
-run this loop themselves; use it for work built on a developer's machine.
+cost time, and what came of it. It adds no review or approval round. Supabuild delivery
+runs this loop itself; use it for work built on a developer's machine.
 
 **Talk to the developer in plain words.** Never name tools, paths, fields or ids to
 them. Say "I'm checking the team's current work", not the call you make. Follow the
@@ -45,8 +45,7 @@ worktree. When you create the folder, also write `.supabuild/.gitignore` contain
 ```markdown
 # <one-line idea>
 scale: feature
-claim: <claim document link, or none>
-claim-path: <claim document path, or none>
+thread: <thread link, or none>
 started: <YYYY-MM-DD>
 
 ## Lessons
@@ -54,12 +53,14 @@ started: <YYYY-MM-DD>
 - [x] saved: <document link>
 
 ## Close-out
-- [ ] Change raised for merge
-- [ ] Result published
+- [ ] Branch pushed and raised as a change on the thread
 - [ ] Lessons saved
-- [ ] Claim released or refreshed
 - [ ] Stale terms or decisions flagged
 ```
+
+On an instance without threads to join (see the fallback in step 1), the work file
+records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
+"Claim released or refreshed".
 
 Tick items as they finish.
 
@@ -73,41 +74,58 @@ Tick items as they finish.
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
    do not open or answer them unasked.
-3. A refused call with `unauthorized` or `forbidden` on a path that worked before
-   means the sign-in expired (a connection lasts 30 days and does not renew). Help
-   them reconnect ([setup](references/setup.md#reconnect)) and continue.
-4. If a work file exists, resume it: check that the claim is still live, refresh it
-   if it was last touched before today, and pick up any unsaved lessons ([claims](references/claims.md)).
+3. The instance root says when this sign-in ends (`connection.expiresAt`; a
+   connection lasts 30 days and does not renew). When it warns that the end is near
+   (`connection.detail`), tell the developer once and offer to reconnect. A refused
+   call with `unauthorized` or `forbidden` on a path that worked before means the
+   sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
+   continue.
+4. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
+   what changed since, join it again if this is a new session on another branch, and
+   pick up any unsaved lessons. With a claim instead, follow
+   [claims](references/claims.md#refresh).
 
-## 1. Overlap check and claim, before any code
+## 1. Find the idea's thread and join it, before any code
 
-Look for the same idea in four places, using the developer's words and the team's
-terms for it:
+Look for the same idea, using the developer's words and the team's terms for it:
 
-- **Threads:** `read threads` (and `read threads/<threadId>` for a likely match).
+- **Threads:** `read threads?q=<words>` (every word must match the title or brief;
+  try the team's term and the developer's words), then `read threads/<threadId>` for a
+  likely match. Its `involved` lists the members and the local sessions on it.
+- **Open changes:** `read changes?state=available,pending,held`.
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
-- **Open changes:** `read changes`, keeping `available`, `pending` and `held` ones.
-- **Live claims:** live claim notes, as [claims](references/claims.md#find) says.
 
 Then:
 
-- **Someone is actively on it** (a working thread, an open change, a claim touched
-  within 7 days): tell the developer who and where, with the link, and stop until
-  they say to go ahead or to join. To join, offer to message the person or the thread.
-- **A claim is stale** (no touch for 7 days): do not block. Offer to message its owner
-  to ask whether it is still theirs, and continue once the developer decides.
-- **Nothing overlaps:** offer to publish a claim note for this idea. Publish it only
-  after the developer confirms ([claims](references/claims.md#shape)). Record its
-  link and path in the work file.
+- **Someone is actively on it** (a delivery working on the thread, another local
+  session on it, or an open change for the idea): tell the developer who and where,
+  with the link, and stop until they say to go ahead together or to drop it.
+- **A thread matches:** offer to join it. With the developer's yes,
+  `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
+  with one line on what this session works on as body. Record the thread's link in the
+  work file's `thread:` line.
+- **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
+  developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
+  thread for the idea with no delivery sandbox, because it is being built in a local
+  session on this repository and branch. Then find that thread with
+  `read threads?q=<words>`, join it as above and record it. If Chief answers that it
+  can only start a thread with delivery, do not ask it to start delivery: offer a
+  claim note instead, as in the fallback below.
 
-Do not open a thread to mark the work. The accepted decision "A thread is one idea
-from discovery through delivery, and its sandboxes are separate resources"
-(`decisions/a-thread-is-one-idea-sandboxes-are-separate-resources.md`) is current
-guidance: a thread is one idea's lifecycle with its own agent, there is no thread
-without an agent, and work done elsewhere links to the idea's thread as a change
-raised for merge. The tool guide may still list opening a thread with no agent;
-do not use it. Until local sessions can join a thread, claims are notes.
+Do not open a thread any other way. The accepted decision "A thread is a record of
+one idea; its artifacts are what it produced, and its delivery sandboxes are separate
+resources" (document `6cbd22ee-6f6e-4f16-aa7b-637f4579647c`,
+`decisions/a-thread-is-a-record-and-artifacts-are-what-it-produced.md`) is current
+guidance: a thread is a record of one idea, started from Chief; it is not an agent.
+Delivery runs in a delivery sandbox. Work done elsewhere links to the idea's thread as
+a change raised for merge. Joining adds no authority and starts no delivery.
+
+**Fallback: claim notes.** If the instance answers `read threads?q=` or
+`create threads/<threadId>/participants` with `not_found` or `method_not_allowed`, it
+is older than local joins: check live claim notes as
+[claims](references/claims.md#find) says, and offer a claim note instead of joining
+([claims](references/claims.md#shape)).
 
 ## 2. Discover
 
@@ -138,23 +156,20 @@ do not use it. Until local sessions can join a thread, claims are notes.
 
 ## 4. Close out
 
-1. **Raise the change for merge through Our Git, never GitHub.** Follow
-   [pre-pr](../pre-pr/SKILL.md), then push the branch to the Foundry remote
-   (`origin`) and land it the way the developer and the repository guide say. Do not
-   open a GitHub pull request or push to a GitHub remote for this repository.
-2. **Publish a short result** ([notes](references/notes.md#result)): what changed,
-   what was checked, what was left out, with the change link.
+1. **Push the branch to Our Git, never GitHub.** Follow [pre-pr](../pre-pr/SKILL.md),
+   then push to the Foundry remote (`origin`). Do not open a GitHub pull request or
+   push to a GitHub remote for this repository.
+2. **Raise it as a change on the thread:**
+   `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
+   with the repository's id from `read source` and the pushed commit as `head`. A
+   refusal's `recovery` names the next step (for example, merge the base and push
+   again). Raising the same branch again with a new head updates the same change.
+   Give the developer the change's link; a person with Merge Git approves it.
 3. **Save any lessons** still marked unsaved.
-4. **Release the claim** when the work is merged or dropped, or **refresh** it when
-   work continues ([claims](references/claims.md#release)).
-5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
+4. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
-6. Tick the close-out items. Give the developer the links.
-
-## Swapping claims for threads
-
-Claims are a stop-gap until a local session can join an idea's thread and link its
-change to it, as the accepted thread decision above leaves open. When that ships,
-step 1 joins or starts the thread instead of publishing a claim, and step 4 links the
-change to it. Only
-[claims](references/claims.md) and those two steps change.
+5. A short result note is optional ([notes](references/notes.md#result)); the change
+   on the thread already shows what came of the work.
+6. With a claim instead of a thread, release or refresh it
+   ([claims](references/claims.md#release)).
+7. Tick the close-out items. Give the developer the links.

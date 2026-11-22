@@ -73,10 +73,10 @@ async function prepare(file: File): Promise<File | string> {
   return new File([best], `${file.name.replace(/\.[^.]+$/, "") || "image"}.${extension}`, { type: best.type });
 }
 
-/** Pending files for one composer target (a thread, or the organization on the new-thread
- * page) and `scope` (the conversation being written in): each is prepared and uploaded as
- * soon as it is attached. Another target or scope shows its own (empty) set. `kept` are
- * uploaded files the composer starts with: the ones a draft kept (`readyFiles`). */
+/** Pending files for one composer target (a thread) and `scope` (the conversation being
+ * written in): each is prepared and uploaded as soon as it is attached. Another target or
+ * scope shows its own (empty) set. `kept` are uploaded files the composer starts with: the
+ * ones a draft kept (`readyFiles`). */
 export function useComposerAttachments(target: AttachmentTarget | null, scope = "", kept: MessageAttachment[] = []) {
   const targetKey = target ? JSON.stringify([target, scope]) : "";
   const [state, setState] = useState<{ key: string; items: ComposerAttachment[] }>(() => ({

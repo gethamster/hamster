@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { changeOrigin, involvedPeople, roleWords, threadArtifacts } from './thread-artifacts.mjs';
+
+const threadId = '7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f';
+const base = {
+  id: threadId, projectId: 'project', members: [{ id: 'ada', name: 'Ada Lovelace', role: 'owner' }],
+  records: { artifacts: [] }, knowledgeProposals: [],
+  teamWork: { state: null, progress: null, attention: { stage: 'Idea', state: 'Working', waitingFor: null }, sourceChanges: [], workspace: null, previews: [] },
+};
+const doc = (status) => `---\ntype: decision\ntitle: Retry checkout\n${status ? `supabuild:\n  status: ${status}\n` : ''}---\n\n# Retry checkout\n`;
+
+test('a thread with nothing produced has no artifacts', () => {
+  assert.deepEqual(threadArtifacts(base), []);
+});
+
+test('knowledge shows its standing from its frontmatter and opens in the thread', () => {
+  const artifacts = [
+    { id: 'a1', fileId: 'f1', title: 'Retry checkout', path: 'decisions/retry.md', content: doc('accepted') },
+    { id: 'a2', fileId: 'f2', title: null, path: 'notes/plan.md', content: '# Plan' },
+  ];
+  const list = threadArtifacts({ ...base, records: { artifacts } });
+  assert.deepEqual(list.map(item => [item.kind, item.title, item.label, item.artifactId, item.href]), [
+    ['knowledge', 'Retry checkout', 'Accepted', 'a1', null],
+    ['knowledge', 'plan.md', 'Reference', 'a2', null],
+  ]);
+});
+
+test('a proposal no artifact shows links to the Knowledge page at its revision; one an artifact shows is not repeated', () => {
+  const proposal = { fileId: 'f9', revision: 'r9', current: true, headRevision: 'r9', applicability: '', file: { id: 'f9', path: 'decisions/new.md', content: doc('proposed') } };
+  const shown = { ...proposal, fileId: 'f1', file: { ...proposal.file, id: 'f1' } };
+  const list = threadArtifacts({
+    ...base,
+    records: { artifacts: [{ id: 'a1', fileId: 'f1', title: 'Retry checkout', path: 'decisions/retry.md', content: '# no frontmatter' }] },
+    knowledgeProposals: [proposal, shown],
+  });
+  assert.equal(list.length, 2);
+  // The artifact has no status of its own, but a current proposal of its file stands for it.
+  assert.equal(list[0].label, 'Proposed');
+  // Its entry offers that proposal's decision.
+  assert.equal(list[0].proposal, shown);
+  assert.equal(list[1].title, 'Retry checkout');
+  assert.equal(list[1].label, 'Proposed');
+  assert.equal(list[1].href, '#knowledge&project=project&doc=f9&revision=r9');
+  assert.equal(list[1].proposal, proposal);
+});
+
+test('a change says its state and whether it came from the delivery sandbox or a person’s branch', () => {
+  const sourceChanges = [
+    { id: 'submission:1', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'pending', branch: `threads/${threadId}`, requestedBy: 'Delivery' },
+    { id: 'submission:2', repository: 'gethamster/shop', state: 'held', branch: 'feature/retry', requestedBy: 'Grace Hopper' },
+  ];
+  const list = threadArtifacts({ ...base, teamWork: { ...base.teamWork, sourceChanges } });
+  assert.deepEqual(list.map(item => [item.title, item.label, item.origin.words]), [
+    ['shop', 'Awaiting approval', 'From the delivery sandbox'],
+    ['gethamster/shop', 'Needs attention', 'Raised by Grace Hopper from feature/retry'],
+  ]);
+  assert.equal(list[0].href, '#releases?project=project&change=submission%3A1');
+  // Without a project the viewer reads no changes.
+  assert.deepEqual(threadArtifacts({ ...base, projectId: null, teamWork: { ...base.teamWork, sourceChanges } }), []);
+});
+
+test('the origin degrades to the delivery sandbox without a branch name and prefers the raised branch', () => {
+  assert.equal(changeOrigin({}).from, 'sandbox');
+  assert.equal(changeOrigin({ branch: 'threads/x' }).from, 'sandbox');
+  assert.deepEqual(changeOrigin({ sourceBranch: 'fix/a', branch: 'threads/x', raisedBy: 'Ada' }),
+    { from: 'branch', branch: 'fix/a', raisedBy: 'Ada', words: 'Raised by Ada from fix/a' });
+  assert.equal(changeOrigin({ branch: 'fix/b' }).words, 'Raised from fix/b');
+});
+
+test('delegated work is one delivery sandbox with its progress, and an open preview is its link', () => {
+  const work = {
+    ...base.teamWork, state: 'running', progress: 'Editing files',
+    attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+    workspace: { phase: 'running', generation: 2 },
+    previews: [{ port: 5173, active: true, canOpen: true }],
+  };
+  const [sandbox] = threadArtifacts({ ...base, teamWork: work });
+  assert.deepEqual(sandbox, {
+    kind: 'sandbox', key: 'sandbox:2', title: 'Delivery sandbox', progress: 'Execution in progress · Editing files',
+    workspace: 'Delivery sandbox available', href: `/sandbox-previews/open/${threadId}/5173`, linkLabel: 'Open preview',
+  });
+  const [closed] = threadArtifacts({ ...base, teamWork: { ...work, previews: [{ port: 5173, active: false }] } });
+  assert.equal(closed.href, null);
+});
+
+test('the list orders knowledge, changes, then the delivery sandbox', () => {
+  const list = threadArtifacts({
+    ...base,
+    records: { artifacts: [{ id: 'a1', fileId: 'f1', title: 'Doc', path: 'notes/doc.md', content: '' }] },
+    teamWork: { ...base.teamWork, state: 'completed', progress: 'Done', sourceChanges: [{ id: 'c', repository: 'r', state: 'merged' }] },
+  });
+  assert.deepEqual(list.map(item => item.kind), ['knowledge', 'change', 'sandbox']);
+});
+
+test('who is involved lists the members, then local sessions on their rows or on their own', () => {
+  assert.equal(roleWords('owner'), 'Thread owner');
+  assert.equal(roleWords('member'), 'Participant');
+  assert.deepEqual(involvedPeople(base), [{ id: 'ada', name: 'Ada Lovelace', detail: 'Thread owner' }]);
+  const localSessions = [
+    { memberId: 'ada', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'feature/retry' },
+    { memberId: 'grace', name: 'Grace Hopper', repository: 'gethamster/shop', branch: 'fix/totals' },
+  ];
+  assert.deepEqual(involvedPeople({ ...base, localSessions }), [
+    { id: 'ada', name: 'Ada Lovelace', detail: 'Thread owner · Working from a local session on shop feature/retry' },
+    { id: 'session:grace:fix/totals', name: 'Grace Hopper', detail: 'Working from a local session on gethamster/shop fix/totals' },
+  ]);
+  // A record this version cannot read is left out.
+  assert.equal(involvedPeople({ ...base, localSessions: 'unknown' }).length, 1);
+});

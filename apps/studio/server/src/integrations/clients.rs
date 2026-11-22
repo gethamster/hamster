@@ -96,6 +96,21 @@ impl Clients {
             .filter(|g| g.tenant_id == tenant)
             .ok_or(AppError::Forbidden)
     }
+    /// The Signals credentials of a telemetry scope: the entry keyed by the project, or for
+    /// the scope `telemetry_scope` derives (the instance's tenant, this client's Studio
+    /// project) the instance's own connection. Only Signals calls use the fallback.
+    fn signals_grant(&self, project: &str, tenant: &str) -> AppResult<&Credentials> {
+        if self.credentials.contains_key(project) {
+            return self.grant(project, tenant);
+        }
+        let derived = self
+            .signals_project
+            .is_some_and(|studio| studio.to_string() == project);
+        self.credentials
+            .get(studio_core::project_bindings::INSTANCE_SIGNALS)
+            .filter(|grant| derived && grant.tenant_id == tenant)
+            .ok_or(AppError::Forbidden)
+    }
     pub(crate) fn within_signals_project(mut self, project: Uuid) -> Self {
         self.signals_project = Some(project);
         self
@@ -112,7 +127,9 @@ impl Clients {
     }
 
     pub(crate) fn uses_private_signals(&self, project: &str, tenant: &str) -> AppResult<bool> {
-        Ok(self.private_signals(self.grant(project, tenant)?).is_some())
+        Ok(self
+            .private_signals(self.signals_grant(project, tenant)?)
+            .is_some())
     }
 
     pub(crate) fn product_telemetry(&self, project: &str, tenant: &str) -> AppResult<bool> {
@@ -128,7 +145,7 @@ impl Clients {
         {
             return Ok(false);
         }
-        let grant = self.grant(project, tenant)?;
+        let grant = self.signals_grant(project, tenant)?;
         Ok(self.private_signals(grant).is_some() || grant.signals_token.is_some())
     }
 
@@ -138,7 +155,7 @@ impl Clients {
         tenant: &str,
         access: SignalsAccess,
     ) -> AppResult<(url::Url, &str)> {
-        let grant = self.grant(project, tenant)?;
+        let grant = self.signals_grant(project, tenant)?;
         let (url, token) = if let Some(connection) = self.private_signals(grant) {
             let token = match access {
                 SignalsAccess::Operator => Some(connection.token.as_str()),
@@ -406,6 +423,9 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
+        if !signals_scope::named(segments) {
+            return Err(AppError::Forbidden);
+        }
         if query
             .iter()
             .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
@@ -438,7 +458,7 @@ impl Clients {
         if product {
             signals_scope::response(data, segments, tenant, project)
         } else {
-            Ok(data)
+            signals_scope::private_response(data, segments, tenant, project)
         }
     }
 }

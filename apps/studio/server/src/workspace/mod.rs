@@ -3,6 +3,9 @@ pub(crate) mod attachments;
 #[cfg(test)]
 mod attachments_smoke;
 pub(crate) mod commands;
+pub(crate) mod join;
+#[cfg(test)]
+mod join_smoke;
 pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]
@@ -40,7 +43,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/organizations", get(organizations))
         .route("/api/v1/projects", get(projects))
         .route("/api/v1/organizations/{id}/users", get(directory))
-        .route("/api/v1/threads", get(threads).post(create_thread))
+        .route("/api/v1/threads", get(threads))
         .route("/api/v1/threads/{id}", get(thread))
         .route("/api/v1/threads/{id}/commands", post(commands::command))
         .route("/api/v1/threads/{id}/events", get(events))
@@ -188,14 +191,9 @@ fn work_kind() -> String {
     "work".into()
 }
 
-pub(crate) async fn create_thread(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Json(input): Json<CreateThread>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(create_thread_as(&state, user.user_id, input).await?))
-}
-
+/// Creates a thread record as `actor`, with `actor`'s own create permission. Threads start
+/// from Chief (its `create_thread` tool) and Studio's own flows; there is no HTTP route for it.
+/// The `studio threads create` operator command uses it to seed eval fixtures.
 pub async fn create_thread_as(
     state: &AppState,
     actor: Uuid,

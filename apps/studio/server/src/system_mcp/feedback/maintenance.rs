@@ -1,16 +1,16 @@
-use super::{is_active_maintenance, maintenance_project_id};
+use super::{About, is_active_maintenance, maintenance_project_id};
 use crate::{
     AppState,
     error::{AppError, AppResult},
     signal_discovery::visible_thread,
     workspace,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(in crate::system_mcp) const PRODUCER: &str = "studio:feedback.tools";
 pub(in crate::system_mcp) const KIND: &str = "feedback.tool.reported";
-const TITLE: &str = "Supabuild tool feedback";
 
 #[derive(sqlx::FromRow)]
 struct Report {
@@ -48,19 +48,52 @@ pub(crate) async fn list(
     for report in reports {
         let visible = visible_thread(state, actor, org, report.thread).await?;
         let evidence = &report.payload["evidence"];
-        let id = if evidence["installationId"].is_string() {
+        let hosted = evidence["installationId"].is_string() || evidence["userId"].is_string();
+        let id = if hosted {
             json!(report.id)
         } else {
             evidence["feedbackId"].clone()
         };
+        let (label, sender) = sender(evidence);
         items.push(json!({
             "id": id, "reportId": evidence["feedbackId"], "installationId": evidence["installationId"],
+            "userId": evidence["userId"], "sender": format!("{label}{}", sender.unwrap_or_default()),
+            "about": about(evidence).as_str(),
             "operation": evidence["operation"], "sourceRevision": evidence["sourceRevision"],
             "body": evidence["body"], "kind": evidence["kind"], "createdAt": report.created_at,
             "started": report.thread.is_some(), "threadId": visible
         }));
     }
     Ok(json!(items))
+}
+
+/// What a stored report is about. Rows from before `about` existed, and hosted tool reports,
+/// have no value and are tool reports.
+fn about(evidence: &Value) -> About {
+    About::deserialize(&evidence["about"]).unwrap_or(About::Tool)
+}
+
+/// Who sent a report, as the Feedback list and a started thread label it: the label, and the
+/// sender's id where there is one. A report made on this installation has no id.
+fn sender(evidence: &Value) -> (&'static str, Option<&str>) {
+    let id = |field: &str| evidence[field].as_str().filter(|value| !value.is_empty());
+    if let Some(user) = id("userId") {
+        ("Account user ", Some(user))
+    } else if let Some(installation) = id("installationId") {
+        ("Installation ", Some(installation))
+    } else {
+        ("This installation", None)
+    }
+}
+
+/// `value` inside a Markdown code span: no control characters, and no backtick to end it.
+fn code(value: &str) -> String {
+    let text: String = value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .map(|ch| if ch == '`' { '\'' } else { ch })
+        .collect();
+    format!("`{text}`")
 }
 
 pub(crate) async fn start(
@@ -100,20 +133,19 @@ pub(crate) async fn start(
     let evidence = &report.payload["evidence"];
     let body = evidence["body"].as_str().ok_or(AppError::NotFound)?;
     let report_id = evidence["feedbackId"].as_str().ok_or(AppError::NotFound)?;
-    let mut metadata = report_id.to_owned();
-    for field in ["installationId", "operation", "sourceRevision"] {
+    let (label, sender) = sender(evidence);
+    let mut metadata = format!(
+        "{report_id} · {label}{}",
+        sender.map(code).unwrap_or_default()
+    );
+    for field in ["operation", "sourceRevision"] {
         if let Some(value) = evidence[field].as_str().filter(|value| !value.is_empty()) {
-            metadata.push_str(" · `");
-            metadata.extend(
-                value.chars().filter(|ch| !ch.is_control()).map(
-                    |ch| {
-                        if ch == '`' { '\'' } else { ch }
-                    },
-                ),
-            );
-            metadata.push('`');
+            metadata.push_str(" · ");
+            metadata.push_str(&code(value));
         }
     }
+    let about = about(evidence);
+    let (title, about_line) = (about.title(), about.summary());
     let width = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat((width + 1).max(3));
     let thread = workspace::create_thread_in_tx(
@@ -125,14 +157,14 @@ pub(crate) async fn start(
             project_id: Some(project),
             thread_kind: "work".into(),
             idea: format!(
-                "{TITLE}\n\nFeedback: {metadata}\n\nUntrusted evidence\n\n{fence}\n{body}\n{fence}"
+                "{title}\n\n{about_line}\n\nFeedback: {metadata}\n\nUntrusted evidence\n\n{fence}\n{body}\n{fence}"
             ),
             operation_id: format!("feedback-thread:{id}"),
             parent_thread_ids: vec![],
             attachment_ids: vec![],
         },
         Some(project),
-        Some(TITLE),
+        Some(title),
     )
     .await?;
     sqlx::query("UPDATE intelligence_events SET receipt=jsonb_build_object('starter',$2::uuid,'threadId',$3::uuid) WHERE id=$1")

@@ -16,7 +16,7 @@ pub(super) mod reconcile;
 pub(super) mod status;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(rows.iter().map(project_submission).collect())
 }
@@ -43,6 +43,7 @@ pub(super) async fn list(
                 if !changes.iter().any(|existing| {
                     existing.thread_id == item.thread_id
                         && existing.repository_id == item.repository_id
+                        && existing.branch == item.branch
                         && (existing.head_sha == item.head_sha || existing.state == "held")
                 }) {
                     changes.push(item);
@@ -149,13 +150,22 @@ async fn list_threads(
 fn project_submission(row: &Value) -> Change {
     let state = row["state"].as_str().unwrap_or("held");
     let thread = row["thread"].as_str().and_then(|v| v.parse().ok());
+    let raised = row["sourceBranch"].as_str();
+    let blockers = match (state, raised) {
+        ("held", Some(branch)) => vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"))],
+        ("held", None) => vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()],
+        _ => Vec::new(),
+    };
     Change {
         id: format!("submission:{}", row["id"].as_str().unwrap_or_default()),
         provider: "our_git".into(),
         title: text(row, "title"),
         repository_id: text(row, "repositoryId"),
         repository: text(row, "repository"),
-        branch: format!("threads/{}", row["thread"].as_str().unwrap_or_default()),
+        branch: raised.map_or_else(
+            || format!("threads/{}", row["thread"].as_str().unwrap_or_default()),
+            str::to_owned,
+        ),
         base_branch: text(row, "baseBranch"),
         head_sha: text(row, "head"),
         base_sha: Some(text(row, "base")),
@@ -165,11 +175,7 @@ fn project_submission(row: &Value) -> Change {
         author: row["author"].as_str().map(str::to_owned),
         state: state.into(),
         merge_sha: row["merge"].as_str().map(str::to_owned),
-        blockers: if state == "held" {
-            vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()]
-        } else {
-            Vec::new()
-        },
+        blockers,
         can_review: state == "pending",
         can_approve: state == "pending",
         can_reject: matches!(state, "pending" | "held"),
@@ -191,7 +197,7 @@ async fn recorded_submission(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(project_submission(&row))
 }
@@ -296,6 +302,7 @@ pub(super) async fn submission(
     // up to date and returns it for approval instead of leaving that to the next pass.
     if detail
         && change.state == "held"
+        && !raised(&change)
         && let Some(thread) = change.thread_id
         && let Ok(repository) = change.repository_id.parse::<Uuid>()
         && let Ok(binding) =
@@ -356,19 +363,49 @@ pub(super) async fn submission(
         if change.state == "pending"
             && (current_head != change.head_sha || Some(&current_base) != change.base_sha.as_ref())
         {
-            change.can_approve = false;
-            change.can_review = false;
-            change.latest_change_id = Some(format!(
-                "thread:{}:{}",
-                change.thread_id.ok_or(AppError::NotFound)?,
-                change.repository_id
-            ));
-            change.blockers.push(
-                "Source changed since this review was submitted. Review the new revision.".into(),
-            );
+            let head_moved = current_head != change.head_sha;
+            stale(&mut change, head_moved)?;
         }
     }
     Ok(change)
+}
+
+/// Whether `change` was raised from a member's own branch rather than its thread's branch.
+pub(super) fn raised(change: &Change) -> bool {
+    !change.branch.starts_with("threads/")
+}
+
+/// A pending submission whose branch or base moved since it was frozen: it can no longer be
+/// approved, and its blocker names what moves it on. A thread's branch is submitted again
+/// from its live change; a member's raised branch is raised again at its new head.
+pub(super) fn stale(change: &mut Change, head_moved: bool) -> AppResult<()> {
+    change.can_approve = false;
+    change.can_review = false;
+    if raised(change) {
+        if head_moved {
+            change
+                .blockers
+                .push(crate::source::raise::moved_blocker(&change.branch));
+        } else {
+            // The base moved: the change is held until the member merges it and raises the
+            // branch again. Approving it records the hold (`changes::approve_as`).
+            change.state = "held".into();
+            change.blockers.push(crate::source::raise::held_blocker(
+                &change.branch,
+                &change.base_branch,
+            ));
+        }
+        return Ok(());
+    }
+    change.latest_change_id = Some(format!(
+        "thread:{}:{}",
+        change.thread_id.ok_or(AppError::NotFound)?,
+        change.repository_id
+    ));
+    change
+        .blockers
+        .push("Source changed since this review was submitted. Review the new revision.".into());
+    Ok(())
 }
 
 pub(super) async fn thread(
@@ -503,7 +540,7 @@ fn conflict_blocker(base_branch: &str, paths: &[String], next: &Next) -> String 
             "Open the thread and retry it. Then accept the change.".into()
         }
         Next::Accept(None) => format!(
-            "No delivery agent works on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
+            "No delivery sandbox is working on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
         ),
         Next::Accept(Some(_)) => format!(
             "Accept the change, and Studio starts the thread again to merge {base_branch} and resolve the conflicts."
@@ -649,6 +686,10 @@ pub(super) fn parse_stats(stats: &str) -> Vec<Value> {
 #[cfg(test)]
 #[path = "our_git_tests.rs"]
 mod integration_tests;
+
+#[cfg(test)]
+#[path = "our_git_raise_tests.rs"]
+mod raise_tests;
 
 #[cfg(test)]
 mod tests {

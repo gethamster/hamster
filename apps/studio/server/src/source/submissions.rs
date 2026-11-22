@@ -49,9 +49,15 @@ pub(super) async fn recorded_repository(
 ) -> AppResult<RepositoryBinding> {
     let bindings = repositories(state, org, project, thread).await?;
     match repository {
-        Some(id) => bindings
+        Some(id) => match bindings
             .into_iter()
-            .find(|binding| binding.repository_id.parse::<Uuid>().ok() == Some(id)),
+            .find(|binding| binding.repository_id.parse::<Uuid>().ok() == Some(id))
+        {
+            Some(binding) => Some(binding),
+            // A change a member raised from their own branch needs no checkout by the thread:
+            // its repository is one the project selected (`raise.rs`).
+            None => raised_repository(state, org, project, thread, id).await?,
+        },
         None => match bindings.as_slice() {
             [binding] => Some(binding.clone()),
             [] => None,
@@ -72,6 +78,43 @@ pub(super) async fn recorded_repository(
         },
     }
     .ok_or(AppError::NotFound)
+}
+
+/// The project's selected Our Git repository `repository`, as a binding, for a change raised
+/// from a member's branch. None when the project does not select it.
+pub(super) async fn project_repository(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> AppResult<Option<RepositoryBinding>> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT r.full_name,r.base_branch,p.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id JOIN projects w ON w.id=r.project_id WHERE r.id=$1 AND r.project_id=$2 AND w.org_id=$3 AND r.selected AND p.org_id=w.org_id AND p.library_id='our-git'")
+        .bind(repository).bind(project).bind(org).fetch_optional(&state.pool).await?;
+    Ok(
+        row.map(|(full_name, base_branch, remote)| RepositoryBinding {
+            provider: Provider::OurGit,
+            repository_id: repository.to_string(),
+            full_name,
+            base_branch,
+            remote,
+        }),
+    )
+}
+
+/// The repository of a change raised on `thread` from a member's branch in `repository`.
+async fn raised_repository(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+) -> AppResult<Option<RepositoryBinding>> {
+    let raised: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NOT NULL)")
+        .bind(thread).bind(project).bind(repository).fetch_one(&state.pool).await?;
+    match raised {
+        true => project_repository(state, org, project, repository).await,
+        false => Ok(None),
+    }
 }
 
 pub(super) async fn repository(
@@ -252,6 +295,12 @@ pub(super) async fn submit_as(
     Ok(json!({"id":input.operation_id}))
 }
 
+/// The branch a submission was frozen from: the member's branch it was raised from, or
+/// the thread's own `threads/<thread>`.
+pub(super) fn branch(thread: Uuid, source_branch: Option<String>) -> String {
+    source_branch.unwrap_or_else(|| format!("threads/{thread}"))
+}
+
 /// Whether the thread's recorded head `later` descends from `earlier`. A read that fails
 /// answers no.
 async fn descends(binding: &RepositoryBinding, thread: Uuid, earlier: &str, later: &str) -> bool {
@@ -302,7 +351,7 @@ pub(super) async fn approve_as(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
-    let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<String, _>("head_sha") != input.head_sha {
         return Err(AppError::Conflict(
             "Approve the exact submitted commit.".into(),
@@ -319,6 +368,11 @@ pub(super) async fn approve_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_merge")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
+    if row.get::<String, _>("state") == "held"
+        && let Some(branch) = row.get::<Option<String>, _>("source_branch")
+    {
+        return Err(super::raise::held(&branch, &binding.base_branch));
+    }
     if row.get::<String, _>("state") == "held" {
         return Err(AppError::Conflict(
             "Studio is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
@@ -338,6 +392,19 @@ pub(super) async fn approve_as(
     Ok(json!({"id":id}))
 }
 
+/// Hold a member's raised change whose base moved. Only a pending raised change moves, so a
+/// thread's own change is never held here.
+pub(super) async fn hold_raised(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions s SET state='held',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='pending' AND s.source_branch IS NOT NULL")
+        .bind(id).bind(project).bind(org).execute(&state.pool).await?;
+    Ok(())
+}
+
 /// Read the frozen submission, so review never silently follows a moving branch.
 pub(super) async fn detail(
     State(state): State<AppState>,
@@ -348,7 +415,7 @@ pub(super) async fn detail(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
-    let row=sqlx::query("SELECT s.thread_id,s.repository_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row=sqlx::query("SELECT s.thread_id,s.repository_id,s.base_sha,s.head_sha,s.tree_sha,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let thread: Uuid = row.get("thread_id");
     let binding = repository(&state, org, project, thread, Some(row.get("repository_id"))).await?;
@@ -357,7 +424,7 @@ pub(super) async fn detail(
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
-        &format!("threads/{thread}"),
+        &branch(thread, row.get("source_branch")),
     )
     .await?;
     let base: String = row.get("base_sha");

@@ -25,8 +25,8 @@ try {
   const settle = () => settleFrames(page);
 
   async function expectActivity(animate, label) {
-    // The status line is shown once, above the composer; Shared work does not repeat it.
-    assert.equal(await surface('summary').count(), 0, 'Shared work does not repeat the status line');
+    // The status line is shown once, above the composer; the artifacts list does not repeat it.
+    assert.equal(await surface('summary').count(), 0, 'The artifacts list does not repeat the status line');
     for (const name of ['conversation']) {
       const indicator = surface(name);
       await indicator.waitFor({ state: 'visible' });

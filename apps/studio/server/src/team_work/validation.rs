@@ -83,7 +83,9 @@ pub(super) async fn record(
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let command = command(args)?;
     let revisions = revisions(args)?;

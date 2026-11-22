@@ -317,9 +317,20 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     );
 
     // A thread's opening message carries the operation ID that created the thread.
-    let create = json!({"orgId":org,"projectId":project,"idea":"Add a print button","threadKind":"work","operationId":"create-thread"});
-    let (status, opened) = send(owner, "/api/v1/threads".into(), create).await?;
-    assert_eq!(status, StatusCode::OK, "{opened}");
+    let opened = crate::workspace::create_thread_as(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Add a print button".into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: "create-thread".into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await?;
     assert_eq!(opened["messages"][0]["text"], "Add a print button");
     assert_eq!(opened["messages"][0]["operationId"], "create-thread");
 

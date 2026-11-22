@@ -2,7 +2,6 @@ import { useProjectSelection } from "./components/useProjectSelection";
 import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
 import { toast } from "./components/ui/sonner";
-import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
@@ -12,11 +11,9 @@ import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } f
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { THREAD_SLOT } from "./thread-shapes";
-import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
-import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { FirstProject } from "./FirstProject";
@@ -24,7 +21,7 @@ import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
+import { FileText, MessageCircle, AppWindow, Rocket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
@@ -36,7 +33,7 @@ import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCach
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
 import { filterThreads } from "./threads.mjs";
-import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
+import { ApiError, request, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
 import { preferenceSaved } from "./run-action";
@@ -130,10 +127,8 @@ function WorkspaceApp() {
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
-  const createdRef = useRef<string[]>([]);
   const [loading,setLoading] = useState(true);
   const [loaded,setLoaded] = useState(false);
-  const [pending,setPending] = useState(false);
   // The list's failed read, said in the list area: a refusal (which also clears the rows, wherever they came from), or any failure
   // while nothing is listed. "Try again" restarts the poll (`listAttempt`); a good poll clears it.
   const [listFailure,setListFailure] = useState<{message:string;refused:boolean}|null>(null);
@@ -147,14 +142,11 @@ function WorkspaceApp() {
   const [filter,setFilter] = useState<string[]>([]);
   const [group,setGroup] = useState("None");
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
-  const [creating,setCreating] = useState(false);
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
-  const [idea,setIdea] = useState("");
-  const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
   const [createdProjectId, setCreatedProjectId] = useState("");
@@ -216,7 +208,7 @@ function WorkspaceApp() {
   useEffect(()=>{
     // The tab's last first page shows at once; the first fetch replaces it.
     loadedRef.current=false;
-    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);setListFailure(null);createdRef.current=[];
+    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);setListFailure(null);
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
@@ -230,14 +222,13 @@ function WorkspaceApp() {
         return async()=>{
           const poll=uncertain.listPollIssued();
           try {
-            const issued=createdRef.current.length;
             // A poll refreshes every loaded thread, within the server's page limit.
             const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
             const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal});
             const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
             if(!signal.aborted){
               const previous=itemsRef.current, beyond=previous.length>limit;
-              const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
+              const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),[]);
               observeList(acceptedThreadObservations(previous,polled),scope,polled);
               itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
               if(!beyond)setNextCursor(cursor);
@@ -290,7 +281,7 @@ function WorkspaceApp() {
       if (releases) {
         const targetOrganization = projectOrganization(session.projects, releases.projectId);
         if (targetOrganization) setOrgId(targetOrganization);
-        setSettingsOpen(false); setSection("Releases"); setCreating(false); setSelected(null); setNativeRecordId(null);
+        setSettingsOpen(false); setSection("Releases"); setSelected(null); setNativeRecordId(null);
         return;
       }
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
@@ -304,7 +295,7 @@ function WorkspaceApp() {
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
-      setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
+      setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
@@ -356,8 +347,8 @@ function WorkspaceApp() {
     if(filter.length && !filter.some(value => value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
     return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
   });
-  function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
-  function backToThreads(){setNativeRecordId(null);setSelected(null);setCreating(false);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
+  function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
+  function backToThreads(){setNativeRecordId(null);setSelected(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
   function openIntelligenceSource(id:string){
     if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
     const owner=items.find(item=>item.id===id||item.records.artifacts.some(record=>record.id===id||record.documentId===id));
@@ -374,7 +365,7 @@ function WorkspaceApp() {
   const projectThreadIds = new Set(items.filter(inProject).map(item => item.id));
   const availablePins=pins.filter(target=>target.section==="Threads"&&projectThreadIds.has(target.threadId)&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
-  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
     const node=conversationForRecord(conversations,ownerId,kind,id);
     if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
@@ -438,24 +429,8 @@ function WorkspaceApp() {
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
-  function startThread(){setNativeRecordId(null);setIdea("");setCreateError("");history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
-  // One request to start a thread keeps its operation ID until it succeeds, so trying it again after an
-  // unknown outcome returns the thread the first attempt created; a changed request gets a new ID.
-  const createOperation = useRef<{request:string;id:string}|null>(null);
-  async function create(attachmentIds:string[]=[]){
-    if(pending)return;
-    const generation = organizationGeneration.current;
-    try{
-      const parsed=parseThreadCommand(idea);
-      if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
-      setPending(true);setCreateError("");
-      const body={orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,...(attachmentIds.length?{attachmentIds}:{})};
-      const request=JSON.stringify(body);
-      if(createOperation.current?.request!==request)createOperation.current={request,id:operationId()};
-      const next=await post<ThreadDetail>("/api/v1/threads",{...body,operationId:createOperation.current.id});createOperation.current=null;if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
-    }
-    catch(error){if(generation === organizationGeneration.current)setCreateError(userMessage(error));}finally{if(generation === organizationGeneration.current)setPending(false);}
-  }
+  // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
+  function openChief(){window.location.hash="system";setSection("System");setSelected(null);setNativeRecordId(null);setRecordTarget(null);}
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
@@ -468,16 +443,13 @@ function WorkspaceApp() {
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
-          setPending(false);
           setOrgId(id);
           setItems([]);
           setNextCursor(null);
           setLoading(true);
           setSelected(null);
           setNativeRecordId(null);
-          setCreating(false);
           setRecordTarget(null);
-          setIdea("");
           uncertain.clear();
           setQuery("");
           setSection("Threads");
@@ -485,13 +457,12 @@ function WorkspaceApp() {
         }}
         onSettings={() => setSettingsOpen(true)}
         onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
-        creating={creating}
-        onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash=pageRoutes.current.Signals; }}
+        onSignals={() => { setSection("Signals"); setSelected(null); setNativeRecordId(null); window.location.hash=pageRoutes.current.Signals; }}
         signalsActive={section === "Signals"}
         onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = pageRoutes.current.Releases; } : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
-        threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
+        threadsActive={section === "Threads" && !availablePins.some(target => selected === target.id)}
         knowledgeActive={section === "Knowledge"}
         pins={availablePins.map((target) => {
           const node = conversations.find((node) => node.id === target.id);
@@ -502,31 +473,22 @@ function WorkspaceApp() {
             target,
             title: node?.title || thread.title,
             description: "",
-            active: !creating && section === "Threads" && selected === target.id,
+            active: section === "Threads" && selected === target.id,
           };
         })}
-        onNewThread={() => startThread()}
-        onSystem={() => {
-          window.location.hash = "system";
-          setSection("System");
-          setSelected(null);
-          setNativeRecordId(null);
-          setCreating(false);
-          setRecordTarget(null);
-        }}
+        onSystem={openChief}
         onThreads={() => {
           history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setSelected(null);
           setNativeRecordId(null);
-          setCreating(false);
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
         onUnpin={target => void pin(target, { kind: "pins" })}
       />
       <PageShell
-        screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
+        screenKey={`${section}:${nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
         {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
@@ -534,11 +496,11 @@ function WorkspaceApp() {
 
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
-        {section === "Threads" && !creating && !listed && !nativeRecordId && (
+        {section === "Threads" && !listed && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"
             title="Threads"
-            actions={<><Button variant="ghost" size="icon" aria-label="New thread" onClick={() => startThread()} disabled={!orgId}><Plus size={18} /></Button></>}
+            actions={<><Button variant="ghost" size="icon" aria-label="Ask Chief" title="Ask Chief" onClick={openChief}><MessageCircle size={18} /></Button></>}
             search={
               <SearchInput
                 label="Search threads"
@@ -589,7 +551,7 @@ function WorkspaceApp() {
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !listFailure && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
-                : <EmptyList message="No threads yet." action={{ label: "New thread", disabled: !orgId, onClick: () => startThread() }} />)}
+                : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
             </div>
           </ListPanel>
         )}
@@ -617,18 +579,9 @@ function WorkspaceApp() {
             else if (outcome !== "silent") setReadFailure({ route: activityRoute, message: userMessage(error), refused: outcome === "refused" });
           }}
         />}
-        {section === "Threads" && (creating || listed) && (
+        {section === "Threads" && listed && (
           <section className="detail-pane">
-            {creating ? (
-              <NewThreadPage
-                value={idea}
-                onChange={value=>{setIdea(value);setCreateError("");}}
-                error={createError}
-                onSubmit={attachmentIds => void create(attachmentIds)}
-                disabled={pending || !orgId}
-                target={orgId ? {orgId, ...(projectId ? {projectId} : {})} : null}
-              />
-            ) : readFailure?.route === activityRoute && (readFailure.refused || !thread) ? (
+            {readFailure?.route === activityRoute && (readFailure.refused || !thread) ? (
               <InPlaceOfThread role="alert" message={readFailure.message} onBack={backToThreads} />
             ) : thread ? (
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>

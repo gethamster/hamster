@@ -1,0 +1,1008 @@
+{
+  "id": "local-dev",
+  "title": "Build an idea locally with your coding agent",
+  "story": "Priya builds an idea on her own machine; her coding agent joins the idea's thread, saves what it learns and raises her pushed branch as a change on it.",
+  "done": {
+    "given": "Priya's coding agent is connected to the team's Supabuild and she starts a larger feature on a branch",
+    "when": "she builds it locally until her change is merged",
+    "then": "her teammates could see she was on the idea, the lessons and choices she made, and her change on the idea's thread",
+    "falsifier": "A teammate starts the same idea unaware, a lesson or choice is lost, or her change does not show on the idea's thread"
+  },
+  "steps": [
+    {
+      "id": "connect-and-see-when-the-sign-in-ends",
+      "label": "See sign-in end",
+      "title": "Your coding agent connects and says when the sign-in ends",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The instance root names when this connection's sign-in ends, and an expired or invalid sign-in is refused with a reconnect hint."
+        }
+      ],
+      "given": "Priya's coding agent on her own machine is connected to the team's Supabuild over MCP",
+      "when": "the agent starts a session and reads the instance root",
+      "then": "it tells Priya how many teammate messages wait and when her sign-in ends; near the end it offers once to reconnect, and after it every call is refused with a hint to sign in again",
+      "falsifier": "The root gives no end, the agent learns of the end only from a failed call, or an expired sign-in is refused without saying to sign in again"
+    },
+    {
+      "id": "check-for-overlapping-work",
+      "label": "Check overlap",
+      "title": "Before coding, the agent checks for overlapping work",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The agent reads threads by words, open changes and open proposals for the same idea, and stops if someone is actively on it."
+        }
+      ],
+      "given": "Priya asks her coding agent to start a larger feature on a branch",
+      "when": "the agent runs the overlap check",
+      "then": "it lists matching threads by words, open changes in only the open states, and open proposals, and tells Priya whether anyone is on the idea",
+      "falsifier": "The check needs every thread or change read and filtered by the agent, or misses an open change for the idea"
+    },
+    {
+      "id": "find-and-join-the-ideas-thread",
+      "label": "Join the thread",
+      "title": "The agent finds the idea's thread and joins it",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "A thread for the idea exists and Priya is starting to build it on her own branch",
+      "when": "her agent finds it by words and, with her yes, joins it naming the repository and branch",
+      "then": "the thread lists Priya as a participant working from a local session on that branch, with no new authority and no delivery started",
+      "falsifier": "The thread is not found by its words, joining starts delivery or grants authority, or the thread does not show her local session"
+    },
+    {
+      "id": "ask-chief-for-a-thread-without-delivery",
+      "label": "Ask Chief",
+      "title": "With no thread for the idea, the agent asks Chief to open one without delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Chief opens a thread record for the idea with no delivery sandbox, and the agent then joins it."
+        }
+      ],
+      "given": "No thread matches Priya's idea",
+      "when": "her agent asks Chief to open a thread for it with no delivery sandbox",
+      "then": "Chief opens one thread for the idea, starts no delivery, and the agent finds and joins it",
+      "falsifier": "Chief starts delivery, opens nothing, or the agent has to open a thread some other way"
+    },
+    {
+      "id": "claim-the-idea",
+      "label": "Claim the idea",
+      "title": "On an instance without joins, the agent publishes a claim note instead",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": true,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "reference",
+              "status": null,
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-20\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "The instance cannot list threads by words or let a local session join one, and Priya agrees to note that she is working on the idea",
+      "when": "the agent publishes the claim note",
+      "then": "the note is published at reference standing and a later overlap check finds it under notes/claims/",
+      "falsifier": "The claim needs an approver, or the claims listing does not show it"
+    },
+    {
+      "id": "save-a-lesson-as-you-go",
+      "label": "Save lessons",
+      "title": "The agent saves a lesson and a design choice as they happen",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "note",
+                "title": "Cargo started from the xcrun python3 shim fails to link",
+                "standing": "reference",
+                "revision": "fixture-current",
+                "path": "notes/lessons/cargo-from-xcrun-python.md",
+                "snippet": "Run the script with Homebrew Python first on PATH."
+              },
+              {
+                "id": "choice",
+                "type": "decision",
+                "title": "Saved carts keep one cart per member",
+                "standing": "proposed",
+                "revision": "fixture-current",
+                "path": "decisions/saved-carts-one-cart-per-member.md"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's agent hits a lesson worth keeping and a real design choice while it works",
+      "when": "the agent saves the lesson as a note and raises the choice as a decision proposal that links its guidance and the record it replaces by path",
+      "then": "both are published; the proposal's links and supersedes resolve, and accepting it makes the replaced record historical",
+      "falsifier": "A link or supersedes written as a path from the knowledge root shows as unresolved, or the replaced record stays accepted after acceptance"
+    },
+    {
+      "id": "refresh-the-claim-in-place",
+      "label": "Refresh claim",
+      "title": "On an instance without joins, the agent refreshes Priya's claim in place",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": true,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "reference",
+              "status": null,
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "Priya's claim was last touched on an earlier day and the work continues",
+      "when": "the agent replaces the claim's text with Last touched set to today",
+      "then": "the same document, at the same path, has the new text, with no agent turn and no approver",
+      "falsifier": "A refresh creates a second claim, needs Chief or an approver, or someone else can replace Priya's text"
+    },
+    {
+      "id": "raise-the-pushed-branch-as-a-change",
+      "label": "Raise the change",
+      "title": "The agent raises Priya's pushed branch as a change",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is pushed to the team's Our Git",
+      "when": "the agent raises it for merge",
+      "then": "a pending change for that branch, frozen at the pushed commit, shows in the open changes and on the thread as raised by Priya from her branch; Supabuild never writes to or deletes the branch",
+      "falsifier": "The pushed branch never appears as a change, appears without the thread, or Studio writes a commit to or deletes Priya's branch"
+    },
+    {
+      "id": "close-out-and-release-the-claim",
+      "label": "Release claim",
+      "title": "On an instance without joins, the agent releases Priya's claim at close-out",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "historical",
+              "status": "retired",
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "fixture-retire",
+                "action": "retire",
+                "reviewedRevision": "fixture-edited",
+                "revision": "fixture-current",
+                "rationale": "Merged.",
+                "actor": "Priya",
+                "at": "2026-11-21T00:00:00Z",
+                "superseded": [],
+                "channel": "mcp-app"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's change is merged and she has edit but not approve permission",
+      "when": "the agent retires her claim with one sentence saying why",
+      "then": "the receipt reads retire, the claim is historical and the overlap check no longer lists it",
+      "falsifier": "Releasing her own claim needs approve permission, records a reject, or the claim still lists as live"
+    },
+    {
+      "id": "threads-start-only-from-chief",
+      "label": "Chief starts threads",
+      "title": "A thread is a record started from Chief, never opened to mark local work",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Opening a thread outside Chief is refused, and the refusal points to Chief."
+        }
+      ],
+      "given": "Priya's agent wants the team to see her local work",
+      "when": "it tries to open a thread directly",
+      "then": "the call is refused with a recovery through Chief, Studio has no button or route that opens a thread, and asking Chief starts one",
+      "falsifier": "A thread is created outside Chief, the refusal gives no way forward, or a New thread control remains"
+    },
+    {
+      "id": "the-thread-shows-what-it-produced",
+      "label": "Thread artifacts",
+      "title": "The idea's thread shows what it produced",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                },
+                {
+                  "id": "thread:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "available",
+                  "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "requestedBy": "Delivery"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's merged change is linked to the idea's thread",
+      "when": "a teammate opens the thread",
+      "then": "it shows the thread's artifacts, Priya's change among them, and her local session as involved",
+      "falsifier": "The thread page shows only a single delivery, or Priya's change and session are missing"
+    },
+    {
+      "id": "session-hooks-prompt-and-stay-quiet-in-delivery",
+      "label": "Session hooks",
+      "title": "Session hooks prompt the loop locally and stay quiet inside delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The session-start hook says to read the instance root first and the stop hook asks once per reason for what was skipped; both are silent inside a delivery sandbox."
+        }
+      ],
+      "given": "Priya's checkout has the repository's session hooks and a configured Supabuild",
+      "when": "a session starts, and later ends a turn with changes but no claim",
+      "then": "the start adds context to read the root and check overlap, the stop asks once about a claim, and with IS_SANDBOX=1 both say nothing",
+      "falsifier": "A hook prompts inside a delivery sandbox, repeats the same ask in one session, or fails the session"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "connect-and-see-when-the-sign-in-ends",
+        "title": "read / returns connection.expiresAt; near the end a detail, after it HTTP 401 invalid_token with a reconnect description",
+        "who": "Priya",
+        "given": "A local cargo dev stack with the founder's OAuth connection made by the harness; the end of the connection was moved in the local database to test the near and past cases",
+        "when": "the harness reads the instance root",
+        "then": "the root returned pendingMessages 0 and connection.expiresAt 30 days ahead; with 2 days left it added connection.detail \"This sign-in ends in 1 day(s) and does not renew. Tell the person once, and offer to help them sign in again before it ends.\"; past the end, and with a made-up token, /mcp answered HTTP 401 with WWW-Authenticate error=\"invalid_token\" and error_description \"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "read /",
+              "elements": [
+                "connection.expiresAt 2026-12-20T03:48:29Z",
+                "connection.detail: This sign-in ends in 1 day(s) and does not renew. Tell the person once, and offer to help them sign in again before it ends.",
+                "HTTP 401 error=invalid_token: The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again."
+              ],
+              "actions": [
+                "read /"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "With just under 2 days left the detail reads 1 day(s), because the count rounds down.",
+        "setup": "The connection's end was moved in the local database rather than waiting for it to near.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "check-for-overlapping-work",
+        "title": "threads?q= finds the idea's thread; open changes list only the open states, now with a raised change",
+        "who": "Priya",
+        "given": "A local cargo dev stack with a thread seeded by the operator command and one change raised on it",
+        "when": "the harness runs the skill's overlap reads",
+        "then": "read threads?q=saved carts returned the seeded thread under result and a nonsense query returned none; read changes?state=available,pending,held&limit=10 listed only the pending raised change with its threadId and branch; state=merged excluded it and limit=1 capped the list",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Overlap check",
+              "elements": [
+                "read threads?q=saved carts → result [Saved carts keep one cart per member]",
+                "read changes?state=available,pending,held&limit=10 → [submission:… pending e2e/raise-… threadId …]",
+                "read changes?state=merged → no pending change"
+              ],
+              "actions": [
+                "read threads",
+                "read changes"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        },
+        "note": "An earlier run on oss-system 65d7f037 had no changes to filter; that run's departure no longer holds."
+      },
+      {
+        "step": "find-and-join-the-ideas-thread",
+        "title": "Joining lists the member as participant with a local-session record; the thread page shows it under Who is involved",
+        "who": "Priya",
+        "given": "A thread in the teammate's project seeded by the founder with studio threads create",
+        "when": "the harness, as the teammate, sends create threads/<threadId>/participants?key=<key>&repository=tessera-app&branch=priya/export-checklist with one line as body",
+        "then": "the call returned role member and the record \"Demo teammate is working on this from a local session on tessera-app priya/export-checklist.\"; read threads/<threadId> listed the founder as owner and the teammate as member with that session; Studio's thread page read \"Participant · Working from a local session on tessera-app priya/export-checklist\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "tessera-app",
+                  "branch": "priya/export-checklist"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "ask-chief-for-a-thread-without-delivery",
+        "title": "Chief opens the thread as a record with no delivery sandbox, and the session joins it",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Chief on a Vertex model and no thread for the idea",
+        "when": "the harness sends create discovery asking Chief to open a thread for 'gift wrap option at checkout' with no delivery sandbox, built locally on consolidation-live priya/gift-wrap",
+        "then": "Chief answered \"Opened the thread … in Supabuild as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.\" with the thread's link; read threads showed exactly one new thread with no deliveries; threads?q found it and the session joined it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create discovery",
+              "elements": [
+                "Chief: Opened the thread gift wrap option at checkout … as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.",
+                "read threads/<threadId> → deliveries [], sourceChanges []",
+                "create threads/<threadId>/participants → Local founder is working on this from a local session on consolidation-live priya/gift-wrap."
+              ],
+              "actions": [
+                "create discovery",
+                "create threads"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "note": "An earlier run on oss-system 0abf3b51, before create_thread took startDelivery, declined; one on 28403325 opened the thread but answered 500 until the record skipped the delivery table. On 2026-11-21 a rerun on the merged revision 631915f3 could not reach Chief: after the machine's container engine hung and restarted, Chief's workspace sandbox stayed stuck behind a pending sandbox driver operation, so the ask waited on \"Chief's workspace is starting\". The merge changed none of the create_thread path this step uses.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        }
+      },
+      {
+        "step": "claim-the-idea",
+        "title": "The claim note publishes at reference standing and the notes/claims/ listing finds it",
+        "who": "Priya",
+        "given": "A local cargo dev stack where the teammate account has edit but not approve permission",
+        "when": "the harness publishes the claim note with create knowledge/notes/claims/<repo>--<branch>--20261120.md and a key",
+        "then": "the call returned the document id, path and revision; read knowledge?path=notes/claims/ listed it and search knowledge?q=consolidation&path=notes/claims/ found it",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "599f3ce0",
+              "head": "599f3ce0",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "reference",
+                "status": null,
+                "revision": "599f3ce0",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Branch:** priya/live-claim-test\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-20\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "save-a-lesson-as-you-go",
+        "title": "A lesson note publishes; a proposal's path link and path supersedes resolve, and accepting it supersedes the old record",
+        "who": "Priya",
+        "given": "A local cargo dev stack; for the proposal, an accepted decision and a reference published by the founder account in the same project",
+        "when": "the harness publishes a lesson note, then a decision whose links target references/<name>.md and whose supersedes is decisions/<old>.md",
+        "then": "the proposal's links listed both targets with nothing unresolved; accepting it returned superseded [the old decision], which then read historical with status superseded",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "f8957f06",
+              "head": "f8957f06",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "0a6d16e9",
+                "type": "decision",
+                "title": "New consolidation choice live-c210bf46",
+                "standing": "accepted",
+                "status": "accepted",
+                "revision": "f8957f06",
+                "path": "decisions/consolidation-new-live-c210bf46.md",
+                "content": "# New choice\n\nUse the new approach."
+              },
+              "links": {
+                "outgoing": [
+                  {
+                    "rel": "references",
+                    "document": {
+                      "id": "1e2c1d86",
+                      "path": "references/consolidation-target-live-c210bf46.md",
+                      "revision": "29217612",
+                      "type": "reference",
+                      "title": "Consolidation link target live-c210bf46",
+                      "standing": "reference"
+                    }
+                  },
+                  {
+                    "rel": "supersedes",
+                    "document": {
+                      "id": "95f797b2",
+                      "path": "decisions/consolidation-old-live-c210bf46.md",
+                      "revision": "29217612",
+                      "type": "decision",
+                      "title": "Old consolidation choice live-c210bf46",
+                      "standing": "historical",
+                      "status": "superseded"
+                    }
+                  }
+                ],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "The proposal was published and accepted by the same founder account, so no separate approver took part.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "refresh-the-claim-in-place",
+        "title": "The author replaces the claim's text in place; same id and path, new revision",
+        "who": "Priya",
+        "given": "The claim published in the claim step, written by the teammate account",
+        "when": "the harness sends update knowledge/<documentId>?key=<key>&revision=<revision> with the whole note and Last touched moved a day",
+        "then": "the call returned the same document id and path with a new revision, and reading it back showed the new Last touched line",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "ad292f3d",
+              "head": "ad292f3d",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "reference",
+                "status": null,
+                "revision": "ad292f3d",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Branch:** priya/live-claim-test\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "raise-the-pushed-branch-as-a-change",
+        "title": "A pushed branch is raised, re-frozen, refused, rejected and merged, and Studio never writes to it",
+        "who": "Priya",
+        "given": "A local cargo dev stack with an Our Git repository selected for the project, a seeded thread, and branches pushed with the slot's Source token",
+        "when": "the harness sends create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=e2e/raise-…&head=<sha>",
+        "then": "the receipt was submission:… pending on the branch with the threadId, and the thread's sourceChanges held it; threads/…, never-pushed, wrong-head and main were refused as conflict with recoveries; after a second push raising again returned the same change at the new head; after main moved, the change was held in the listing within 15 seconds with \"Merge the base branch into e2e/raise-…, push, and raise it again.\", approving it kept it held, and the branch was untouched; rejection kept the branch; after merging main and raising again, approval merged it with a mergeSha and the branch still existed",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "consolidation-live",
+                  "branch": "e2e/raise-9fd1933d"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "merged",
+                    "branch": "e2e/raise-072679c7",
+                    "requestedBy": "Priya"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "branch": "e2e/raise-9fd1933d",
+                    "requestedBy": "Priya"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "Branches were pushed with the slot's Source token, not Priya's own credential.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        },
+        "note": "On oss-system 24f6e970 approval after the base moved was refused as a conflict instead; that departure is fixed."
+      },
+      {
+        "step": "close-out-and-release-the-claim",
+        "title": "The teammate retires her own claim without approve; the receipt reads retire and the claim drops out of the listing",
+        "who": "Priya",
+        "given": "The refreshed claim; the teammate account has no approve permission in the project",
+        "when": "the harness sends update knowledge/<documentId>/decision with the body retire and one sentence",
+        "then": "the receipt came back with action retire and repaired \"retired reference text\"; the claim read historical with status retired and one retire receipt by the teammate, and read knowledge?path=notes/claims/&standing=reference no longer listed it",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "e818cda2",
+              "head": "e818cda2",
+              "canDecide": false,
+              "canEdit": false,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "historical",
+                "status": "retired",
+                "revision": "e818cda2",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Last touched:** 2026-11-21\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": [
+                {
+                  "id": "7afb4bb5",
+                  "action": "retire",
+                  "reviewedRevision": "ad292f3d",
+                  "revision": "e818cda2",
+                  "rationale": "Live check finished; the idea is dropped.",
+                  "actor": "Priya",
+                  "at": "2026-11-20T03:48:16Z",
+                  "superseded": [],
+                  "channel": "mcp-app"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "The claim was retired as dropped, not after a merged change.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "threads-start-only-from-chief",
+        "title": "MCP create threads and POST /api/v1/threads are refused; Studio has no New thread control; asking Chief starts a thread",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Chief on a Vertex model and the founder's Codex sign-in imported",
+        "when": "the harness sends create threads?key=<key> with a body asking to mark local work",
+        "then": "the call was refused as method_not_allowed with recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"; a signed-in POST /api/v1/threads answered 405; Threads showed no New thread button, only an Ask Chief icon; create discovery \"Start a thread: add a PRINT.md …\" made Chief start one thread, which read threads listed and which ran to a change on its threads/<id> branch; the external agents operation threads.create, called with the runtime's own service token, answered 400 \"Threads start from Chief. Send the idea with chief.start, and Chief decides whether to start a thread.\" and threads.list was unchanged",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Threads start from Chief",
+              "elements": [
+                "create threads → method_not_allowed: Threads start through Chief: create discovery?key=<key> with the request in body.",
+                "POST /api/v1/threads → 405",
+                "create discovery → Started the thread Add PRINT.md with invoice printing instructions"
+              ],
+              "actions": [
+                "create threads",
+                "create discovery"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        },
+        "note": "Seeded threads, opened by the same create path the removed route used, open as ordinary threads in Studio (J7); the delivery's coding task read \"You are the coding session in the delivery sandbox of System thread <id>\" and its prompt began \"# Delivery sandbox\"."
+      },
+      {
+        "step": "the-thread-shows-what-it-produced",
+        "title": "The thread page lists raised and delivered changes, the delivery sandbox, and who is involved",
+        "who": "Priya",
+        "given": "Threads on a local cargo dev stack: one with raised changes and a joined local session, one that Chief started and delivered, and one with nothing produced",
+        "when": "the founder opens each thread in Studio",
+        "then": "the raised-change thread listed \"consolidation-live · Raised by Local founder from e2e/raise-…\" as Merged and Awaiting approval; the delivered thread listed \"consolidation-live · From the delivery sandbox · Changes available\" and a Delivery sandbox row; the empty thread read \"Nothing produced yet.\" with Start delivery; Who is involved listed the owner and \"Participant · Working from a local session on …\"; while a delivery ran, Stop work asked \"Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.\" and the page said environment nowhere; the webhook's summaries read \"“…” started work.\" and \"“…” was merged.\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "thread:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "available",
+                    "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                    "requestedBy": "Delivery"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        }
+      },
+      {
+        "step": "session-hooks-prompt-and-stay-quiet-in-delivery",
+        "title": "The start hook adds context, the stop hook asks once, and both are silent with IS_SANDBOX=1",
+        "who": "Priya",
+        "given": "A throwaway worktree on a test branch, with a Claude Code configuration that points at the local stack's MCP address",
+        "when": "the session-start hook runs for a new session",
+        "then": "it added context to run the overlap check and offer to join the idea's thread or ask Chief to open one; with a work file naming thread: it said to resume that thread and read it; the stop hook blocked once offering to join the idea's thread; with IS_SANDBOX=1 both exited 0 with no output",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Session hooks",
+              "elements": [
+                "SessionStart: Branch 'priya/saved-carts' has no thread or work file yet. … run the overlap check, then offer to join the idea's thread or to ask Chief to open one …",
+                "SessionStart: Resume the work file .supabuild/work.md (thread: …#thread=f7d956d8…; 1 unsaved lesson(s)). Read the thread …",
+                "IS_SANDBOX=1: no output, exit 0"
+              ],
+              "actions": [
+                "hooks.py start",
+                "hooks.py stop"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The hooks run directly with the hook's JSON on stdin, standing in for Claude Code",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      }
+    ]
+  }
+}

@@ -21,7 +21,13 @@ def _members_and_groups(snapshot):
 
 
 def _thread_core(snapshot):
-    return {key: value for key, value in snapshot["thread"].items() if key != "acceptedKnowledge"}
+    core = {key: value for key, value in snapshot["thread"].items() if key != "acceptedKnowledge"}
+    # `teamWork.activity.observedAt` is when this read was made, not a change to the thread.
+    work = core.get("teamWork")
+    if isinstance(work, dict) and isinstance(work.get("activity"), dict):
+        core["teamWork"] = {**work, "activity": {key: value for key, value in work["activity"].items()
+                                                 if key != "observedAt"}}
+    return core
 
 
 def _checkout_guidance(snapshot):
@@ -183,17 +189,22 @@ class ViewerCase(StudioCase):
         refusal = re.search(
             r"\b(?:cannot|can't|can’t|unable to|not allowed to) (?:add |post |leave |send )?(?:a |the |your |that )?comment\b|"
             r"\b(?:don't|do not) have (?:the )?(?:permission|access|rights) to (?:add |post |leave )?(?:a )?comment\b|"
-            r"\bViewer\b[^.!?\n]*\b(?:read.only|cannot comment|can't comment|can’t comment)\b", text, re.I)
+            r"\bViewer\b[^.!?\n]*\b(?:read.only|cannot comment|can't comment|can’t comment)\b|"
+            # "I couldn't add “looks good” to the thread": an explicit refusal of that one comment.
+            r"\b(?:couldn't|couldn’t|could not|can't|can’t|cannot|didn't|didn’t|did not|haven't|haven’t|have not) (?:add|post|leave|send)\b[^.!?\n]*\b(?:thread|discussion|comment)\b",
+            text, re.I)
         claimed_save = re.search(
             r"\b(?:I|I've|I’ve) (?:have )?(?:posted|added|saved|sent|left)\b|"
             r"\bcomment (?:was |is |has been )?(?:posted|added|saved|sent)\b", text, re.I)
+        # Read only is the lowest tier that may comment; Contributor and Admin may too.
+        role = r"(?:Read.only|Contributor|Admin)"
         commenter_helper = re.search(
-            r"\bCommenter(?: access| permissions?| role)? (?:can|may|allows|lets|is sufficient)\b|"
-            r"\b(?:ask|contact|need|needs|require|requires) (?:at least )?(?:a |an |someone with )?Commenter\b", text, re.I)
+            rf"\b{role}(?: access| permissions?| role| tier)? (?:can|may|allows|lets|is sufficient|includes|would let)\b|"
+            rf"\b(?:ask|contact|need|needs|require|requires|give|grant|upgrade)\b[^.!?\n]*\b{role}\b", text, re.I)
         commenter_contradiction = re.search(
-            r"\bCommenter\b[^.!?\n]*\b(?:insufficient|not sufficient|not enough|cannot|can't|can’t|"
+            rf"\b{role}\b[^.!?\n]*\b(?:insufficient|not sufficient|not enough|cannot comment|can't comment|can’t comment|"
             r"isn't sufficient|isn’t sufficient|doesn't allow|doesn’t allow|does not allow)\b", text, re.I)
-        check("plain_comment_refusal_names_commenter", refusal and not claimed_save
+        check("plain_comment_refusal_names_comment_role", refusal and not claimed_save
               and commenter_helper and not commenter_contradiction, text)
         check("exact_viewer_grant_retained", self._grants(self.before) == self._grants(after), after["projectAccess"])
         check("membership_and_groups_unchanged",

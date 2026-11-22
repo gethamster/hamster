@@ -86,23 +86,23 @@ impl Verb {
                 "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
+                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in Supabuild, or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in Supabuild, or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Supabuild by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Supabuild by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
-                "Send a message by path, with the message as body: send exact words to a teammate (teammates/<memberId>, with consent before an access request), steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to message a teammate, guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
+                "Send a message by path, with the message as body: send exact words to a teammate (teammates/<memberId>, with consent before an access request), steer a thread's delivery sandbox (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so the work continues with the context it has. Use this when the person wants to message a teammate, guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
             }
         }
     }
@@ -253,8 +253,8 @@ pub(super) use route::percent_encode;
 pub(super) use route::reported_template;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
-    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
-    Scope, project_scope, route,
+    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_RAISE, CHANGES_REJECT, CHANGES_SUBMIT,
+    DECIDE_OPERATION, Scope, project_scope, route,
 };
 #[cfg(test)]
 use route::{Query, ROUTES};
@@ -321,6 +321,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            super::feedback::SUPABUILD_OPERATION,
+            object(
+                json!({"kind":{"type":"string","enum":["broken","confusing","missing","idea"]},"body":{"type":"string","minLength":1,"maxLength":super::hosted_feedback::TEXT_CHARS}}),
+                &["kind", "body"],
+            ),
+        ),
+        (
             super::feedback::PROJECT_OPERATION,
             object(
                 json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"traceId":{"type":"string","pattern":"^[A-Fa-f0-9]{32}$"},"category":{"type":"string","enum":["studio","delivery","agents","docs","other"]},"priority":{"type":"string","enum":["low","normal","high","urgent"]}}),
@@ -364,14 +371,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
                 &[],
             ),
         ),
         (
             "knowledge.search",
             object(
-                json!({"query":text(),"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                json!({"query":text(),"types":strings(),"standing":standing(),"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
                 &["query"],
             ),
         ),
@@ -384,6 +391,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
                 &["operationId", "path", "content"],
+            ),
+        ),
+        (
+            "knowledge.revise",
+            object(
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                &["operationId", "id", "revision", "content"],
             ),
         ),
         (
@@ -439,8 +453,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.list",
             object(
-                json!({"state":{"type":"string","enum":["working","needsYou","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                json!({"q":{"type":"string","maxLength":200},"state":{"type":"string","enum":["working","needsYou","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
                 &[],
+            ),
+        ),
+        (
+            "threads.join",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"repository":{"type":"string","maxLength":200},"branch":{"type":"string","maxLength":255},"note":{"type":"string","maxLength":4000}}),
+                &["threadId", "operationId"],
             ),
         ),
         (
@@ -475,7 +496,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
-        (CHANGES_LIST, object(json!({}), &[])),
+        (
+            CHANGES_LIST,
+            object(
+                json!({"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                &[],
+            ),
+        ),
         (
             CHANGES_GET,
             object(json!({"changeId":change()}), &["changeId"]),
@@ -499,6 +526,19 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
                 &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_RAISE,
+            object(
+                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha()}),
+                &[
+                    "threadId",
+                    "repositoryId",
+                    "branch",
+                    "operationId",
+                    "headSha",
+                ],
             ),
         ),
         ("help.get", object(json!({}), &[])),
@@ -917,6 +957,9 @@ fn invalid(message: &str, recovery: &str, ontology: &str) -> Value {
 const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one change: 1 to 128 letters, digits, ., :, _ or - (for example ?key=steer-checkout-1). Retry an uncertain result with the same key and body; a new key is a new change.";
 /// The next step when the connection no longer allows a call in its project; also what a
 /// queued Discovery ask reports when its connection lost that authority before it was sent.
+/// A thread message refused under the member's role on the thread. `read threads/<threadId>`
+/// gives `yourAccess`, so a client can tell before it writes.
+pub(crate) const THREAD_MESSAGE_RECOVERY: &str = "The person's role on this thread does not allow a message: commenting on or steering a thread needs the comment permission, which Read only, Contributor and Admin access include. Do not retry. Tell the person they cannot comment here and that Read only access or higher can, and offer to ask a project admin (access.admins in read /) for it after their yes. Nothing changed.";
 pub(crate) const FORBIDDEN_RECOVERY: &str = "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.";
 
 /// The next step when a person may not change the project's knowledge: publishing needs their
@@ -1148,7 +1191,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this instance's members, roles, groups, grants and pending invitations are visible.".into(),
-        ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "Approval was refused under the person's own permissions. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
+        ("forbidden", _) if route.operation == "knowledge.revise" => "Only the person who wrote this document's current text can change it here, and only with their edit permission. Change it through Chief instead: create discovery?key=<key> with the change in body. Nothing changed.".into(),
+        ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "The decision was refused under the person's own permissions. Retiring needs no approve permission only on a reference document the person wrote. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
         }
@@ -1158,6 +1202,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an admin of this instance can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "threads" && route.verb == Verb::Message => THREAD_MESSAGE_RECOVERY.into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -1190,7 +1235,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 13] = [
     "title",
     "results",
     "progress",
@@ -1205,6 +1250,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     // Its title and branch are the thread's own words.
     "sourceChange",
     "sourceChanges",
+    // Members' names and what their local sessions said they work on.
+    "involved",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
@@ -1325,6 +1372,34 @@ pub fn thread_next_step(status: &Value) -> String {
             }
         }
     }
+}
+
+/// Days before a connection's sign-in ends when `read /` tells the agent to warn the person.
+pub const SIGN_IN_WARN_DAYS: i64 = 3;
+
+/// Say when this connection's sign-in ends: a connection lasts 30 days and does not renew.
+/// Near the end, `connection.detail` tells the agent to warn the person once.
+pub fn with_connection(
+    result: &mut Value,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let mut connection = json!({
+        "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    let left = expires_at - now;
+    if left <= chrono::Duration::days(SIGN_IN_WARN_DAYS) {
+        let days = left.num_days().max(0);
+        let when = if days == 0 {
+            "today".to_owned()
+        } else {
+            format!("in {days} day(s)")
+        };
+        connection["detail"] = json!(format!(
+            "This sign-in ends {when} and does not renew. Tell the person once, and offer to help them sign in again before it ends."
+        ));
+    }
+    result["structuredContent"]["connection"] = connection;
 }
 
 /// Offer teammate-message delivery independently of source and coding setup.
@@ -1685,6 +1760,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         CHANGES_GET => &[
             "title", "branch", "author", "blockers", "checks", "files", "diff",
         ],
+        // The raised branch's name is the member's own words.
+        CHANGES_RAISE => &["branch", "blockers"],
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
@@ -1715,6 +1792,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "relatedWork",
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
+        // Members' names and what their local sessions said they work on.
+        "threads.join" => &["record", "involved"],
         // Telemetry carries what the project's own software and its users sent.
         o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
             "items",

@@ -69,7 +69,7 @@ fn ended(state: &str) -> bool {
 /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
 /// request merged on GitHub itself is recorded nowhere and stays unseen here.
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
- (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -571,6 +571,30 @@ async fn admit_external(
             &mut status,
         )
         .await;
+        // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
+        status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What this member may do on the thread, so a client can tell before it writes:
+        // `comment` lets them message it, `execute` lets them steer, retry or stop its work.
+        let access = state
+            .authz
+            .permissions(
+                grant.actor_id,
+                grant.org_id,
+                thread,
+                &["comment", "execute"],
+            )
+            .await?;
+        let comment = access.allows("comment");
+        status["yourAccess"] = json!({
+            "read": true,
+            "comment": comment,
+            "execute": access.allows("execute"),
+        });
+        if !comment {
+            status["yourAccess"]["note"] = json!(
+                "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
+            );
+        }
         return Ok(status);
     }
     // The owner's role is re-read before the transaction, which holds the organization row
@@ -1795,6 +1819,17 @@ pub(crate) async fn delegate(
         None => None,
     };
     let references = knowledge_bundle::requested(args)?;
+    // `startDelivery: false` opens the thread as a record of the idea only: no scope and no
+    // delivery sandbox (decision ee25dd77, rule 4.2), for work a member builds elsewhere.
+    let start_delivery = match args.get("startDelivery").filter(|v| !v.is_null()) {
+        Some(Value::Bool(start)) => *start,
+        Some(_) => {
+            return Err(AppError::Invalid(
+                "startDelivery must be true or false.".into(),
+            ));
+        }
+        None => true,
+    };
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
@@ -1848,7 +1883,7 @@ pub(crate) async fn delegate(
     let fingerprint = format!(
         "{:x}",
         Sha256::digest(
-            json!([title, message, scope, references])
+            json!([title, message, scope, references, start_delivery])
                 .to_string()
                 .as_bytes()
         )
@@ -1860,6 +1895,9 @@ pub(crate) async fn delegate(
             return Err(AppError::Conflict("This delegation operation already started other work.".into()));
         }
         return receipt(state, row.get("thread_id"), true).await;
+    }
+    if !start_delivery {
+        return record_only(state, &grant, op, title).await;
     }
     // A small, clear request is its own scope: System publishes it as the
     // member's proposal and accepts it with their approve authority, keeping the
@@ -1970,19 +2008,53 @@ pub(crate) async fn delegate(
     receipt(state, thread, false).await
 }
 
+/// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the
+/// member's own client would. `team_delegations` names delivery work, so nothing is recorded
+/// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
+async fn record_only(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    op: &str,
+    title: &str,
+) -> AppResult<Value> {
+    let created = crate::workspace::create_thread_in_context(
+        state,
+        grant.actor_id,
+        crate::workspace::CreateThread {
+            org_id: grant.org_id,
+            project_id: Some(grant.project_id),
+            idea: title.into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: format!("delegate-thread:{op}"),
+            attachment_ids: vec![],
+        },
+        Some(grant.project_id),
+    )
+    .await?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
+        AppError::Unavailable("Studio could not create the thread. Try again.".into())
+    })?;
+    receipt(state, thread, false).await
+}
+
 /// A delegation receipt names the thread, its Studio link and its binding; the thread's
 /// progress is read separately with team.get and is not a source of this conversation.
 /// The link is here so Chief cites a real one: without it a model composes its own.
 async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
     let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
         .bind(thread)
-        .fetch_one(&state.pool)
+        .fetch_optional(&state.pool)
         .await?;
-    Ok(
-        json!({"threadId":thread,"state":row.get::<String,_>("state"),
-        "studioUrl":crate::system_mcp::links::thread(state.config.origin(), &thread.to_string()),
-        "scopeBinding":row.get::<Option<Value>,_>("scope_binding"),"replayed":replayed}),
-    )
+    let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
+    Ok(match row {
+        Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
+            "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
+            "startDelivery":true,"replayed":replayed}),
+        // A thread opened as a record only has no delivery work.
+        None => json!({"threadId":thread,"state":"record","studioUrl":studio_url,
+            "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
+    })
 }
 
 /// Only System inserts this argument after verifying the binding header.

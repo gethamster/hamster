@@ -180,7 +180,7 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     data
 }
 
-/// A delivery thread as `read threads/<threadId>` reports it.
+/// A thread as `read threads/<threadId>` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadKey {
     pub state: String,
@@ -1137,8 +1137,8 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
                 let steps = data["progress"]["stepsCompleted"].as_u64().unwrap_or(0);
                 let threads = match data["startedThreads"].as_array().map_or(0, Vec::len) {
                     0 => String::new(),
-                    1 => " and had started 1 delivery thread".to_owned(),
-                    count => format!(" and had started {count} delivery threads"),
+                    1 => " and had started 1 thread".to_owned(),
+                    count => format!(" and had started {count} threads"),
                 };
                 format!(
                     "Chief stopped partway through your Discovery ask after {steps} step(s){threads}"
@@ -1190,25 +1190,25 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
         "started" => named(
             title.as_deref(),
             "started work",
-            "A delivery thread started work.",
+            "A thread started work.",
         ),
         "progress" => progress_notice(title.as_deref(), progress.as_deref()),
         "ready" => ready_notice(title.as_deref(), progress.as_deref()),
         "blocked" => named(
             title.as_deref(),
             "is blocked on a delivery that needs a retry",
-            "A delivery thread is blocked on a delivery that needs a retry.",
+            "A thread is blocked on a delivery that needs a retry.",
         ),
         "completed" => completed_notice(title.as_deref(), data),
         "stopped" => named(
             title.as_deref(),
             "was stopped and takes no more messages",
-            "A member stopped a delivery thread. It takes no more messages.",
+            "A member stopped a thread's delivery. It takes no more messages.",
         ),
         "available" | "submitted" | "approved" | "merged" | "held" => {
             change_notice(change, data, title.as_deref())
         }
-        _ => named(title.as_deref(), "failed", "A delivery thread failed."),
+        _ => named(title.as_deref(), "failed", "A thread's delivery failed."),
     }
 }
 
@@ -1231,20 +1231,17 @@ fn question_notice(data: &Value, actor: uuid::Uuid, title: Option<&str>) -> (Str
                 true,
             ),
             (None, true) => (
-                "A delivery thread asked you a question that needs your answer.".into(),
+                "A thread asked you a question that needs your answer.".into(),
                 false,
             ),
-            (None, false) => (
-                "A delivery thread asked a teammate a question.".into(),
-                false,
-            ),
+            (None, false) => ("A thread asked a teammate a question.".into(), false),
         };
     }
     let lead = match (title, mine) {
         (Some(title), true) => format!("{} needs your answer", quoted(title)),
         (Some(title), false) => format!("{} asked a teammate", quoted(title)),
-        (None, true) => "A delivery thread needs your answer".into(),
-        (None, false) => "A delivery thread asked a teammate".into(),
+        (None, true) => "A thread needs your answer".into(),
+        (None, false) => "A thread asked a teammate".into(),
     };
     (punctuate(format!("{lead}: {}", join_quotes(&lines))), true)
 }
@@ -1264,13 +1261,10 @@ fn progress_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool
             true,
         ),
         (None, Some(progress)) => (
-            punctuate(format!(
-                "A delivery thread reported progress: {}",
-                quoted(progress)
-            )),
+            punctuate(format!("A thread reported progress: {}", quoted(progress))),
             true,
         ),
-        _ => ("A delivery thread reported progress.".into(), false),
+        _ => ("A thread reported progress.".into(), false),
     }
 }
 
@@ -1290,15 +1284,12 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
         ),
         (None, Some(progress)) => (
             punctuate(format!(
-                "A delivery thread is ready for the next message: {}",
+                "A thread is ready for the next message: {}",
                 quoted(progress)
             )),
             true,
         ),
-        _ => (
-            "A delivery thread is ready for the next message.".into(),
-            false,
-        ),
+        _ => ("A thread is ready for the next message.".into(), false),
     }
 }
 
@@ -1334,11 +1325,8 @@ fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
             format!("{} finished{published}.{rest}", quoted(title)),
             true,
         ),
-        None if !published.is_empty() => (
-            format!("A delivery thread completed{published}.{rest}"),
-            true,
-        ),
-        None => (format!("A delivery thread completed.{rest}"), false),
+        None if !published.is_empty() => (format!("A thread completed{published}.{rest}"), true),
+        None => (format!("A thread completed.{rest}"), false),
     }
 }
 
@@ -1404,47 +1392,47 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     );
     let (fallback, body) = match change {
         "available" if data["sourceChange"]["canReview"] == true => (
-            "A delivery thread's change is ready to submit for review.",
+            "A thread's change is ready to submit for review.",
             "is ready to submit for review",
         ),
         "available" => (
-            "A delivery thread's change waits for someone with write access to Git to submit it.",
+            "A thread's change waits for someone with write access to Git to submit it.",
             "waits for someone with write access to Git to submit it",
         ),
         "submitted" if yours => (
-            "A delivery thread's change is awaiting your approval.",
+            "A thread's change is awaiting your approval.",
             "is awaiting your approval",
         ),
         "submitted" => (
-            "A delivery thread's change is awaiting approval.",
+            "A thread's change is awaiting approval.",
             "is awaiting approval",
         ),
         "approved" => (
-            "A delivery thread's change was approved and is merging.",
+            "A thread's change was approved and is merging.",
             "was approved and is merging",
         ),
-        "merged" => ("A delivery thread's change was merged.", "was merged"),
+        "merged" => ("A thread's change was merged.", "was merged"),
         "held" if conflict && data["state"] == "stopped" => (
-            "A delivery thread's change conflicts with its base branch, and the thread was stopped. Reject the change and start the work again in a new thread.",
+            "A thread's change conflicts with its base branch, and the thread was stopped. Reject the change and start the work again in a new thread.",
             resolve.as_str(),
         ),
         "held" if conflict && finished(data) => (
-            "A delivery thread's change conflicts with its base branch. Submit it for review, and Studio starts its thread again to resolve the conflicts.",
+            "A thread's change conflicts with its base branch. Submit it for review, and Studio starts its thread again to resolve the conflicts.",
             resolve.as_str(),
         ),
         "held" if conflict => (
-            "A delivery thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
+            "A thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
             resolve.as_str(),
         ),
         "held" if asked => (
-            "A delivery thread's change conflicts with its base branch. Studio asked the thread to resolve the conflicts.",
+            "A thread's change conflicts with its base branch. Studio asked the thread to resolve the conflicts.",
             resolving.as_str(),
         ),
         "held" => (
-            "A delivery thread's change needs attention before it can merge.",
+            "A thread's change needs attention before it can merge.",
             "needs attention before it can merge",
         ),
-        _ => return ("A delivery thread failed.".into(), false),
+        _ => return ("A thread's delivery failed.".into(), false),
     };
     let size = if matches!(change, "available" | "submitted" | "held")
         && !conflict
@@ -1755,10 +1743,7 @@ mod tests {
             &mut data,
             uuid::Uuid::new_v4(),
         );
-        assert_eq!(
-            data["summary"],
-            "A delivery thread asked a teammate a question."
-        );
+        assert_eq!(data["summary"], "A thread asked a teammate a question.");
         assert!(data.get("answerWith").is_none(), "{data}");
         let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1"}]});
         describe(super::super::THREAD_UPDATED, "blocked", &mut data, me);
@@ -1796,7 +1781,7 @@ mod tests {
             "invocationId": ask,
             "status": "failed",
             "error": {"code": -32000, "message": "A model call was interrupted.", "recovery": "Chief received this ask and worked on it, so do not ask again."},
-            "progress": {"summary": "Chief stopped after 29 step(s), most recently create_thread. It had started 1 delivery thread.", "stepsCompleted": 29, "recentTools": ["create_thread"]},
+            "progress": {"summary": "Chief stopped after 29 step(s), most recently create_thread. It had started 1 thread.", "stepsCompleted": 29, "recentTools": ["create_thread"]},
             "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "state": "queued"}],
         });
         let mut worked = invocation_payload("failed", &status);
@@ -1813,7 +1798,7 @@ mod tests {
         assert!(worked["error"].get("recovery").is_none(), "{worked}");
         let summary = worked["summary"].as_str().unwrap();
         assert!(
-            summary.starts_with("Chief stopped partway through your Discovery ask after 29 step(s) and had started 1 delivery thread"),
+            summary.starts_with("Chief stopped partway through your Discovery ask after 29 step(s) and had started 1 thread"),
             "{summary}"
         );
         // An ask whose turn failed before any step still names the call that asks again.

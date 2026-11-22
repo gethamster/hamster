@@ -63,7 +63,7 @@ const MODEL_TOOLS = [...PATH_TOOLS];
  * the tool itself as an action instead. */
 const CARD_TITLES = {
   open_decisions: 'Decisions', find_decisions: 'Find decisions', show_decision: 'Decision',
-  capture: 'Capture', show_thread: 'Delivery thread', get_guidance: 'Guidance',
+  capture: 'Capture', show_thread: 'Thread', get_guidance: 'Guidance',
 };
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
@@ -886,7 +886,7 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i },
-      { state: 'empty', mcp: 'empty', expectText: /No delivery threads yet/ },
+      { state: 'empty', mcp: 'empty', expectText: /No threads yet/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
     { variant: 'guidance', kind: 'guidance', tool: 'get_guidance', args: { request: 'Run the Frankfurt cutover 100% step' }, states: [

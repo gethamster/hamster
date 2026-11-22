@@ -19,8 +19,8 @@ pub(crate) async fn delivery(
     app: &AppResult<&crate::github::GitHubApp>,
 ) -> AppResult<Value> {
     let studio_url = settings_url(origin, project);
-    let our_git: Vec<(String, String, bool)> = sqlx::query_as(
-        "SELECT s.full_name,s.base_branch,p.state='active' AND p.org_id IS NOT DISTINCT FROM $2 FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id
+    let our_git: Vec<(String, String, bool, Uuid)> = sqlx::query_as(
+        "SELECT s.full_name,s.base_branch,p.state='active' AND p.org_id IS NOT DISTINCT FROM $2,s.id FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id
          WHERE s.project_id=$1 AND s.selected ORDER BY s.full_name",
     )
     .bind(project)
@@ -28,7 +28,7 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     if !our_git.is_empty() {
-        let active = our_git.iter().all(|(_, _, active)| *active);
+        let active = our_git.iter().all(|(_, _, active, _)| *active);
         let missing: Vec<&str> = if active {
             vec![]
         } else {
@@ -43,7 +43,11 @@ pub(crate) async fn delivery(
             "exports": exports,
             "githubConnected": null,
             "appConfigured": null,
-            "repositories": repositories(our_git.into_iter().map(|(name, branch, _)| (name, branch)).collect()),
+            // `repositoryId` is what raising a pushed branch on a thread names.
+            "repositories": our_git
+                .into_iter()
+                .map(|(name, branch, _, id)| json!({"fullName": name, "baseBranch": branch, "repositoryId": id}))
+                .collect::<Vec<_>>(),
             "missing": [],
             "sourceMissing": missing,
             "studioUrl": studio_url,

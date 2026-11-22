@@ -1,5 +1,6 @@
 //! Rejecting a delivery thread's Our Git change: an audited record, then the thread
-//! branch retired. Nothing already merged or approved for merging is touched.
+//! branch retired. Nothing already merged or approved for merging is touched. A change a
+//! member raised from their own branch is rejected as a record only: its branch stays.
 use super::{Change, ChangeId, our_git, our_git::reconcile, require_change};
 use crate::{
     AppState,
@@ -50,18 +51,26 @@ pub(super) async fn reject_as(
     }
     let (thread, repository) = match change {
         ChangeId::Thread(thread, repository) => (thread, repository),
-        ChangeId::Submission(id) => sqlx::query_as::<_, (Uuid, Uuid)>(
-            "SELECT thread_id,repository_id FROM source_submissions WHERE id=$1 AND project_id=$2",
-        )
-        .bind(id)
-        .bind(project)
-        .fetch_optional(&state.pool)
-        .await?
-        .map(|(thread, repository)| (thread, Some(repository)))
-        .ok_or(AppError::NotFound)?,
+        ChangeId::Submission(id) => {
+            let (thread, repository, raised) = sqlx::query_as::<_, (Uuid, Uuid, bool)>(
+                "SELECT thread_id,repository_id,source_branch IS NOT NULL FROM source_submissions WHERE id=$1 AND project_id=$2",
+            )
+            .bind(id)
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+            if raised {
+                let change =
+                    reject_raised(state, actor, org, project, id, thread, repository, &input)
+                        .await?;
+                return Ok(access.apply(change));
+            }
+            (thread, Some(repository))
+        }
         _ => {
             return Err(AppError::Conflict(
-                "Only a delivery thread's change can be rejected here.".into(),
+                "Only a thread's change can be rejected here.".into(),
             ));
         }
     };
@@ -119,7 +128,7 @@ pub(super) async fn reject_as(
     )
     .await?;
     submissions::require_live(&mut tx, org, project, &binding).await?;
-    let open: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT id,state,head_sha FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND state IN ('pending','held','approved') FOR UPDATE")
+    let open: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT id,state,head_sha FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL AND state IN ('pending','held','approved') FOR UPDATE")
         .bind(thread).bind(project).bind(repository).fetch_all(&mut *tx).await?;
     if open.iter().any(|(_, state, _)| state == "approved") {
         return Err(AppError::Conflict(
@@ -132,7 +141,7 @@ pub(super) async fn reject_as(
         .iter()
         .find(|(_, _, submitted)| *submitted == head)
         .map(|(id, _, _)| *id);
-    sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$4,rejected_at=now(),updated_at=now() WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND state IN ('pending','held')")
+    sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$4,rejected_at=now(),updated_at=now() WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL AND state IN ('pending','held')")
         .bind(thread).bind(project).bind(repository).bind(actor).execute(&mut *tx).await?;
     let record = match current {
         Some(id) => id,
@@ -158,6 +167,81 @@ pub(super) async fn reject_as(
     Ok(access.apply(change))
 }
 
+/// Reject a change a member raised from their own branch, at its exact frozen head. Only
+/// the record changes: the branch is the member's, so it is never deleted. Rejecting it
+/// again returns the same record.
+#[allow(clippy::too_many_arguments)]
+async fn reject_raised(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+    input: &RejectInput,
+) -> AppResult<Change> {
+    let binding = submissions::repository(state, org, project, thread, Some(repository)).await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, project, "git_write")
+        .await?;
+    crate::source::require_repository_access_in(
+        state,
+        &mut tx,
+        actor,
+        org,
+        project,
+        &binding,
+        "git_write",
+    )
+    .await?;
+    submissions::require_live(&mut tx, org, project, &binding).await?;
+    let (recorded_state, head): (String, String) = sqlx::query_as(
+        "SELECT state,head_sha FROM source_submissions WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if head != input.head_sha {
+        return Err(AppError::Conflict(
+            "This change was raised again at a newer commit. Read it again and reject that commit."
+                .into(),
+        ));
+    }
+    match recorded_state.as_str() {
+        "pending" | "held" => {
+            sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$2,rejected_at=now(),updated_at=now() WHERE id=$1")
+                .bind(id).bind(actor).execute(&mut *tx).await?;
+            crate::authz::Authorization::bump_in_tx(
+                &mut tx,
+                org,
+                actor,
+                project,
+                "source.reject",
+                json!({"submissionId":id,"threadId":thread,"repositoryId":repository,"headSha":head}),
+            )
+            .await?;
+            tx.commit().await?;
+        }
+        "rejected" => drop(tx),
+        "approved" => {
+            return Err(AppError::Conflict(
+                "This change is already approved and merging.".into(),
+            ));
+        }
+        _ => {
+            return Err(AppError::Conflict(
+                "This change is already merged and can’t be rejected.".into(),
+            ));
+        }
+    }
+    our_git::submission(state, org, project, id, false).await
+}
+
 /// The rejection this request already made: its operation's record, or the thread's
 /// rejected record of the same head once the branch is retired.
 async fn recorded(
@@ -167,7 +251,7 @@ async fn recorded(
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let row: Option<(Uuid, Uuid, Uuid, String, String)> = sqlx::query_as("SELECT id,thread_id,repository_id,head_sha,state FROM source_submissions WHERE project_id=$1 AND ((id=$2) OR (thread_id=$3 AND repository_id=$4 AND head_sha=$5 AND state='rejected')) ORDER BY (id=$2) DESC LIMIT 1")
+    let row: Option<(Uuid, Uuid, Uuid, String, String)> = sqlx::query_as("SELECT id,thread_id,repository_id,head_sha,state FROM source_submissions WHERE project_id=$1 AND ((id=$2) OR (thread_id=$3 AND repository_id=$4 AND head_sha=$5 AND state='rejected' AND source_branch IS NULL)) ORDER BY (id=$2) DESC LIMIT 1")
         .bind(project).bind(input.operation_id).bind(thread).bind(repository).bind(&input.head_sha)
         .fetch_optional(&state.pool).await?;
     let Some((id, recorded_thread, recorded_repository, head, recorded_state)) = row else {

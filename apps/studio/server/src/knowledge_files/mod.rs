@@ -11,6 +11,7 @@ pub(crate) mod graph;
 mod lifecycle_smoke;
 mod normalize;
 pub(crate) mod okf;
+mod own;
 pub(crate) mod request_scope;
 mod retrieval;
 mod selection;
@@ -227,7 +228,7 @@ fn terms(files: &[File]) -> AppResult<()> {
         from.1.links.iter().any(|l| {
             rels.contains(&l.rel.as_str())
                 && (okf::target_id(&l.target) == Some(to.id)
-                    || okf::resolve_path(&from.0.path, &l.target).as_deref() == Some(&to.path))
+                    || okf::link_paths(&from.0.path, &l.target).any(|p| p == to.path))
         })
     };
     let mut named: std::collections::BTreeMap<vocabulary::Phrase, usize> = Default::default();
@@ -683,6 +684,12 @@ async fn execute_authorized(
                 invalid("Provide operationId, a relative Markdown path and the document content.")
             })?;
             create::create(state, grant, input, storage).await
+        }
+        "knowledge.revise" => {
+            let input: own::Revise = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, the document id, the revision you read and the new content.")
+            })?;
+            own::revise(state, grant, input, storage).await
         }
         "knowledge.accepted" => {
             authorize(state, grant, "read").await?;

@@ -2033,6 +2033,8 @@ CREATE TABLE public.mcp_feedback (
     image_type text,
     digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    about text DEFAULT 'tool'::text NOT NULL,
+    CONSTRAINT mcp_feedback_about_check CHECK ((about = ANY (ARRAY['tool'::text, 'product'::text]))),
     CONSTRAINT mcp_feedback_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT mcp_feedback_check CHECK (((image_ref IS NULL) = (image_type IS NULL))),
     CONSTRAINT mcp_feedback_client_name_check CHECK ((char_length(client_name) <= 128)),
@@ -2534,6 +2536,17 @@ CREATE TABLE public.project_snapshots (
 );
 
 --
+-- Name: project_telemetry_scopes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_telemetry_scopes (
+    project_id uuid NOT NULL,
+    backend_tenant_id text NOT NULL,
+    backend_project_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_variables; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2749,8 +2762,22 @@ CREATE TABLE public.signals_discovery_jobs (
     thread_id uuid,
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    analysis_outcome text,
+    CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
+);
+
+--
+-- Name: signals_discovery_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_discovery_settings (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -2873,7 +2900,8 @@ CREATE TABLE public.source_submissions (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rejected_by uuid,
     rejected_at timestamp with time zone,
-    file_stats jsonb
+    file_stats jsonb,
+    source_branch text
 );
 
 --
@@ -4938,6 +4966,20 @@ ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_pkey PRIMARY KEY (project_id, runtime);
 
 --
+-- Name: project_telemetry_scopes project_telemetry_scopes_backend_tenant_id_backend_project__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_backend_tenant_id_backend_project__key UNIQUE (backend_tenant_id, backend_project_id);
+
+--
+-- Name: project_telemetry_scopes project_telemetry_scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_pkey PRIMARY KEY (project_id);
+
+--
 -- Name: project_variables project_variables_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5085,11 +5127,11 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_project_id_source_key_key UNIQUE (project_id, source_key);
 
 --
--- Name: signals_discovery_jobs signals_discovery_jobs_thread_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: signals_discovery_settings signals_discovery_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.signals_discovery_jobs
-    ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5146,6 +5188,13 @@ ALTER TABLE ONLY public.source_review_operations
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_submissions source_submissions_source_branch_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_source_branch_check CHECK (((source_branch IS NULL) OR (((length(source_branch) >= 1) AND (length(source_branch) <= 255)) AND (source_branch !~~ 'threads/%'::text)))) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -5975,16 +6024,34 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING btree (project_id, next_attempt_at, id) WHERE (state = ANY (ARRAY['pending'::text, 'thread_pending'::text]));
 
 --
+-- Name: signals_discovery_jobs_suggested_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX signals_discovery_jobs_suggested_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (kind <> 'incident'::text);
+
+--
 -- Name: signals_discovery_jobs_suggestions; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
 
 --
+-- Name: signals_discovery_jobs_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
+
+--
+-- Name: source_submissions_open_branch_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX source_submissions_open_branch_idx ON public.source_submissions USING btree (thread_id, repository_id, source_branch) WHERE ((source_branch IS NOT NULL) AND (state = ANY (ARRAY['pending'::text, 'held'::text])));
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
@@ -7838,6 +7905,13 @@ ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
+-- Name: project_telemetry_scopes project_telemetry_scopes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
 -- Name: project_variables project_variables_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8032,6 +8106,34 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

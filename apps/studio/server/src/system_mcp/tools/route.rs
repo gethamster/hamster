@@ -15,6 +15,8 @@ pub const CHANGES_GET: &str = "changes.get";
 pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
+/// A branch a member pushed to Our Git, raised as a change on a thread (`source::raise`).
+pub const CHANGES_RAISE: &str = "changes.raise";
 
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
@@ -310,6 +312,7 @@ const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
+const PATH_PREFIX: Query = Query::Text("path", "path");
 const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
 const CONSUMERS: Query = Query::List("consumers", "consumers");
 
@@ -327,7 +330,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 101] = [
+pub(super) static ROUTES: [Route; 105] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -438,11 +441,27 @@ pub(super) static ROUTES: [Route; 101] = [
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     Route {
         query: &[
+            Q,
             Query::Text("state", "state"),
             LIMIT,
             Query::Int("offset", "offset"),
         ],
         ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // Joining a thread record from a local session: lists the member and records what the
+    // session works on. It needs only read on the thread and grants nothing.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("repository", "repository"),
+            Query::Text("branch", "branch"),
+        ],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("participants")],
+            "threads.join",
+        )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -541,6 +560,18 @@ pub(super) static ROUTES: [Route; 101] = [
         ..base(
             &[Seg::Lit("feedback"), Seg::Lit("tools")],
             crate::system_mcp::feedback::TOOLS_OPERATION,
+        )
+    },
+    // A person's words about Supabuild itself. No tool, image, or key: the same words
+    // within a day are recorded once, and the hourly limit is separate from tool reports.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("supabuild")],
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
         )
     },
     Route {
@@ -648,6 +679,7 @@ pub(super) static ROUTES: [Route; 101] = [
             Query::Text("q", "query"),
             Query::List("type", "types"),
             STANDING,
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],
@@ -659,6 +691,7 @@ pub(super) static ROUTES: [Route; 101] = [
             Query::List("type", "types"),
             STANDING,
             Query::Text("proposed", "proposed"),
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],
@@ -719,6 +752,16 @@ pub(super) static ROUTES: [Route; 101] = [
             DECIDE_OPERATION,
         )
     },
+    // The caller's own reference document, changed in place from their exact bytes with no
+    // agent turn, under their edit permission. Any other document changes through Chief.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        query: &[REVISION],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.revise")
+    },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
     // Changing an existing document still goes through Chief.
     Route {
@@ -748,7 +791,10 @@ pub(super) static ROUTES: [Route; 101] = [
     // The project's Source changes. Any connection holding the member's grant reads them and,
     // at the exact head it read, submits, approves or rejects one under the member's own Git
     // permissions: no card and no further consent, including for a change this agent wrote.
-    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    Route {
+        query: &[Query::List("state", "states"), LIMIT],
+        ..base(&[Seg::Lit("changes")], CHANGES_LIST)
+    },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
     Route {
         verb: Verb::Update,
@@ -782,6 +828,22 @@ pub(super) static ROUTES: [Route; 101] = [
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
             CHANGES_REJECT,
+        )
+    },
+    // A branch the member pushed to Our Git, raised at its exact head as a change on the
+    // thread. The key names the raise; the same branch again with a new head freezes the
+    // same change again.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("repository", "repositoryId"),
+            Query::Text("branch", "branch"),
+            HEAD,
+        ],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
+            CHANGES_RAISE,
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.
@@ -1530,7 +1592,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change a reference document you wrote with update knowledge/<documentId>?key=<key>&revision=<revision> and its full new OKF Markdown as body. Change any other through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

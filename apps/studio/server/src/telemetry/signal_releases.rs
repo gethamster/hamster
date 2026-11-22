@@ -3,10 +3,11 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
     managed_releases::client::Client,
-    source::{Provider, RepositoryBinding},
+    source::{Provider, RepositoryBinding, require_our_git_access},
 };
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -166,19 +167,117 @@ pub(super) async fn for_thread(
     Ok(batches.into_iter().flatten().collect())
 }
 
+/// The change that shipped `revisions`, or `status: unknown`.
+///
+/// Verified only when every revision is one thread's approved Our Git merge:
+/// the submission, the ledger row, the commit, and the tree. A nearby merge,
+/// a GitHub row, or the incident's later thread is not a substitute.
+pub(super) async fn shipping_change(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    revisions: &[String],
+) -> AppResult<Value> {
+    let revisions: Vec<String> = revisions
+        .iter()
+        .filter(|revision| is_source_revision(revision))
+        .cloned()
+        .collect();
+    if revisions.is_empty() {
+        return Ok(json!({"status": "unknown"}));
+    }
+    let rows: Vec<Shipped> = sqlx::query_as(&format!(
+        "SELECT r.commit_sha,s.repository_id,s.thread_id,t.brief FROM {APPROVED_OUR_GIT}
+         JOIN workspace_threads t ON t.id=s.thread_id
+         WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND r.commit_sha=ANY($2)"
+    ))
+    .bind(project)
+    .bind(&revisions)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut chosen: Option<(Uuid, String)> = None;
+    for revision in &revisions {
+        let mut matched: Vec<(Uuid, String)> = Vec::new();
+        for row in &rows {
+            if row.commit_sha != *revision {
+                continue;
+            }
+            if !matched.iter().any(|(id, _)| *id == row.thread_id) {
+                matched.push((row.thread_id, row.brief.clone()));
+            }
+        }
+        let (thread, rationale) = match matched.as_slice() {
+            [(thread, rationale)] => (*thread, rationale.clone()),
+            _ => return Ok(json!({"status": "unknown"})),
+        };
+        if chosen.as_ref().is_some_and(|(id, _)| *id != thread) {
+            return Ok(json!({"status": "unknown"}));
+        }
+        chosen = Some((thread, rationale));
+    }
+    let Some((thread, rationale)) = chosen else {
+        return Ok(json!({"status": "unknown"}));
+    };
+    if crate::signal_discovery::visible_thread(state, actor, org, Some(thread)).await?
+        != Some(thread)
+    {
+        return Ok(json!({"status": "unknown"}));
+    }
+    // Check every matching repository, including duplicate matches for the same thread.
+    // Filtering denied matches out would turn an incomplete association into a verified one.
+    let repositories: std::collections::BTreeSet<_> =
+        rows.iter().map(|row| row.repository_id).collect();
+    for repository in repositories {
+        match require_our_git_access(state, actor, org, project, repository, "git_read").await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => {
+                return Ok(json!({"status": "unknown"}));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(json!({
+        "status": "verified",
+        "thread_id": thread,
+        "commit": revisions[0],
+        "rationale": rationale,
+    }))
+}
+
+/// A full Git object name, SHA-1 or SHA-256 hex. Release names and other labels are not.
+pub(crate) fn is_source_revision(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// An approved Our Git merge: the merged submission, its ledger row, the commit, and the
+/// tree. The one rule both release readers share.
+const APPROVED_OUR_GIT: &str = "source_submissions s JOIN source_merged_revisions r
+    ON r.project_id=s.project_id AND r.provider='our_git' AND r.repository_id=s.repository_id::text
+    AND r.approval_reference='our_git:' || s.id::text AND r.commit_sha=s.merge_sha AND r.tree_sha=s.tree_sha";
+/// `APPROVED_OUR_GIT` rows of project `$1`.
+const APPROVED_OUR_GIT_IN_PROJECT: &str =
+    "s.project_id=$1 AND s.state='merged' AND s.approved_by IS NOT NULL";
+
+#[derive(sqlx::FromRow)]
+struct Shipped {
+    commit_sha: String,
+    repository_id: Uuid,
+    thread_id: Uuid,
+    brief: String,
+}
+
 async fn approved_our_git(
     state: &AppState,
     project: Uuid,
     thread: Uuid,
 ) -> AppResult<Vec<SourceRevision>> {
-    Ok(sqlx::query_as(
-        "SELECT r.repository_id,r.branch_ref,r.commit_sha,r.tree_sha
-         FROM source_submissions s JOIN source_merged_revisions r
-         ON r.project_id=s.project_id AND r.provider='our_git' AND r.repository_id=s.repository_id::text
-         AND r.approval_reference='our_git:' || s.id::text AND r.commit_sha=s.merge_sha AND r.tree_sha=s.tree_sha
-         WHERE s.project_id=$1 AND s.thread_id=$2 AND s.state='merged' AND s.approved_by IS NOT NULL
-         ORDER BY r.merged_at DESC,r.id LIMIT 20",
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT r.repository_id,r.branch_ref,r.commit_sha,r.tree_sha FROM {APPROVED_OUR_GIT}
+         WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND s.thread_id=$2
+         ORDER BY r.merged_at DESC,r.id LIMIT 20"
+    ))
     .bind(project)
     .bind(thread)
     .fetch_all(&state.pool)

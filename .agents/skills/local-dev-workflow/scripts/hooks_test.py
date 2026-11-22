@@ -77,6 +77,7 @@ class HooksTest(unittest.TestCase):
         text = self.context()
         self.assertIn("'foundry'", text)
         self.assertIn("teammate messages", text)
+        self.assertIn("instance root says when this sign-in ends", text)
         self.assertIn("overlap check", text)
 
     def test_codex_reads_its_config_toml(self):
@@ -93,6 +94,7 @@ class HooksTest(unittest.TestCase):
         record.parent.mkdir(parents=True)
         record.write_text(json.dumps({URL: "2026-10-01T00:00:00Z"}))
         self.assertIn("has expired", self.context())
+        self.assertIn("unless the instance root gives a later end", self.context())
         record.write_text(json.dumps({URL: "2026-10-23T00:00:00Z"}))
         self.assertIn("expires in about 2 day", self.context())
 
@@ -102,18 +104,19 @@ class HooksTest(unittest.TestCase):
         hooks.main(["signed-in", "--url", URL + "/"], io.StringIO(""), self.home, later)
         self.assertIn("expires in about 1 day", self.context())
 
-    def test_main_branch_skips_claim(self):
+    def test_main_branch_skips_the_thread(self):
         self.connect_claude()
         sh(self.repo, "git", "checkout", "-q", "main")
-        self.assertIn("skip the claim", self.context())
+        self.assertIn("skip the thread", self.context())
 
-    def test_stop_nags_once_for_a_feature_without_claim(self):
+    def test_stop_nags_once_for_a_feature_without_a_thread(self):
         self.connect_claude()
         for name in ("a.rs", "b.rs", "c.rs"):
             self.write(name)
         first = self.run_hook("stop")
         self.assertEqual(first["decision"], "block")
-        self.assertIn("no claim or work file", first["reason"])
+        self.assertIn("no thread or work file", first["reason"])
+        self.assertIn("join the idea's thread", first["reason"])
         self.assertNotIn("brief", first["reason"])
         self.assertIsNone(self.run_hook("stop"))
         self.assertEqual((self.repo / ".supabuild" / ".gitignore").read_text(), "*\n")
@@ -127,10 +130,10 @@ class HooksTest(unittest.TestCase):
         self.write(".supabuild/work.md", "# Fix\nscale: small\n")
         self.assertIsNone(self.run_hook("stop"))
 
-    def work_file(self):
+    def work_file(self, link="thread: none"):
         return self.write(
             ".supabuild/work.md",
-            "# Idea\nscale: feature\nclaim: none\n\n"
+            f"# Idea\nscale: feature\n{link}\n\n"
             "## Lessons\n- [ ] unsaved: cargo dev needs a pool checkout\n\n"
             "## Close-out\n- [ ] Change raised for merge\n- [x] Result published\n",
         )
@@ -157,12 +160,28 @@ class HooksTest(unittest.TestCase):
         self.assertIn("pushed, but close-out is open: Change raised for merge", reason)
         self.assertNotIn("Result published", reason)
 
-    def test_start_resumes_claim_and_lessons(self):
+    def test_start_resumes_without_a_thread_and_offers_to_join(self):
         self.connect_claude()
         self.work_file()
         text = self.context()
-        self.assertIn("claim: none; 1 unsaved lesson(s)", text)
+        self.assertIn("thread: none; 1 unsaved lesson(s)", text)
+        self.assertIn("offer to join it", text)
         self.assertNotIn("brief", text)
+
+    def test_start_resumes_the_thread_and_lessons(self):
+        self.connect_claude()
+        self.work_file("thread: https://foundry.tryhamster.dev/#thread=t1")
+        text = self.context()
+        self.assertIn("thread: https://foundry.tryhamster.dev/#thread=t1; 1 unsaved lesson(s)", text)
+        self.assertIn("Read the thread", text)
+        self.assertNotIn("claim", text)
+
+    def test_start_resumes_a_fallback_claim(self):
+        self.connect_claude()
+        self.work_file("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1")
+        text = self.context()
+        self.assertIn("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1; 1 unsaved lesson(s)", text)
+        self.assertIn("refresh it", text)
 
     def test_opt_out(self):
         os.environ["SUPABUILD_LOCAL_DEV"] = "off"

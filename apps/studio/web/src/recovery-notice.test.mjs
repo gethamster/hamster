@@ -21,7 +21,7 @@ test('notice states the window, variants, and goes quiet once reconciled', () =>
   assert.match(recoveryNotice({ ...base, restarted: true, filesLost: true }).detail, /could not be recovered/);
   // Nor after an earlier replacement that restored a checkpoint: the code was rolled back.
   const restoredFirst = recoveryNotice({ ...base, restarted: true });
-  assert.equal(restoredFirst.title, 'Environment restarted');
+  assert.equal(restoredFirst.title, 'Delivery sandbox restarted');
   assert.match(restoredFirst.detail, /restored to a checkpoint from about 45 seconds/);
   assert.equal(recoveryNotice({ ...base, reconciledAt: '2026-01-01T00:05:00Z' }).quiet, true);
 });
@@ -44,8 +44,8 @@ test('divider sits at the first message after the checkpoint and not after the l
 test('only active work promises to redo lost work; ended work keeps the divider as a past fact', () => {
   const at = s => ({ at: `2026-01-01T00:00:${s}Z` });
   const messages = [at('05'), at('20'), at('40'), at('58')];
-  const redone = 'Work after this point was lost with the old environment and is being redone.';
-  const lost = 'Work after this point was lost with the old environment.';
+  const redone = 'Work after this point was lost with the old delivery sandbox and is being redone.';
+  const lost = 'Work after this point was lost with the old delivery sandbox.';
   for (const state of ['running', 'waiting', undefined]) {
     assert.equal(redoesLostWork({ state }), true, state);
     assert.equal(recoveryDividerText({ state, recovery: base }), redone, state);
@@ -64,8 +64,8 @@ test('only active work promises to redo lost work; ended work keeps the divider 
 test('after a recovery, only work the server continued is told it continues', () => {
   const restarted = { ...base, restarted: true, ...noRestore };
   const continuing = /The agent is continuing from there/;
-  const redone = 'Work after this point was lost with the old environment and is being redone.';
-  const lost = 'Work after this point was lost with the old environment.';
+  const redone = 'Work after this point was lost with the old delivery sandbox and is being redone.';
+  const lost = 'Work after this point was lost with the old delivery sandbox.';
   for (const state of ['queued', 'running', 'waiting', 'ready']) {
     assert.match(workRecoveryNotice({ state, recovery: restarted }).detail, continuing, state);
     assert.equal(recoveryDividerText({ state, recovery: base }), redone, state);

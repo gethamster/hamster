@@ -16,7 +16,7 @@ payloads. See [MCP Events](agent-workflow-protocol.md#mcp-events) for the contra
 - Grok with routines that have webhook triggers, and the System MCP added as a custom
   remote MCP (Grok Bot or Grok web: qualify the one you ship).
 - ChatGPT with Dots and custom MCP connectors (developer mode).
-- A Claude Code or Codex subscription for the founder, so delivery threads can change
+- A Claude Code or Codex subscription for the founder, so threads can change
   code.
 
 ## 1. Start the stack behind a tunnel
@@ -98,7 +98,7 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
 
 From Grok or Dots, ask for work that needs the person, for example:
 
-> Use `create discovery` to start a small delivery thread that appends "Webhook check" to
+> Use `create discovery` to start a small thread that appends "Webhook check" to
 > the README. Before changing anything, it must ask me to confirm the wording.
 
 Each connected client should then report, in this order:

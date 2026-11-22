@@ -1,6 +1,6 @@
 use super::{
     CONVERSATION_PREFIX, INPUT_LIMIT, Job, NewJob, REFERENCE_LIMIT, clipped, insert_job,
-    start_thread,
+    record_incident,
 };
 use crate::{
     AppState, agent_access,
@@ -27,7 +27,8 @@ struct Binding {
     grant_id: Uuid,
 }
 
-pub(super) fn grants() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
+/// The operator's hand-offs from `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, by project.
+pub(super) fn configured() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
     let Ok(raw) = studio_core::env::var(CONFIG) else {
         return Ok(BTreeMap::new());
     };
@@ -46,11 +47,24 @@ pub(super) fn grants() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
     Ok(result)
 }
 
-pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
-    let grants = grants()?;
-    if grants.is_empty() {
-        return Ok(None);
+/// Every project's incident hand-off: the operator's, then each one a member turned on in
+/// Settings > Telemetry (`signals_discovery_settings`). The operator's wins for a project.
+pub(super) async fn grants(state: &AppState) -> AppResult<BTreeMap<Uuid, Uuid>> {
+    let mut grants = configured().map_err(AppError::Internal)?;
+    let settings: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.project_id,s.grant_id FROM signals_discovery_settings s
+         JOIN projects p ON p.id=s.project_id AND p.archived_at IS NULL",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for (project, grant) in settings {
+        grants.entry(project).or_insert(grant);
     }
+    Ok(grants)
+}
+
+pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
+    configured()?;
     let worker_started_at = Utc::now();
     Ok(Some(tokio::spawn(async move {
         use futures::StreamExt;
@@ -58,6 +72,13 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            let grants = match grants(&state).await {
+                Ok(grants) => grants,
+                Err(error) => {
+                    tracing::warn!(%error, "Signals Discovery could not read its hand-offs");
+                    continue;
+                }
+            };
             futures::stream::iter(&grants)
                 .for_each_concurrent(4, |(&project, &grant)| {
                     let state = &state;
@@ -466,15 +487,17 @@ pub(super) async fn project_binding(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<(String, String)> {
-    let binding: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL",
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
     )
     .bind(project)
     .bind(org)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(binding.0, binding.1)
+    .fetch_one(&state.pool)
+    .await?;
+    if !live {
+        return Err(AppError::NotFound);
+    }
+    crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
 async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {
@@ -565,7 +588,7 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         .check(grant.actor_id, grant.org_id, grant.project_id, "execute")
         .await?;
     let result = if job.state == "thread_pending" {
-        start_thread(&state, job, grant.actor_id).await
+        record_incident(&state, job, grant.actor_id).await
     } else {
         analyze(&state, grant, job).await
     };
@@ -609,7 +632,7 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     } else {
         let mut evidence = match &job.analysis_input {
             Some(evidence) => evidence.clone(),
-            None => upstream_evidence(state, job).await?,
+            None => upstream_evidence(state, grant.actor_id, job).await?,
         };
         if metric {
             let reference = job.reference.get("metric").unwrap_or(&job.reference);
@@ -709,7 +732,7 @@ async fn metric_trace_context(state: &AppState, job: &Job, reference: &Value) ->
     json!({"error_traces":traces,"partial":items.len()>8})
 }
 
-async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
+async fn upstream_evidence(state: &AppState, actor: Uuid, job: &Job) -> AppResult<Value> {
     let (tenant, backend) = project_binding(state, job.org_id, job.project_id).await?;
     let client = Clients::configured(job.org_id)?.within_signals_project(job.project_id);
     if let Some(incident) = job.incident_id {
@@ -735,11 +758,6 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
         {
             return Err(AppError::Forbidden);
         }
-        let incident = json!({
-            "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
-            "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
-            "last_failure_at":value["last_failure_at"]
-        });
         let metric = if job.reference["metric"].is_object() {
             match metric_evidence(&client, &backend, &tenant, &job.reference["metric"]).await {
                 Ok(value) => value,
@@ -751,19 +769,61 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
         } else {
             Value::Null
         };
-        let mut evidence = json!({"incident":incident,"metric":metric});
-        if let Some(errors) = incident_errors(&value["evidence"]["fleet"]) {
-            evidence["error_diagnostics"] = errors;
-        }
+        let mut evidence = incident_evidence(&value, metric);
+        evidence["shipping"] =
+            crate::telemetry::shipping_for(state, actor, job.org_id, job.project_id, &value)
+                .await?;
         return Ok(evidence);
     }
     metric_evidence(&client, &backend, &tenant, &job.reference).await
 }
 
-fn incident_errors(fleet: &Value) -> Option<Value> {
+/// What Chief is given about one Signals incident: the record, its metric series, and the
+/// error groups Signals stored when it opened, from a fleet report or the project's own
+/// application (`evidence.product`, with the failing route).
+fn incident_evidence(value: &Value, metric: Value) -> Value {
+    let incident = json!({
+        "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
+        "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
+        "last_failure_at":value["last_failure_at"]
+    });
+    let mut evidence = json!({"incident":incident,"metric":metric});
+    let product = &value["evidence"]["product"];
+    let errors = if product.is_object() {
+        evidence["product"] = product_evidence(product);
+        product
+    } else {
+        &value["evidence"]["fleet"]
+    };
+    if let Some(errors) = incident_errors(errors) {
+        evidence["error_diagnostics"] = errors;
+    }
+    evidence
+}
+
+/// The route a product incident describes, its status class, and its request count in the
+/// failing minute.
+fn product_evidence(product: &Value) -> Value {
+    let mut item = serde_json::Map::new();
+    for (key, limit) in [("route", 200), ("status_class", 8)] {
+        if let Some(value) = product[key].as_str() {
+            let sanitized = crate::platform_telemetry::sanitize_error(value, limit);
+            if !sanitized.is_empty() {
+                item.insert(key.to_owned(), json!(sanitized));
+            }
+        }
+    }
+    if let Some(requests) = product["requests"].as_u64() {
+        item.insert("requests".into(), json!(requests));
+    }
+    Value::Object(item)
+}
+
+/// The stored error groups of a fleet or product incident, bounded and sanitized.
+fn incident_errors(upstream: &Value) -> Option<Value> {
     const MAX_ERRORS: usize = 6;
     const ERROR_BYTES: usize = 7_000;
-    let errors = fleet["errors"].as_array()?;
+    let errors = upstream["errors"].as_array()?;
     let mut bytes = 0;
     let items: Vec<_> = errors
         .iter()
@@ -791,14 +851,20 @@ fn incident_errors(fleet: &Value) -> Option<Value> {
             }
             for (key, lengths) in [
                 ("fingerprint", &[64][..]),
+                ("group_id", &[64][..]),
                 ("trace_id", &[32][..]),
-                ("source_revision", &[40, 64][..]),
             ] {
                 if let Some(value) = error[key].as_str().filter(|value| {
                     lengths.contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_hexdigit())
                 }) {
                     item.insert(key.to_owned(), json!(value));
                 }
+            }
+            if let Some(revision) = error["source_revision"]
+                .as_str()
+                .filter(|value| crate::telemetry::is_source_revision(value))
+            {
+                item.insert("source_revision".into(), json!(revision));
             }
             if let Some(count) = error["count"].as_u64() {
                 item.insert("count".into(), json!(count));
@@ -812,7 +878,7 @@ fn incident_errors(fleet: &Value) -> Option<Value> {
         .collect();
     Some(json!({
         "items": items,
-        "partial": items.len() < errors.len() || fleet["errors_truncated"].as_bool() == Some(true),
+        "partial": items.len() < errors.len() || upstream["errors_truncated"].as_bool() == Some(true),
     }))
 }
 
@@ -892,6 +958,8 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
     let boundary = if reference["fleet"].is_object() {
         " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
+    } else if evidence["product"].is_object() || evidence["measurement"]["product"].is_object() {
+        " The incident comes from this project's own application: the route and error groups Signals stored when it opened. Use the error diagnostics when present and cite relevant routes, error types, releases, source revisions, and trace IDs in the observations. Release names and source revisions are the application's own claims. Shipping says which approved change produced them only when its status is verified; when it is unknown, say the change is unknown rather than guessing one."
     } else {
         ""
     };
@@ -957,7 +1025,7 @@ async fn settle(
     analysis: Result<Analysis, &'static str>,
 ) -> AppResult<()> {
     let failure = analysis.as_ref().err().copied();
-    let (summary, next) = match analysis {
+    let (summary, outcome) = match analysis {
         Ok(analysis) => {
             let text = describe(&analysis, &job.reference);
             (
@@ -976,15 +1044,17 @@ async fn settle(
     let next = if job.incident_id.is_some() {
         "thread_pending"
     } else {
-        next
+        outcome
     };
     let changed = sqlx::query(
-        "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_input=NULL,next_attempt_at=now()
+        "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_outcome=$4,
+             analysis_input=NULL,next_attempt_at=now()
          WHERE id=$1 AND state='pending'",
     )
     .bind(job.id)
     .bind(summary)
     .bind(next)
+    .bind(outcome)
     .execute(&state.pool)
     .await?;
     if changed.rows_affected() > 0 {
@@ -1082,6 +1152,58 @@ mod tests {
     }
 
     #[test]
+    fn a_product_incident_gives_chief_its_route_error_groups_and_release_claims() {
+        let revision = "a".repeat(40);
+        let group = "b".repeat(64);
+        let incident = json!({
+            "id":"incident","kind":"service.http_5xx","status":"open","service":"checkout",
+            "scope":"product","environment":"production",
+            "evidence":{"product":{"route":"POST /orders","status_class":"5xx","requests":40,
+                "errors":[{"error_type":"TypeError","release":"web@1.4.2",
+                    "source_revision":revision,"trace_id":"c".repeat(32),"group_id":group,
+                    "count":12,"first_seen":"2026-11-22T01:00:00Z","last_seen":"2026-11-22T01:01:00Z"},
+                    {"error_type":"RangeError","release":"web@1.4.2","source_revision":"release-1",
+                    "group_id":"not-a-hash","count":1}]}}
+        });
+        let evidence = incident_evidence(&incident, Value::Null);
+        assert_eq!(
+            evidence["product"],
+            json!({"route":"POST /orders","status_class":"5xx","requests":40})
+        );
+        let errors = &evidence["error_diagnostics"]["items"];
+        assert_eq!(errors[0]["release"], "web@1.4.2");
+        assert_eq!(errors[0]["source_revision"], revision.as_str());
+        assert_eq!(errors[0]["group_id"], group.as_str());
+        assert_eq!(errors[0]["count"], 12);
+        assert!(
+            errors[1].get("source_revision").is_none(),
+            "a label is not a revision"
+        );
+        assert!(errors[1].get("group_id").is_none());
+        let prompt = instructions("incident", &json!({}), &evidence);
+        assert!(prompt.contains("the application's own claims"));
+        assert!(prompt.contains("POST /orders"));
+
+        let fleet =
+            json!({"evidence":{"fleet":{"errors":[{"error_code":"internal","release":"v1"}]}}});
+        let evidence = incident_evidence(&fleet, Value::Null);
+        assert!(evidence.get("product").is_none());
+        assert_eq!(evidence["error_diagnostics"]["items"][0]["release"], "v1");
+        assert!(!instructions("incident", &json!({}), &evidence).contains("own claims"));
+    }
+
+    #[test]
+    fn a_product_incident_with_a_metric_keeps_the_application_claims_instruction() {
+        let incident = json!({"evidence":{"product":{"route":"GET /cart","errors":[]}}});
+        let evidence = json!({
+            "measurement": incident_evidence(&incident, json!({"series":[]})),
+            "related_traces": {"items": []}
+        });
+        let prompt = instructions("incident", &json!({"metric":{}}), &evidence);
+        assert!(prompt.contains("the application's own claims"));
+    }
+
+    #[test]
     fn discovery_rejects_uncited_suggestions_and_unknown_citations() {
         let reply = |ids: Value| {
             json!({"outcome":"suggested","summary":"Investigate failures",
@@ -1090,6 +1212,187 @@ mod tests {
         assert!(parse_analysis(&reply(json!(["evidence-1"]))).is_some());
         assert!(parse_analysis(&reply(json!(["made-up"]))).is_none());
         assert!(parse_analysis(&reply(json!([]))).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_recurring_incidents_keep_one_thread_and_each_analysis_outcome()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("signals_reporting", |pool| async move {
+            let state = AppState {
+                authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+                config: Arc::new(crate::config::Config {
+                    local_auth: Default::default(),
+                    federation: Default::default(),
+                    bind: "127.0.0.1:0".parse()?,
+                    database_url: String::new(),
+                    public_origin: "http://localhost".into(),
+                    web_dir: "web/dist".into(),
+                    google_client_id: None,
+                    google_client_secret: None,
+                    bootstrap_subject: None,
+                    installation: "signals-reporting".into(),
+                    smoke_token: None,
+                    local_container: false,
+                    agent_oauth_clients: vec![],
+                    harness_service_secret: None,
+                }),
+                pool,
+            };
+            let (actor, project) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Project owner')")
+                .bind(actor).execute(&mut *tx).await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Signals','signals')")
+                .bind(project).bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+            let executor = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signals executor')")
+                .bind(executor).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(executor).execute(&mut *tx).await?;
+            let execute_role = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_roles(id,org_id,name,actions)
+                 VALUES($1,$2,'Signals executor without create',ARRAY['read','execute'])",
+            )
+            .bind(execute_role).bind(org).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect)
+                 VALUES($1,$2,$3,'user',$4,$5,'allow')",
+            )
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(executor).bind(execute_role)
+            .execute(&mut *tx).await?;
+
+            let event = |finding, incident, occurred_at| SignalEvent {
+                event_id: Uuid::new_v4(),
+                tenant_id: "tenant".into(),
+                project_id: "project".into(),
+                event_type: "signal.incident.opened.v1".into(),
+                occurred_at,
+                payload: json!({"incident_id":incident,"finding_id":finding}),
+            };
+            let [first, recurrence, other] = [(); 3].map(|_| Uuid::new_v4());
+            let observed = Utc::now();
+            let later = observed + TimeDelta::seconds(1);
+            let mut opened = event("route", first, observed);
+            opened.payload["source_ref"] = json!("source.revision:observed");
+            opened.payload["evidence"] = json!({
+                "fleet": {
+                    "operation": "http_request",
+                    "error_code": "internal",
+                    "track": "general",
+                    "releases": ["v1.2.3"],
+                    "affected_installations": 2,
+                    "reporting_installations": 7
+                }
+            });
+            let first_event = event_job(org, project, opened).unwrap();
+            let next_event = event_job(org, project, event("route", recurrence, later)).unwrap();
+            let other_event = event_job(org, project, event("other", other, later)).unwrap();
+            let mut first_job = insert_job(&mut tx, &first_event).await?;
+            let next_job = insert_job(&mut tx, &next_event).await?;
+            let other_job = insert_job(&mut tx, &other_event).await?;
+            // Same transaction and insertion time; the old UUID sort picks the earlier event.
+            first_job.id = sqlx::query_scalar(
+                "UPDATE signals_discovery_jobs SET id=$2 WHERE id=$1 RETURNING id",
+            )
+            .bind(first_job.id)
+            .bind(Uuid::from_u128(u128::MAX))
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let reply = parse_analysis(
+                r#"{"outcome":"suggested","summary":"Route errors",
+                "observations":["The route failed"],
+                "hypotheses":["A recent dependency change"],
+                "evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid cited analysis");
+            settle(&state, &first_job, Ok(reply)).await?;
+            settle(&state, &next_job, Err("unparseable_reply")).await?;
+            settle(&state, &other_job, Err("deadline_expired")).await?;
+            let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
+            assert_eq!(saved.reference["sourceRef"], "source.revision:observed");
+            record_incident(&state, &saved, actor).await?;
+            state.authz.check(executor, org, project, "execute").await?;
+            assert!(matches!(
+                record_incident(&state, &next_job, executor).await,
+                Err(AppError::Forbidden)
+            ));
+            let state_after_denial: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(next_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(state_after_denial, ("thread_pending".to_owned(), None));
+
+            tokio::try_join!(
+                record_incident(&state, &next_job, actor),
+                record_incident(&state, &next_job, actor),
+                record_incident(&state, &other_job, actor),
+            )?;
+
+            let read = |id| {
+                sqlx::query_as::<_, (Uuid, String, String)>(
+                    "SELECT thread_id,analysis_outcome,summary FROM signals_discovery_jobs WHERE id=$1",
+                ).bind(id).fetch_one(&state.pool)
+            };
+            let (thread, first_outcome, _) = read(first_job.id).await?;
+            let (reused, failed_outcome, summary) = read(next_job.id).await?;
+            assert_eq!(first_outcome, "suggested");
+            assert_eq!(failed_outcome, "failed");
+            assert!(summary.contains("could not complete"));
+            assert_eq!(reused, thread);
+            assert_ne!(read(other_job.id).await?.0, thread);
+            assert_eq!(super::super::incident_for_thread(&state, org, project, thread).await?, Some(recurrence));
+            let brief: String = sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
+                .bind(thread)
+                .fetch_one(&state.pool)
+                .await?;
+            assert!(brief.contains("Route errors"));
+            assert!(brief.contains("A recent dependency change"));
+            assert!(brief.contains(&format!("Signals incident {first}")));
+            assert!(!brief.contains(&recurrence.to_string()));
+            assert!(brief.contains("2 affected out of 7"));
+            assert!(brief.contains("Reported releases are v1.2.3"));
+            let detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                recurrence,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            let thread_id = thread.to_string();
+            assert_eq!(detail["analysis_outcome"], "failed");
+            assert_eq!(detail["thread_id"].as_str(), Some(thread_id.as_str()));
+            assert_eq!(detail["releases"], json!([]));
+            assert_eq!(detail["shipping"]["status"], "unknown");
+            assert!(detail["shipping"].get("thread_id").is_none());
+            let opened_detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                first,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            assert_eq!(opened_detail["analysis_outcome"], "suggested");
+            assert_eq!(opened_detail["thread_id"].as_str(), Some(thread_id.as_str()));
+            assert_eq!(opened_detail["releases"], json!([]));
+            assert_eq!(opened_detail["shipping"]["status"], "unknown");
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'),
+                        (SELECT count(*) FROM team_work WHERE project_id=$1)",
+            ).bind(project).fetch_one(&state.pool).await?;
+            assert_eq!(counts, (2, 0));
+            Ok(())
+        }).await
     }
 
     #[tokio::test]

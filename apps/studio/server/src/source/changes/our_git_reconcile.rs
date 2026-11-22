@@ -211,10 +211,13 @@ impl Brought {
 /// accepted change that waits on a conflict is moved on (its thread asked, or its
 /// resolution returned for approval).
 pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
+    if let Err(error) = hold_moved_raised(state).await {
+        tracing::warn!(%error, "Raised changes whose base moved could not be held");
+    }
     // A change held for longer is left to its reader, whose read still moves it on: a pass
     // starts no thread again for a change nobody has touched in two weeks.
     let waiting: HashSet<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT thread_id,repository_id FROM source_submissions WHERE state='held' AND updated_at>now()-interval '14 days'",
+        "SELECT thread_id,repository_id FROM source_submissions WHERE state='held' AND source_branch IS NULL AND updated_at>now()-interval '14 days'",
     )
     .fetch_all(&state.pool)
     .await?
@@ -282,6 +285,43 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
         }
     }
     failure.map_or(Ok(()), Err)
+}
+
+/// Hold each pending change raised from a member's branch whose base moved since it was
+/// frozen. Studio never writes to that branch: the member merges the base, pushes and raises
+/// it again (decision ee25dd77, rule 3.5). A change nobody touched in two weeks is left to
+/// its reader, whose read shows it held all the same.
+async fn hold_moved_raised(state: &AppState) -> AppResult<()> {
+    let raised: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT s.id,p.org_id,s.project_id,s.thread_id,s.repository_id,s.base_sha,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.state='pending' AND s.source_branch IS NOT NULL AND p.archived_at IS NULL AND s.updated_at>now()-interval '14 days'",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for (id, org, project, thread, repository, base_sha, branch) in raised {
+        let Ok(binding) =
+            submissions::repository(state, org, project, thread, Some(repository)).await
+        else {
+            continue;
+        };
+        let Some(remote) = binding.remote.as_deref() else {
+            continue;
+        };
+        let Some(checkout) =
+            Checkout::fetch_if_exists(remote, &binding.base_branch, &branch).await?
+        else {
+            continue;
+        };
+        let base = checkout
+            .run(&["rev-parse", "refs/heads/base"], None, None)
+            .await?;
+        if base != base_sha {
+            sqlx::query("UPDATE source_submissions SET state='held',updated_at=now() WHERE id=$1 AND state='pending'")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// What a reader's request to bring a held thread up to date came to.
@@ -395,7 +435,8 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     bring_up_to_date_in(state, org, project, thread, binding, &checkout).await
 }
 
-/// The thread's latest submission in one repository.
+/// The thread's latest submission of its own branch in one repository. A change a member
+/// raised from their branch is never brought up to date here: Studio does not write to it.
 struct Latest {
     id: Uuid,
     state: String,
@@ -411,7 +452,7 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
         Ok(row.map(|(id, state, head, approved)| Self {
             id,

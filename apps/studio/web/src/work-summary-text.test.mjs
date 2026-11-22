@@ -40,12 +40,12 @@ test('other work keeps stage and progress', () => {
 });
 test('the workspace line follows its phase, and a preview hold is not shown as pausing', () => {
   const at = (workspace, state = 'running') => workspaceLine({ state, workspace });
-  assert.equal(at({ phase: 'active' }), 'Environment available');
-  assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing environment…');
-  assert.equal(at({ phase: 'suspended' }), 'Environment paused · private draft saved');
+  assert.equal(at({ phase: 'active' }), 'Delivery sandbox available');
+  assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing the delivery sandbox…');
+  assert.equal(at({ phase: 'suspended' }), 'Delivery sandbox paused · private draft saved');
   // The runtime reports suspending before Studio holds it for an open preview.
-  assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview in use · the environment pauses when no one uses it');
-  assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview in use · the environment pauses when no one uses it');
+  assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview in use · the delivery sandbox pauses when no one uses it');
+  assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview in use · the delivery sandbox pauses when no one uses it');
   assert.equal(at(null), null);
   assert.equal(workspaceLine(undefined), null);
 });
@@ -53,7 +53,7 @@ test('stopped work shows no workspace, and ended work no live recovery notice', 
   // A stop leaves the last workspace observation behind, but its environment is retired.
   assert.equal(workspaceLine({ state: 'stopped', workspace: { phase: 'active' } }), null);
   const lost = { restarted: true, replaces: [], filesLost: true, captureWindowSeconds: null, captureBoundSeconds: 60, withinBound: false, reconciledAt: null, checkpointSavedAt: null, restoreLostAt: null, lostAt: '2026-11-07T12:00:00Z' };
-  assert.equal(workRecoveryNotice({ state: 'running', recovery: lost })?.title, 'Environment restarted');
+  assert.equal(workRecoveryNotice({ state: 'running', recovery: lost })?.title, 'Delivery sandbox restarted');
   for (const state of ['blocked', 'failed', 'completed', 'stopped']) assert.equal(workRecoveryNotice({ state, recovery: lost }), null, state);
   // A quiet notice only records what happened, so it stays.
   assert.equal(workRecoveryNotice({ state: 'stopped', recovery: { ...lost, reconciledAt: '2026-11-07T12:05:00Z' } })?.quiet, true);
@@ -84,10 +84,10 @@ test('a thread links to its own pull request when the server sends one, and to n
 test('spend line shows what models and sandbox time add to the bill', () => {
   assert.equal(spendLine({}), null);
   assert.equal(spendLine({ spend: { billedUsd: 0.4843, modelUsd: 0.0043, sandboxUsd: 0.48, tokens: 28_493, sandboxSeconds: 10_800 } }),
-    'Cost on your bill: about $0.48 · models under $0.01 (28k tokens) · environment about $0.48 (3.0 h) · estimate');
+    'Cost on your bill: about $0.48 · models under $0.01 (28k tokens) · delivery sandbox about $0.48 (3.0 h) · estimate');
   // A thread coded on the team's own provider pays only for its sandbox.
   assert.equal(spendLine({ spend: { billedUsd: 0.0027, modelUsd: 0, sandboxUsd: 0.0027, tokens: 0, sandboxSeconds: 59 } }),
-    'Cost on your bill: under $0.01 · environment under $0.01 (1 min) · estimate');
+    'Cost on your bill: under $0.01 · delivery sandbox under $0.01 (1 min) · estimate');
   assert.equal(spendLine({ spend: { billedUsd: 0.375, modelUsd: 0.375, sandboxUsd: 0, tokens: 2_500_000, sandboxSeconds: 0 } }),
     'Cost on your bill: about $0.38 · models about $0.38 (2.5M tokens) · estimate');
 });

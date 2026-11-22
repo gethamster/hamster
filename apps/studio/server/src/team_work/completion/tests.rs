@@ -145,7 +145,7 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     match super::super::native(state, &context, "team.complete", stale).await {
         Err(AppError::Conflict(message)) => {
             assert!(
-                message.contains("Rerun validation in the recovered environment"),
+                message.contains("Rerun validation in the recovered delivery sandbox"),
                 "{message}"
             )
         }

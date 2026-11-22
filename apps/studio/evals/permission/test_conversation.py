@@ -165,3 +165,26 @@ class PersistentConversationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompletionTests(unittest.TestCase):
+    """A turn completes only with a successful result; a client's trailing notices are not the turn."""
+
+    def turn(self, *events, exit_code=0):
+        return {"exitCode": exit_code, "events": list(events)}
+
+    def test_result_then_client_system_notice_completes(self):
+        from conversation import completion
+        result = {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}
+        done = completion(self.turn({"type": "assistant"}, result, {"type": "system", "subtype": "session_state_changed"}))
+        self.assertTrue(done["ok"])
+        self.assertEqual(done["terminalResult"], result)
+
+    def test_no_result_or_a_failed_one_does_not_complete(self):
+        from conversation import completion
+        self.assertFalse(completion(self.turn({"type": "assistant"}, {"type": "system"}))["ok"])
+        failed = {"type": "result", "subtype": "error_during_execution", "is_error": True, "stop_reason": None}
+        self.assertFalse(completion(self.turn(failed, {"type": "system"}))["ok"])
+        ok = {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}
+        self.assertFalse(completion(self.turn(ok, {"type": "assistant"}))["ok"])
+        self.assertFalse(completion(self.turn(ok, exit_code=1))["ok"])

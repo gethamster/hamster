@@ -364,15 +364,20 @@ fn effect(operation: &str) -> Effect {
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
+        // Lists the member on a thread they can read and records their local session.
+        "threads.join" => Effect::Records,
         // A new proposed document: shared, but it adds and never changes or decides anything.
         "memory.remember"
         | "memory.forget"
         | "knowledge.create"
+        // The person's own reference text, changed in place.
+        | "knowledge.revise"
         | "knowledge.decide"
         // A member's own step on a Source change; approval merges it into the base branch.
         | "changes.submit"
         | "changes.approve"
         | "changes.reject"
+        | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
         | "source.select"
@@ -408,6 +413,7 @@ fn effect(operation: &str) -> Effect {
         | "variables.remove"
         | "secrets.remove"
         | crate::system_mcp::feedback::TOOLS_OPERATION
+        | crate::system_mcp::feedback::SUPABUILD_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION
         | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
@@ -492,12 +498,15 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.create",
             "members.groups.add",
             "variables.create",
+            "threads.join",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.create",
+            "changes.raise",
             "source.our_git.create",
             "projects.create",
             "memory.remember",
@@ -520,6 +529,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.update",
             "chief.cancel",
             "knowledge.decide",
+            "knowledge.revise",
             "changes.submit",
             "changes.approve",
             "changes.reject",
@@ -1265,6 +1275,27 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":T,"questionId":Q,"operationId":"answer-1","answer":"Use the staging bucket."}),
         ),
         (
+            Verb::Read,
+            "threads?q=checkout%20retry&state=working&limit=5".into(),
+            None,
+            "threads.list",
+            json!({"q":"checkout retry","state":"working","limit":5}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/participants?key=join-1&repository=oss-system&branch=ada/checkout"),
+            Some("Fixing the retry copy."),
+            "threads.join",
+            json!({"threadId":T,"operationId":"join-1","repository":"oss-system","branch":"ada/checkout","note":"Fixing the retry copy."}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/participants?key=join-2"),
+            None,
+            "threads.join",
+            json!({"threadId":T,"operationId":"join-2"}),
+        ),
+        (
             Verb::Create,
             format!("threads/{T}/deliveries/{D}/retries?key=retry-1"),
             None,
@@ -1340,6 +1371,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "knowledge.list",
             json!({"types":["Playbook","customer-interview"],"standing":"accepted","limit":20}),
+        ),
+        (
+            Verb::Read,
+            "knowledge?path=notes/claims/&type=note&standing=reference".into(),
+            None,
+            "knowledge.list",
+            json!({"path":"notes/claims/","types":["note"],"standing":"reference"}),
+        ),
+        (
+            Verb::Search,
+            "knowledge?q=claim&path=notes/claims/".into(),
+            None,
+            "knowledge.search",
+            json!({"query":"claim","path":"notes/claims/"}),
         ),
         (
             Verb::Read,
@@ -1419,6 +1464,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "changes.reject",
             json!({"changeId":format!("submission:{D}"),"operationId":"reject-1","headSha":HEAD}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/changes?key=raise-1&repository={D}&branch=max/topic&head={HEAD}"),
+            None,
+            "changes.raise",
+            json!({"threadId":D,"operationId":"raise-1","repositoryId":D,"branch":"max/topic","headSha":HEAD}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
         (Verb::Read, "source".into(), None, "source.get", json!({})),
@@ -1601,6 +1653,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            format!("knowledge/{D}?key=note-1&revision={D}"),
+            Some("---\ntype: note\ntitle: Claim\n---\nStill on it.\n"),
+            "knowledge.revise",
+            json!({"operationId":"note-1","id":D,"revision":D,"content":"---\ntype: note\ntitle: Claim\n---\nStill on it.\n"}),
+        ),
+        (
+            Verb::Update,
             format!("knowledge/{D}/decision?key=decide-1&revision={D}"),
             Some("accept"),
             "knowledge.decide",
@@ -1612,6 +1671,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("read threads returned 500."),
             crate::system_mcp::feedback::TOOLS_OPERATION,
             json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."}),
+        ),
+        (
+            Verb::Create,
+            "feedback/supabuild?kind=confusing".into(),
+            Some("The account site is clunky."),
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+            json!({"kind":"confusing","body":"The account site is clunky."}),
         ),
         (
             Verb::Create,
@@ -1948,7 +2014,7 @@ fn cancelling_an_ask_is_an_update_to_its_cancellation() {
     for (verb, path) in [
         (Verb::Update, format!("threads/{T}")),
         (Verb::Update, "threads/x".to_owned()),
-        (Verb::Update, format!("knowledge/{D}")),
+        (Verb::Update, "knowledge".to_owned()),
         (Verb::Message, "knowledge".to_owned()),
         (Verb::Create, format!("threads/{T}/questions")),
     ] {
@@ -2504,12 +2570,26 @@ fn a_forbidden_knowledge_publication_names_who_can_edit() {
         AppError::Forbidden,
     );
     assert_ne!(knowledge, general);
-    for other in [
-        call(Verb::Read, &format!("knowledge/{D}"), None),
-        call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go")),
-    ] {
-        assert_eq!(refusal_recovery(&other, AppError::Forbidden), general);
-    }
+    assert_eq!(
+        refusal_recovery(
+            &call(Verb::Read, &format!("knowledge/{D}"), None),
+            AppError::Forbidden
+        ),
+        general
+    );
+    // A refused thread message names the permission and the access that grants it, so the
+    // person hears who can comment instead of a generic refusal.
+    let message = refusal_recovery(
+        &call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go")),
+        AppError::Forbidden,
+    );
+    assert!(
+        message != general
+            && message.contains("comment permission")
+            && message.contains("Read only")
+            && message.contains("Do not retry"),
+        "{message}"
+    );
     let decide = call(
         Verb::Update,
         &format!("knowledge/{D}/decision?key=d-1&revision={Q}"),
@@ -3242,6 +3322,24 @@ fn teammate_grantors_query_routes_to_the_live_project_read() {
 }
 
 #[test]
+fn changes_take_a_state_filter_and_a_limit() {
+    let open = call(
+        Verb::Read,
+        "changes?state=available,pending,held&limit=20",
+        None,
+    );
+    assert_eq!(open.operation(), CHANGES_LIST);
+    assert_eq!(
+        open.arguments,
+        json!({"states": ["available", "pending", "held"], "limit": 20})
+    );
+    for wrong in ["changes?state=open", "changes?limit=0", "changes?limit=201"] {
+        let refusal = refused(Verb::Read, wrong, None);
+        assert_eq!(refusal["code"], "invalid_input", "{wrong}: {refusal}");
+    }
+}
+
+#[test]
 fn approval_refusals_offer_a_permission_message_without_reconnecting() {
     for (path, body, action) in [
         (
@@ -3364,5 +3462,35 @@ fn a_secret_is_never_created_through_this_connection() {
             .unwrap()
             .contains("read with path variables, then give the person its connectUrl"),
         "{error}"
+    );
+}
+
+#[test]
+fn the_root_says_when_the_sign_in_ends() {
+    let now: chrono::DateTime<chrono::Utc> = "2026-11-20T09:00:00Z".parse().unwrap();
+    let mut result = ontology(None, true);
+    with_connection(&mut result, now + chrono::Duration::days(20), now);
+    assert_eq!(
+        result["structuredContent"]["connection"],
+        json!({"expiresAt": "2026-12-10T09:00:00Z"})
+    );
+
+    let mut result = ontology(None, true);
+    with_connection(&mut result, now + chrono::Duration::hours(50), now);
+    assert_eq!(
+        result["structuredContent"]["connection"],
+        json!({
+            "expiresAt": "2026-11-22T11:00:00Z",
+            "detail": "This sign-in ends in 2 day(s) and does not renew. Tell the person once, and offer to help them sign in again before it ends.",
+        })
+    );
+
+    let mut result = ontology(None, true);
+    with_connection(&mut result, now + chrono::Duration::hours(5), now);
+    assert!(
+        result["structuredContent"]["connection"]["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("This sign-in ends today ")
     );
 }

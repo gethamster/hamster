@@ -575,7 +575,7 @@ The private object has exactly two fields:
   tenants. Keep repository authorization and controller credentials outside Git.
 
 The browser selects each repository through normal project Source settings and
-requests a new Delivery thread through the installed agent's accepted
+requests a new thread through the installed agent's accepted
 `create_thread` flow. It requires runtime-recorded validation of
 `python3 qualification.py --phase cold --platform <platform>` against the pinned,
 clean source revision. A cold thread must use the standard image and report

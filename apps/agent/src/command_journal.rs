@@ -151,13 +151,17 @@ fn output(path: &Path) -> Result<String> {
 }
 
 fn root() -> Result<PathBuf> {
-    let binding = std::env::var_os("SYSTEM_MINION_CONFIG").context("minion binding unavailable")?;
+    let binding =
+        std::env::var_os("SYSTEM_MINION_CONFIG").context("delivery sandbox binding unavailable")?;
     let binding = Path::new(&binding);
-    ensure!(binding.is_absolute(), "minion binding must be absolute");
+    ensure!(
+        binding.is_absolute(),
+        "delivery sandbox binding must be absolute"
+    );
     Ok(binding
         .parent()
         .and_then(Path::parent)
-        .context("minion state directory missing")?
+        .context("delivery sandbox state directory missing")?
         .to_path_buf())
 }
 

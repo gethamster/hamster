@@ -71,7 +71,7 @@ export function SignalsPage({ orgId, active = true }: { orgId: string; active?: 
   }, [active, project, route.project, route.view]);
 
   return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId}
-    project={activeProject} route={route} configured={!!config?.backendProjectId}
+    project={activeProject} route={route} configured={!!config?.telemetryConfigured}
     maintenance={!!config?.maintenanceFeedback} accessible={!!config} /></SignalActivity.Provider>;
 }
 

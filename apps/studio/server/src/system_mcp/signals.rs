@@ -110,6 +110,12 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
         "/investigate",
         Parity::Excluded("an agent asks Chief to investigate with create discovery"),
     ),
+    (
+        "/handoff",
+        Parity::Excluded(
+            "a member hands their project's incidents to Chief through their own agent connection in Supabuild; an agent never grants itself the hand-off",
+        ),
+    ),
 ];
 
 #[cfg(test)]
@@ -217,19 +223,12 @@ pub(super) async fn execute(
 async fn require_signals(state: &AppState, grant: &Grant) -> AppResult<()> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     state.authz.check(actor, org, project, "read").await?;
-    let binding: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(project)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?;
-    let (tenant, backend) = match binding.ok_or(AppError::NotFound)? {
-        (Some(tenant), Some(backend)) if !tenant.is_empty() && !backend.is_empty() => {
-            (tenant, backend)
-        }
-        _ => return Err(not_set_up()),
-    };
+    let (tenant, backend) =
+        match crate::integrations::telemetry_scope(&state.pool, org, project).await {
+            Ok(scope) => scope,
+            Err(AppError::NotFound) => return Err(AppError::NotFound),
+            Err(_) => return Err(not_set_up()),
+        };
     let connected = crate::integrations::clients::Clients::configured(org)
         .and_then(|clients| {
             clients

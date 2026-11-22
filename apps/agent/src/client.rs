@@ -431,7 +431,7 @@ impl StudioClient {
         // Admission, delivery and lifecycle stay with System outside the thread sandbox.
         anyhow::ensure!(
             !crate::minion::active(),
-            "Thread minions have no broker authority"
+            "A delivery sandbox has no broker authority"
         );
         anyhow::ensure!(
             matches!(

@@ -10,7 +10,7 @@ import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, typ
 import { runAction } from './run-action';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
-  { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
+  { value: 'thread.updated', label: 'Threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
 ];

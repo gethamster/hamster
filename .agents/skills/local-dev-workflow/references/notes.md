@@ -25,7 +25,7 @@ supabuild:
   rationale: 'Lesson from local work on <repo> branch <branch> by <name>. Reference only; it decides nothing.'
   links:
   - rel: references
-    target: <documentId of a related decision or note>
+    target: <documentId or path of a related decision or note>
 ---
 
 # <Symptom> — <fix>
@@ -62,7 +62,7 @@ supabuild:
   supersedes: <path of the accepted record it replaces, or omit>
   links:
   - rel: references
-    target: <documentId of related guidance>
+    target: <documentId or path of related guidance>
 ---
 
 # <The choice>
@@ -83,7 +83,8 @@ approve (`teammates?grantors=approve`). Do not accept it for them unless they sa
 
 ## Result
 
-Published at close-out, after the change is raised for merge.
+Optional, at close-out, after the change is raised on the thread: the change on the
+thread already shows what came of the work.
 
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
@@ -97,12 +98,12 @@ supabuild:
   rationale: 'Result of local work on <repo> branch <branch> by <name>. Reference only; publication does not accept or approve the work.'
   links:
   - rel: references
-    target: <claim documentId>
+    target: <related decision or note, by documentId or path; or omit links>
 ---
 
 # Result: <one-line idea>
 
-- **Change:** <Our Git commit or change link>
+- **Change:** <the change's link on the thread>
 - **What changed:** <two or three sentences>
 - **What was checked:** <commands, live checks, evals>
 - **Left out:** <what was not done, and why>
@@ -125,7 +126,7 @@ supabuild:
   rationale: 'Reported by <name> from local work on <repo> branch <branch>. Reference only.'
   links:
   - rel: references
-    target: <documentId of the decision>
+    target: <documentId or path of the decision>
 ---
 
 # Concern: <record> looks stale

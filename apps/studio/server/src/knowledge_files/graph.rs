@@ -139,8 +139,8 @@ impl Graph {
                 let to = okf::target_id(&link.target)
                     .filter(|id| nodes.contains_key(id))
                     .or_else(|| {
-                        okf::resolve_path(&node.path, &link.target)
-                            .and_then(|p| by_path.get(&p).copied())
+                        okf::link_paths(&node.path, &link.target)
+                            .find_map(|p| by_path.get(&p).copied())
                     });
                 match to {
                     // One relation to one document is one edge: a body link to a document the
@@ -249,6 +249,11 @@ impl Graph {
                 .is_some_and(|c| types.iter().any(|t| t.eq_ignore_ascii_case(&c.kind)));
         let standing_matches = standing.is_none_or(|s| self.standing(id) == s);
         (typed && standing_matches) || (proposed && self.standing(id) == "proposed")
+    }
+
+    /// Whether this document's path starts with `prefix` (every document when `None`).
+    pub fn under(&self, id: Uuid, prefix: Option<&str>) -> bool {
+        prefix.is_none_or(|p| self.nodes.get(&id).is_some_and(|n| n.path.starts_with(p)))
     }
 
     pub fn standing(&self, id: Uuid) -> &'static str {

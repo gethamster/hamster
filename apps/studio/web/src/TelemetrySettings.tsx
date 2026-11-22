@@ -16,13 +16,14 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { SignalsHandoff } from './SignalsHandoff';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 /** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
-  const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.backendProjectId;
+  const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.telemetryConfigured;
   const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -106,6 +107,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           setRevoking(null);
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
+    {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
     </div>
   </section>;
 }

@@ -21,11 +21,8 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
-/// Settle a source outcome the guard has already committed.
-///
-/// The caller's own `manage_org` is read only for a GitHub-reach refusal, the
-/// outcome recovery acts on. A failed read settles the outcome as a member who
-/// is not an admin, and never replaces it.
+/// After the grant guard closes, re-read `manage_org` only to choose recovery for a
+/// GitHub-reach refusal. If the role read fails, use non-admin recovery.
 pub(super) async fn settled<Read, Admin>(
     call: &super::tools::Call,
     outcome: AppResult<Value>,

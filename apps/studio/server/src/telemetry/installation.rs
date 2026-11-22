@@ -2,10 +2,8 @@
 use crate::{AppState, authz::Authorization, error::AppResult};
 use serde_json::json;
 use std::collections::HashMap;
-use studio_core::credentials::Credentials;
+use studio_core::{credentials::Credentials, project_bindings::INSTANCE_SIGNALS as BACKEND};
 use uuid::Uuid;
-
-const BACKEND: &str = "system-operations";
 
 struct Binding {
     organization: Uuid,

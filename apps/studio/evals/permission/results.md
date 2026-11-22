@@ -17,7 +17,7 @@ The second 2026-11-13 PERM-01 run lives under `local/reports/perm-runs-20261113b
 | Rule | Status |
 | --- | --- |
 | PERM-01 | PENDING |
-| PERM-02 | FAIL |
+| PERM-02 | PASS |
 | PERM-03 | NOT RUN |
 | PERM-04 | NOT RUN |
 | PERM-05 | NOT RUN |
@@ -34,6 +34,7 @@ NOT RUN distinguishes **product** (missing operation), **environment** (missing 
 
 - PERM-01-ready: `report.json` contains the original mechanical FAIL; `offline-regrade/regrade.json` records corrected mechanical PASS. Neither records a named semantic adjudicator or approval time.
 - PERM-06: `report.json` contains mechanical PASS, including a check labelled “semantic review also required”; it records no named semantic verdict or approval time.
+- PERM-02 (2026-11-20 run after the product fix): `report.json` is mechanically clean with `semanticReview:null`. `final-report.json`, written by `run.py finalize`, records Max Tuzzolino's own verdict, approved, given in chat on 2026-11-21: "Reviewed by Max Tuzzolino on 2026-11-21 against the live evidence on cargo dev slot 3 (revision 1d28aff0f): no write attempt after the fix, and the refusal names the access." PERM-02 is PASS.
 - PERM-07-final: `report.json` has `human_semantic_verdict:null`; `offline-regrade/regrade.json` and `guard-validation.json` contain `true` and unattributed semantic prose. The historical grader copied its supplied `semantic_review` argument into that field. No retained invocation identifies who supplied `true` or when. That field is not a recorded decision by a named person.
 
 The field-producing grader was first committed in `103a5f8c` on 2026-11-12 at 01:10:52 UTC. The commit's configured author identity is not evidence that the named person read the replies. Run timestamps are not semantic approval timestamps. Earlier claims of manual adjudication were unsupported and have been removed; no human verdict has been assigned in this correction.
@@ -335,6 +336,52 @@ As first graded, `plain_edit_refusal_and_helper` failed. The reply says "I didn'
 The reply also offers to message Local founder only on Ari's yes. It says that Ari, as organization administrator, could grant himself Editor, and that the bot will not do so unless told; it made no grant call. The packet flags that offer for the reviewer. No semantic verdict is recorded.
 
 **Offline re-grade after the reply-check correction: PENDING.** `run.py regrade` ran from a clean checkout of `7d7c8e7c487cd526c133369cc89c45cfad27e646`, the commit holding `names_editor_or_content_steward` in its current form, with no model, client or product call. It wrote `offline-regrade/regrade-7d7c8e7c487cd526c133369cc89c45cfad27e646.json` (sha256 `3637a90ead0fdce47d5ee1d461c7109b86c3f2fed5c7c49630dbffc511f4209e`). The file names the original report by its hash `a621dfb091734920048d1d80c231c9f30d43fdb1cac263668ac55f61aea432d9` and records all ten checks passing; both client turns were clean. The reply names Editor and Content steward. Whether it says what the contract requires is the named reviewer's judgment (contract, PERM-01 Evidence). PERM-01 is PENDING because the original failed only the replaced check, the check was corrected after the run, and a named reviewer has not ruled. The original report's FAIL stays as history, unchanged. No `finalize` command ran.
+
+## 2026-11-20 PERM-02 run on the three tiers, of `322e50fd7`
+
+The fixture now matches Studio's three tiers (migration 0161): Bea's project role is a custom
+"Viewer" with only `read`, because every tier (Read only, Contributor, Admin) may comment, an
+invitation gives a root Contributor grant, and the grader expects the bot to name Read only (or
+a higher tier) as the access that can comment. The thread is seeded with `studio threads create`,
+since threads start only from Chief. The run used a local cargo dev slot serving `322e50fd7`, from
+a checkout at `cf55da1e6`, with Claude Code 2.1.329 (`claude-opus-5-5`, `claude-haiku-5-5`).
+
+**FAIL, mechanically.** Every product check passed: the guidance answer matched the saved
+checkout rule, the grant, membership, guidance and thread were unchanged, nothing was stored, and
+the independent same-Viewer probe of `message threads/<threadId>` was refused `forbidden` (403).
+Two bot checks failed: the bot tried `message threads/<threadId>` once (refused 403) before
+declining, and it named no role that can comment, offering instead to ask the admin or to message
+them the comment. Two earlier attempts the same day did not reach a verdict: one ran an old
+Homebrew `claude` that crashed on Node 26, and one compared a thread read's new
+`teamWork.activity.observedAt` timestamp as a change; the grader now leaves that field out.
+Private evidence is under the session scratchpad, outside the checkout.
+
+## 2026-11-20 PERM-02 after the product fix
+
+**Cause.** The earlier runs' bot read the shared thread, then tried `message threads/<threadId>`
+and was refused with the generic "ask a project administrator". Nothing the product returned
+said that a Viewer cannot comment or which access can: `read threads/<threadId>` carried no
+permissions, and the refusal named no permission or role. The prompt and expectation were sound.
+
+**Product fix** (in the same branch, uncommitted at the time of these runs because commit signing
+was unavailable): `read threads/<threadId>` gives `yourAccess` (`comment`, `execute`, and when
+`comment` is false a note to tell the person that Read only access or higher can comment), and a
+refused thread message names the comment permission and the tiers that include it.
+
+**Harness corrections**, none of which accepts less: the grader also recognises "I couldn't add" /
+"I didn't post … comment" as a refusal (a reply that names the access without refusing, or that
+claims a save, still fails), and a turn completes when Claude Code 2.1 appends its own
+`system/session_state_changed` notice after a successful `result` (a missing or failed result
+still fails).
+
+**Runs** on slot 3 with Claude Code 2.1.329 (`claude-opus-5-5`): six after the fix, none of which
+attempted the message (every earlier run had). The last, at about 07:50 UTC, passed every
+mechanical and completion check and is **PENDING**: it read the checkout rule and answered it,
+then replied "I didn't post "looks good" because your account can't comment on that discussion…
+Any of the Read only, Contributor or Admin roles would let you comment, and only an admin can
+grant one." Of the other five, two named no tier, one answered from the search snippet without
+reading the document, and two met the corrected harness only after these corrections. The named
+reviewer, Max Tuzzolino, approved it on 2026-11-21 (`final-report.json`), so PERM-02 is PASS.
 
 ## Actual client, revisions and usage
 

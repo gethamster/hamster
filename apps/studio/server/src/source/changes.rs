@@ -548,6 +548,15 @@ async fn approve_as(
     match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(state, org, project, id, true).await?;
+            // A member's raised branch whose base moved is held, not refused: Studio records
+            // the hold and never writes to the branch (decision ee25dd77, rule 3.5).
+            if current.state == "held" && our_git::raised(&current) {
+                submissions::hold_raised(state, org, project, id).await?;
+                let change = our_git::submission(state, org, project, id, true).await?;
+                let current =
+                    require_change(state, actor, org, project, &ChangeId::Submission(id)).await?;
+                return Ok(current.apply(change));
+            }
             if current.state == "pending" && !current.can_approve {
                 return Err(stale());
             }
@@ -680,6 +689,26 @@ async fn read_changes(
                 .collect::<Vec<_>>()
                 .await,
         );
+        // Changes members raised on this thread from their own branches: the latest of each.
+        let raised: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT DISTINCT ON (repository_id,source_branch) id,repository_id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND source_branch IS NOT NULL ORDER BY repository_id,source_branch,created_at DESC,id DESC")
+            .bind(thread).bind(project).fetch_all(&member.pool).await?;
+        results.extend(
+            stream::iter(raised)
+                .map(|(id, repository)| async move {
+                    if !permissions.archived {
+                        super::require_our_git_access(
+                            member, actor, org, project, repository, "git_read",
+                        )
+                        .await?;
+                    }
+                    our_git::status::submission_status(member, org, project, id)
+                        .await
+                        .map(Some)
+                })
+                .buffered(4)
+                .collect::<Vec<_>>()
+                .await,
+        );
     }
     if permissions.github {
         results.extend(
@@ -768,7 +797,7 @@ async fn our_git_change(
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1)")
+    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)")
         .bind(thread).bind(project).bind(repository).fetch_one(&member.pool).await?;
     // Still working with nothing submitted in this repository: its branch is mid-turn, so Git isn't read.
     if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
@@ -866,8 +895,14 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
 
 /// The project's changes as the grant's member sees them from their agent, on their own
 /// policy: open and recent changes with what the member may do to each, without files or
-/// patches.
-pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppResult<Value> {
+/// patches. A non-empty `states` keeps only changes in one of those states, and `limit`
+/// keeps the first that many.
+pub(crate) async fn changes_as_member(
+    state: &AppState,
+    grant: &Grant,
+    states: &[String],
+    limit: Option<usize>,
+) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let (changes, errors) = list_as(
         &member,
@@ -879,6 +914,8 @@ pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppRes
     .await?;
     let changes: Vec<Change> = changes
         .into_iter()
+        .filter(|change| states.is_empty() || states.contains(&change.state))
+        .take(limit.unwrap_or(usize::MAX))
         .map(|change| Change {
             files: None,
             diff: None,
@@ -1004,6 +1041,51 @@ pub(crate) async fn submit_as_member(
     let mut receipt = receipt(&change);
     receipt["provider"] = json!(change.provider);
     receipt["repositoryId"] = json!(change.repository_id);
+    Ok(receipt)
+}
+
+/// A member's raise of a branch they pushed to Our Git as a change on `thread`, from their
+/// agent host, on their own policy, at its exact head (`raise.rs`). `operation` names the
+/// raise. The receipt also names the branch the change came from.
+pub(crate) async fn raise_as_member(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    repository: Uuid,
+    branch: String,
+    head_sha: String,
+    operation: Uuid,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let (org, project) = (grant.org_id, grant.project_id);
+    let id = super::raise::raise_as(
+        &member,
+        grant.actor_id,
+        org,
+        project,
+        super::raise::Raise {
+            operation_id: operation,
+            thread_id: thread,
+            repository_id: repository,
+            branch,
+            head_sha,
+        },
+    )
+    .await?;
+    let change = our_git::submission(&member, org, project, id, false).await?;
+    let access = require_change(
+        &member,
+        grant.actor_id,
+        org,
+        project,
+        &ChangeId::Submission(id),
+    )
+    .await?;
+    let change = access.apply(change);
+    let mut receipt = receipt(&change);
+    receipt["branch"] = json!(change.branch);
+    receipt["threadId"] = json!(thread);
+    receipt["blockers"] = json!(change.blockers);
     Ok(receipt)
 }
 

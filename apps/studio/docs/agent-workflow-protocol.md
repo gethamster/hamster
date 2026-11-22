@@ -29,60 +29,128 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-Use `create feedback/tools?kind=broken|confusing|missing|idea` with a report in
-`body`. Call it once per problem when a Supabuild tool errors, returns something wrong or
-confusing, lacks what the task needs, or has a misleading description, and when the person
-asks to report a tool problem. The call optionally names the operation with `tool`. The
-older `submit_feedback` call still takes `expected`, `error` and `image` (base64 `data`
-with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores that image
-in knowledge object storage.
+Use `create feedback/supabuild?kind=broken|confusing|missing|idea` with the person's words in
+`body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
+they ask to tell Hamster, the Supabuild team or support. The person does not have to ask for a
+report: "help, it won't let me sign in" is one. The assistant never asks for a password, code or
+token, and tells the person what the receipt says. A report gets no reply. A charge or a security
+problem needs an answer, so it is not a report: the person contacts the people who run this
+Supabuild installation directly. Use
+`create feedback/tools?kind=broken|confusing|missing|idea` once per problem
+only for the assistant's own trouble with these tools: a tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description. That call optionally names
+the operation with `tool`. The older `submit_feedback` call still takes `expected`, `error` and
+`image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
+that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
+image, so its body names the part of Supabuild in the person's words, for example "search misses
+documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
+recorded: at most 2,500 characters and at most 5,000 bytes as a JSON string (the quotes and each
+escape count), with no control characters other than line feeds (LF) and tabs; a CR, so also a
+CRLF line break, is refused. A body past either limit is refused before anything is recorded, so
+the assistant can ask the person for a shorter report; nothing is cut.
 Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
 client and the MCP client's name and version, and audits the call as `feedback.send`.
-An identical report from the same member and project within a day
-is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+The row's `about` is `tool` or `product`. An identical report with the same `about` from the same
+member and project within a day is recorded once, and a member may send 20 an hour for each
+`about` (`rate_limited` past that). A tool report keeps the same fingerprint it had before `about`
+existed, so a retry across an upgrade is still recorded once.
+The receipt's `message` says where the report went: to a maintenance project, waiting to be sent
+to the people who run this Supabuild installation (with delivery not confirmed: an earlier attempt
+may already have reached them), delivered to them, not confirmed, or saved on
+this installation only. For a tool report it then says to carry on with the task; for a product
+report it tells the assistant to tell the person where it went and that a report gets no reply.
+Only a status that can still change (waiting to be sent, not confirmed) points to
+`read feedback/<feedbackId>`.
+When a product report is saved on this installation only, because nothing is set up to send it or
+the relay refused it for good and no earlier attempt may have delivered it, the receipt and
+`read feedback/<feedbackId>` also tell the assistant to say: "For help, contact the people who run
+this Supabuild installation." If an earlier attempt may have delivered it, the status stays
+`not_confirmed` and this sentence is not added.
 
-To share feedback with the connected project, use `create` with
-`feedback?key=<key>[&traceId=<traceId>]` and a report of up to 4,000 characters.
+To share feedback the person asks to give this project about their own work, use `create` with
+`feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` and a report of up to 4,000 characters.
 Studio records the report and returns `feedbackId` and `replayed`. Retries with
-the same key and input return the same report. Studio attaches a trace reference
+the same key and input return the same report. The category does not send the report to the
+people who run this Supabuild installation.
+Studio attaches a trace reference
 after verifying it in that project and accepts the report when trace data is
-unavailable. Discovery can propose a Thread for the project to start.
+unavailable. Discovery can propose a Thread for the project to start. A report never starts work by itself.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
 New tool reports show the full description and kind in **Feedback** under
-**Suggested Threads** in that project. The original report retains the source
+**Suggested Threads** in that project. Every report kept there, including one relayed from
+another installation, is also queued for the project's Discovery, which can propose a Thread
+when the project has a Discovery grant. Neither starts work. A report can therefore be started
+twice, from **Feedback** and from its suggestion, both carrying the same `feedbackId`. The original report retains the source
 project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
 The sender can `read feedback/<feedbackId>` for its destination and status, without the
 report text.
 
-Studio can also receive tool feedback relayed from other installations. It serves
-`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
-set at startup; without it the route does not exist. Each request must carry the token held
-in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
-given the same secret. Studio reads the file on every request, so a rotated token takes
-effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, the
-sending `installationId`, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`,
-`confusing`, `missing` or `idea`), `reportedText` of at most 2,500 characters and 5,000
-bytes when JSON-encoded, and optionally
-`sourceRevision` and `operation`. Studio refuses fields it does not know, so when the
-format changes, release the receiver first, then what relays to it, then the instances
-that send. Accepted feedback goes to the project named by
-`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list with the
-sending installation's ID. Studio records each report once per installation and report ID,
-and accepts 20 new reports an hour from one installation and 100 an hour across all
-installations (`rate_limited` with `Retry-After` past that). Without an active maintenance
+Studio can also receive tool and product feedback relayed from other installations. It serves
+`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` is
+set at startup; without it the route does not exist. The setting is a JSON array of 1 to 16
+Google service account emails, the tenant managers allowed to relay. Each request must carry
+a Google-signed ID token as `Authorization: Bearer <token>` whose audience is this Studio's
+origin, whose issuer is Google, and whose verified `email` is one of those senders. An invalid
+setting keeps the route but answers `unavailable`. No shared secret is involved. The route keeps
+its own copy of Google's signing keys, apart from sign-in's, and a token with an unknown key ID
+refreshes that copy at most once every 5 seconds. The JSON body, at most 8 KiB, holds `version` 1, exactly one
+sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
+`null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
+at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
+`product`). A missing `about` means `tool`; an `about` of `null` is a bad request.
+The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
+the person at the account site who sent it
+(1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.
+A person at the account site is stored under thread key `user:<userId>`. Their user id is stored
+with the report and shown to the members of the receiving maintenance project, so they know which
+person sent it.
+Each end refuses fields it does not know, so release in this one order. First the relay: the
+account site and its tenant manager, with the account route still closed
+(`TENANT_TOOL_FEEDBACK_USER_IDS_JSON` unset). Then the receiving installation, Foundry, which
+accepts `about` and account senders. Then the remaining instances that send `about`. Last, open
+the account route by setting `TENANT_TOOL_FEEDBACK_USER_IDS_JSON` to a few people, then to `all`.
+The relay goes first because an older tenant manager refuses an instance's report that carries
+`about` for good: the instance does not send it again, and `read feedback/<feedbackId>` gives
+destination `installation` and status `saved`, or destination `hosted_operators` and status
+`not_confirmed` if an earlier attempt may have reached the relay. If the receiving installation
+is older than the relay, the tenant manager
+answers its refusal as a retryable failure, so the instance sends the report again for up to 7
+days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
+sent before `about` and the account sender is still accepted, so tool reports keep flowing at
+every step. This wire is not in `contracts/interfaces.json`: the account site and tenant manager
+release from oss-dashboard, outside the System release set, so the order above is the record.
+Accepted feedback goes to the project named by
+`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list, labelled
+**Tool** or **Product**, with its sender labelled `Installation <id>`, `Account user <id>`, or
+`This installation` for a report made there; a thread started from it carries the same label.
+Studio records each report once per sender and report ID. It accepts 20 new reports an hour
+from one sender for each `about`. Installations together may send 100 an hour, and account-site
+users together another 100, so what those users send never uses up what installations may send,
+and the reverse (`rate_limited` with `Retry-After` past that). Without an active maintenance
 project it refuses new reports as `unavailable`. A retry of a report it already accepted
-gets the original receipt; the same report ID with different content is refused as
-`conflict`.
+gets the original receipt, including a retry that adds `"about":"tool"` or leaves it out; the
+same report ID with different content, or another `about`, is refused as `conflict`.
 
-A managed installation without an active maintenance project queues new tool reports for
-its hosted operators and sends them through the account site, whose tenant manager relays
-them to the receiver above with the secret in its `TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`.
-The tenant manager reads that file at startup, so after a rotation it needs a restart.
-A report carries its ID, time, build revision, normalized operation, kind and the text as
+A managed installation without an active maintenance project queues new tool reports and product
+reports for the people who run this Supabuild installation and sends them through the account site,
+whose tenant manager relays them to the receiver above with an ID token for its own service account,
+fetched from the metadata server for the receiver's origin.
+A tool report's body omits `about`. A product report sends `"about":"product"`. The body also
+carries its ID, time, build revision, normalized operation, kind and the text as
 written, without the local connection or attachment details. Project feedback stays on
 the installation. An installation without managed platform bindings sends nothing.
+
+The call is `feedback/supabuild` because that is the name an assistant recognises; stored and
+wire data say `product`, so the value does not depend on the product's name. Product reports
+keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
+operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
+that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
+names is the relay's name. Since 21 November it also carries product reports and reports from
+people on the account site, told apart by `about` and by `installationId` versus
+`origin`/`userId`. `create feedback/supabuild` sends `about: product` on the relay, the same value
+the account site's `send_feedback` sends when it has no `tool`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
@@ -215,7 +283,7 @@ instead of a path is refused and pointed at `search knowledge?q=<words>`, and `f
 `read knowledge/<documentId>`.
 
 Results that name a knowledge document (`read knowledge`, `search knowledge?q=`,
-`read knowledge/<documentId>`) or a delivery thread (`read threads`,
+`read knowledge/<documentId>`) or a thread (`read threads`,
 `read threads/<threadId>`) carry a `studioUrl` on Studio's public origin. Some steps are
 a person's, such as accepting a proposal; a client hands them that link. It grants
 nothing by itself.
@@ -339,15 +407,27 @@ learned and reviewed by Studio from the team's conversations and code and change
 people in Studio; it can't be changed here. See
 [ADR 0012](../../../docs/adr/0012-product-vocabulary.md).
 
-## Delivery threads
+## Threads
 
-Threads are started by asking Chief. `read threads` lists them.
+Threads are started by asking Chief. `read threads` lists them; `q=<words>` keeps only
+threads whose title or brief holds every word (ignoring case), and combines with `state`,
+`limit` and `offset`.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
 validation runs, deliveries, open questions and respondents; `attention.waitingFor`
 says what the thread needs and whether a person must act. For proposals brought to the
-thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
+thread (`kind: knowledge_acceptance`) it also lists their `documentIds`. `involved` lists
+the thread's members and the local sessions working on it.
 
-A delivery agent runs unattended, so it does not wait for a person at the harness's token
+A local session (a member's own Claude Code or Codex) joins a thread record with
+`create threads/<threadId>/participants?key=<key>[&repository=<repository>][&branch=<branch>]`,
+with what it works on as an optional body. Joining needs only `read` on the thread: it
+lists the member as a participant with role `member` (an owner or reviewer keeps their
+role), writes no grant, and records "<name> is working on this from a local session on
+<repository> <branch>" as an audit event (`local_session`); the thread shows each
+member's newest one in `involved.localSessions` (and `localSessions` in Studio's thread
+detail). A retry with the same key applies once. Joining starts no agent work.
+
+A delivery sandbox runs unattended, so it does not wait for a person at the harness's token
 limit per session (1M input or 100k output tokens). System approves each new window until the
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
@@ -359,7 +439,7 @@ continues; nothing resumes on its own. When their connection itself ended (revok
 expired, or its home project archived), no retry can continue the thread: its progress says
 so, and new work starts as a new ask.
 
-`message threads/<threadId>?key=<key>` steers the thread's delivery agent with
+`message threads/<threadId>?key=<key>` steers the thread's delivery sandbox with
 the guidance in `body`. Finished, failed or blocked work takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
@@ -369,12 +449,23 @@ that the thread cannot continue. `create threads/<threadId>/deliveries/<delivery
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
-the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
+the delivery sandbox's bindings are revoked and the lifecycle owner deletes it, and it
 takes no more messages, answers or retries. It needs `execute` on the thread, not the
 owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
-thread command does the same for a delivery thread.
+thread command does the same for a thread.
 
-In Studio, the thread's composer steers the delivery agent the same way while the agent
+`create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
+with no body, raises a branch the member pushed to Our Git as a change on the thread, for
+example from a local Claude Code or Codex session. It needs read access to the thread and
+Write Git; no delivery sandbox or agent is involved. The receipt names the
+`submission:<id>`, its `state` (`pending`, or `held` when the branch lacks its base), the
+`headSha` and the `branch`; `update changes/<changeId>/approval` and `/rejection` then act on
+it at that head. Raising the same branch again with a new head freezes the same change again.
+Studio never writes to or deletes the branch; a refusal (`threads/…` branch, missing branch,
+no commits beyond the base, or a head that moved) is a `conflict` whose `recovery` names the
+next step. See [Source](source.md#changes-raised-from-a-members-branch).
+
+In Studio, the thread's composer steers the delivery sandbox the same way while it
 can take a message: the delivery is queued, running or waiting for a message, and no
 question is open. The message goes to the agent as text. Only a member who may comment
 on and execute the thread can send it, and their `execute` authority is checked again

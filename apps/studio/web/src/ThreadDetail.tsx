@@ -1,4 +1,4 @@
-import { TeamWorkSummary } from "./TeamWorkSummary";
+import { ThreadArtifactList, ThreadQuestions, WhoIsInvolved } from "./ThreadArtifactList";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
 import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
@@ -231,8 +231,8 @@ export function Detail({
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
   const toChief = messagesReachChief(thread.teamWork);
-  // Studio refuses the delivery agent a message with files before anything is committed,
-  // instead of storing a message Studio would then refuse, so none is offered
+  // The browser API stores the message before refusing files for the delivery agent,
+  // so the composer offers no files
   // while the message would reach that agent: a message about the thread itself (the server reads
   // no `resourceId` then, see `onMessage` in App.tsx), not a discussion's or a document's.
   const agentTakes = conversationResource(conversation) === thread.id && deliveryAgentTakes(thread.teamWork);
@@ -371,6 +371,15 @@ export function Detail({
     // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
     keepDraftForSignIn(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
     setComposerError({ message: SESSION_EXPIRED_MESSAGE });
+  }
+  /** Delivery starts through Chief: the one action of an empty artifacts list asks for it in the composer, for the person to send. */
+  function startDelivery() {
+    setDraft(current => current.trim() ? current : START_DELIVERY);
+    requestAnimationFrame(() => {
+      const field = composer.current;
+      field?.focus();
+      field?.setSelectionRange(field.value.length, field.value.length);
+    });
   }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
@@ -610,8 +619,15 @@ export function Detail({
               ))}
               <FailedTurn message={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
+              <ThreadQuestions work={thread.teamWork} members={thread.members} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
+              {/* The thread's own page: the idea and its conversation, then what it produced, then who is involved. */}
+              {ownConversation && <>
+                <ThreadArtifactList thread={thread} actions={workActions}
+                  onOpenArtifact={id => onOpenRecord("artifact", id)}
+                  onStartDelivery={thread.permissions?.comment === false ? undefined : startDelivery} />
+                <WhoIsInvolved thread={thread} />
+              </>}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
@@ -898,6 +914,9 @@ export function Detail({
     </article>
   );
 }
+
+/** What the empty artifacts list's Start delivery puts in the composer. */
+const START_DELIVERY = "Start delivery for this idea.";
 
 /** A sent message with what the person typed since, as one draft. */
 const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");

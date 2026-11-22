@@ -1,0 +1,140 @@
+// The real App's thread page is built around what the thread produced: the idea and its
+// conversation, then one artifacts list (knowledge, changes, delivery sandboxes), then who is
+// involved. Four threads: nothing produced, one delivery sandbox with its change, knowledge only,
+// and a change raised from a person's branch with a local session working on it.
+// Screenshots of each, in light and dark, with `--evidence-dir=<dir>`.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createActivityFixture, evidenceThemes, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+
+const fixture = await createActivityFixture();
+let browser;
+const errors = [];
+let version = 0;
+const members = [{ id: 'owner', name: 'Owner', role: 'owner' }, { id: 'grace', name: 'Grace Hopper', role: 'member' }];
+const idea = [{ id: 'idea', authorId: 'owner', author: 'Owner', text: 'Retry a failed checkout payment once before showing an error.', at: '2026-11-12T12:00:00.000Z' }];
+/** A thread with the idea as its opening message and `fields` over the fixture's own. */
+const thread = (options, fields = {}) => ({ ...threadSnapshot({ version: ++version, ...options }), members, messages: idea, ...fields });
+const decision = status => `---\ntype: decision\ntitle: Retry checkout payments once\nsupabuild:\n  status: ${status}\n---\n\n# Retry checkout payments once\n\nA failed payment is retried once.\n`;
+const artifact = { id: 'artifact-1', documentId: 'artifact-1', fileId: 'file-1', threadId, kind: 'decision', title: 'Retry checkout payments once', path: 'decisions/retry-checkout.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'A failed payment is retried once.', content: decision('proposed'), permissions: { read: true }, at: '2026-11-12T12:01:00.000Z', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null };
+
+try {
+  browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => errors.push(error.message));
+  const detail = page.locator('.detail-pane');
+  const artifacts = detail.getByRole('region', { name: 'Artifacts' });
+  const involved = detail.getByRole('region', { name: 'Who is involved' });
+  /** Opens the thread fresh on `snapshot` and waits for its idea. */
+  async function open(snapshot) {
+    fixture.setList(null);
+    fixture.set(snapshot);
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await detail.getByText(idea[0].text).first().waitFor();
+    await artifacts.waitFor();
+  }
+  /** The section headings in page order. */
+  const order = () => detail.locator('section[aria-label]').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')));
+  const capture = state => evidenceThemes(page, `thread-artifacts-${state}`, { fullPage: false });
+
+  // Zero artifacts: the idea, the conversation, an empty list with its one action, then who is involved.
+  {
+    await open(thread({ delegated: false, stage: 'Idea', state: null }));
+    await artifacts.getByText('Nothing produced yet.', { exact: true }).waitFor();
+    assert.equal(await artifacts.getByRole('listitem').count(), 0, 'Nothing is listed');
+    await involved.getByText('Owner', { exact: true }).waitFor();
+    await involved.getByText('Thread owner', { exact: true }).waitFor();
+    await involved.getByText('Grace Hopper', { exact: true }).waitFor();
+    const sections = await order();
+    assert.ok(sections.indexOf('Conversation') < sections.indexOf('Artifacts') && sections.indexOf('Artifacts') < sections.indexOf('Who is involved'),
+      `The conversation, then the artifacts, then who is involved: ${sections}`);
+    await capture('zero');
+    // Delivery starts through Chief: the action asks for it in the composer and sends nothing.
+    const sent = fixture.reads.commands;
+    await artifacts.getByRole('button', { name: 'Start delivery' }).click();
+    const composer = page.getByRole('combobox', { name: 'Message the thread' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message the thread');
+    assert.equal(await composer.inputValue(), 'Start delivery for this idea.');
+    assert.equal(fixture.reads.commands, sent, 'Start delivery sends nothing by itself');
+    await composer.fill('');
+    console.log('PASS zero: the empty list offers Start delivery, which fills the composer; who is involved lists the members.');
+  }
+
+  // One delivery sandbox: its progress, its own change, and its question at the thread level.
+  {
+    await open(thread({ stage: 'Execution in progress', progress: 'Editing files', workspace: { phase: 'running', generation: 1 } }, {
+      teamWork: {
+        ...threadSnapshot({ workspace: { phase: 'running', generation: 1 } }).teamWork,
+        sourceChanges: [{ id: 'submission:1', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'pending', branch: `threads/${threadId}`, requestedBy: 'Owner' }],
+        questions: [{ id: 'q-1', question: 'Which payment errors are worth a retry?', respondentId: 'owner', answer: null, answeredBy: null, answeredAt: null }],
+      },
+    }));
+    const rows = artifacts.getByRole('listitem');
+    assert.equal(await rows.count(), 2, 'The change and the sandbox');
+    const change = rows.filter({ hasText: 'shop' });
+    await change.getByText('Awaiting approval', { exact: true }).waitFor();
+    await change.getByText('From the delivery sandbox', { exact: true }).waitFor();
+    assert.equal(await change.locator('a', { hasText: 'Open' }).getAttribute('href'), '#releases?project=project&change=submission%3A1');
+    const sandbox = rows.filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
+    await sandbox.getByText('Execution in progress · Editing files · Delivery sandbox available', { exact: true }).waitFor();
+    // The question is the thread's, not inside the sandbox's row.
+    const questions = detail.getByRole('region', { name: 'Questions' });
+    await questions.getByText('Which payment errors are worth a retry?').waitFor();
+    assert.equal(await sandbox.getByText('Which payment errors are worth a retry?').count(), 0, 'Questions show at the thread level');
+    assert.equal(await artifacts.getByText('Nothing produced yet.').count(), 0);
+    await capture('one-sandbox');
+    console.log('PASS one sandbox: the change says it came from the delivery sandbox; the sandbox shows its progress; its question is at the thread level.');
+  }
+
+  // Knowledge only: its standing and a way to read it, with no sandbox and no change.
+  {
+    const proposal = { fileId: 'file-2', revision: 'rev-2', current: true, headRevision: 'rev-2', applicability: 'checkout', file: { id: 'file-2', path: 'notes/payment-errors.md', content: '---\ntype: note\ntitle: Payment errors worth a retry\nsupabuild:\n  status: proposed\n---\n\n# Payment errors worth a retry\n' } };
+    await open(thread({ delegated: false, stage: 'Idea', state: null }, {
+      records: { artifacts: [{ ...artifact, content: decision('accepted') }], prototypes: [], releases: [], approvals: [] },
+      knowledgeProposals: [proposal],
+    }));
+    const rows = artifacts.getByRole('listitem');
+    assert.equal(await rows.count(), 2);
+    const accepted = rows.filter({ hasText: 'Retry checkout payments once' });
+    await accepted.getByText('Accepted', { exact: true }).waitFor();
+    const proposed = rows.filter({ hasText: 'Payment errors worth a retry' });
+    await proposed.getByText('Proposed', { exact: true }).waitFor();
+    assert.equal(await proposed.locator('a', { hasText: 'Open' }).getAttribute('href'), '#knowledge&project=project&doc=file-2&revision=rev-2');
+    // A proposal keeps its decision on its row.
+    await proposed.getByText('Review decision: payment-errors.md').waitFor();
+    assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'No delegated work, no sandbox');
+    await capture('knowledge-only');
+    // Open reads the document in the thread's work panel.
+    await accepted.getByRole('button', { name: 'Open' }).click();
+    await page.getByText('A failed payment is retried once.').first().waitFor();
+    console.log('PASS knowledge only: each document shows its standing; Open reads it in the thread or on the Knowledge page.');
+  }
+
+  // An outside change: who raised it and from which branch, beside the local session working on it.
+  {
+    await open(thread({ delegated: false, stage: 'Idea', state: null }, {
+      teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:2', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'held', branch: 'grace/retry-payments', requestedBy: 'Grace Hopper' }] },
+      localSessions: [{ memberId: 'grace', name: 'Grace Hopper', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'grace/retry-payments' }],
+    }));
+    const change = artifacts.getByRole('listitem').filter({ hasText: 'shop' });
+    await change.getByText('Needs attention', { exact: true }).waitFor();
+    await change.getByText('Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
+    assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'An outside change needs no sandbox');
+    await involved.getByText('Participant · Working from a local session on shop grace/retry-payments', { exact: true }).waitFor();
+    await capture('outside-change');
+    // At phone width the rows wrap within the page: nothing scrolls sideways.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await artifacts.scrollIntoViewIfNeeded();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
+    await capture('outside-change-narrow');
+    console.log('PASS outside change: it names who raised it and from which branch; who is involved shows the local session.');
+  }
+
+  assert.deepEqual(errors, []);
+  console.log('thread artifacts checks passed');
+} finally {
+  await browser?.close();
+  await fixture.close();
+}

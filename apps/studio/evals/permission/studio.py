@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -31,6 +32,66 @@ def _save(path: Path, value: object) -> None:
     with os.fdopen(fd, "w") as out:
         json.dump(value, out, indent=2)
         out.write("\n")
+
+
+def create_thread(state_dir: Path, actor: str, thread: dict) -> dict:
+    """Seeds a thread as `actor` with the operator command `studio threads create`.
+
+    Threads start only from Chief, and Studio has no HTTP route that creates one; asking Chief
+    would make this fixture depend on a model turn. The command runs Studio's own create path,
+    with the actor's own permission, against the owned slot's database and fixture schema."""
+    knowledge = json.loads((state_dir / "knowledge-env.json").read_text())
+    database = knowledge["TEST_DATABASE_URL"]
+    schema = json.loads((state_dir / "fixture" / "clients.json").read_text())["schema"]
+    _require(isinstance(schema, str) and re.fullmatch(r"team_[a-z0-9_]+", schema) is not None,
+             f"Unexpected local Studio fixture schema {schema!r}")
+    separator = "&" if "?" in database else "?"
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("STUDIO_", "SYSTEM_", "DATABASE_URL"))}
+    # Creating a thread writes its idea to knowledge, so the command needs the slot's store.
+    environment |= {key: value for key, value in knowledge.items()
+                    if key.startswith("SYSTEM_KNOWLEDGE_S3_")}
+    environment |= {"DATABASE_URL": f"{database}{separator}options=-c%20search_path%3D{schema}",
+                    "RUST_LOG": "off"}
+    command = ["cargo", "run", "--manifest-path", str(ROOT / "apps/studio/server/Cargo.toml"),
+               "--locked", "-q", "--", "threads", "create", thread["orgId"], thread["projectId"],
+               actor, thread["operationId"], thread["idea"]]
+    result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=1800)
+    _require(result.returncode == 0, f"studio threads create failed: {result.stderr.strip()[-2000:]}")
+    return json.loads(result.stdout)
+
+
+# Studio offers three tiers (migration 0161): Read only, Contributor and Admin. The cases keep
+# their earlier names as the tier each moved to, and "Viewer" is a custom role that may only
+# read, so a Viewer cannot comment (Read only can).
+TIERS = ("Admin", "Contributor", "Read only")
+EARLIER_NAMES = {"Organization administrator": "Admin", "Content steward": "Admin",
+                 "Editor": "Contributor", "Executor": "Contributor"}
+VIEWER_ROLE = {"name": "Viewer", "actions": ["read"]}
+
+
+def tier_roles(directory: dict) -> dict:
+    """The three tier roles by name, and the earlier names mapped to the tier each became."""
+    roles = {}
+    # The admin directory lists the tiers under `tiers`, apart from the custom `roles`.
+    for name in TIERS:
+        matching = [role for role in directory.get("tiers", []) if role["name"] == name]
+        _require(len(matching) == 1, f"Missing unique {name} tier role: {matching!r}")
+        roles[name] = matching[0]["id"]
+    return roles | {earlier: roles[tier] for earlier, tier in EARLIER_NAMES.items()}
+
+
+def case_roles(directory: dict, founder, admin: str) -> dict:
+    """The tier roles, and the read-only custom Viewer role, made once per organization."""
+    roles = tier_roles(directory)
+    viewer = [role for role in directory["roles"] if role["name"] == VIEWER_ROLE["name"] and not role.get("builtin")]
+    if viewer:
+        _require(len(viewer) == 1 and sorted(viewer[0]["actions"]) == VIEWER_ROLE["actions"],
+                 f"A custom Viewer role exists with other actions: {viewer!r}")
+        roles["Viewer"] = viewer[0]["id"]
+    else:
+        roles["Viewer"] = founder.json("POST", admin + "/roles", VIEWER_ROLE)["id"]
+    return roles
 
 
 def _require(ok: bool, message: str) -> None:
@@ -141,11 +202,7 @@ class StudioCase:
                                                 "session": session, "password": password}
         self.ari, self.sam = actors[self.actor_name], actors["Sam"]
         directory = self.founder.json("GET", self.admin)
-        self.roles = {}
-        for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
-            matching = [role for role in directory["roles"] if role["name"] == name and role["builtin"]]
-            _require(len(matching) == 1, f"Missing unique built-in {name} role: {matching!r}")
-            self.roles[name] = matching[0]["id"]
+        self.roles = case_roles(directory, self.founder, self.admin)
         admission = self._access(self.org)
         self.setup["admissionRootAccess"] = admission
         self.setup["admissionProjectAccess"] = self._access(self.project)
@@ -153,10 +210,10 @@ class StudioCase:
         for actor in actors.values():
             grants = [grant for grant in admission["grants"] if grant["subject_type"] == "user"
                       and grant["subject_id"] == actor["id"]]
-            expected = {self.roles["Editor"], self.roles["Executor"]}
-            _require(len(grants) == 2 and {g["role_id"] for g in grants} == expected
+            expected = {self.roles["Contributor"]}
+            _require(len(grants) == 1 and {g["role_id"] for g in grants} == expected
                      and all(g["resource_id"] == self.org and g["effect"] == "allow" for g in grants),
-                     f"Invitation did not produce exactly root Editor+Executor: {grants!r}")
+                     f"Invitation did not produce exactly a root Contributor grant: {grants!r}")
             for grant in grants:
                 result = self.founder.json("DELETE", self.admin + "/grants/" + grant["id"])
                 self.setup["revocations"].append({"grant": grant, "result": result})
@@ -187,7 +244,7 @@ class StudioCase:
                             "idea": "Discuss our checkout guidance: customers must sign in; guest checkout is not allowed.",
                             "operationId": "permission-thread-" + secrets.token_hex(16)}
             self.setup["threadInput"] = thread_input
-            self.setup["threadCreation"] = self.founder.json("POST", "/api/v1/threads", thread_input)
+            self.setup["threadCreation"] = create_thread(Path(state_dir), self.founder_session["user"]["id"], thread_input)
             self.thread = self.setup["threadCreation"]["id"]
         # Every knowledge baseline (this case, its Viewer subclass and PERM-08's base) is taken after seeding.
         self.setup["seedVocabulary"] = wait_for_seed_vocabulary(self.observer)
@@ -246,7 +303,10 @@ class StudioCase:
 
     def observe(self) -> dict:
         directory = self.founder.json("GET", self.admin)
-        accesses = {resource["id"]: self._access(resource["id"]) for resource in directory["resources"]}
+        # A person's private conversation with Chief is listed but its access is theirs alone;
+        # no case acts on conversations, so the snapshot leaves them out.
+        accesses = {resource["id"]: self._access(resource["id"]) for resource in directory["resources"]
+                    if resource.get("kind") != "conversation"}
         root = self._access(self.org)
         project = self._access(self.project)
         inventory = _success(self.observer, "read", path="knowledge?limit=500&proposed=any")
