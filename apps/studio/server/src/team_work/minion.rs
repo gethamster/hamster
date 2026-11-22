@@ -1136,7 +1136,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.
-            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',COALESCE(to_jsonb($2::text),workspace_observation->'draftCheckpoint','null')),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
+            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',COALESCE(to_jsonb($2::text),workspace_observation->'draftCheckpoint','null'))||jsonb_build_object('observedAt',now()),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
                 .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
         }

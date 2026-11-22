@@ -62,7 +62,7 @@ try {
     console.log('PASS zero: the empty list offers Start delivery, which fills the composer; who is involved lists the members.');
   }
 
-  // One delivery sandbox: its progress, its own change, and its question at the thread level.
+  // One delivery sandbox: its status and summary, its own change, and its question in the timeline.
   {
     await open(thread({ stage: 'Execution in progress', progress: 'Editing files', workspace: { phase: 'running', generation: 1 } }, {
       teamWork: {
@@ -75,17 +75,19 @@ try {
     assert.equal(await rows.count(), 2, 'The change and the sandbox');
     const change = rows.filter({ hasText: 'shop' });
     await change.getByText('Awaiting approval', { exact: true }).waitFor();
-    await change.getByText('From the delivery sandbox', { exact: true }).waitFor();
+    await change.getByText('shop · From the delivery sandbox', { exact: true }).waitFor();
     assert.equal(await change.locator('a', { hasText: 'Open' }).getAttribute('href'), '#releases?project=project&change=submission%3A1');
     const sandbox = rows.filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
-    await sandbox.getByText('Execution in progress · Editing files · Delivery sandbox available', { exact: true }).waitFor();
-    // The question is the thread's, not inside the sandbox's row.
-    const questions = detail.getByRole('region', { name: 'Questions' });
-    await questions.getByText('Which payment errors are worth a retry?').waitFor();
+    await sandbox.getByText('Working', { exact: true }).waitFor();
+    await sandbox.getByText('Editing files', { exact: true }).waitFor();
+    // The question is the thread's, in its timeline, not inside the sandbox's row.
+    const question = detail.locator('.timeline-event[data-kind="question"]');
+    await question.getByText('Which payment errors are worth a retry?').waitFor();
+    await question.getByText('Waiting for Owner').waitFor();
     assert.equal(await sandbox.getByText('Which payment errors are worth a retry?').count(), 0, 'Questions show at the thread level');
     assert.equal(await artifacts.getByText('Nothing produced yet.').count(), 0);
     await capture('one-sandbox');
-    console.log('PASS one sandbox: the change says it came from the delivery sandbox; the sandbox shows its progress; its question is at the thread level.');
+    console.log('PASS one sandbox: the change says it came from the delivery sandbox; the sandbox shows its status and summary; its question is in the timeline.');
   }
 
   // Knowledge only: its standing and a way to read it, with no sandbox and no change.
@@ -118,9 +120,9 @@ try {
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:2', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'held', branch: 'grace/retry-payments', requestedBy: 'Grace Hopper' }] },
       localSessions: [{ memberId: 'grace', name: 'Grace Hopper', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'grace/retry-payments' }],
     }));
-    const change = artifacts.getByRole('listitem').filter({ hasText: 'shop' });
+    const change = artifacts.getByRole('listitem').filter({ hasText: 'Retry payments' });
     await change.getByText('Needs attention', { exact: true }).waitFor();
-    await change.getByText('Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
+    await change.getByText('shop · Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
     assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'An outside change needs no sandbox');
     await involved.getByText('Participant · Working from a local session on shop grace/retry-payments', { exact: true }).waitFor();
     await capture('outside-change');

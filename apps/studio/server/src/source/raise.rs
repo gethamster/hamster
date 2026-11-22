@@ -218,10 +218,9 @@ async fn freeze(binding: &RepositoryBinding, raise: &Raise) -> AppResult<Frozen>
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
     let file_stats = match state {
-        "pending" => super::changes::our_git::file_stats(&checkout, &base, &head)
+        "pending" => super::changes::our_git::kept_stats(&checkout, &base, &head)
             .await
-            .ok()
-            .map(|files| json!({"base": base, "head": head, "files": files})),
+            .ok(),
         _ => None,
     };
     Ok(Frozen {

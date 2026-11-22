@@ -10182,6 +10182,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D16": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread page reads its messages among what happened, by time: its start from Chief, the delivery sandbox, questions, changes, knowledge and people joining.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "the-thread-tells-its-story"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D15": {
         "moves": [
           {

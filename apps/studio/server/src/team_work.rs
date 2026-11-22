@@ -387,7 +387,7 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
@@ -504,11 +504,16 @@ struct Submitter {
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The change's own summary, kept with its file counts (`our_git::kept_stats`).
+    subject: Option<String>,
+    raised_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    rejected_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -519,6 +524,10 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
+            subject: row.get("subject"),
+            raised_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+            rejected_at: row.get("rejected_at"),
         })
         .collect())
 }
@@ -541,8 +550,20 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         if let Some(name) = &submission.approved_by {
             change["approvedBy"] = json!(name);
         }
-        if let Some(at) = submission.approved_at {
-            change["approvedAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        let at = |at: chrono::DateTime<chrono::Utc>| {
+            json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        if let Some(approved) = submission.approved_at {
+            change["approvedAt"] = at(approved);
+        }
+        // When the change was raised and last moved, for the thread page's timeline.
+        change["raisedAt"] = at(submission.raised_at);
+        change["updatedAt"] = at(submission.updated_at);
+        if let Some(rejected) = submission.rejected_at {
+            change["rejectedAt"] = at(rejected);
+        }
+        if let Some(subject) = &submission.subject {
+            change["subject"] = json!(subject);
         }
     }
 }
@@ -1588,7 +1609,8 @@ pub(crate) async fn native(
                 ));
             }
         }
-        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision});
+        // observedAt: when this phase was reported, which the thread page's timeline shows.
+        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision,"observedAt":chrono::Utc::now()});
         sqlx::query(
             "UPDATE team_work SET workspace_observation=$2,state=CASE WHEN state='ready' AND $2->>'phase'='active' THEN 'running' ELSE state END,updated_at=now() WHERE thread_id=$1",
         )
@@ -1910,7 +1932,7 @@ pub(crate) async fn delegate(
         return receipt(state, row.get("thread_id"), true).await;
     }
     if !start_delivery {
-        return record_only(state, &grant, op, title).await;
+        return record_only(state, &grant, conversation, op, title).await;
     }
     let (binding, work) = scoped_work(
         state,
@@ -2133,9 +2155,12 @@ pub(crate) async fn start_in_thread(
 /// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the
 /// member's own client would. `team_delegations` names delivery work, so nothing is recorded
 /// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
+/// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
+/// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
 async fn record_only(
     state: &AppState,
     grant: &agent_access::Grant,
+    conversation: Uuid,
     op: &str,
     title: &str,
 ) -> AppResult<Value> {
@@ -2157,6 +2182,14 @@ async fn record_only(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
+    // Once per thread: a retry returns the same thread and records nothing more.
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(thread)
+        .bind(json!({"conversationId": conversation}))
+        .execute(&state.pool)
+        .await?;
     receipt(state, thread, false).await
 }
 
@@ -2954,12 +2987,20 @@ mod tests {
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
+                subject: None,
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
             },
             Submitter {
                 head: "6f795290".into(),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
+                subject: Some("feat(studio): name who merged".into()),
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
             },
         ];
         let mut changes = vec![
@@ -2970,6 +3011,9 @@ mod tests {
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
+        // The thread page's timeline places and names the change by these.
+        assert_eq!(changes[0]["raisedAt"], "2026-11-11T00:54:00Z");
+        assert_eq!(changes[0]["subject"], "feat(studio): name who merged");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
     }

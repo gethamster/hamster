@@ -14,11 +14,11 @@ export type KnowledgeArtifact = {
   href: string | null;
   proposal: KnowledgeProposal | null;
 };
-export type ChangeArtifact = { kind: 'change'; key: string; title: string; state: string; label: string; origin: ChangeOrigin; href: string };
-export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; progress: string | null; workspace: string | null; href: string | null; linkLabel: string | null };
+export type ChangeArtifact = { kind: 'change'; key: string; title: string; meta: string; state: string; label: string; origin: ChangeOrigin; href: string };
+export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; status: string | null; summary: string | null; report: string | null; href: string | null; linkLabel: string | null };
 export type ThreadArtifact = KnowledgeArtifact | ChangeArtifact | SandboxArtifact;
 
 export function changeOrigin(change: { sourceBranch?: string | null; branch?: string | null; raisedBy?: string | null; requestedBy?: string | null }): ChangeOrigin;
-export function threadArtifacts(thread: Pick<ThreadDetail, 'id' | 'projectId' | 'records' | 'knowledgeProposals' | 'teamWork'>): ThreadArtifact[];
+export function threadArtifacts(thread: Pick<ThreadDetail, 'id' | 'projectId' | 'records' | 'knowledgeProposals' | 'teamWork'> & { title?: string }): ThreadArtifact[];
 export function roleWords(role: string): string;
 export function involvedPeople(thread: Pick<ThreadDetail, 'members'> & { localSessions?: LocalSession[] | unknown }): { id: string; name: string; detail: string }[];
