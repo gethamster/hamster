@@ -1,0 +1,168 @@
+//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyses each new
+//! Signals incident of the project through that member's own agent connection, as the
+//! operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the projects it names. It
+//! records each incident on its issue's thread and starts no work.
+use super::{private, worker};
+use crate::{
+    AppState, agent_access,
+    auth::CurrentUser,
+    error::{AppError, AppResult},
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    response::Response,
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
+
+fn operator_set(project: Uuid) -> AppResult<bool> {
+    Ok(worker::configured()
+        .map_err(AppError::Internal)?
+        .contains_key(&project))
+}
+
+/// The project's hand-off: off, the operator's, or a member's, with whether its connection
+/// still reaches the project.
+pub(super) async fn read(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(view(&state, user.user_id, org, project).await?))
+}
+
+async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "read").await?;
+    let can_manage = state
+        .authz
+        .check(actor, org, project, "manage_access")
+        .await
+        .is_ok();
+    if operator_set(project)? {
+        return Ok(json!({"on":true,"operator":true,"canManage":false}));
+    }
+    type Row = (Uuid, String, DateTime<Utc>, Uuid, String, DateTime<Utc>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT c.id,c.label,c.expires_at,s.updated_by,u.name,s.updated_at
+         FROM signals_discovery_settings s
+         JOIN agent_connections c ON c.id=s.grant_id JOIN users u ON u.id=s.updated_by
+         WHERE s.project_id=$1 AND s.org_id=$2",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((connection, label, expires_at, by, name, at)) = row else {
+        return Ok(json!({"on":false,"canManage":can_manage}));
+    };
+    let active = agent_access::active_grant(state, connection, project)
+        .await
+        .is_ok();
+    Ok(json!({
+        "on":true,"operator":false,"canManage":can_manage,"active":active,
+        "turnedOnBy":{"id":by,"name":name,"at":at},
+        "connection":{"id":connection,"label":label,"expiresAt":expires_at},
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TurnOn {
+    connection_id: Uuid,
+}
+
+/// Turns the hand-off on with one of the caller's own live agent connections that reaches
+/// the project. The caller manages the project's access, may create its threads and run its
+/// agents, and the project has telemetry. Another member's save takes the hand-off over.
+pub(super) async fn turn_on(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<TurnOn>,
+) -> AppResult<Response> {
+    let actor = user.user_id;
+    crate::telemetry::scope(&state, actor, org, project, true).await?;
+    for action in ["create", "execute"] {
+        state.authz.check(actor, org, project, action).await?;
+    }
+    if operator_set(project)? {
+        return Err(AppError::Conflict(OPERATOR_SET.into()));
+    }
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT actor_id FROM agent_connections WHERE id=$1 AND org_id=$2")
+            .bind(input.connection_id)
+            .bind(org)
+            .fetch_optional(&state.pool)
+            .await?;
+    if owner != Some(actor) {
+        return Err(AppError::Invalid(
+            "Choose one of your own agent connections.".into(),
+        ));
+    }
+    let grant = agent_access::active_grant(&state, input.connection_id, project)
+        .await
+        .map_err(|_| {
+            AppError::Invalid(
+                "That agent connection has ended or does not reach this project. Choose another."
+                    .into(),
+            )
+        })?;
+    sqlx::query(
+        "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
+         VALUES($1,$2,$3,$4)
+         ON CONFLICT (project_id) DO UPDATE
+         SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now()",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(grant.id)
+    .bind(actor)
+    .execute(&state.pool)
+    .await?;
+    Ok(private(view(&state, actor, org, project).await?))
+}
+
+/// Turns the hand-off off. Its cursor goes, so turning it on again starts at the current
+/// Signals event, and incidents still waiting for analysis or a thread end with it.
+pub(super) async fn turn_off(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let actor = user.user_id;
+    state
+        .authz
+        .check(actor, org, project, "manage_access")
+        .await?;
+    if operator_set(project)? {
+        return Err(AppError::Conflict(OPERATOR_SET.into()));
+    }
+    let mut tx = state.pool.begin().await?;
+    let removed =
+        sqlx::query("DELETE FROM signals_discovery_settings WHERE project_id=$1 AND org_id=$2")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if removed > 0 {
+        sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET state='failed',analysis_input=NULL
+             WHERE project_id=$1 AND state IN ('pending','thread_pending')",
+        )
+        .bind(project)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(private(view(&state, actor, org, project).await?))
+}
