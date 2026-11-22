@@ -106,6 +106,14 @@ can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` 
 to receive tool and product feedback relayed from other installations.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
+Each report in that project, including one relayed from another installation, is also
+queued for the project's Discovery, like project feedback. When the project has Discovery
+on (a member's **Incident hand-off**, or an entry in
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`), Discovery analyses it and proposes a suggested
+Thread; otherwise the queued report waits and **Feedback** still lists it. Neither starts
+work: a member starts the Thread. A report can then be started twice, once from
+**Feedback** and once from its suggestion; both carry the same `feedbackId`.
+
 ## Platform Operations in Foundry
 
 The platform receives aggregate reports from Hamster installations and stores

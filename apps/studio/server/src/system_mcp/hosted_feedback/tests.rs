@@ -261,10 +261,18 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
             )
             .await?;
 
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_events")
-                .fetch_one(&pool)
-                .await?;
-            assert_eq!(count, 3);
+            let counts: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT producer, count(*) FROM intelligence_events GROUP BY producer ORDER BY producer",
+            )
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(
+                counts,
+                vec![
+                    (maintenance::PRODUCER.to_owned(), 3),
+                    ("studio:signals.feedback".to_owned(), 3)
+                ]
+            );
             anyhow::Ok(())
         };
         TEST_MAINTENANCE_PROJECT
@@ -316,12 +324,15 @@ async fn postgres_hosted_feedback_receiver_keeps_one_receipt_across_concurrency_
                 Err(Refusal::Conflict)
             ));
         }
-        let event: (Uuid,Uuid,Value) = sqlx::query_as("SELECT id, resource_id, payload FROM intelligence_events")
-            .fetch_one(&pool).await?;
+        let event: (Uuid,Uuid,Value) = sqlx::query_as("SELECT id, resource_id, payload FROM intelligence_events WHERE producer=$1")
+            .bind(maintenance::PRODUCER).fetch_one(&pool).await?;
         assert_eq!(event.1,owner.project_id);
         assert_eq!(event.2["evidence"]["operation"],"read threads/<threadId>");
         assert_eq!(event.2["evidence"]["sourceRevision"],"abc123");
-        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM intelligence_events").fetch_one(&pool).await?,1);
+        let intake: (Uuid,Value) = sqlx::query_as("SELECT resource_id, payload FROM intelligence_events WHERE producer='studio:signals.feedback' AND direction='inbox' AND state='queued'")
+            .fetch_one(&pool).await?;
+        assert_eq!(intake, (owner.project_id, json!({"title":"Tool feedback","summary":"A report about a tool.","evidence":event.2["evidence"]})));
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM intelligence_events").fetch_one(&pool).await?,2);
         TEST_MAINTENANCE_PROJECT.scope(target, async {
             let items = maintenance::list(&state,owner.actor_id,owner.org_id,owner.project_id).await?;
             assert_eq!(items[0]["installationId"],"verified-installation");
@@ -341,6 +352,88 @@ async fn postgres_hosted_feedback_receiver_keeps_one_receipt_across_concurrency_
         }).await?;
         Ok(())
     }).await
+}
+
+/// Every report the maintenance project keeps also waits in its Discovery queue: a product
+/// report made here, and tool, product and account reports relayed from hosted instances. A
+/// replay adds neither event again. With no Discovery grant nothing reads the queue, and the
+/// Feedback list still shows every report.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_every_maintenance_report_also_waits_for_discovery_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("hosted_feedback_discovery", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Maintenance").await?;
+        let local = member(&state, "Local").await?;
+        let target = Some(owner.project_id);
+        let mut product = body("hosted-team");
+        product["about"] = json!("product");
+        let account = user_body("user_1", "product");
+        let relayed = [body("hosted-team"), product, account];
+        TEST_MAINTENANCE_PROJECT
+            .scope(target, async {
+                let input = json!({"kind":"broken","body":"Search misses documents."});
+                let report = || crate::system_mcp::feedback::request_supabuild(&input).unwrap();
+                let kept =
+                    crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
+                for delivery in &relayed {
+                    post(&state, target, delivery, Some(SECRET)).await.unwrap();
+                }
+                let events = || async {
+                    let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+                        "SELECT producer, direction, state, payload FROM intelligence_events
+                     WHERE resource_id=$1 ORDER BY producer, cursor",
+                    )
+                    .bind(owner.project_id)
+                    .fetch_all(&pool)
+                    .await?;
+                    anyhow::Ok(rows)
+                };
+                let first = events().await?;
+                let (lists, intakes): (Vec<_>, Vec<_>) =
+                    first.iter().partition(|row| row.0 == maintenance::PRODUCER);
+                assert_eq!((lists.len(), intakes.len()), (4, 4), "{first:?}");
+                for (list, intake) in lists.iter().zip(&intakes) {
+                    assert_eq!((intake.1.as_str(), intake.2.as_str()), ("inbox", "queued"));
+                    assert_eq!(intake.3["evidence"], list.3["evidence"]);
+                    let about = list.3["evidence"]["about"].as_str().unwrap_or("tool");
+                    let (title, summary) = if about == "product" {
+                        (About::Product.title(), About::Product.summary())
+                    } else {
+                        (About::Tool.title(), About::Tool.summary())
+                    };
+                    assert_eq!(
+                        (&intake.3["title"], &intake.3["summary"]),
+                        (&json!(title), &json!(summary))
+                    );
+                }
+
+                let again =
+                    crate::system_mcp::feedback::record(&state, &local, None, report()).await?;
+                assert_eq!(
+                    (&again["feedbackId"], &again["replayed"]),
+                    (&kept["feedbackId"], &json!(true))
+                );
+                for delivery in &relayed {
+                    post(&state, target, delivery, Some(SECRET)).await.unwrap();
+                }
+                assert_eq!(events().await?, first);
+
+                let items =
+                    maintenance::list(&state, owner.actor_id, owner.org_id, owner.project_id)
+                        .await?;
+                assert_eq!(items.as_array().unwrap().len(), 4, "{items}");
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM signals_discovery_jobs")
+                        .fetch_one(&pool)
+                        .await?,
+                    0
+                );
+                anyhow::Ok(())
+            })
+            .await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -497,9 +590,11 @@ async fn postgres_hosted_feedback_receiver_stores_and_shows_the_text_as_written(
         report["reportedText"] = json!(written);
         let target = Some(owner.project_id);
         post(&state, target, &report, Some(SECRET)).await.unwrap();
-        let stored: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events")
-            .fetch_one(&pool)
-            .await?;
+        let stored: Value = sqlx::query_scalar(
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools'",
+        )
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(stored["evidence"]["body"], written);
         TEST_MAINTENANCE_PROJECT
             .scope(target, async {
@@ -526,7 +621,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         let again = post(&state, target, &today, Some(SECRET)).await.unwrap();
         assert_eq!(again.received_at, first.received_at);
         let stored: Value = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools' AND operation_id=$1",
         )
         .bind(format!("hosted-tool-feedback:hosted-team:{}", first.report_id))
         .fetch_one(&pool)
@@ -540,7 +635,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         let replay = post(&state, target, &with_about, Some(SECRET)).await.unwrap();
         assert_eq!(replay.received_at, accepted.received_at);
         let stored: Value = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools' AND operation_id=$1",
         )
         .bind(format!("hosted-tool-feedback:hosted-team:{}", accepted.report_id))
         .fetch_one(&pool)
@@ -551,7 +646,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         as_tool["about"] = json!("tool");
         let named = post(&state, target, &as_tool, Some(SECRET)).await.unwrap();
         let stored: Value = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools' AND operation_id=$1",
         )
         .bind(format!("hosted-tool-feedback:hosted-team:{}", named.report_id))
         .fetch_one(&pool)
@@ -570,7 +665,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         let again = post(&state, target, &omitted, Some(SECRET)).await.unwrap();
         assert_eq!(again.received_at, original.received_at);
         let stored: Value = sqlx::query_scalar(
-            "SELECT payload FROM intelligence_events WHERE operation_id=$1",
+            "SELECT payload FROM intelligence_events WHERE producer='studio:feedback.tools' AND operation_id=$1",
         )
         .bind(format!("hosted-tool-feedback:hosted-team:{}", original.report_id))
         .fetch_one(&pool)
@@ -618,7 +713,7 @@ async fn postgres_hosted_feedback_receiver_stores_about_and_a_user_sender() -> a
         let replay = post(&state, target, &user, Some(SECRET)).await.unwrap();
         assert_eq!((replay.report_id, replay.received_at), (sent.report_id, sent.received_at));
         let row: (String, String, Value) = sqlx::query_as(
-            "SELECT thread_key, operation_id, payload FROM intelligence_events WHERE operation_id=$1",
+            "SELECT thread_key, operation_id, payload FROM intelligence_events WHERE producer='studio:feedback.tools' AND operation_id=$1",
         )
         .bind(format!("hosted-tool-feedback:user:user_1:{}", sent.report_id))
         .fetch_one(&pool)
