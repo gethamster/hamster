@@ -75,7 +75,10 @@ pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
 
 /// Whether `thread`'s work has ended with its change merged (`CHANGE_MERGED`), as its
 /// status reads it. False for a thread with no work.
-pub(crate) async fn change_merged(conn: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<bool> {
+pub(crate) async fn change_merged(
+    conn: impl sqlx::PgExecutor<'_>,
+    thread: Uuid,
+) -> AppResult<bool> {
     let merged: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT w.state IN {ENDED} AND {CHANGE_MERGED} FROM team_work w WHERE w.thread_id=$1"
     ))
