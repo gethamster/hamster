@@ -177,7 +177,16 @@ pub(crate) async fn projections_in_tx(
 )> {
     let facts = signals(conn, threads).await?;
     let now = chrono::Utc::now();
-    Ok(facts
+    let without_work: Vec<Uuid> = threads
+        .iter()
+        .copied()
+        .filter(|thread| !facts.contains_key(thread))
+        .collect();
+    let outside = outside_attention::outside(conn, &without_work).await?;
+    let (mut attention, activity): (
+        std::collections::HashMap<Uuid, Value>,
+        std::collections::HashMap<Uuid, Value>,
+    ) = facts
         .into_iter()
         .map(|(thread, facts)| {
             (
@@ -185,7 +194,13 @@ pub(crate) async fn projections_in_tx(
                 (thread, derive_activity(&facts, now)),
             )
         })
-        .unzip())
+        .unzip();
+    // A thread with no delegated work reads as its outside changes and knowledge; it has no
+    // activity of its own.
+    attention.extend(outside.into_iter().filter_map(|(thread, outside)| {
+        outside_attention::derive_outside(&outside, viewer).map(|value| (thread, value))
+    }));
+    Ok((attention, activity))
 }
 
 /// Backend outcomes and required execution questions participate in the same precedence.
@@ -478,6 +493,9 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
         text
     }
 }
+
+#[path = "outside_attention.rs"]
+mod outside_attention;
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]
