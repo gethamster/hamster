@@ -1091,7 +1091,7 @@ impl Authorization {
         Ok(values)
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
-        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_tenant_id,p.backend_project_id,p.archived_at IS NOT NULL AS archived,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
+        let rows=sqlx::query(&format!("SELECT p.id,p.org_id,p.name,p.archived_at IS NOT NULL AS archived,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git,{} JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500",studio_core::project_bindings::SCOPE_COLUMNS)).bind(user).fetch_all(&self.pool).await?;
         // Sign-in never depends on telemetry configuration: an unreadable value only leaves
         // projects without a telemetry scope from the instance.
         let instance = InstanceSignals::configured().unwrap_or_else(|error| {
@@ -1110,8 +1110,14 @@ impl Authorization {
             }
             let backend_project: Option<String> = r.get("backend_project_id");
             let tenant = r.get("backend_tenant_id");
-            let telemetry =
-                InstanceSignals::scope(instance.as_ref(), org, id, tenant, backend_project.clone());
+            let telemetry = InstanceSignals::scope(
+                instance.as_ref(),
+                org,
+                id,
+                studio_core::project_bindings::stored(&r),
+                tenant,
+                backend_project.clone(),
+            );
             let can_manage_access = permissions.allows("manage_access");
             let can_manage_source = permissions.allows("git_merge");
             values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"telemetryConfigured":telemetry.is_ok(),"canReadGit":r.get::<bool,_>("can_read_git"),"canManageAccess":can_manage_access,"canManageSource":can_manage_source,"archived":r.get::<bool,_>("archived")}))

@@ -2511,6 +2511,17 @@ CREATE TABLE public.project_snapshots (
 );
 
 --
+-- Name: project_telemetry_scopes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_telemetry_scopes (
+    project_id uuid NOT NULL,
+    backend_tenant_id text NOT NULL,
+    backend_project_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_variables; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4913,6 +4924,20 @@ ALTER TABLE ONLY public.project_snapshot_trials
 
 ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_pkey PRIMARY KEY (project_id, runtime);
+
+--
+-- Name: project_telemetry_scopes project_telemetry_scopes_backend_tenant_id_backend_project__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_backend_tenant_id_backend_project__key UNIQUE (backend_tenant_id, backend_project_id);
+
+--
+-- Name: project_telemetry_scopes project_telemetry_scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: project_variables project_variables_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7826,6 +7851,13 @@ ALTER TABLE ONLY public.project_snapshots
 
 ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_telemetry_scopes project_telemetry_scopes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: project_variables project_variables_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -34,8 +34,9 @@ operator grant. A project with no connection uses this instance's own Signals
 connection, the `system-operations` entry of `STUDIO_BACKEND_CREDENTIALS_JSON`, when
 that entry belongs to the project's organization: its Signals project is the Studio
 project's UUID under the entry's tenant, so each project reads only its own telemetry.
-A project that later gets its own repository connection reads telemetry from that
-connection's Signals project from then on; what it sent before stays under its own ID.
+Once such a project issues its first application credential, Studio keeps that scope
+(`project_telemetry_scopes`), so a repository connected later does not move its
+telemetry away from the credentials already writing there.
 In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use

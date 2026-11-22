@@ -15,7 +15,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -70,20 +69,7 @@ pub(crate) async fn scope(
             if manage { "manage_access" } else { "read" },
         )
         .await?;
-    let row = sqlx::query(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(project)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    crate::integrations::telemetry_scope(
-        org,
-        project,
-        row.get("backend_tenant_id"),
-        row.get("backend_project_id"),
-    )
+    crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 fn private(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
@@ -220,7 +206,9 @@ async fn create(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Create>,
 ) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    scope(&state, user.user_id, org, project, true).await?;
+    let (tenant, backend) =
+        crate::integrations::issue_telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let thread = crate::workspace::create_thread_as(

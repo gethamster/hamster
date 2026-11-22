@@ -410,6 +410,38 @@ async fn postgres_a_project_without_a_connection_has_telemetry_through_the_insta
             "{connected}"
         );
 
+        // F: connecting a repository after a credential was issued keeps the project's
+        // telemetry where that credential writes: the instance's tenant and its own UUID.
+        let stored: (String, String) = sqlx::query_as(
+            "SELECT backend_tenant_id,backend_project_id FROM project_telemetry_scopes WHERE project_id=$1",
+        )
+        .bind(first.parse::<Uuid>()?)
+        .fetch_one(&state.pool)
+        .await?;
+        assert_eq!(stored, (WORKSPACE.to_owned(), first.clone()));
+        let (status, records) = browser
+            .get(&format!("{}?view=credentials", telemetry(&first)))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{records}");
+        assert_eq!(records["items"][0]["project_id"], first.as_str(), "{records}");
+        let read = fixture
+            .seen
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("a Signals read");
+        assert!(read.query.contains(&format!("project_id={first}")), "{read:?}");
+        assert_eq!(
+            (read.tenant.as_str(), read.token.as_str()),
+            (WORKSPACE, INSTANCE_TOKEN)
+        );
+        let entry = browser.session_project(&first).await?;
+        assert_eq!(
+            (entry["executionConfigured"].clone(), entry["telemetryConfigured"].clone()),
+            (json!(true), json!(true))
+        );
+
         // C: a project of another organization than the entry's, or no entry, has no scope.
         for instance in [Some(Uuid::new_v4()), None] {
             configure(instance, org);

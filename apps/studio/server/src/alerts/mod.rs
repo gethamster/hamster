@@ -152,7 +152,7 @@ async fn authorize(state: &AppState, actor: Uuid, input: &Definition) -> AppResu
 }
 
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    let projects = sqlx::query("SELECT id,org_id,name,backend_tenant_id,backend_project_id FROM projects WHERE archived_at IS NULL AND authz_permission_valid(org_id,$1,id,'manage_access',false,ARRAY[]::uuid[]) ORDER BY name,id LIMIT 200")
+    let projects = sqlx::query(&format!("SELECT p.id,p.org_id,p.name,{} WHERE p.archived_at IS NULL AND authz_permission_valid(p.org_id,$1,p.id,'manage_access',false,ARRAY[]::uuid[]) ORDER BY p.name,p.id LIMIT 200", studio_core::project_bindings::SCOPE_COLUMNS))
         .bind(user.user_id).fetch_all(&state.pool).await?;
     // As the session does: an unreadable value only leaves projects without telemetry.
     let instance = InstanceSignals::configured().unwrap_or_else(|error| {
@@ -167,6 +167,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
             instance.as_ref(),
             org,
             id,
+            studio_core::project_bindings::stored(&p),
             p.get("backend_tenant_id"),
             p.get("backend_project_id"),
         );
