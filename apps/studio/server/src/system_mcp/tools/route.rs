@@ -330,7 +330,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 104] = [
+pub(super) static ROUTES: [Route; 105] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -560,6 +560,18 @@ pub(super) static ROUTES: [Route; 104] = [
         ..base(
             &[Seg::Lit("feedback"), Seg::Lit("tools")],
             crate::system_mcp::feedback::TOOLS_OPERATION,
+        )
+    },
+    // A person's words about Supabuild itself. No tool, image, or key: the same words
+    // within a day are recorded once, and the hourly limit is separate from tool reports.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("supabuild")],
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
         )
     },
     Route {
