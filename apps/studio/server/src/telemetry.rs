@@ -15,12 +15,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
 mod browse;
 mod installation;
+#[cfg(test)]
+mod instance_scope_tests;
 mod signal_releases;
 
 pub(crate) use browse::{
@@ -69,18 +70,7 @@ pub(crate) async fn scope(
             if manage { "manage_access" } else { "read" },
         )
         .await?;
-    let row = sqlx::query(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(project)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(
-        row.get("backend_tenant_id"),
-        row.get("backend_project_id"),
-    )
+    crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 fn private(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
@@ -217,7 +207,9 @@ async fn create(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Create>,
 ) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    scope(&state, user.user_id, org, project, true).await?;
+    let (tenant, backend) =
+        crate::integrations::issue_telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let thread = crate::workspace::create_thread_as(
@@ -272,15 +264,10 @@ pub(crate) async fn revoke_credential(
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let id = credential.to_string();
-    let record = client
+    // The read refuses a credential that is not this project's (`signals_scope`).
+    client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
-    if record["project_id"] != backend
-        || record["tenant_id"] != tenant
-        || record["scope"] != "product"
-    {
-        return Err(AppError::Forbidden);
-    }
     client
         .signals(
             &backend,
@@ -388,14 +375,10 @@ pub(crate) async fn issue(
     issue: Uuid,
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
-    let data = Clients::configured(org)?
+    Clients::configured(org)?
         .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
-        .await?;
-    if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
-        return Err(AppError::Forbidden);
-    }
-    Ok(data)
+        .await
 }
 
 async fn issue_detail(
@@ -421,12 +404,10 @@ pub(crate) async fn close(
     let (tenant, backend) = scope(state, actor, org, project, true).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     let id = incident.to_string();
-    let record = client
+    // The read refuses an incident that is not this project's (`signals_scope`).
+    client
         .signals_read(&backend, &tenant, &["v1", "incidents", &id])
         .await?;
-    if record["tenant_id"] != tenant || record["project_id"] != backend {
-        return Err(AppError::Forbidden);
-    }
     client
         .signals(
             &backend,

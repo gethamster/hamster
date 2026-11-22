@@ -466,15 +466,17 @@ pub(super) async fn project_binding(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<(String, String)> {
-    let binding: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL",
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
     )
     .bind(project)
     .bind(org)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    crate::integrations::required_project_binding(binding.0, binding.1)
+    .fetch_one(&state.pool)
+    .await?;
+    if !live {
+        return Err(AppError::NotFound);
+    }
+    crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
 
 async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResult<Option<Job>> {

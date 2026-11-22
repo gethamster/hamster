@@ -45,19 +45,13 @@ pub async fn execute(
             .check(*actor, context.organization_id, project, "read")
             .await?;
     }
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(project)
-    .bind(context.organization_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::Forbidden)?;
-    let (tenant, backend) = crate::integrations::required_project_binding(
-        row.get("backend_tenant_id"),
-        row.get("backend_project_id"),
-    )?;
+    let (tenant, backend) =
+        crate::integrations::telemetry_scope(&state.pool, context.organization_id, project)
+            .await
+            .map_err(|error| match error {
+                AppError::NotFound => AppError::Forbidden,
+                error => error,
+            })?;
     let client = crate::integrations::clients::Clients::configured(context.organization_id)?
         .within_signals_project(project);
     if input.action == "errors" {

@@ -20,6 +20,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
+use studio_core::project_bindings::InstanceSignals;
 use uuid::Uuid;
 
 pub use worker::start;
@@ -151,23 +152,33 @@ async fn authorize(state: &AppState, actor: Uuid, input: &Definition) -> AppResu
 }
 
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    let projects = sqlx::query("SELECT id,org_id,name,backend_tenant_id,backend_project_id FROM projects WHERE archived_at IS NULL AND authz_permission_valid(org_id,$1,id,'manage_access',false,ARRAY[]::uuid[]) ORDER BY name,id LIMIT 200")
+    let projects = sqlx::query(&format!("SELECT p.id,p.org_id,p.name,{} WHERE p.archived_at IS NULL AND authz_permission_valid(p.org_id,$1,p.id,'manage_access',false,ARRAY[]::uuid[]) ORDER BY p.name,p.id LIMIT 200", studio_core::project_bindings::SCOPE_COLUMNS))
         .bind(user.user_id).fetch_all(&state.pool).await?;
+    // As the session does: an unreadable value only leaves projects without telemetry.
+    let instance = InstanceSignals::configured().unwrap_or_else(|error| {
+        tracing::warn!(%error, "Studio could not read this instance's Signals connection");
+        None
+    });
     let mut visible = Vec::new();
     for p in projects {
         let org: Uuid = p.get("org_id");
         let id: Uuid = p.get("id");
-        let configured = match (
-            p.get::<Option<String>, _>("backend_tenant_id"),
-            p.get::<Option<String>, _>("backend_project_id"),
-        ) {
-            (Some(tenant), Some(backend)) => Clients::configured(org)
+        let scope = InstanceSignals::scope(
+            instance.as_ref(),
+            org,
+            id,
+            studio_core::project_bindings::stored(&p),
+            p.get("backend_tenant_id"),
+            p.get("backend_project_id"),
+        );
+        let configured = match scope {
+            Ok((tenant, backend)) => Clients::configured(org)
                 .and_then(|c| {
                     c.within_signals_project(id)
                         .signals_read_enabled(&backend, &tenant)
                 })
                 .unwrap_or(false),
-            _ => false,
+            Err(_) => false,
         };
         if configured {
             visible.push(json!({"id":id,"orgId":org,"name":p.get::<String,_>("name")}));

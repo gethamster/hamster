@@ -5,7 +5,7 @@ use crate::{
     AppState,
     agent_access::Grant,
     error::{AppError, AppResult},
-    integrations::{clients::Clients, required_project_binding},
+    integrations::{clients::Clients, telemetry_scope},
     intelligence::events::{Envelope, enqueue_in_tx},
 };
 use chrono::Utc;
@@ -160,15 +160,9 @@ async fn prior_report<'e>(
 }
 
 async fn trace_link(state: &AppState, grant: &Grant, id: &str) -> Option<Value> {
-    let (tenant, project): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id, backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(grant.project_id)
-    .bind(grant.org_id)
-    .fetch_one(&state.pool)
-    .await
-    .ok()?;
-    let (tenant, project) = required_project_binding(tenant, project).ok()?;
+    let (tenant, project) = telemetry_scope(&state.pool, grant.org_id, grant.project_id)
+        .await
+        .ok()?;
     let client = Clients::configured(grant.org_id)
         .ok()?
         .within_signals_project(grant.project_id);

@@ -68,7 +68,7 @@ await page.route("**/api/**", route => reply(route, []));
 await page.route("**/auth/session", route => reply(route, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture",
   organizations: [{ id: "org-1", name: "Fixture" }],
-  projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project", maintenanceFeedback: true }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
+  projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", telemetryConfigured: true, maintenanceFeedback: true }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
 }));
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
 let savedAlert;
