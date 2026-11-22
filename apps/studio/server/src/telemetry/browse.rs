@@ -277,9 +277,7 @@ pub(crate) async fn work_for(
 ) -> AppResult<Value> {
     let link = crate::signal_discovery::incident_link(state, actor, org, project, id).await?;
     let analysis_outcome = link.analysis_outcome;
-    let shipping =
-        signal_releases::shipping_change(state, actor, org, project, &source_revisions(incident))
-            .await?;
+    let shipping = shipping_for(state, actor, org, project, incident).await?;
     let Some(thread) = link.thread_id else {
         return Ok(json!({
             "releases": [],
@@ -310,6 +308,18 @@ pub(crate) async fn work_for(
     }
 }
 
+/// The approved change that shipped this incident's source revisions, or `unknown`: what
+/// the Signals page shows and what Chief's analysis of the incident is given.
+pub(crate) async fn shipping_for(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    incident: &Value,
+) -> AppResult<Value> {
+    signal_releases::shipping_change(state, actor, org, project, &source_revisions(incident)).await
+}
+
 /// Hex source revisions on this incident's errors. Other identifiers are not revisions.
 fn source_revisions(incident: &Value) -> Vec<String> {
     let mut revisions = Vec::new();
@@ -324,16 +334,14 @@ fn source_revisions(incident: &Value) -> Vec<String> {
             let Some(revision) = error["source_revision"].as_str() else {
                 continue;
             };
-            if is_source_revision(revision) && !revisions.iter().any(|seen| seen == revision) {
+            if signal_releases::is_source_revision(revision)
+                && !revisions.iter().any(|seen| seen == revision)
+            {
                 revisions.push(revision.to_string());
             }
         }
     }
     revisions
-}
-
-fn is_source_revision(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 async fn incident_work(

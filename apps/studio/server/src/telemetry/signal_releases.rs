@@ -187,22 +187,11 @@ pub(super) async fn shipping_change(
     if revisions.is_empty() {
         return Ok(json!({"status": "unknown"}));
     }
-    let rows: Vec<Shipped> = sqlx::query_as(
-        "SELECT r.commit_sha, s.repository_id, s.thread_id, t.brief
-         FROM source_submissions s
-         JOIN source_merged_revisions r
-           ON r.project_id = s.project_id
-          AND r.provider = 'our_git'
-          AND r.repository_id = s.repository_id::text
-          AND r.approval_reference = 'our_git:' || s.id::text
-          AND r.commit_sha = s.merge_sha
-          AND r.tree_sha = s.tree_sha
-         JOIN workspace_threads t ON t.id = s.thread_id
-         WHERE s.project_id = $1
-           AND s.state = 'merged'
-           AND s.approved_by IS NOT NULL
-           AND r.commit_sha = ANY($2)",
-    )
+    let rows: Vec<Shipped> = sqlx::query_as(&format!(
+        "SELECT r.commit_sha,s.repository_id,s.thread_id,t.brief FROM {APPROVED_OUR_GIT}
+         JOIN workspace_threads t ON t.id=s.thread_id
+         WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND r.commit_sha=ANY($2)"
+    ))
     .bind(project)
     .bind(&revisions)
     .fetch_all(&state.pool)
@@ -257,9 +246,19 @@ pub(super) async fn shipping_change(
     }))
 }
 
-fn is_source_revision(value: &str) -> bool {
+/// A full Git object name, SHA-1 or SHA-256 hex. Release names and other labels are not.
+pub(crate) fn is_source_revision(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
+
+/// An approved Our Git merge: the merged submission, its ledger row, the commit, and the
+/// tree. The one rule both release readers share.
+const APPROVED_OUR_GIT: &str = "source_submissions s JOIN source_merged_revisions r
+    ON r.project_id=s.project_id AND r.provider='our_git' AND r.repository_id=s.repository_id::text
+    AND r.approval_reference='our_git:' || s.id::text AND r.commit_sha=s.merge_sha AND r.tree_sha=s.tree_sha";
+/// `APPROVED_OUR_GIT` rows of project `$1`.
+const APPROVED_OUR_GIT_IN_PROJECT: &str =
+    "s.project_id=$1 AND s.state='merged' AND s.approved_by IS NOT NULL";
 
 #[derive(sqlx::FromRow)]
 struct Shipped {
@@ -274,14 +273,11 @@ async fn approved_our_git(
     project: Uuid,
     thread: Uuid,
 ) -> AppResult<Vec<SourceRevision>> {
-    Ok(sqlx::query_as(
-        "SELECT r.repository_id,r.branch_ref,r.commit_sha,r.tree_sha
-         FROM source_submissions s JOIN source_merged_revisions r
-         ON r.project_id=s.project_id AND r.provider='our_git' AND r.repository_id=s.repository_id::text
-         AND r.approval_reference='our_git:' || s.id::text AND r.commit_sha=s.merge_sha AND r.tree_sha=s.tree_sha
-         WHERE s.project_id=$1 AND s.thread_id=$2 AND s.state='merged' AND s.approved_by IS NOT NULL
-         ORDER BY r.merged_at DESC,r.id LIMIT 20",
-    )
+    Ok(sqlx::query_as(&format!(
+        "SELECT r.repository_id,r.branch_ref,r.commit_sha,r.tree_sha FROM {APPROVED_OUR_GIT}
+         WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND s.thread_id=$2
+         ORDER BY r.merged_at DESC,r.id LIMIT 20"
+    ))
     .bind(project)
     .bind(thread)
     .fetch_all(&state.pool)
