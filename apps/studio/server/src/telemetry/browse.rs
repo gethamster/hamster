@@ -320,6 +320,18 @@ pub(crate) async fn shipping_for(
     signal_releases::shipping_change(state, actor, org, project, &source_revisions(incident)).await
 }
 
+/// When `thread`'s merged change landed, if every failing source revision on `incident` is
+/// a merge Studio recorded before it on that change's repository and branch: the fix has not
+/// reached the failing instances yet. None when Signals' evidence does not prove that.
+pub(crate) async fn fix_not_deployed(
+    state: &AppState,
+    project: Uuid,
+    thread: Uuid,
+    incident: &Value,
+) -> AppResult<Option<DateTime<Utc>>> {
+    signal_releases::merged_before_fix(state, project, thread, &source_revisions(incident)).await
+}
+
 /// Hex source revisions on this incident's errors. Other identifiers are not revisions.
 fn source_revisions(incident: &Value) -> Vec<String> {
     let mut revisions = Vec::new();
@@ -1033,6 +1045,31 @@ mod tests {
             assert_eq!(restricted["shipping"], json!({"status": "unknown"}));
             let authorized = work_for(&state, actor, org, project, incident, &evidence).await?;
             assert_eq!(authorized["shipping"], found["shipping"]);
+
+            // The fix has not reached the failing instances when every failing revision is a
+            // merge recorded before the thread's newest approved merge, on its repository and
+            // branch. Anything else proves nothing.
+            sqlx::query("UPDATE source_merged_revisions SET merged_at=now()-interval '1 day' WHERE commit_sha=$1")
+                .bind(&near)
+                .execute(&state.pool)
+                .await?;
+            let fixed_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                "SELECT merged_at FROM source_merged_revisions WHERE commit_sha=$1 AND provider='our_git'",
+            )
+            .bind(&shipped)
+            .fetch_one(&state.pool)
+            .await?;
+            let failing = |revisions: &[&str]| {
+                json!({"evidence": {"product": {"errors": revisions.iter()
+                    .map(|revision| json!({"source_revision": revision})).collect::<Vec<_>>()}}})
+            };
+            let not_deployed =
+                async |revisions: &[&str]| super::fix_not_deployed(&state, project, ship, &failing(revisions)).await;
+            assert_eq!(not_deployed(&[&near]).await?, Some(fixed_at));
+            assert_eq!(not_deployed(&[&near, &near]).await?, Some(fixed_at), "a repeated revision counts once");
+            assert_eq!(not_deployed(&[&near, &shipped]).await?, None, "an instance runs the fix");
+            assert_eq!(not_deployed(&[&github_only]).await?, None, "not an earlier merge on the fix's branch");
+            assert_eq!(not_deployed(&[]).await?, None, "no revision proves nothing");
 
             let deliveries: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM team_work")
                 .fetch_one(&state.pool)

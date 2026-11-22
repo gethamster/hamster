@@ -494,7 +494,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
             "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
-            "setup.updated": "A setup step finished in the browser or failed: GitHub, a coding subscription sign-in, or repositories. Always tell the person, as a Supabuild update.",
+            "setup.updated": "A setup step finished in the browser or failed: GitHub, a coding subscription sign-in, or repositories; or an incident on your Signals hand-off started no work or opened its issue's next thread. Always tell the person, as a Supabuild update.",
         },
         "steps": steps,
     });

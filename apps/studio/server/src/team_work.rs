@@ -5,6 +5,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::conversations,
     intelligence::ExecutionContext,
+    knowledge_files::acceptance::Channel,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -71,6 +72,21 @@ fn ended(state: &str) -> bool {
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
  (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
+
+/// Whether `thread`'s work has ended with its change merged (`CHANGE_MERGED`), as its
+/// status reads it. False for a thread with no work.
+pub(crate) async fn change_merged(
+    conn: impl sqlx::PgExecutor<'_>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let merged: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT w.state IN {ENDED} AND {CHANGE_MERGED} FROM team_work w WHERE w.thread_id=$1"
+    ))
+    .bind(thread)
+    .fetch_optional(conn)
+    .await?;
+    Ok(merged.unwrap_or(false))
+}
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -1945,42 +1961,17 @@ pub(crate) async fn delegate(
     if !start_delivery {
         return record_only(state, &grant, conversation, op, title).await;
     }
-    // A small, clear request is its own scope: System publishes it as the
-    // member's proposal and accepts it with their approve authority, keeping the
-    // accepted-scope record delivery binds to. Replays reuse the same document.
-    // `lead` opens the minion's task. A request that became its own scope document is
-    // named by its title only: the document on disk already carries the message, and the
-    // minion reads it there instead of a second, possibly drifting, copy.
-    let (scope, request, lead) = match scope {
-        Some(scope) => {
-            crate::knowledge_files::request_scope::accept_authored(
-                state,
-                &grant,
-                scope,
-                &format!("{conversation}:{op}"),
-            )
-            .await?;
-            (scope, format!("{title}\n{message}"), message.to_owned())
-        }
-        None => (
-            crate::knowledge_files::request_scope::accepted(
-                state,
-                &grant,
-                &format!("{conversation}:{op}"),
-                title,
-                message,
-            )
-            .await?,
-            // The scope document already carries the message.
-            title.to_owned(),
-            title.to_owned(),
-        ),
-    };
-    let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
-    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
-        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
-    binding["references"] =
-        json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
+    let (binding, work) = scoped_work(
+        state,
+        &grant,
+        &format!("{conversation}:{op}"),
+        title,
+        message,
+        scope,
+        &references,
+        Channel::Studio,
+    )
+    .await?;
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -1999,6 +1990,66 @@ pub(crate) async fn delegate(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
+    external(
+        state,
+        &grant,
+        "team.start",
+        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&binding)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    receipt(state, thread, false).await
+}
+
+/// The accepted scope's knowledge binding and the delivery task bound to it: the steps
+/// Chief's delegation and a Signals incident's start share. `key` identifies the request.
+#[allow(clippy::too_many_arguments)]
+async fn scoped_work(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    title: &str,
+    message: &str,
+    scope: Option<Uuid>,
+    references: &[Uuid],
+    channel: Channel,
+) -> AppResult<(Value, String)> {
+    // A small, clear request is its own scope: System publishes it as the
+    // member's proposal and accepts it with their approve authority, recorded under
+    // `channel`, keeping the accepted-scope record delivery binds to. Replays reuse the
+    // same document.
+    // `lead` opens the minion's task. A request that became its own scope document is
+    // named by its title only: the document on disk already carries the message, and the
+    // minion reads it there instead of a second, possibly drifting, copy.
+    let (scope, request, lead) = match scope {
+        Some(scope) => {
+            crate::knowledge_files::request_scope::accept_authored(state, grant, scope, key)
+                .await?;
+            (scope, format!("{title}\n{message}"), message.to_owned())
+        }
+        None => (
+            crate::knowledge_files::request_scope::accepted(
+                state, grant, key, title, message, channel,
+            )
+            .await?,
+            // The scope document already carries the message.
+            title.to_owned(),
+            title.to_owned(),
+        ),
+    };
+    let mut binding = crate::knowledge_files::context::bind(state, grant, scope, &request).await?;
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
+        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
+    binding["references"] =
+        json!(knowledge_bundle::pin(state, grant.project_id, revision, references).await?);
     let pins = |key: &str| {
         binding[key]
             .as_array()
@@ -2035,23 +2086,97 @@ pub(crate) async fn delegate(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
-    external(
+    Ok((binding, work))
+}
+
+/// What [`start_in_thread`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ThreadStart {
+    Started,
+    /// The thread already has work, which a thread holds at most one of.
+    AlreadyHasWork,
+    /// The grant's member lacks this permission on the project, which drafting (`edit`) or
+    /// accepting (`approve`) the scope needs.
+    MemberLacks(&'static str),
+}
+
+/// Starts work in an existing thread with the steps Chief's delegation uses in a new one: a
+/// scope drafted from the request and accepted with the grant's member's approve, recorded
+/// as the system's acceptance because nobody is present, the knowledge bound to it, then
+/// `team.start`. `operation` keys both the drafted scope and the start.
+pub(crate) async fn start_in_thread(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    operation: &str,
+    title: &str,
+    message: &str,
+) -> AppResult<ThreadStart> {
+    // An advisory lock, because `team.start` takes the thread's row lock in its own
+    // transaction while this one is held.
+    let mut lock = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("team-start:{thread}"))
+        .execute(&mut *lock)
+        .await?;
+    // This operation's own start whose binding was lost (the pass ended after `team.start`
+    // committed) only needs its binding; any other work means the thread is taken.
+    let existing: Option<(String, bool)> = sqlx::query_as(
+        "SELECT start_operation,scope_binding IS NULL FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *lock)
+    .await?;
+    let unbound = match existing {
+        Some((started, true)) if started == operation => true,
+        Some(_) => return Ok(ThreadStart::AlreadyHasWork),
+        None => false,
+    };
+    // Checked first, so a refusal leaves no scope draft waiting for acceptance.
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "edit")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Ok(ThreadStart::MemberLacks("edit"));
+        }
+        Err(error) => return Err(error),
+    }
+    if crate::knowledge_files::acceptance::member_may(state, grant, "approve")
+        .await?
+        .is_none()
+    {
+        return Ok(ThreadStart::MemberLacks("approve"));
+    }
+    let (binding, work) = scoped_work(
         state,
-        &grant,
-        "team.start",
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        grant,
+        operation,
+        title,
+        message,
+        None,
+        &[],
+        Channel::System,
     )
     .await?;
-    let mut tx = state.pool.begin().await?;
+    if !unbound {
+        external(
+            state,
+            grant,
+            "team.start",
+            &json!({"threadId":thread,"operationId":operation,"message":work}),
+        )
+        .await?;
+    }
     sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
         .bind(thread)
         .bind(&binding)
-        .execute(&mut *tx)
+        .execute(&mut *lock)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
-    receipt(state, thread, false).await
+    lock.commit().await?;
+    Ok(ThreadStart::Started)
 }
 
 /// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the

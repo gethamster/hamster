@@ -1,7 +1,8 @@
 //! Setup an agent can do itself: connect GitHub installations, link the member's own
 //! GitHub account, start a Claude, Codex or Cursor sign-in and take the pasted code, and
 //! create a project. Browser steps that Studio cannot finish post `setup.updated` to this
-//! member's agent webhook when one is connected.
+//! member's agent webhook when one is connected, as does an incident on the member's
+//! Signals hand-off that started no work or opened its issue's next thread.
 use crate::{
     AppState,
     agent_access::Grant,
@@ -181,6 +182,10 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
     notify_in_organization(state, member, None, step, ok, detail, &summary, None).await;
 }
 
+/// The step that tells the member of an incident hand-off's agent connection that an
+/// incident's work did not start, or that its fix's hold ran out. Its detail is the notice.
+pub(crate) const SIGNALS_HANDOFF: &str = "signalsHandoff";
+
 pub(crate) async fn notify_github(
     state: &AppState,
     member: Uuid,
@@ -348,7 +353,7 @@ async fn deliver(
             "ok": ok,
             "detail": detail,
             "summary": summary,
-            "readWith": {"tool": "read", "arguments": {"path": "source"}},
+            "readWith": {"tool": "read", "arguments": {"path": if step == SIGNALS_HANDOFF { "incidents" } else { "source" }}},
         }
     })
     .to_string();
@@ -407,6 +412,7 @@ fn summary(step: &str, ok: bool, detail: &str) -> String {
         "github" => "GitHub",
         "codingSubscription" => "Your coding subscription",
         "repositories" => "The project's repositories",
+        SIGNALS_HANDOFF => return detail.to_owned(),
         other => other,
     };
     match (ok, step) {
