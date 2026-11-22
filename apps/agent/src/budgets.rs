@@ -91,11 +91,23 @@ fn confine_signals_model(request: &mut ModelRequest) -> bool {
         })
     });
     if active {
-        request.tools.clear();
-        request.tool_choice = None;
-        request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
+        bound_signals_request(request);
     }
     active
+}
+
+/// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
+/// fits the 1,800 tokens it may write.
+fn bound_signals_request(request: &mut ModelRequest) {
+    request.tools.clear();
+    request.tool_choice = None;
+    request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
+    if !matches!(
+        request.reasoning,
+        Some(adam::Reasoning::None | adam::Reasoning::Minimal | adam::Reasoning::Low)
+    ) {
+        request.reasoning = Some(adam::Reasoning::Low);
+    }
 }
 
 fn signals_stream(stream: ModelStream, confined: bool) -> ModelStream {
@@ -848,6 +860,23 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_signals_analysis_reasons_at_most_at_low_within_its_output() {
+        let mut unstated = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        bound_signals_request(&mut unstated);
+        assert_eq!(unstated.reasoning, Some(adam::Reasoning::Low));
+        assert_eq!(unstated.max_output_tokens, Some(1_800));
+        let mut high = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        high.reasoning = Some(adam::Reasoning::High);
+        high.max_output_tokens = Some(16_384);
+        bound_signals_request(&mut high);
+        assert_eq!(high.reasoning, Some(adam::Reasoning::Low));
+        assert_eq!(high.max_output_tokens, Some(1_800));
+        let mut minimal = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        minimal.reasoning = Some(adam::Reasoning::Minimal);
+        bound_signals_request(&mut minimal);
+        assert_eq!(minimal.reasoning, Some(adam::Reasoning::Minimal));
+    }
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
     }
