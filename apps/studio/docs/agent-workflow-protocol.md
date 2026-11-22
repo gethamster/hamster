@@ -65,7 +65,7 @@ effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version
 sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
 `null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
 at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
-`product`). A missing `about` means `tool`.
+`product`). A missing `about` means `tool`; an `about` of `null` is a bad request.
 The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
 the person at the account site who sent it
 (1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.

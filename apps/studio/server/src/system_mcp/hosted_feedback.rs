@@ -94,7 +94,8 @@ struct Delivery {
     origin: Option<String>,
     #[serde(default)]
     user_id: Option<String>,
-    #[serde(default)]
+    /// Optional, but `tool` or `product` when present: an explicit `null` is refused, as for `kind`.
+    #[serde(default, deserialize_with = "present")]
     about: Option<About>,
     version: u8,
     report_id: Uuid,
@@ -114,6 +115,13 @@ pub(crate) struct Receipt {
     pub report_id: Uuid,
     #[serde(deserialize_with = "utc_timestamp")]
     pub received_at: DateTime<Utc>,
+}
+
+/// A field that may be left out but, when sent, must hold a value: `null` is not omission.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 fn utc_timestamp<'de, D: Deserializer<'de>>(input: D) -> Result<DateTime<Utc>, D::Error> {

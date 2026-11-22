@@ -216,10 +216,55 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
                 (status, accepted)
             );
 
+            // `about` may be left out, but an explicit `null` is not omission: it is refused at
+            // decode, also as a retry of a report stored with `"about":"tool"`. `sourceRevision`
+            // and `operation` are nullable by contract and still take `null`.
+            let mut null_about = report.clone();
+            null_about["about"] = Value::Null;
+            assert_refusal(
+                &app,
+                null_about.to_string(),
+                Some(SECRET),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                false,
+            )
+            .await?;
+            let mut nullable = body("hosted-team");
+            nullable["sourceRevision"] = Value::Null;
+            nullable["operation"] = Value::Null;
+            assert_eq!(
+                post_route(&app, nullable.to_string(), Some(SECRET))
+                    .await?
+                    .0,
+                StatusCode::OK
+            );
+            let mut named = body("hosted-team");
+            named["about"] = json!("tool");
+            let first = post_route(&app, named.to_string(), Some(SECRET)).await?;
+            assert_eq!(first.0, StatusCode::OK);
+            let mut omitted = named.clone();
+            omitted.as_object_mut().unwrap().remove("about");
+            assert_eq!(
+                post_route(&app, omitted.to_string(), Some(SECRET)).await?,
+                first
+            );
+            let mut nulled = named.clone();
+            nulled["about"] = Value::Null;
+            assert_refusal(
+                &app,
+                nulled.to_string(),
+                Some(SECRET),
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                false,
+            )
+            .await?;
+
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_events")
                 .fetch_one(&pool)
                 .await?;
-            assert_eq!(count, 1);
+            assert_eq!(count, 3);
             anyhow::Ok(())
         };
         TEST_MAINTENANCE_PROJECT
