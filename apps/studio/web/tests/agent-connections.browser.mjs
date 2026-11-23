@@ -131,6 +131,16 @@ try {
   assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
+  // The incident hand-off's connection is Studio's to renew, so its row offers Revoke only.
+  list = { status: 200, body: { ...listed, connections: [{ ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' }] } };
+  await poll();
+  await agents.getByText('Incident hand-off', { exact: true }).waitFor();
+  assert.equal(await agents.getByRole('button', { name: 'Webhook', exact: true }).count(), 0, 'The hand-off row takes no webhook.');
+  assert.equal(await agents.getByRole('button', { name: 'Revoke', exact: true }).count(), 1, 'The hand-off row can still be revoked.');
+  list = { status: 200, body: listed };
+  await poll();
+  await row.waitFor();
+
   // A poll that fails while the list is on screen shows nothing and keeps the list.
   list = { status: 500, body: { error: 'Fixture poll failure' } };
   const polled = responded(listPath, 500);
