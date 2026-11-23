@@ -332,7 +332,11 @@ pub(crate) async fn deliver_pending(table: &Table) {
                 billing.deliver_pending(until).await;
             }
         };
-        futures::join!(crate::completions::deliver_pending(tenant, until), billing);
+        futures::join!(
+            crate::completions::deliver_pending(tenant, until),
+            billing,
+            crate::decisions::deliver_pending(tenant, until),
+        );
     }))
     .await;
 }

@@ -166,6 +166,7 @@ impl DecisionProvider for Openai {
         Ok(Decision {
             answers: out,
             input_tokens: None,
+            ..Decision::default()
         })
     }
 }

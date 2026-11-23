@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
-fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, StatusCode> {
+pub(crate) fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, StatusCode> {
     if let Some(billing) = &tenant.billing {
         return Ok(&billing.authority);
     }

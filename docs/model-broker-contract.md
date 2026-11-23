@@ -266,20 +266,39 @@ connection pending and report that live inference remains unverified.
 ## Decision-model calls
 
 Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the broker so
-no tenant holds the TypeSafe key.
+no tenant holds the platform key, and each call is billed to the calling instance.
 
 - `POST /sessions/typesafe`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
   with the tenant's Studio broker authority. No permit or claim.
 - The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
-  `questions` object, at most 64 KiB. `model` must be a pinned version (`jev-1.14.0`);
-  anything else is `400 invalid_request`.
-- The broker adds `Authorization: Bearer <MODEL_BROKER_TYPESAFE_API_KEY>` and posts to the
-  fixed `https://api.typesafe.ai/v1/systemone`. It returns TypeSafe's status and JSON body,
-  at most 256 KiB, with `cache-control: no-store`.
-- Without the key the route answers `503 not_configured`; the broker still starts and
+  `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
+  (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a
+  moving alias, is `400 invalid_request`. The broker forwards only `model`, `state` and
+  `questions`, with the model as the upstream names it.
+- Upstream: with `MODEL_BROKER_OPENROUTER_API_KEY` set, the broker posts to
+  `https://openrouter.ai/api/v1/systemone` and adds
+  `provider: {"zdr": true, "allow_fallbacks": false}`, so only zero-data-retention endpoints
+  serve the call and OpenRouter never falls back to another model. With only
+  `MODEL_BROKER_TYPESAFE_API_KEY` set, it posts to `https://api.typesafe.ai/v1/systemone`.
+  OpenRouter wins when both are set.
+- It returns the upstream's status and JSON body, at most 256 KiB, with
+  `cache-control: no-store` and `x-decision-upstream: openrouter|typesafe`. OpenRouter's body
+  carries `usage.cost` (USD).
+- Billing: after an answered call that reports `usage.input_tokens`, the broker stores a
+  receipt for the calling instance and returns its id in `x-billing-event-id`. The receipt
+  is the billing authority's usage record: `resourceId` (the tenant id), `eventId` (a new
+  UUID), `meter: inference`, `connectionOwnership: platform`, `units` (input tokens; output
+  is free) and the call time as `periodStart` and `periodEnd`. It waits in
+  `<MODEL_BROKER_OUTBOX_DIR>/decisions/<sha256 of the tenant id>` (or `<billing
+  outbox>/decisions` for a tenant with its own billing) and the broker's delivery round
+  posts it to `/api/internal/billing/usage` of the tenant's billing authority, as stored,
+  until it is taken, then removes it. The authority records an event once. A tenant with no billing
+  authority stores no receipt. An upstream error is not billed. There is no billing check
+  before the call: a decision costs a fraction of a cent, and the call must not wait on
+  billing.
+- Without a key the route answers `503 not_configured`; the broker still starts and
   serves every other route. An unknown authority is `401`. The call counts against the
   tenant's share (4 at once, 60 a minute, across all routes).
-- Calls are not metered per tenant.
 
 ## OpenShell sandbox transport
 

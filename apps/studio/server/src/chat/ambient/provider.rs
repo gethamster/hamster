@@ -20,14 +20,17 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Typesafe,
+    /// Jev through OpenRouter, with an organization's own OpenRouter key.
+    Openrouter,
     Gemini,
     Openai,
     AzureFoundry,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [
+    pub const ALL: [Kind; 5] = [
         Kind::Typesafe,
+        Kind::Openrouter,
         Kind::Gemini,
         Kind::Openai,
         Kind::AzureFoundry,
@@ -40,6 +43,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Typesafe => "typesafe",
+            Kind::Openrouter => "openrouter",
             Kind::Gemini => "gemini",
             Kind::Openai => "openai",
             Kind::AzureFoundry => "azure_foundry",
@@ -49,6 +53,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Typesafe => "Jev (TypeSafe)",
+            Kind::Openrouter => "Jev (OpenRouter)",
             Kind::Gemini => "Gemini Decision 1 (Gemini API)",
             Kind::Openai => "OpenAI Decisions",
             Kind::AzureFoundry => "Microsoft-Decision-1.1 (Azure AI Foundry)",
@@ -73,6 +78,7 @@ impl Kind {
     pub fn model_ok(self, model: &str) -> bool {
         match self {
             Kind::Typesafe => jev::pinned_version(model),
+            Kind::Openrouter => jev::pinned_openrouter(model),
             Kind::Gemini => model == gemini::MODEL,
             Kind::Openai => model == openai::MODEL,
             Kind::AzureFoundry => {
@@ -108,10 +114,16 @@ pub struct Request {
 }
 
 /// What a provider's answer carries once read.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Decision {
     pub answers: Answers,
     pub input_tokens: Option<i64>,
+    /// What the call cost in USD, when the provider says (OpenRouter's `usage.cost`).
+    pub cost_usd: Option<f64>,
+    /// The upstream the model broker used (`openrouter`, `typesafe`); `None` off the broker.
+    pub upstream: Option<String>,
+    /// The broker's billing receipt for the call; `None` when the call was not billed.
+    pub billing_event: Option<String>,
 }
 
 pub trait DecisionProvider: Send + Sync {
@@ -177,6 +189,15 @@ pub async fn decide(
         .await
         .map_err(|e| format!("transport: {}", e.without_url()))?;
     let status = response.status();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.len() <= 64)
+            .map(str::to_owned)
+    };
+    let (upstream, billing_event) = (header("x-decision-upstream"), header("x-billing-event-id"));
     let body: Value = response
         .json()
         .await
@@ -184,5 +205,8 @@ pub async fn decide(
     if !status.is_success() {
         return Err(format!("status {status}: {}", error_message(&body)));
     }
-    provider.parse(&body, questions)
+    let mut decision = provider.parse(&body, questions)?;
+    decision.upstream = upstream;
+    decision.billing_event = billing_event;
+    Ok(decision)
 }

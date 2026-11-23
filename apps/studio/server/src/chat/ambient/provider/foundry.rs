@@ -118,6 +118,7 @@ impl DecisionProvider for Foundry {
         Ok(Decision {
             answers,
             input_tokens: None,
+            ..Decision::default()
         })
     }
 }

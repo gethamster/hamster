@@ -914,7 +914,6 @@ CREATE TABLE public.chat_decision_providers (
     CONSTRAINT chat_decision_providers_endpoint_check CHECK (((char_length(endpoint) >= 1) AND (char_length(endpoint) <= 512))),
     CONSTRAINT chat_decision_providers_engage_threshold_check CHECK (((engage_threshold >= (0)::double precision) AND (engage_threshold <= (1)::double precision))),
     CONSTRAINT chat_decision_providers_model_check CHECK (((char_length(model) >= 1) AND (char_length(model) <= 256))),
-    CONSTRAINT chat_decision_providers_provider_check CHECK ((provider = ANY (ARRAY['typesafe'::text, 'gemini'::text, 'openai'::text, 'azure_foundry'::text]))),
     CONSTRAINT chat_decision_providers_reply_threshold_check CHECK (((reply_threshold >= (0)::double precision) AND (reply_threshold <= (1)::double precision))),
     CONSTRAINT chat_decision_providers_secret_reference_check CHECK (((char_length(secret_reference) >= 1) AND (char_length(secret_reference) <= 256)))
 );
@@ -942,7 +941,10 @@ CREATE TABLE public.chat_decisions (
     excerpt text,
     failure text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    project_id uuid,
+    cost_usd double precision,
     CONSTRAINT chat_decisions_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_decisions_cost_usd_check CHECK ((cost_usd >= (0)::double precision)),
     CONSTRAINT chat_decisions_excerpt_check CHECK ((char_length(excerpt) <= 8000)),
     CONSTRAINT chat_decisions_failure_check CHECK ((char_length(failure) <= 512)),
     CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
@@ -4233,6 +4235,13 @@ ALTER TABLE ONLY public.chat_decision_labels
 
 ALTER TABLE ONLY public.chat_decision_providers
     ADD CONSTRAINT chat_decision_providers_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_decision_providers chat_decision_providers_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_provider_check CHECK ((provider = ANY (ARRAY['typesafe'::text, 'openrouter'::text, 'gemini'::text, 'openai'::text, 'azure_foundry'::text]))) NOT VALID;
 
 --
 -- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -

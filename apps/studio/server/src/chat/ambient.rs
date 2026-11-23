@@ -307,6 +307,8 @@ struct Decided {
     cite: Option<Candidate>,
     latency_ms: Option<i64>,
     input_tokens: Option<i64>,
+    /// What the call cost in USD, when the provider reports it.
+    cost_usd: Option<f64>,
     detail: Value,
     failure: Option<String>,
     /// The decision provider and model asked, or that the burst's settings named.
@@ -323,6 +325,7 @@ impl Decided {
             cite: None,
             latency_ms: None,
             input_tokens: None,
+            cost_usd: None,
             detail,
             failure: None,
             provider: None,
@@ -381,6 +384,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 verdict: None,
                 latency_ms: None,
                 input_tokens: None,
+                cost_usd: None,
                 detail: json!({"scope": scope, "candidates": listed}),
                 failure: Some(f.message.chars().take(500).collect()),
                 provider: f.provider.zip(f.model),
@@ -398,7 +402,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     )
     .await;
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    let who = Some((
+    let mut who = Some((
         resolved.provider.kind().as_str().to_owned(),
         resolved.provider.model().to_owned(),
     ));
@@ -414,6 +418,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             detail["answers"] = decide::answers_json(&decision.answers);
             detail["engage_p"] = json!(verdict.engage_p);
             detail["cite"] = json!(verdict.best);
+            billed(&mut who, &mut detail, &decision);
             let cite = verdict
                 .best
                 .as_ref()
@@ -423,6 +428,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 cite,
                 latency_ms: Some(latency),
                 input_tokens: decision.input_tokens,
+                cost_usd: decision.cost_usd,
                 verdict: Some(verdict),
                 detail,
                 failure: None,
@@ -437,11 +443,27 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 cite: None,
                 latency_ms: Some(latency),
                 input_tokens: None,
+                cost_usd: None,
                 detail,
                 failure: Some(error.chars().take(500).collect()),
                 provider: who,
             }
         }
+    }
+}
+
+/// Through the model broker, the provider recorded is the upstream that answered, and the
+/// detail keeps the broker's billing receipt, so a decision can be matched to its charge.
+pub(super) fn billed(
+    who: &mut Option<(String, String)>,
+    detail: &mut Value,
+    decision: &provider::Decision,
+) {
+    if let (Some(upstream), Some(who)) = (&decision.upstream, who.as_mut()) {
+        who.0.clone_from(upstream);
+    }
+    if let Some(event) = &decision.billing_event {
+        detail["billing_event_id"] = json!(event);
     }
 }
 
@@ -454,8 +476,8 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
         .map_or((false, None), |v| (v.should_engage, Some(v.mode)));
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
-        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure) \
-         VALUES($1,$2,$3,$4,$5,'ambient_engagement',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
+        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure,project_id,cost_usd) \
+         VALUES($1,$2,$3,$4,$5,'ambient_engagement',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING",
     )
     .bind(id)
     .bind(burst.install)
@@ -472,6 +494,8 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
     .bind(&d.detail)
     .bind(&excerpt)
     .bind(&d.failure)
+    .bind(burst.project)
+    .bind(d.cost_usd)
     .execute(pool)
     .await?
     .rows_affected()

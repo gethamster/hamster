@@ -1,15 +1,20 @@
 //! Jev (TypeSafe), the default decision model. With `STUDIO_TYPESAFE_API_KEY` set (`cargo dev`,
-//! a self-hosted operator's own key) or an organization's own key, Studio calls TypeSafe
-//! directly. Without either, hosted Studio (`STUDIO_VERTEX_TRANSPORT=broker`) calls through the
-//! shared model broker, which holds the one platform key (`/sessions/typesafe`). Verified against
-//! TypeSafe's published API (feature note §1.1): `POST /v1/systemone` with `state`, `model` and
-//! keyed `questions`.
+//! a self-hosted operator's own key) or an organization's own TypeSafe key, Studio calls TypeSafe
+//! directly; with an organization's own OpenRouter key, it calls OpenRouter's TypeSafe-compatible
+//! route. Without either, hosted Studio (`STUDIO_VERTEX_TRANSPORT=broker`) calls through the
+//! shared model broker, which holds the one platform key, picks the upstream (OpenRouter by
+//! default) and bills the instance (`/sessions/typesafe`). Verified against TypeSafe's published
+//! API (feature note §1.1): `POST /v1/systemone` with `state`, `model` and keyed `questions`;
+//! OpenRouter serves the same shape at `/api/v1/systemone` and adds `usage.cost`.
 use super::{Auth, Decision, DecisionProvider, Kind, Request, Route, wire};
 use crate::chat::ambient::decide::{Question, Thresholds};
 use serde_json::{Value, json};
 
 pub const MODEL: &str = "jev-1.14.0";
+/// The same model as OpenRouter names it.
+pub const OPENROUTER_MODEL: &str = "typesafe/jev-1.14";
 const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
+const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/systemone";
 const BROKER_PATH: &str = "/sessions/typesafe";
 
 /// Starting settings for Jev 1.14 (D10, E5). Other versions start here too until re-tuned.
@@ -32,16 +37,43 @@ pub fn pinned_version(model: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// `typesafe/jev-<major>.<minor>`: a pinned version as OpenRouter names it. The moving alias
+/// `~typesafe/jev-latest` is refused.
+pub fn pinned_openrouter(model: &str) -> bool {
+    let Some(rest) = model.strip_prefix("typesafe/jev-") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    parts.len() == 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Where a Jev request goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// TypeSafe, with the caller's TypeSafe key.
+    Typesafe,
+    /// OpenRouter, with the caller's OpenRouter key: zero data retention and no fallback.
+    Openrouter,
+    /// The model broker, which holds the platform key and bills the instance.
+    Broker,
+}
+
 pub struct Jev {
     pub model: String,
     pub thresholds: Thresholds,
-    /// Through the model broker, which holds the platform key, rather than TypeSafe directly.
-    pub broker: bool,
+    pub via: Via,
 }
 
 impl DecisionProvider for Jev {
     fn kind(&self) -> Kind {
-        Kind::Typesafe
+        if self.via == Via::Openrouter {
+            Kind::Openrouter
+        } else {
+            Kind::Typesafe
+        }
     }
     fn model(&self) -> &str {
         &self.model
@@ -51,28 +83,37 @@ impl DecisionProvider for Jev {
     }
 
     fn request(&self, state: &str, questions: &[Question]) -> Result<Request, String> {
-        let route = if self.broker {
-            Route::Broker { path: BROKER_PATH }
-        } else {
-            Route::Direct {
+        let route = match self.via {
+            Via::Broker => Route::Broker { path: BROKER_PATH },
+            Via::Typesafe => Route::Direct {
                 url: ENDPOINT.into(),
                 auth: Auth::Bearer,
-            }
+            },
+            Via::Openrouter => Route::Direct {
+                url: OPENROUTER_ENDPOINT.into(),
+                auth: Auth::Bearer,
+            },
         };
-        Ok(Request {
-            route,
-            body: json!({
-                "model": self.model,
-                "state": state,
-                "questions": wire::keyed_questions(questions, Some(("true", "false"))),
-            }),
-        })
+        let mut body = json!({
+            "model": self.model,
+            "state": state,
+            "questions": wire::keyed_questions(questions, Some(("true", "false"))),
+        });
+        if self.via == Via::Openrouter {
+            // A router-side fallback could name a language model (§12.1).
+            body["provider"] = json!({"zdr": true, "allow_fallbacks": false});
+        }
+        Ok(Request { route, body })
     }
 
     fn parse(&self, body: &Value, questions: &[Question]) -> Result<Decision, String> {
         Ok(Decision {
             answers: wire::parse_keyed(&body["answers"], questions)?,
             input_tokens: body["usage"]["input_tokens"].as_i64(),
+            cost_usd: body["usage"]["cost"]
+                .as_f64()
+                .filter(|c| c.is_finite() && *c >= 0.0),
+            ..Decision::default()
         })
     }
 }
@@ -82,11 +123,11 @@ mod tests {
     use super::*;
     use crate::chat::ambient::decide::{Answer, questions};
 
-    fn jev(broker: bool) -> Jev {
+    fn jev(via: Via) -> Jev {
         Jev {
             model: MODEL.into(),
             thresholds: DEFAULT_THRESHOLDS,
-            broker,
+            via,
         }
     }
 
@@ -121,7 +162,7 @@ mod tests {
 
     #[test]
     fn builds_the_native_request() {
-        let r = jev(false).request("state text", &asked()).unwrap();
+        let r = jev(Via::Typesafe).request("state text", &asked()).unwrap();
         assert_eq!(
             r.route,
             Route::Direct {
@@ -137,16 +178,40 @@ mod tests {
         assert!(q["adds_new_info"]["criteria"].is_null());
         assert_eq!(q["welcome"]["criteria"].as_array().unwrap().len(), 4);
         assert!(q["mode"]["criteria"]["stay_silent"].is_string());
+        assert!(r.body["provider"].is_null());
         assert_eq!(
-            jev(true).request("s", &asked()).unwrap().route,
+            jev(Via::Broker).request("s", &asked()).unwrap().route,
             Route::Broker { path: BROKER_PATH }
         );
+        let mut routed = jev(Via::Openrouter);
+        routed.model = OPENROUTER_MODEL.into();
+        let r = routed.request("s", &asked()).unwrap();
+        assert_eq!(
+            r.route,
+            Route::Direct {
+                url: OPENROUTER_ENDPOINT.into(),
+                auth: Auth::Bearer
+            }
+        );
+        assert_eq!(r.body["model"], OPENROUTER_MODEL);
+        assert_eq!(
+            r.body["provider"],
+            json!({"zdr": true, "allow_fallbacks": false})
+        );
+        assert_eq!(routed.kind(), Kind::Openrouter);
     }
 
     #[test]
     fn reads_the_documented_answers() {
-        let d = jev(false).parse(&response(), &asked()).unwrap();
+        let d = jev(Via::Typesafe).parse(&response(), &asked()).unwrap();
         assert_eq!(d.input_tokens, Some(1460));
+        assert_eq!(d.cost_usd, None, "TypeSafe reports no cost");
+        let mut priced = response();
+        priced["usage"]["cost"] = json!(0.0000613);
+        assert_eq!(
+            jev(Via::Broker).parse(&priced, &asked()).unwrap().cost_usd,
+            Some(0.0000613)
+        );
         assert_eq!(d.answers["rel_k1"], Answer::YesNo(0.93));
         let Answer::Score(w) = &d.answers["welcome"] else {
             panic!("score")
@@ -158,11 +223,11 @@ mod tests {
     fn a_missing_or_bad_answer_is_an_error_not_a_zero() {
         let mut missing = response();
         missing["answers"].as_object_mut().unwrap().remove("mode");
-        assert!(jev(false).parse(&missing, &asked()).is_err());
+        assert!(jev(Via::Typesafe).parse(&missing, &asked()).is_err());
         let mut bad = response();
         bad["answers"]["rel_k1"]["noul"] = json!(1.5);
-        assert!(jev(false).parse(&bad, &asked()).is_err());
-        assert!(jev(false).parse(&json!({}), &asked()).is_err());
+        assert!(jev(Via::Typesafe).parse(&bad, &asked()).is_err());
+        assert!(jev(Via::Typesafe).parse(&json!({}), &asked()).is_err());
     }
 
     #[test]
@@ -177,6 +242,16 @@ mod tests {
             "",
         ] {
             assert!(!pinned_version(m), "{m}");
+        }
+        assert!(pinned_openrouter(OPENROUTER_MODEL));
+        for m in [
+            "~typesafe/jev-latest",
+            "typesafe/jev-1.14.0",
+            "typesafe/jev-router",
+            "jev-1.14.0",
+            "typesafe/jev-1",
+        ] {
+            assert!(!pinned_openrouter(m), "{m}");
         }
     }
 }

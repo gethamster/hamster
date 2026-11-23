@@ -62,9 +62,9 @@
       "consumers": {}
     },
     "model-decisions": {
-      "summary": "Studio sends decision-model calls (TypeSafe Jev, pinned models) to the model broker with its broker authority (/sessions/typesafe); the broker adds the platform TypeSafe key. 503 not_configured when the broker has no key.",
+      "summary": "Studio sends decision-model calls (TypeSafe Jev, pinned models) to the model broker with its broker authority (/sessions/typesafe); the broker adds the platform key and calls OpenRouter (zero data retention, no fallback), or TypeSafe when it has only a TypeSafe key. 503 not_configured when the broker has no key. Level 2 adds: the model may be the TypeSafe id (jev-1.14.0) or the OpenRouter id (typesafe/jev-1.14); the response carries x-decision-upstream (openrouter|typesafe) and, when the call is billed to the instance, x-billing-event-id; OpenRouter answers carry usage.cost. Studio sends jev-1.14.0 and reads the headers only when present, so it speaks to level 1 and 2 brokers alike.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {}
     },
     "openshell-gateway": {

@@ -130,8 +130,11 @@ async fn handler(
         return Err(AppError::Forbidden);
     }
     let (start, end, month) = window(params.month.as_deref(), Utc::now())?;
+    let decisions = decisions(&state.pool, org, start, end).await?;
     if !spend::billed(&state) {
-        return Ok(Json(json!({"billed": false})));
+        return Ok(Json(
+            json!({"billed": false, "month": month, "decisions": decisions}),
+        ));
     }
     // ponytail: one pass over the organization's threads; page or pre-aggregate if an
     // organization's threads in a month make this slow.
@@ -177,15 +180,128 @@ async fn handler(
         })
         .collect();
     let mut report = report(&month, &uses);
+    report["decisions"] = decisions;
     if let Some(page) = spend::billing_page(&state) {
         report["accountSite"] = json!(page);
     }
     Ok(Json(report))
 }
 
+/// The chat bot's decision calls in the month (features/slack-and-teams-team-bots.md §11): the
+/// calls that reached a decision model, their input tokens and the cost the provider reported,
+/// in total and per project. A decision with no project (a direct message outside any project)
+/// counts in the total only.
+async fn decisions(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> AppResult<Value> {
+    let rows = sqlx::query(
+        "SELECT d.project_id, p.name, count(*) AS calls, \
+           COALESCE(sum(d.input_tokens), 0)::bigint AS tokens, \
+           COALESCE(sum(d.cost_usd), 0)::float8 AS cost, \
+           count(*) FILTER (WHERE d.cost_usd IS NULL) AS unpriced \
+         FROM chat_decisions d JOIN chat_installs i ON i.id=d.install_id \
+         LEFT JOIN projects p ON p.id=d.project_id \
+         WHERE i.org_id=$1 AND d.created_at>=$2 AND d.created_at<$3 AND d.input_tokens IS NOT NULL \
+         GROUP BY 1, 2",
+    )
+    .bind(org)
+    .bind(start)
+    .bind(end)
+    .fetch_all(pool)
+    .await?;
+    let rows: Vec<Decisions> = rows
+        .into_iter()
+        .map(|row| Decisions {
+            project: row.get::<Option<Uuid>, _>("project_id").map(|id| {
+                (
+                    id,
+                    row.get::<Option<String>, _>("name")
+                        .unwrap_or_else(|| "Unknown project".into()),
+                )
+            }),
+            calls: row.get("calls"),
+            tokens: row.get("tokens"),
+            cost: row.get("cost"),
+            unpriced: row.get("unpriced"),
+        })
+        .collect();
+    Ok(decision_report(&rows))
+}
+
+/// One project's decision calls in the month; `project` is `None` for calls outside a project.
+struct Decisions {
+    project: Option<(Uuid, String)>,
+    calls: i64,
+    tokens: i64,
+    cost: f64,
+    /// Calls whose provider reported no cost.
+    unpriced: i64,
+}
+
+fn decision_report(rows: &[Decisions]) -> Value {
+    let amounts = |calls: i64, tokens: i64, cost: f64, unpriced: i64| json!({"calls": calls, "inputTokens": tokens, "costUsd": cost, "unpricedCalls": unpriced});
+    let mut projects: Vec<&Decisions> = rows.iter().filter(|r| r.project.is_some()).collect();
+    projects.sort_by(|a, b| b.cost.total_cmp(&a.cost).then(b.tokens.cmp(&a.tokens)));
+    let mut total = amounts(
+        rows.iter().map(|r| r.calls).sum(),
+        rows.iter().map(|r| r.tokens).sum(),
+        rows.iter().map(|r| r.cost).sum(),
+        rows.iter().map(|r| r.unpriced).sum(),
+    );
+    total["projects"] = projects
+        .into_iter()
+        .filter_map(|r| {
+            let (id, name) = r.project.as_ref()?;
+            let mut row = amounts(r.calls, r.tokens, r.cost, r.unpriced);
+            row["id"] = json!(id);
+            row["name"] = json!(name);
+            Some(row)
+        })
+        .collect();
+    total
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decisions_roll_up_per_project_most_expensive_first() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let report = decision_report(&[
+            Decisions {
+                project: Some((a, "Alpha".into())),
+                calls: 3,
+                tokens: 3000,
+                cost: 0.0001,
+                unpriced: 0,
+            },
+            Decisions {
+                project: None,
+                calls: 1,
+                tokens: 500,
+                cost: 0.0,
+                unpriced: 1,
+            },
+            Decisions {
+                project: Some((b, "Beta".into())),
+                calls: 2,
+                tokens: 9000,
+                cost: 0.0004,
+                unpriced: 1,
+            },
+        ]);
+        assert_eq!(report["calls"], 6);
+        assert_eq!(report["inputTokens"], 12500);
+        assert!((report["costUsd"].as_f64().unwrap() - 0.0005).abs() < 1e-12);
+        assert_eq!(report["unpricedCalls"], 2);
+        assert_eq!(report["projects"][0]["name"], "Beta");
+        assert_eq!(report["projects"][1]["calls"], 3);
+        assert_eq!(report["projects"].as_array().unwrap().len(), 2);
+    }
 
     #[test]
     fn month_window_is_one_utc_month() {

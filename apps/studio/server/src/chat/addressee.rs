@@ -223,7 +223,7 @@ pub(crate) async fn engages_reply(
     };
     let detail = json!({"starter": own, "people": people});
     let started = Instant::now();
-    let (who, result) = match &resolved {
+    let (mut who, result) = match &resolved {
         Ok(r) => (
             (
                 r.provider.kind().as_str().to_owned(),
@@ -247,10 +247,15 @@ pub(crate) async fn engages_reply(
         ),
     };
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let mut cost = None;
     let (outcome, engage, p, tokens, failure, detail) = match result {
         Ok((decision, threshold)) => {
             let p = addressed_p(&decision.answers);
             let mut detail = detail;
+            let mut named = Some(who);
+            super::ambient::billed(&mut named, &mut detail, &decision);
+            who = named.unwrap_or_default();
+            cost = decision.cost_usd;
             detail["answers"] = super::ambient::decide::answers_json(&decision.answers);
             detail["addressed_p"] = json!(p);
             detail["threshold"] = json!(threshold);
@@ -278,8 +283,8 @@ pub(crate) async fn engages_reply(
     };
     let excerpt: String = transcript.chars().take(8000).collect();
     sqlx::query(
-        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure) \
-         VALUES($1,$2,$3,$4,$5,'addressee',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
+        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure,project_id,cost_usd) \
+         VALUES($1,$2,$3,$4,$5,'addressee',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(install.id)
@@ -296,6 +301,8 @@ pub(crate) async fn engages_reply(
     .bind(&detail)
     .bind(&excerpt)
     .bind(&failure)
+    .bind(install.project_id)
+    .bind(cost)
     .execute(&state.pool)
     .await?;
     tracing::info!(install = %install.id, outcome, engage, ?p, "addressee decision recorded");
