@@ -49,4 +49,4 @@ const consentHeaders: Plugin = {
     })
   },
 }
-export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/agent-kit":{target:backend},"/chatgpt":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })
+export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/agent-kit":{target:backend},"/git/":{target:backend},"/chatgpt":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })

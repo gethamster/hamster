@@ -93,8 +93,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
-  when unclear. Do not ask which repository: the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
-  `provider: github` is a default. Read `ontology/source` and source settings before describing support.
+  when unclear. Do not ask which repository: the person picks it on GitHub's install page.
+  Read `ontology/source` and source settings before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
@@ -327,6 +327,8 @@ The project's connected repositories and their base branches. Chief can research
 with the conversation's permissions, and threads can check them out as needed. An
 admin of this instance connects the requested source (GitHub installations, exports). A member who can merge Git changes in the project (a Contributor or an Admin) chooses and creates its repositories. Reuse selected
 repositories. Establish the host before starting authorization when none are selected.
+Accept the named host without listing every provider. An empty project's `provider: github`
+is a default.
 GitHub can be connected through the paths below. Our Git is Supabuild's own Git server: a
 project needs no GitHub connection or account to use it. When `ourGitCreationAvailable` is
 true and no repository is selected, an agent of a member who can merge Git changes in the project can create one with
@@ -938,7 +940,7 @@ attempt.
 
 ## agent-kit
 
-Sets up Claude Code or Codex on the person's computer. The agent kit is the skill and session
+Sets up local coding agents. The agent kit is the skill and session
 hooks that connect a person's own coding agent to this instance, served by this instance.
 
 | Verb | Path | Body | What it does |

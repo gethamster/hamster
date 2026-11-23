@@ -48,6 +48,12 @@ def _active(root, home):
         return root
     current = base / "current"
     before = current.resolve().name if current.is_symlink() else None
+    previous = base / "previous"
+    if before == root.name:
+        # Another client already moved `current` here: keep what it kept.
+        before = previous.read_text().strip() if previous.is_file() else None
+    elif before:
+        previous.write_text(before + "\n")
     _prune(base, keep={root.name, before})
     if current.is_symlink() or current.exists():
         if current.is_symlink() or current.is_file():

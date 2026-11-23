@@ -130,9 +130,19 @@ def instance_name(url):
     return match.group(1) if match else url
 
 
+DEFAULT_PORTS = {"http": "80", "https": "443"}
+
+
+def web_host(scheme, host, port):
+    """`host`, or `host:port` when the port is not the scheme's default."""
+    host = host.lower()
+    default = DEFAULT_PORTS.get(scheme.lower())
+    return f"{host}:{port}" if port and default and port != default else host
+
+
 def instance_host(url):
-    match = re.match(r"^https?://([^/]+)", url)
-    return match.group(1).lower() if match else ""
+    match = re.match(r"^(https?)://([^/:]+)(?::(\d+))?", url.strip(), re.I)
+    return web_host(*match.groups()) if match else ""
 
 
 # ------------------------------------------------------------------ kit state
@@ -260,14 +270,19 @@ def find_instance(client, root, home, want=None):
 
 
 def remote_key(url):
-    """(host, owner/name) of a git remote URL, lowercase and without `.git`."""
+    """(host, owner/name) of a git remote URL, lowercase and without `.git`. An HTTP(S)
+    remote keeps a port that is not the default, as instance_host does, so an instance
+    served on its own port (a self-hosted or local one) matches its Our Git remotes."""
     url = url.strip()
     scp = re.match(r"^(?:[^@/]+@)?([^:/]+):(?!//)(.+)$", url)
-    full = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)$", url, re.I)
-    match = full or scp
-    if not match:
+    full = re.match(r"^([a-z][a-z0-9+.-]*)://(?:[^@/]+@)?([^/:]+)(?::(\d+))?/(.+)$", url, re.I)
+    if full:
+        host, path = web_host(*full.group(1, 2, 3)), full.group(4)
+    elif scp:
+        host, path = scp.group(1).lower(), scp.group(2)
+    else:
         return None
-    host, path = match.group(1).lower(), match.group(2).strip("/").lower()
+    path = path.strip("/").lower()
     if path.endswith(".git"):
         path = path[:-4]
     return host, path
@@ -330,6 +345,17 @@ def switched_on(root, home, project_hook=False):
 
 
 # ------------------------------------------------------------------ work file
+
+
+def ignore_work_dir(root):
+    """A work folder made by hand (say, only `on` or `off` in it) ignores itself too."""
+    for folder in (root / WORK_DIR, root / OLD_WORK_DIR):
+        ignore = folder / ".gitignore"
+        if folder.is_dir() and not ignore.exists():
+            try:
+                ignore.write_text("*\n")
+            except OSError:
+                pass
 
 
 def ensure_work_dir(root):
@@ -556,6 +582,7 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
     """The session-start context, or None where the hooks stay silent."""
+    ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
     if not on:
         return None

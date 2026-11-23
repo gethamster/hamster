@@ -114,11 +114,27 @@ class SwitchOnTest(Base):
         self.assertEqual(hooks.remote_key("git@github.com:a/b.git"), ("github.com", "a/b"))
         self.assertEqual(hooks.remote_key("ssh://git@host:2222/a/b"), ("host", "a/b"))
         self.assertIsNone(hooks.remote_key("/local/path/repo.git"))
+        # An HTTP(S) remote keeps a port that is not the scheme's default.
+        self.assertEqual(hooks.remote_key("http://localhost:36765/git/a/b.git"), ("localhost:36765", "git/a/b"))
+        self.assertEqual(hooks.remote_key("https://host:443/a/b"), ("host", "a/b"))
+        self.assertEqual(hooks.instance_host("http://localhost:36765/mcp"), "localhost:36765")
+        self.assertEqual(hooks.instance_host("https://foundry.tryhamster.dev:443/mcp"), "foundry.tryhamster.dev")
+
+    def test_our_git_on_an_instance_port_switches_on(self):
+        """A local or self-hosted instance on its own port: its Our Git remotes match."""
+        url = "http://localhost:36765/mcp"
+        hooks.save_repositories(url, SOURCE, self.home, NOW)
+        sh(self.repo, "git", "remote", "add", "origin", "http://localhost:36765/git/gethamster/oss-system.git")
+        self.assertEqual(hooks.switched_on(self.repo, self.home), (True, url, "project"))
+        sh(self.repo, "git", "remote", "set-url", "origin", "http://localhost:9999/git/gethamster/oss-system.git")
+        self.assertFalse(hooks.switched_on(self.repo, self.home)[0])
 
     def test_on_and_off_files(self):
         self.connect_claude()
         self.write(".hamster-oss/on", "")
         self.assertIsNotNone(self.run_hook("start"))
+        # A folder made by hand ignores itself once a session starts, so `on` is never committed.
+        self.assertEqual((self.repo / ".hamster-oss/.gitignore").read_text(), "*\n")
         self.link_project()
         self.write(".hamster-oss/off", "")
         self.assertIsNone(self.run_hook("start"))
@@ -449,6 +465,8 @@ class KitTest(Base):
             result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
             out.rename(base / result["version"])
             dirs.append(base / result["version"])
+            # Once per client: a second client's install keeps the same version before.
+            self.kit_command(dirs[-1], "install", "--client", "codex")
             self.kit_command(dirs[-1], "install", "--client", "codex")
         self.assertEqual([d.exists() for d in dirs], [False, True, True])
         self.assertEqual((base / "current").resolve(), dirs[-1].resolve())
