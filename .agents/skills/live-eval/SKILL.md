@@ -98,6 +98,8 @@ ev.expect(settled["status"] == "completed", "discovery finished", settled)
   until settled.
 - `ev.expect(condition, label, detail)`: prints PASS or FAIL; the run exits non-zero
   on any failure.
+- `ev.share(file, caption, target, side=None, pair=None)`: puts a capture on a stack
+  target (`thread:<id>`, `change:<id>`) as media and returns the item with its `link`.
 - `ev.mcp.tools()` lists what this host sees; `ev.mcp.project` is the granted project.
 
 Run it with `python3 -I .agents/skills/live-eval/scripts/live_eval.py run <scratchpad>/scenario.py`. `--teammate` runs it as the
@@ -160,6 +162,19 @@ the revision the slot serves. A failure is a finding to fix forward, not a reaso
 change the scenario until it passes. Report which layers ran (OAuth, MCP transport,
 Studio, Discovery, Delivery, models) and what was not exercised, such as a hosted
 client's own UI.
+
+**Captures go on the eval's thread as media.** A screenshot or short recording cited
+in a report or a journey's `observed` note goes on the thread of the work under test (the
+local-dev-workflow work file's `thread:`) on the team's instance, through your own
+connection to it, as that skill's [media steps](../local-dev-workflow/references/media.md#as-you-go)
+say: `create media?key=<key>&type=…&size=…&sha256=…&target=thread:<threadId>` with a
+caption, then `curl --fail --upload-file`. Cite it by its media link,
+`<instance origin>/api/v1/media/<mediaId>`, which opens for anyone signed in who can read
+the thread, never by a file name that exists only on this machine
+(`r4-e2e3-….png`). When the scenario itself exercises media on the stack,
+`ev.share(file, caption, target="thread:<id>")` or
+`live_eval.py media <file> --target thread:<id> --caption '<one line>'` creates and uploads
+the item there and prints its stack link.
 
 Clean up what the eval created when cleanup is part of the change; leave the slot
 running if you will test again, and stop it when done
