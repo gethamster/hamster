@@ -78,7 +78,10 @@ name of the member who turned it on. An operator can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart.
+on every pass, so neither needs a restart. The card says **Stopped**, and why, when
+the hand-off's agent connection has ended or no longer reaches the project, or when
+Signals does not answer the project's event head within 3 seconds; its new incidents
+are then not analysed. An operator's hand-off reports the same.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
 thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
