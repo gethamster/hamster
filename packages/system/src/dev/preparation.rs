@@ -131,21 +131,13 @@ pub fn prepare(layout: &Layout, _secrets: &Secrets, image: &str) -> Result<Optio
         bail!("invalid local preparation service token");
     }
 
-    let archive = directory.join(format!("base-{}.tar", image.trim_start_matches("sha256:")));
+    let name = format!("base-{}.tar", image.trim_start_matches("sha256:"));
+    let archive = directory.join(&name);
+    let shared = shared_archives();
     if !archive.is_file() {
-        let temporary = archive.with_extension("partial");
-        let result = services::docker(&[
-            "image",
-            "save",
-            "--output",
-            temporary.to_str().context("invalid base archive path")?,
-            image,
-        ]);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        fs::rename(temporary, &archive)?;
+        link_or_save(shared.as_deref(), &name, image, &archive)?;
+    } else if let Some(shared) = &shared {
+        adopt(shared, &name, &archive);
     }
     runtime["base_image_archive"] = json!(archive);
     runtime["base_image_sha256"] = json!(hash(&archive)?);
@@ -161,6 +153,9 @@ pub fn prepare(layout: &Layout, _secrets: &Secrets, image: &str) -> Result<Optio
         if entry.path() != archive && owned && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
         }
+    }
+    if let Some(shared) = &shared {
+        prune_unlinked(shared);
     }
 
     runtime["docker_context"] = json!(services::docker(&["context", "show"])?);
@@ -178,6 +173,85 @@ pub fn prepare(layout: &Layout, _secrets: &Secrets, image: &str) -> Result<Optio
         runtime: runtime.clone(),
         token,
     }))
+}
+
+/// One copy of each base image archive for every slot: slots hard-link to it instead
+/// of saving their own (3 GB each). None with a custom SUPABUILD_DEV_HOME, which keeps
+/// its state self-contained.
+fn shared_archives() -> Option<PathBuf> {
+    if std::env::var_os("SUPABUILD_DEV_HOME").is_some() {
+        return None;
+    }
+    let dir = super::layout::home()
+        .ok()?
+        .join(".local/share/supabuild/shared/base-images");
+    private_dir(&dir).ok()?;
+    Some(dir)
+}
+
+/// Links `archive` to the shared copy, saving that copy first if no slot has. Any
+/// failure to share (another file system, a copy pruned meanwhile) saves a private one.
+fn link_or_save(shared: Option<&Path>, name: &str, image: &str, archive: &Path) -> Result<()> {
+    if let Some(shared) = shared {
+        let source = shared.join(name);
+        if (source.is_file() || save(image, &source).is_ok())
+            && fs::hard_link(&source, archive).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    save(image, archive)
+}
+
+/// Turns a slot's private archive (saved before sharing) into a link to the shared copy,
+/// or makes it the shared copy. Best effort: on any failure the private copy stays.
+fn adopt(shared: &Path, name: &str, archive: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let source = shared.join(name);
+    if !source.exists() {
+        let _ = fs::hard_link(archive, &source);
+        return;
+    }
+    let private = fs::metadata(archive).is_ok_and(|meta| meta.nlink() == 1);
+    let link = archive.with_extension("link");
+    if private && fs::hard_link(&source, &link).is_ok() && fs::rename(&link, archive).is_err() {
+        let _ = fs::remove_file(&link);
+    }
+}
+
+fn save(image: &str, archive: &Path) -> Result<()> {
+    let temporary = archive.with_extension("partial");
+    let result = services::docker(&[
+        "image",
+        "save",
+        "--output",
+        temporary.to_str().context("invalid base archive path")?,
+        image,
+    ]);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    fs::rename(temporary, archive)?;
+    Ok(())
+}
+
+/// Removes shared archives no slot links to any more. A slot that loses the race
+/// between save and link falls back to a private copy, so this never breaks a start.
+fn prune_unlinked(shared: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = fs::read_dir(shared) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let unlinked = entry
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1);
+        let name = entry.file_name();
+        if unlinked && name.to_string_lossy().ends_with(".tar") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn origin() -> String {

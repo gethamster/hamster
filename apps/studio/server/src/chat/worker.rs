@@ -267,6 +267,15 @@ async fn act(
         }
         return Ok(true);
     }
+    // Tier 0: in a thread that holds an ask, a reply that only acknowledges or hands off to
+    // another person runs no turn. An ask waiting for answers in Studio still says so.
+    if ask
+        .as_ref()
+        .is_some_and(|row| row.get::<String, _>("state") != "waiting")
+        && message.runs_no_turn()
+    {
+        return Ok(false);
+    }
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
     match ask {

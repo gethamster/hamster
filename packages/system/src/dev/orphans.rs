@@ -1,6 +1,8 @@
 //! Slots whose checkout is gone. Git has no hook for removing a worktree, so each
 //! `cargo dev` start records which checkout owns its slot, and reclaims the other
 //! slots whose recorded checkout no longer exists and whose stack is not running.
+//! It also stops the containers of other slots that are idle: a stack that was killed
+//! instead of stopped leaves its Postgres, RustFS and identity running.
 use super::{
     layout::{self, Layout, Slot},
     stack,
@@ -13,12 +15,27 @@ use std::{
 
 /// The file in a slot's state directory naming the checkout that last started it.
 const CHECKOUT: &str = "checkout";
+/// The file naming the process of the slot's latest `cargo dev` start.
+const PID: &str = "pid";
 
-/// Records this checkout as the owner of the current slot.
+/// Records this checkout and process as the owner of the current slot.
 pub fn record(layout: &Layout) -> Result<()> {
     let path = layout.path(CHECKOUT);
     fs::write(&path, layout.system.to_string_lossy().as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    let path = layout.path(PID);
+    fs::write(&path, std::process::id().to_string())
         .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Whether the slot's latest `cargo dev` process is alive: it may still be building,
+/// before its Studio or gateway listens. A reused PID only keeps a slot's containers up.
+fn starting(state: &Path) -> bool {
+    fs::read_to_string(state.join(PID))
+        .ok()
+        .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+        // SAFETY: signal 0 only checks that the process exists.
+        .is_some_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
 }
 
 /// Resets and removes every other slot whose checkout is gone. Never fails: a slot
@@ -47,6 +64,13 @@ pub fn sweep(current: Slot) {
                 orphan.slot.number(),
                 orphan.checkout.display()
             ),
+        }
+    }
+    // Also slots with no state left: a removed state directory can leave containers.
+    for slot in Slot::all().filter(|slot| *slot != current) {
+        let state = slot.default_state(&home);
+        if !stack::running(slot) && !starting(&state) {
+            stack::stop_containers(slot);
         }
     }
 }

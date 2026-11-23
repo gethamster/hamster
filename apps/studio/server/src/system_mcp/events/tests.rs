@@ -246,6 +246,14 @@ fn every_event_is_listed_for_webhook_delivery() {
         json!(["requested", "accepted", "rejected", "withdrawn"])
     );
     assert!(decision["payloadSchema"]["properties"]["proposedBy"].is_object());
+    let setup = &listed["events"][4];
+    assert!(
+        setup["payloadSchema"]["properties"]["step"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(crate::system_mcp::setup::SIGNALS_HANDOFF)),
+        "{setup}"
+    );
     // The public argument is the path's documentId; the read takes it as id.
     let offer = offer(DECISION_REQUESTED).unwrap();
     assert_eq!((offer.argument, offer.args_key), ("documentId", "id"));
@@ -1262,6 +1270,44 @@ async fn postgres_webhook_deletion_requires_the_connections_owner() -> anyhow::R
             }
             assert_eq!(store::held(&pool, other.id).await?, other_before, "{case}: another connection changed");
         }
+        Ok(())
+    }).await
+}
+
+/// A Signals hand-off notice reaches the member's agent connections in the hand-off's own
+/// organization only, never the same member's connections in another organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("handoff_notice_org", |pool| async move {
+        let _webhooks = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_DEV_WEBHOOKS",
+        ]);
+        // SAFETY: database tests run one at a time.
+        unsafe { std::env::set_var("STUDIO_DEV_WEBHOOKS", "loopback") };
+        let state = state_for(pool.clone()).await?;
+        let handoff = member(&state, "Hand-off member").await?;
+        let elsewhere = member(&state, "Another organization").await?;
+        let other_connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Elsewhere',$5,now()+interval '1 hour')")
+            .bind(other_connection).bind(handoff.actor_id).bind(elsewhere.org_id).bind(elsewhere.project_id)
+            .bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let (inside, heard) = listen(false).await;
+        let (outside, overheard) = listen(false).await;
+        for (id, grant, url) in [
+            ("sub_00000000000000000000000000000001", handoff.id, &inside),
+            ("sub_00000000000000000000000000000002", other_connection, &outside),
+        ] {
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',now()+interval '1 day')")
+                .bind(id).bind(grant).bind(SETUP_UPDATED).bind(url).bind(secret()).execute(&pool).await?;
+        }
+        crate::system_mcp::setup::notify_signals_handoff(&state, handoff.actor_id, handoff.org_id, "No work started.").await;
+        let seen = received(&heard, 1).await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let data = &seen[0].1["data"];
+        assert_eq!(data["step"], crate::system_mcp::setup::SIGNALS_HANDOFF, "{data}");
+        assert_eq!(data["summary"], "No work started.", "{data}");
+        assert!(overheard.seen.lock().unwrap().is_empty(), "another organization heard the notice");
         Ok(())
     }).await
 }

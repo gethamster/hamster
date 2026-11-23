@@ -224,7 +224,11 @@ pub(crate) async fn create_thread_in_tx(
     title: Option<&str>,
 ) -> AppResult<Uuid> {
     if title.is_none() {
-        validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
+        validate_text(
+            &input.idea,
+            IDEA_MAX,
+            "Add an idea of up to 4,000 characters.",
+        )?;
     }
     attachments::check_ids(&input.attachment_ids)?;
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
@@ -359,6 +363,9 @@ pub(crate) async fn resource_org(state: &AppState, id: Uuid) -> AppResult<Uuid> 
         .await?
         .ok_or(AppError::NotFound)
 }
+/// The most a thread's idea holds, in bytes, as [`validate_text`] measures it.
+pub(crate) const IDEA_MAX: usize = 4000;
+
 pub(crate) fn validate_text(value: &str, max: usize, message: &str) -> AppResult<()> {
     if value.trim().is_empty() || value.len() > max {
         Err(AppError::Invalid(message.into()))

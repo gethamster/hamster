@@ -372,7 +372,9 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
         return None;
     }
     let ts = e["ts"].as_str()?;
+    let mentions_other = raw.replace(&mention_tag, "").contains("<@");
     Some(Message {
+        mentions_other,
         user: user.to_owned(),
         conversation: e["channel"].as_str()?.to_owned(),
         thread: thread_ts.unwrap_or(ts).to_owned(),
@@ -405,7 +407,9 @@ mod tests {
         let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
         assert_eq!(quoted.text, "> a & b <3");
         let reply = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.3","thread_ts":"2.2","text":"more"})).unwrap();
-        assert!(reply.in_thread && reply.thread == "2.2");
+        assert!(reply.in_thread && reply.thread == "2.2" && !reply.mentions_other);
+        let handoff = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.4","thread_ts":"2.2","text":"<@U2> over to you"})).unwrap();
+        assert!(handoff.mentions_other);
         // Channel chatter, the reply copy of a mention, bots, the app itself and edits are ignored.
         assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"chatter"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"5.5","thread_ts":"2.2","text":"<@UBOT> again"})).is_none());
