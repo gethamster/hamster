@@ -562,7 +562,7 @@
       "who": "Marcus",
       "screens": [
         {
-          "missing": "Links in Marcus's bot's thread and change reads (build step 6). Studio issues each link to one file, for him and his bot's connection only, for at most 24 hours."
+          "missing": "Links in Marcus's bot's thread and change reads, each issued to one file for him and his bot's connection only, for at most 24 hours."
         }
       ],
       "given": "Marcus can read the idea's thread, his bot is connected to Supabuild, and Priya's screenshot is on the thread",
@@ -973,6 +973,36 @@
       "when": "she adds a photo and a short clip with the composer's + and sends a message about them",
       "then": "both go up whole as the thread's media (images up to 10 MB, video up to 50 MB), show under her message, and the agent gets the photo's preview with the message; a PDF or text file still goes as a message file",
       "falsifier": "The photo is shrunk to fit 1 MB, the items show only to Lena, show twice, or the agent gets nothing of them"
+    },
+    {
+      "id": "a-bot-reads-the-thread-with-its-media",
+      "label": "Media in reads",
+      "title": "Marcus's bot reads the thread and its change with their media",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "A thread read lists its media with links issued to the reader and shows the newest previews after their captions; a change read lists its evidence with the head it was taken at."
+        }
+      ],
+      "given": "Marcus's connection covers the project of the idea's thread, which holds Priya's screenshots, a Before / After pair and a short video, and her change carries the pair as evidence",
+      "when": "his bot reads the thread and then the change",
+      "then": "each read lists media with id, kind, caption, side, pair, time and who added it, and a url and previewUrl issued to Marcus that open with no Studio session; the change read gives each item's head; the thread read also carries the newest previews as image blocks after their captions within 150,000 characters; a thread in a project his connection does not cover is refused with that project's name and how to add it, not “Check the ID”",
+      "falsifier": "A read lists media without links, hands out a link that needs a session or acts as someone else, puts a caption outside quotes, goes over 150,000 characters, or a reader of the thread is told to check the ID"
+    },
+    {
+      "id": "the-card-shows-media-and-plays-video",
+      "label": "Card media",
+      "title": "The thread card shows the media and plays a video in place",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "The thread card shows the media inline and full size, plays a video from its member link, and shows the change's evidence under Changes."
+        }
+      ],
+      "given": "Marcus opens the thread's card in his bot's chat",
+      "when": "the card renders and he plays the video",
+      "then": "the card draws each image from widget-only data, never a URL the model sees; the video plays in the card from its member link on Studio's origin under the card's resource domains; the change's evidence shows under its files' section, an item taken at an older head saying so",
+      "falsifier": "The card shows no media, loads an image from a URL, the host's CSP blocks the video, or evidence is missing from the change"
     }
   ],
   "observed": {
@@ -1467,6 +1497,77 @@
           "at": "2026-11-23",
           "on": "test instance",
           "build": "oss-system d49afcfa"
+        }
+      },
+      {
+        "step": "a-bot-reads-the-thread-with-its-media",
+        "title": "Thread and change reads list media with member links that open with no session",
+        "who": "Marcus",
+        "given": "A local cargo dev stack (no sandboxes) at oss-system build step 6, with step 2 and 5's thread in the founder's project “control”: nine images (one Before / After pair) and three videos (MP4 with a poster, MP4 and WebM without), uploaded over MCP and with the composer; a raised change submission:54fd7e28 at 876c6bb9",
+        "when": "the founder's live-eval connection read the thread, attached the pair and the poster video to the change, read the change and the thread again; the teammate read the thread with a connection for her own project only, was given a Contributor role on “control”, read again, then connected for “control” and read",
+        "then": "the thread read listed 12 items, each with id, kind, caption, side, pair, at, by, url and previewUrl (none for the two videos without a poster), media named untrusted and screenshots kept; six image blocks followed their caption lines within 150,000 characters. Every url and previewUrl answered 200 to a request with no cookie or token: originals byte for byte (sha256 as read media gives it), previews image/jpeg, with inline, sandbox and private max-age near 86,400; a changed signature answered 404. The change read listed its three items with headSha 876c6bb9 and the thread read named the change on each. Before the role, the teammate's read was the plain not_found (Studio answered 403); with it, Studio's thread API answered 200 and the read answered “This thread is in the project control, not in this connection's home project.” with the Settings → Agents link and the thread's link; connected for control she got all 12 items with links of her own, different from the founder's, which opened with no session",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "live-eval + urllib",
+              "title": "scenario.py: 36 checks",
+              "elements": [
+                "read threads/<id>: 12 media, 6 image blocks, under 150,000 characters",
+                "12 originals 200 byte for byte · 10 previews 200 image/jpeg",
+                "changed signature: 404",
+                "read changes/submission:<id>: 3 items, headSha 876c6bb9",
+                "teammate (other project): not_found naming control and Settings → Agents"
+              ],
+              "actions": [
+                "read threads/<id>",
+                "read changes/<id>",
+                "GET <url> with no session"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder and teammate accounts, connected over OAuth with the repository's live-eval harness on a local cargo dev stack",
+        "departs": "No real Grok, claude.ai or Claude Desktop read the thread: the stack is on localhost, which those hosts cannot reach. The teammate's role on the thread's project was granted over MCP for the run.",
+        "setup": "The thread, its items and the change were left by build steps 2 and 5 on the same slot.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system build step 6"
+        }
+      },
+      {
+        "step": "the-card-shows-media-and-plays-video",
+        "title": "The real thread card shows the media and plays video under the MCP Apps CSP",
+        "who": "Marcus",
+        "given": "The same stack and thread, and a founder connection registered with Claude's OAuth callback, so Studio pins it as Claude and lists the card tools",
+        "when": "the repository's reference MCP Apps host (apps/studio/web/tests/chatgpt-host, its sandbox served with the spec's CSP from the view's resource domains) called show_thread and rendered view v2, inline and fullscreen, light and dark, 900 and 390 px wide, in Google Chrome",
+        "then": "inline: “9 images · 3 videos · 1 file +1 −0” counted from the read, three thumbnails with a play mark on each video and +5; fullscreen: a Media section with every image loaded from data URLs, the sign-in pair side by side, three videos with controls, and under Changes an Evidence part with the change's pair and poster video. Each video played from its member link (currentTime 1.5 s, readyState 4) with no CSP violation",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude-shaped host",
+              "by": "show_thread",
+              "title": "Fix the login page and share a screenshot",
+              "elements": [
+                "Awaiting approval · 9 images · 3 videos · 1 file +1 −0",
+                "Media: WebM, MP4 with poster, Before / After sign-in pair, …",
+                "Changes: tessera-web · e2e/media-login → main · Evidence"
+              ],
+              "actions": [
+                "Approve and merge",
+                "Open in Studio"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A scratch Playwright run of the reference host against the local stack",
+        "departs": "The reference host stands in for claude.ai and ChatGPT: their own sandboxes, CSP and fonts were not exercised, because neither can reach a localhost Studio.",
+        "setup": "The web app was built so Studio served /chatgpt/v2/view.js.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system build step 6"
         }
       }
     ]

@@ -227,19 +227,27 @@ fn line(item: &Item, preview: bool) -> String {
 /// The thread's live media for its timeline, oldest first: each ready item with where and
 /// when it was attached and by whom. The caller has already checked `read` on the thread.
 pub(crate) async fn thread_media(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+    target_media(state, &TargetRef::Thread(thread)).await
+}
+
+/// `target`'s live media, oldest first, as [`thread_media`] lists a thread's; an item on a
+/// change also has the change's `headSha` when it was attached. The caller has already
+/// checked that the reader may read `target`.
+pub(crate) async fn target_media(state: &AppState, target: &TargetRef) -> AppResult<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT m.id,m.kind,m.media_type,m.caption,m.width,m.height,m.poster_id,a.id AS attachment_id,a.side,a.pair,a.source,a.generation,a.walkthrough_index,a.attached_by,a.attached_at,u.name AS attached_by_name \
+        "SELECT m.id,m.kind,m.media_type,m.caption,m.width,m.height,m.poster_id,a.id AS attachment_id,a.side,a.pair,a.source,a.generation,a.walkthrough_index,a.head_sha,a.attached_by,a.attached_at,u.name AS attached_by_name \
          FROM media_attachments a JOIN media m ON m.id=a.media_id LEFT JOIN users u ON u.id=a.attached_by \
-         WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' \
+         WHERE a.target_kind=$1 AND a.target_id=$2 AND a.removed_at IS NULL AND m.state='ready' \
          ORDER BY a.attached_at,a.id LIMIT 500",
     )
-    .bind(thread.to_string())
+    .bind(target.kind())
+    .bind(target.id())
     .fetch_all(&state.pool)
     .await?;
     Ok(rows
         .iter()
         .map(|row| {
-            json!({
+            let mut item = json!({
                 "id": row.get::<Uuid, _>("id"),
                 "attachmentId": row.get::<Uuid, _>("attachment_id"),
                 "kind": row.get::<String, _>("kind"),
@@ -256,9 +264,31 @@ pub(crate) async fn thread_media(state: &AppState, thread: Uuid) -> AppResult<Ve
                 "byId": row.get::<Uuid, _>("attached_by"),
                 "by": row.get::<Option<String>, _>("attached_by_name"),
                 "at": row.get::<chrono::DateTime<chrono::Utc>, _>("attached_at"),
-            })
+            });
+            if let Some(head) = row.get::<Option<String>, _>("head_sha") {
+                item["headSha"] = json!(head);
+            }
+            item
         })
         .collect())
+}
+
+/// The changes each of `media` is live evidence on, with the change's head when it was
+/// attached: `(mediaId, changeId, headSha)`, oldest first.
+pub(crate) async fn change_evidence(
+    state: &AppState,
+    media: &[Uuid],
+) -> AppResult<Vec<(Uuid, String, Option<String>)>> {
+    if media.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(
+        "SELECT media_id,target_id,head_sha FROM media_attachments \
+         WHERE target_kind='change' AND removed_at IS NULL AND media_id=ANY($1) ORDER BY attached_at,id",
+    )
+    .bind(media)
+    .fetch_all(&state.pool)
+    .await?)
 }
 
 #[cfg(test)]

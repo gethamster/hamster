@@ -45,10 +45,9 @@ import "./knowledge.css";
 import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
-import { mediaCards, messageMediaCard, referencedMedia, type MediaCardModel } from "./media-card.mjs";
+import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
 import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
-import { WalkthroughLine } from "./WalkthroughLine";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
@@ -111,7 +110,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const { items } = data as { items: { caption: string; side?: "before" | "after" }[] };
     const shown = items.flatMap((item, index) =>
       walkthroughImage(index, item.caption, item.side, walkthroughFixture[index % walkthroughFixture.length].src) ?? []);
-    return <WalkthroughLine walkthrough={{ key: "fixture", rows: walkthroughRows(shown) }} />;
+    return <MediaCard card={walkthroughCard({ key: "fixture", rows: walkthroughRows(shown) })} />;
   },
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {

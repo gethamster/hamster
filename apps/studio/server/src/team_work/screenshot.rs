@@ -554,51 +554,6 @@ async fn newest(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<(Val
     Ok(images)
 }
 
-/// One walkthrough image for an agent host: its caption (as `shown`), its side of a
-/// before-and-after pair when it has one, and the JPEG.
-pub(crate) struct Walkthrough {
-    pub(crate) caption: String,
-    pub(crate) side: Option<String>,
-    pub(crate) jpeg: Vec<u8>,
-}
-
-/// The newest sandbox generation's walkthrough for a member who can read the thread, each
-/// item as a JPEG that fits its share of a tool result, in order. An item that can't be read,
-/// decoded or fitted is left out. Anyone else gets 404.
-pub(crate) async fn walkthrough(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    thread: Uuid,
-) -> AppResult<Vec<Walkthrough>> {
-    state
-        .authz
-        .check(actor, org, thread, "read")
-        .await
-        .map_err(|_| AppError::NotFound)?;
-    let items = newest(state, org, thread).await?;
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    let share = jpeg::BUDGET / items.len();
-    Ok(tokio::task::spawn_blocking(move || {
-        let mut images = Vec::with_capacity(items.len());
-        for (item, png) in items {
-            if let Some(jpeg) = jpeg::fit(&png, share)? {
-                images.push(Walkthrough {
-                    caption: shown(&item),
-                    side: item["side"].as_str().map(str::to_owned),
-                    jpeg,
-                });
-            }
-        }
-        image::ImageResult::Ok(images)
-    })
-    .await
-    .map_err(anyhow::Error::from)?
-    .map_err(anyhow::Error::from)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

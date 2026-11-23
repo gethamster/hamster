@@ -1284,7 +1284,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 14] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 15] = [
     "title",
     "results",
     "progress",
@@ -1294,6 +1294,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 14] = [
     "validationRuns",
     "recovery",
     "screenshots",
+    // Each item's caption and who added it are people's and agents' words.
+    "media",
     // Each preview's name is the agent's.
     "previews",
     // Its title and branch are the thread's own words.
@@ -1809,7 +1811,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // words, and its files and patch are the code under review.
         CHANGES_LIST => &["changes", "errors"],
         CHANGES_GET => &[
-            "title", "branch", "author", "blockers", "checks", "files", "diff",
+            "title", "branch", "author", "blockers", "checks", "files", "diff", "media",
         ],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],

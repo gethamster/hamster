@@ -87,7 +87,8 @@ pub(crate) use access::{
     attachment_media, attachments, detach,
 };
 pub(crate) use composer::{
-    MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, payload_ids, thread_media,
+    MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, change_evidence, payload_ids, target_media,
+    thread_media,
 };
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use member_link::{

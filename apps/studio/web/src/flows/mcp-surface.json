@@ -10342,6 +10342,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D29": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "text": "Thread and change reads list each item's media with a url and previewUrl issued to the reading member, and the thread's newest previews as image blocks.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-bot-reads-the-thread-with-its-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D30": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate",
+            "surface": "claude",
+            "text": "The thread card draws the media from widget-only data and plays a video from its member link; the change shows its evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-card-shows-media-and-plays-video"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {

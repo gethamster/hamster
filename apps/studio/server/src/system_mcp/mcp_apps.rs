@@ -41,9 +41,11 @@ pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VI
 pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
-/// The widget-only result `_meta` key of a delivered thread card's walkthrough: each image as
-/// `{caption, side, src}`, `src` a JPEG `data:` URL. Never model-visible.
-pub const WALKTHROUGH_META: &str = "supabuild/walkthrough";
+/// The widget-only result `_meta` key of a thread card's media (`media_reads::with_images`):
+/// each item as `{id, kind, caption, side, pair, by, source, changes, src?, video?}`, `src` a
+/// JPEG `data:` URL of its preview or poster and `video` a video's member-scoped link, which
+/// the card plays from Studio's origin (`view_meta`'s resource domains). Never model-visible.
+pub const MEDIA_META: &str = "supabuild/media";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 5] = ["openai", "claude", "codex", "cursor", "grok"];

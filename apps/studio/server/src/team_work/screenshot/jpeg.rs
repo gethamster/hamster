@@ -33,13 +33,20 @@ const WALKTHROUGH: Bounds = Bounds {
 };
 /// All of a thread's images together: their base64, about 87,000 characters, leaves the rest
 /// of a tool result to the thread's status and the captions.
-pub(super) const BUDGET: usize = 64 * 1024;
+pub(crate) const BUDGET: usize = 64 * 1024;
 
 /// `png` as a JPEG of at most `budget` bytes: the best quality, then the largest size (in
 /// quarters), that fits. None when the PNG can't be decoded within the limits or even the
 /// smallest JPEG is over the budget.
+#[cfg(test)]
 pub(super) fn fit(png: &[u8], budget: usize) -> image::ImageResult<Option<Vec<u8>>> {
     fit_image(png, ImageFormat::Png, &WALKTHROUGH, budget)
+}
+
+/// A media item's JPEG preview (or a video poster's) refitted within a walkthrough image's
+/// bounds and `budget`, as [`fit_image`] does, for an agent host's tool result.
+pub(crate) fn fit_preview(jpeg: &[u8], budget: usize) -> image::ImageResult<Option<Vec<u8>>> {
+    fit_image(jpeg, ImageFormat::Jpeg, &WALKTHROUGH, budget)
 }
 
 /// `bytes` of `format` as a JPEG within `bounds` and `budget`, as [`fit`] does. A transparent
