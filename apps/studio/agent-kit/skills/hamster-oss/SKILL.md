@@ -209,7 +209,7 @@ lists documents in `published`, put each on the thread with
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
    with the repository's id from `read source` and the pushed commit as `head`. Add
    `&title=<one line>` with the change's title (what it does, in a few words); an
-   instance that refuses `title` as unknown takes the raise without it. A refusal's
+   instance that refuses `title` as unknown takes the raise without it, under a new key. A refusal's
    `recovery` names the next step (for example, merge the base and push again).
    Raising the same branch again with a new head updates the same change.
    Record the change's link in the work file's `change:` line and give it to the
