@@ -90,6 +90,19 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type d -exec chmod 555 {} +
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
+# The thread's media (images, short videos, change evidence), read-only. The delivery
+# run refreshes it in place when a member's message reaches the session.
+if [ -d "$state/current/media" ]; then
+  for old in /sandbox/media /sandbox/media.old /sandbox/.media-next; do
+    if [ -d "$old" ]; then
+      chmod -R u+w "$old"
+      rm -rf "$old"
+    fi
+  done
+  mv "$state/current/media" /sandbox/media
+  find /sandbox/media -type d -exec chmod 555 {} +
+  find /sandbox/media -type f -exec chmod 444 {} +
+fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
 mark definitions_and_knowledge
 # Coding credentials are gateway references. Client wrappers prepare any

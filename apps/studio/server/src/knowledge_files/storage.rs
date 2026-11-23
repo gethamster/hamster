@@ -159,7 +159,22 @@ impl Storage {
             .await
             .map_err(|_| failed())?;
         match response.status().as_u16() {
-            200 | 204 | 404 => Ok(()),
+            200 | 204 | 404 => {
+                // A purged version is not readable from the read cache either.
+                if let Some(Ok(mut read)) = READ.get().map(Mutex::lock) {
+                    let Read { objects, bytes } = &mut *read;
+                    objects.retain(|(store, key, version, _), kept| {
+                        let purged = *store == reference.store
+                            && *key == reference.key
+                            && *version == reference.version;
+                        if purged {
+                            *bytes = bytes.saturating_sub(kept.len());
+                        }
+                        !purged
+                    });
+                }
+                Ok(())
+            }
             status => {
                 tracing::warn!(status, "The object store refused a version delete");
                 Err(failed())

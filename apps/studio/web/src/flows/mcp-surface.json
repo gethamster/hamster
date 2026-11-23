@@ -10382,6 +10382,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D33": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery sends the recording and the full-size image its report lists to the thread with team.media, in parts of at most 1 MiB.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-delivery-sends-video-and-a-large-image"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery refreshes /sandbox/media before the steered turn and names the new item; the coding session reads it there.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-steered-delivery-sees-new-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D21": {
         "moves": [
           {
@@ -10495,6 +10535,46 @@
                 "kind": "journey",
                 "file": "21-media.json",
                 "step": "the-card-shows-media-and-plays-video"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D35": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your coding agent asks once, then puts each working state on the idea's thread with create media and curl --upload-file, and lists it in its work file.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-skill-shares-screenshots-as-it-goes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D36": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "At close-out the agent raises the change with a title and attaches the before and after already on the thread to it; the stop hook reminds it once when a UI change has no evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-change-is-raised-with-evidence"
               }
             ]
           }

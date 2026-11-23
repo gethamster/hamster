@@ -18,6 +18,7 @@ pub mod capacity;
 mod code_checkpoint;
 mod completion;
 pub(crate) mod delivery_archive;
+pub(crate) mod delivery_media;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
@@ -1425,6 +1426,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.authorize_remote"
                     | "team.source.submit"
                     | "team.delivery_screenshot"
+                    | "team.media"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1471,6 +1473,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.authorize_remote"
                 | "team.source.submit"
                 | "team.delivery_screenshot"
+                | "team.media"
                 | "terminology.check"
         )
     });
@@ -1538,6 +1541,11 @@ pub(crate) async fn native(
     if operation == "team.delivery_screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
+    }
+    // Parts run outside the thread lock: they touch only the delivery's own media items.
+    if operation == "team.media" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return delivery_media::execute(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
