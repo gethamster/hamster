@@ -360,6 +360,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
     // An external Our Git host, which replaces the stack's bundled one (`our_git.rs`).
+    // With `STUDIO_GIT_AUTH_URL` Studio also serves `/git/` in front of that host, as an
+    // install that runs its Git service itself does, members' Git connections included.
     for key in [
         "STUDIO_OUR_GIT_URL",
         "STUDIO_OUR_GIT_ALLOWED_IPS",
@@ -367,6 +369,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_OUR_GIT_READ_TOKEN",
         "STUDIO_OUR_GIT_DELIVERY_TOKEN",
         "STUDIO_OUR_GIT_ENROLL_TOKEN",
+        "STUDIO_OUR_GIT_MEMBER_TOKEN",
+        "STUDIO_GIT_AUTH_URL",
+        "STUDIO_GIT_SERVICE_PRINCIPALS_JSON",
+        "STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON",
     ] {
         if let Some(value) = env::var_os(key) {
             studio.env(key, value);

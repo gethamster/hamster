@@ -86,6 +86,10 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         format!("{HOME} and the Claude Code plugin hamster-oss")
     };
+    let origin = &kit.instance.origin;
+    let writes = format!(
+        "{writes}, and your global Git settings for {origin}/git only (the kit's Git credential helper)"
+    );
     let mcp = if flag == "codex" {
         format!(
             "When `codex mcp list` has no server with {mcp_url}, run `codex mcp add {server} --url {mcp_url}` and then `codex mcp login {server}`; the person signs in in the browser."
@@ -128,13 +132,16 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
             )),
             step("Install it", Some(&install), &format!(
-                "Points {HOME}/current at this version and installs the skill and the two session hooks for {label}. The result is JSON; it must have no failed step."
+                "Points {HOME}/current at this version, installs the skill and the two session hooks for {label}, and points Git's credential helper for {origin}/git at the kit. The result is JSON; it must have no failed step, and its git.ok must be true."
             )),
             step("Connect this instance", None, &mcp),
             step("Save the repository list", Some(&format!("{hooks} repos --url {mcp_url}")), &format!(
-                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories."
+                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories. It keeps each Our Git repository's cloneUrl, where the person clones and pushes it."
             )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on."),
+            step("Sign Git in", None, &format!(
+                "When read source gives a repository a cloneUrl (the project keeps its code in Our Git), tell the person a browser tab opens once to approve Git access, then run `git ls-remote <cloneUrl>` for one of them. The person approves on {origin}; the kit keeps the 30-day Git token in the system keychain. Never ask for a token in the chat and never put one in an address. Skip this step when no repository has a cloneUrl."
+            )),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok)."),
             step("Try one session", Some(session), &format!(
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
@@ -160,12 +167,12 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
             )),
             step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
-                "Removes the skill and the two hooks from {label}. When no other client uses the kit, also remove {HOME}."
+                "Removes the skill and the two hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
             )),
         ],
         "doctor": [
             step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!(
-                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, and whether the current checkout is switched on. When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
+                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and for each instance under git: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. Tell the person its git next step in plain words. When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
             )),
         ],
     })

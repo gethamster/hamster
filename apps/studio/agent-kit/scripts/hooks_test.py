@@ -8,21 +8,28 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_kit  # noqa: E402
+import git_credential  # noqa: E402
 import hooks  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
 URL = "https://foundry.tryhamster.dev/mcp"
 OUR_GIT = "https://foundry.tryhamster.dev/git/gethamster/oss-system.git"
 SOURCE = {"provider": "our_git", "repositories": [
-    {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main"}]}
+    {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main",
+     "cloneUrl": OUR_GIT}]}
 CLEARED = ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV", "HAMSTER_OSS_MCP_URL",
            "SUPABUILD_MCP_URL", "HAMSTER_OSS_HOME", "IS_SANDBOX", "SYSTEM_AGENT_ROLE",
-           "CLAUDE_CONFIG_DIR")
+           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER")
 
 
 def sh(cwd, *args):
@@ -37,6 +44,10 @@ class Base(unittest.TestCase):
         self.home.mkdir()
         self.repo = base / "repo"
         self.repo.mkdir()
+        # Git config and the Git token stay in the test's home: never the person's own.
+        self.saved_git = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "HAMSTER_OSS_GIT_STORE")}
+        os.environ["GIT_CONFIG_GLOBAL"] = str(self.home / ".gitconfig")
+        os.environ["HAMSTER_OSS_GIT_STORE"] = "file"
         sh(self.repo, "git", "init", "-q", "-b", "main")
         sh(self.repo, "git", "config", "user.email", "t@example.com")
         sh(self.repo, "git", "config", "user.name", "t")
@@ -50,6 +61,11 @@ class Base(unittest.TestCase):
         for key in CLEARED:
             os.environ.pop(key, None)
         os.environ.update(self.saved_env)
+        for key, value in self.saved_git.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.tmp.cleanup()
 
     def run_hook(self, event, client="claude", session="s1", extra_args=(), fetch=None,
@@ -194,6 +210,16 @@ class RepositoriesTest(Base):
         self.assertEqual(sorted(r["fullName"] for r in entry["repositories"]),
                          ["acme/web", "gethamster/oss-system"])
         self.assertEqual(entry["repositories"][0]["provider"], "github")
+
+    def test_repos_keeps_the_clone_address_and_matches_on_it(self):
+        hooks.main(["repos", "--url", URL], io.StringIO(json.dumps(SOURCE)), self.home, NOW)
+        saved = hooks.load_instances(self.home)[URL]["repositories"][0]
+        self.assertEqual((saved["cloneUrl"], saved["repositoryId"]), (OUR_GIT, "r1"))
+        # An instance on its own port (a local one) still matches through cloneUrl.
+        local = {"fullName": "a/b", "provider": "our_git",
+                 "cloneUrl": "http://localhost:36765/git/a/b.git"}
+        self.assertIn(("localhost:36765", "git/a/b"),
+                      hooks.repository_keys("http://127.0.0.1:9/mcp", local))
 
     def test_a_stale_list_asks_for_a_refresh_only_when_not_matched_by_it(self):
         self.connect_claude()
@@ -539,9 +565,16 @@ class KitTest(Base):
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["client_setup"], {"skill": True, "hooks": 2})
         self.assertEqual(report["installed"], version)
+        git = report["git"][0]
+        self.assertEqual((git["origin"], git["helper"], git["state"]),
+                         ("https://foundry.tryhamster.dev", True, "not_signed_in"))
+        helpers = git_credential.configured("https://foundry.tryhamster.dev")
+        self.assertEqual(len(helpers), 2)  # the reset, then the kit's helper; no duplicates
+        self.assertIn(f'"{current / "scripts" / "hooks.py"}" git-credential', helpers[1])
         self.kit_command(kit_dir, "uninstall", "--client", "codex")
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(config, mine)
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
         self.assertFalse((self.home / ".agents" / "skills" / "hamster-oss").exists())
 
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
@@ -572,6 +605,239 @@ class KitTest(Base):
             capture_output=True, cwd=self.tmp.name,
         )
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+
+class FakeStudio(BaseHTTPRequestHandler):
+    """Studio's OAuth, revoke and Git routes, as far as the helper uses them."""
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body=b"{}"):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        studio = self.server.studio
+        token = self.headers.get("Authorization", "")
+        live = any(git_credential._basic(t) == token for t in studio["live"])
+        if self.path.startswith("/git/"):
+            studio["probes"].append(self.path)
+            push = "git-receive-pack" in self.path
+            self._send(401 if not live else 403 if push and studio["readOnly"] else 200)
+        else:
+            self._send(404)
+
+    def do_POST(self):  # noqa: N802
+        studio = self.server.studio
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(
+            int(self.headers["Content-Length"])).decode()))
+        if self.path == "/oauth/device_authorization":
+            studio["deviceRequests"].append(form)
+            body = {"device_code": "d" * 43, "user_code": "BCDF-GHJK",
+                    "verification_uri": f"{studio['origin']}/device",
+                    "verification_uri_complete": f"{studio['origin']}/device?user_code=BCDF-GHJK",
+                    "expires_in": 600, "interval": 5}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token" and form.get("grant_type", "").endswith("device_code"):
+            studio["devicePolls"].append(form)
+            answer = studio["deviceAnswers"].pop(0) if studio["deviceAnswers"] else None
+            if answer:
+                self._send(400, json.dumps({"error": answer}).encode())
+                return
+            studio["tokenRequests"].append(form)
+            issued = f"hog_t{len(studio['tokenRequests'])}"
+            studio["live"].add(issued)
+            body = {"access_token": issued, "token_type": "Bearer", "expires_in": 2592000,
+                    "scope": "git:write"}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token":
+            studio["tokenRequests"].append(form)
+            issued = f"hog_t{len(studio['tokenRequests'])}"
+            studio["live"].add(issued)
+            body = {"access_token": issued, "token_type": "Bearer", "expires_in": 2592000,
+                    "scope": "git:write"}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/revoke":
+            studio["live"].discard(form.get("token"))
+            self._send(200)
+        else:
+            self._send(404)
+
+
+class GitCredentialTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
+        self.server = HTTPServer(("127.0.0.1", 0), FakeStudio)
+        self.studio = {"live": set(), "tokenRequests": [], "probes": [], "readOnly": False,
+                       "approvals": [], "deviceRequests": [], "devicePolls": [],
+                       "deviceAnswers": []}
+        self.server.studio = self.studio
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.studio["origin"] = self.origin
+        self.host = self.origin.split("://")[1]
+        self.store = git_credential.FileStore()
+        self.quiet = git_credential._say
+        git_credential._say = lambda text: None
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        git_credential._say = self.quiet
+        super().tearDown()
+
+    def approve(self, url):
+        """The member approves in the browser: Studio redirects to the loopback callback."""
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.studio["approvals"].append(query)
+        back = query["redirect_uri"] + "?" + urllib.parse.urlencode(
+            {"code": "c" * 43, "state": query["state"], "iss": self.origin})
+        threading.Thread(target=lambda: urllib.request.urlopen(back, timeout=5).read()).start()
+        return True
+
+    def get(self, host=None):
+        out = io.StringIO()
+        request = f"protocol=http\nhost={host or self.host}\n\n"
+        approve = lambda origin: git_credential.browser_approval(  # noqa: E731
+            origin, open_browser=self.approve, seconds=5)
+        git_credential.credential("get", self.origin, io.StringIO(request), out, self.store,
+                                  approve=approve)
+        return dict(line.split("=", 1) for line in out.getvalue().splitlines())
+
+    def test_first_get_approves_in_the_browser_then_reuses_the_token(self):
+        first = self.get()
+        self.assertEqual((first["username"], first["password"]), ("hamster-oss", "hog_t1"))
+        approval = self.studio["approvals"][0]
+        self.assertEqual((approval["client_id"], approval["resource"], approval["scope"],
+                          approval["code_challenge_method"]),
+                         ("hamster-git", self.origin + "/git", "git:write", "S256"))
+        self.assertTrue(approval["redirect_uri"].startswith("http://127.0.0.1:"))
+        self.assertTrue(approval["label"])
+        exchange = self.studio["tokenRequests"][0]
+        self.assertEqual(git_credential.base64.urlsafe_b64encode(git_credential.hashlib.sha256(
+            exchange["code_verifier"].encode()).digest()).rstrip(b"=").decode(),
+            approval["code_challenge"])
+        self.assertEqual((exchange["redirect_uri"], exchange["resource"]),
+                         (approval["redirect_uri"], self.origin + "/git"))
+        self.assertEqual(self.get()["password"], "hog_t1")  # no second approval
+        self.assertEqual(len(self.studio["approvals"]), 1)
+        self.assertEqual(oct(self.store.path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.get(host="elsewhere.example"), {})  # another host: nothing
+
+    def test_a_revoked_or_expired_token_approves_again(self):
+        self.get()
+        self.studio["live"].clear()  # revoked in Settings
+        self.assertEqual(self.get()["password"], "hog_t2")
+        record = self.store.get(self.origin)
+        self.store.put(self.origin, {**record, "expiresAt": 1})  # 30 days later
+        self.assertEqual(self.get()["password"], "hog_t3")
+        self.assertEqual(len(self.studio["approvals"]), 3)
+
+    def test_no_browser_answers_nothing_and_erase_forgets_the_failed_token(self):
+        os.environ["HAMSTER_OSS_GIT_NO_BROWSER"] = "1"
+        self.assertEqual(self.get(), {})
+        del os.environ["HAMSTER_OSS_GIT_NO_BROWSER"]
+        token = self.get()["password"]
+        git_credential.credential("erase", self.origin, io.StringIO(
+            f"protocol=http\nhost={self.host}\npassword=other\n\n"), io.StringIO(), self.store)
+        self.assertIsNotNone(self.store.get(self.origin))  # not the stored token: kept
+        git_credential.credential("erase", self.origin, io.StringIO(
+            f"protocol=http\nhost={self.host}\npassword={token}\n\n"), io.StringIO(), self.store)
+        self.assertIsNone(self.store.get(self.origin))
+
+    def device_get(self, open_browser=lambda url: False, environ=None):
+        """A `get` through the real sign-in choice, with no waiting between polls."""
+        out = io.StringIO()
+        waits = []
+        approve = lambda origin: git_credential.sign_in(  # noqa: E731
+            origin, open_browser=open_browser, sleep=waits.append)
+        with mock.patch.dict(os.environ, environ or {}):
+            git_credential.credential("get", self.origin, io.StringIO(
+                f"protocol=http\nhost={self.host}\n\n"), out, self.store, approve=approve)
+        return dict(line.split("=", 1) for line in out.getvalue().splitlines()), waits
+
+    def test_a_headless_machine_signs_in_with_a_device_code(self):
+        self.studio["deviceAnswers"] = ["authorization_pending", "slow_down"]
+        opened = []
+        answer, waits = self.device_get(open_browser=opened.append,
+                                        environ={"SSH_CONNECTION": "10.0.0.1 22 10.0.0.2 22"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(opened, [])  # never opened a browser over SSH
+        asked = self.studio["deviceRequests"][0]
+        self.assertEqual((asked["client_id"], asked["scope"], asked["resource"]),
+                         ("hamster-git", "git:write", self.origin + "/git"))
+        self.assertTrue(asked["label"])
+        self.assertEqual(waits, [5, 5, 10])  # slow_down adds five seconds
+        self.assertEqual({p["device_code"] for p in self.studio["devicePolls"]}, {"d" * 43})
+        self.assertEqual(self.store.get(self.origin)["token"], "hog_t1")
+
+    def test_no_browser_falls_back_to_the_device_sign_in(self):
+        answer, _ = self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "browser"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(len(self.studio["deviceRequests"]), 1)
+
+    def test_a_denied_device_code_answers_nothing(self):
+        self.studio["deviceAnswers"] = ["access_denied"]
+        with self.assertRaises(git_credential.HelperError):
+            self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "device"})
+        self.assertIsNone(self.store.get(self.origin))
+
+    def test_headless_detection(self):
+        headless = git_credential.headless
+        self.assertTrue(headless({"SSH_TTY": "/dev/pts/0"}, "Darwin"))
+        self.assertTrue(headless({}, "Linux"))
+        self.assertFalse(headless({"DISPLAY": ":0"}, "Linux"))
+        self.assertFalse(headless({}, "Darwin"))
+        self.assertTrue(headless({"HAMSTER_OSS_GIT_SIGN_IN": "device"}, "Darwin"))
+        self.assertFalse(headless({"HAMSTER_OSS_GIT_SIGN_IN": "browser", "SSH_TTY": "x"}, "Linux"))
+
+    def test_git_runs_the_configured_helper_and_logout_revokes(self):
+        self.get()
+        git_credential.configure(self.origin, Path(hooks.__file__))
+        done = subprocess.run(
+            ["git", "credential", "fill"], input=f"url={self.origin}/git/a/b.git\n\n",
+            capture_output=True, text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("password=hog_t1", done.stdout)
+        result = hooks.git_main(["git-logout", "--origin", self.origin])
+        self.assertEqual((result["hadToken"], result["revoked"]), (True, True))
+        self.assertEqual(self.studio["live"], set())
+        self.assertIsNone(self.store.get(self.origin))
+
+    def doctor(self, ls_remote=None):
+        url = f"{self.origin}/mcp"
+        hooks._write_json(hooks.instances_path(self.home), {url: {"repositories": [
+            {"fullName": "a/b", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
+        listed = ls_remote or (lambda clone_url: {"ok": True, "detail": ""})
+        return kit_module().git_check(self.origin, self.home, ls_remote=listed)
+
+    def test_doctor_reports_each_state(self):
+        self.assertEqual(self.doctor()["state"], "not_configured")
+        git_credential.configure(self.origin, Path(hooks.__file__))
+        self.assertEqual(self.doctor()["state"], "not_signed_in")
+        self.get()
+        report = self.doctor()
+        self.assertEqual((report["state"], report["canPush"], report["lsRemote"]["ok"]),
+                         ("ok", True, True))
+        self.studio["readOnly"] = True
+        self.assertIn("Write Git", self.doctor()["next"])
+        revoked = lambda url: (self.store.delete(self.origin), {"ok": False, "detail": "401"})[1]  # noqa: E731
+        self.assertEqual(self.doctor(revoked)["state"], "revoked")
+        self.get()
+        self.store.put(self.origin, {**self.store.get(self.origin), "expiresAt": 1})
+        self.assertEqual(self.doctor()["state"], "expired")
+
+
+def kit_module():
+    import kit  # noqa: PLC0415
+
+    return kit
 
 
 if __name__ == "__main__":

@@ -9,6 +9,12 @@ pub(crate) fn settings_url(origin: &str, project: Uuid) -> String {
     format!("{origin}/#settings/projects/{project}/source")
 }
 
+/// `{origin}/git/<owner>/<name>.git`: where a member clones and pushes an Our Git repository.
+/// Studio serves `/git/` itself on every install, so the instance origin is the Git host.
+pub(crate) fn clone_url(origin: &str, full_name: &str) -> String {
+    format!("{}/git/{full_name}.git", origin.trim_end_matches('/'))
+}
+
 /// Source status is independent of delivery admission. A thread can start before its
 /// project connects a repository.
 pub(crate) async fn delivery(
@@ -46,7 +52,7 @@ pub(crate) async fn delivery(
             // `repositoryId` is what raising a pushed branch on a thread names.
             "repositories": our_git
                 .into_iter()
-                .map(|(name, branch, _, id)| json!({"fullName": name, "baseBranch": branch, "repositoryId": id}))
+                .map(|(name, branch, _, id)| json!({"cloneUrl": clone_url(origin, &name), "fullName": name, "baseBranch": branch, "repositoryId": id}))
                 .collect::<Vec<_>>(),
             "missing": [],
             "sourceMissing": missing,
@@ -735,6 +741,18 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_url_is_the_instance_git_path() {
+        assert_eq!(
+            clone_url("https://acme.example/", "team/app"),
+            "https://acme.example/git/team/app.git"
+        );
+        assert_eq!(
+            clone_url("http://localhost:5173", "team/app"),
+            "http://localhost:5173/git/team/app.git"
+        );
+    }
 
     #[test]
     fn unknown_member_authorization_precedes_device_history() {

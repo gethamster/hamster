@@ -20,6 +20,8 @@ const SESSION_EVENT: &str = "local_session";
 const REPOSITORY_MAX: usize = 200;
 const BRANCH_MAX: usize = 255;
 const NOTE_MAX: usize = 4000;
+const NO_RECORD: &str =
+    "This thread has no thread record, so it can't be joined. Ask Chief to start the thread, then join it.";
 
 /// The session's own words, checked: an optional repository, branch and note.
 pub(crate) fn session(payload: &Value) -> AppResult<Value> {
@@ -72,6 +74,16 @@ pub(crate) async fn join_in_tx(
 ) -> AppResult<()> {
     let mut data = session(payload)?;
     data["operationId"] = json!(operation);
+    // A thread resource with no thread record (only made by hand; Chief writes both) has no
+    // member list to join: say so, rather than fail on the member list's foreign key.
+    let recorded: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_threads WHERE id=$1)")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !recorded {
+        return Err(AppError::Invalid(NO_RECORD.into()));
+    }
     // An owner or reviewer keeps their role: joining never lowers or raises it.
     sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
         .bind(thread)

@@ -45,7 +45,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
     let state = state(pool.clone()).await?;
     let (owner, reader, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    let [open, other, hidden] = [(); 3].map(|_| Uuid::new_v4());
+    let [open, other, hidden, bare] = [(); 4].map(|_| Uuid::new_v4());
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner'),($2,'Reader')")
         .bind(owner)
@@ -100,6 +100,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     }
+    // A thread resource made by hand, with no thread record.
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(bare).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+    state.authz.grant_owner_in_tx(&mut tx, org, bare, owner).await?;
     tx.commit().await?;
     let grant = |actor: Uuid| Grant {
         id: Uuid::new_v4(),
@@ -215,6 +218,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(members, 1);
+
+    // A thread with no thread record says why it can't be joined, rather than failing.
+    let bare_join = external_agents::execute(
+        &state,
+        &reader_grant,
+        "threads.join",
+        &json!({"threadId":bare,"operationId":"join-bare"}),
+    )
+    .await;
+    assert!(
+        matches!(&bare_join, Err(AppError::Invalid(text)) if text.contains("Ask Chief")),
+        "{bare_join:?}"
+    );
 
     // The owner keeps their role when they join from a local session.
     let owned = external_agents::execute(

@@ -120,7 +120,7 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'team/app','main')").bind(repository).bind(project).execute(&pool).await?;
         let writer = Uuid::new_v4();
         let merger = Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$3,'Fixture Git writer',ARRAY['git_read','git_write']),($2,$3,'Fixture Git merger',ARRAY['git_merge'])").bind(writer).bind(merger).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$3,'Fixture Git writer',ARRAY['git_read','git_write']),($2,$3,'Fixture Git admin',ARRAY['git_merge','manage_access'])").bind(writer).bind(merger).bind(org).execute(&pool).await?;
         let received = Arc::new(Mutex::new(Vec::<(HeaderMap, Vec<u8>)>::new()));
         let recorded = received.clone();
         let app = Router::new()
@@ -161,13 +161,13 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
             auth_url:auth_url_checked(&format!("http://{address}/_auth/me")).unwrap(),
             services:HashSet::from(["source-sync".into(),"source-merge".into()]),
             merge_services:HashSet::from(["source-merge".into()]),
-            merge_authorization:Some(HeaderValue::from_static("Bearer merger")), organization:Some(org),
+            merge_authorization:Some(HeaderValue::from_static("Bearer merger")), read_authorization:None, member_authorization:None, organization:Some(org),
         };
         let headers = request_headers("/git/team/app.git/git-receive-pack", "member");
         let mut branch = update("refs/heads/feature"); branch.extend(b"0000PACK"); branch.extend(vec![42; 4*1024*1024]);
-        assert_eq!(receive_request(&state,&headers,Body::from(branch.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"membership alone does not allow a push");
+        assert_eq!(receive_request(&state,&headers,Body::from(branch.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"membership alone does not allow a push");
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(Uuid::new_v4()).bind(org).bind(project).bind(user).bind(writer).execute(&pool).await?;
-        let response = receive_request(&state,&headers,Body::from(branch.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let response = receive_request(&state,&headers,Body::from(branch.clone()),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
         assert_eq!(response.status(),StatusCode::OK);
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         let calls = received.lock().await;
@@ -175,11 +175,11 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         assert_eq!(calls[0].0[header::AUTHORIZATION],"Bearer member");
         drop(calls);
         let mut mixed = update("refs/heads/feature"); mixed.extend(update("refs/heads/main")); mixed.extend(b"0000PACKtail");
-        assert_eq!(receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"main in any position needs Merge Git before forwarding");
+        assert_eq!(receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"main in any position needs an Admin before forwarding");
         assert_eq!(received.lock().await.len(),1);
         let merge_grant = Uuid::new_v4();
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(merge_grant).bind(org).bind(project).bind(user).bind(merger).execute(&pool).await?;
-        let response = receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let response = receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         let calls = received.lock().await;
         assert_eq!(calls.len(),2); assert_eq!(calls[1].1,mixed);
@@ -187,19 +187,19 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         assert!(!calls[1].0.contains_key(header::COOKIE));
         drop(calls);
         let mut delete = packet(&format!("{} {} refs/heads/main", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
-        assert_eq!(receive_request(&state,&headers,Body::from(delete.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"Merge Git never deletes the base branch");
-        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"nor does the merger service");
+        assert_eq!(receive_request(&state,&headers,Body::from(delete.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"Merge Git never deletes the base branch");
+        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"nor does the merger service");
         assert_eq!(received.lock().await.len(),2,"a base-branch delete is never forwarded");
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(merge_grant).execute(&pool).await?;
-        assert_eq!(receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"revocation applies to the next direct push");
-        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","worker"),Body::from(mixed.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"service write does not imply main permission");
+        assert_eq!(receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"revocation applies to the next direct push");
+        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","worker"),Body::from(mixed.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"service write does not imply main permission");
         assert_eq!(received.lock().await.len(),2);
-        let response = receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(mixed),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let response = receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(mixed),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         assert_eq!(received.lock().await.len(),3);
         let audits:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE actor_id=$1 AND action='git.push.authorized' AND data->>'outcome'='authorized_attempt'").bind(user).fetch_one(&pool).await?;
         assert_eq!(audits,2,"human attribution is retained independently of the host merger principal");
-        let response = receive_request(&state,&headers,Body::from("0000"),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("probe failed: {status}"))?;
+        let response = receive_request(&state,&headers,Body::from("0000"),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("probe failed: {status}"))?;
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         let calls = received.lock().await;
         assert_eq!(calls.len(),4); assert_eq!(calls[3].1,b"0000");
@@ -210,12 +210,12 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         // Merge Git guards the repository's own base branch, not a branch named main.
         sqlx::query("UPDATE our_git_repositories SET base_branch='trunk' WHERE id=$1").bind(repository).execute(&pool).await?;
         let mut trunk = update("refs/heads/trunk"); trunk.extend(b"0000PACK");
-        assert_eq!(receive_request(&state,&headers,Body::from(trunk),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"the base branch needs Merge Git");
+        assert_eq!(receive_request(&state,&headers,Body::from(trunk),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"the base branch needs an Admin");
         let mut delete = packet(&format!("{} {} refs/heads/trunk", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
-        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"and is never deleted");
+        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"and is never deleted");
         assert_eq!(received.lock().await.len(),4);
         let mut main = update("refs/heads/main"); main.extend(b"0000PACK");
-        let response = receive_request(&state,&headers,Body::from(main.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let response = receive_request(&state,&headers,Body::from(main.clone()),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         let calls = received.lock().await;
         assert_eq!(calls.len(),5); assert_eq!(calls[4].1,main);
@@ -227,11 +227,11 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         let unenrolled = |credential| request_headers("/team/other.git/git-receive-pack", credential);
         let mut delete = packet(&format!("{} {} refs/heads/main", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
         for service in ["worker","merger"] {
-            assert_eq!(receive_request(&state,&unenrolled(service),Body::from(delete.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"an unenrolled repository's main is never deleted");
+            assert_eq!(receive_request(&state,&unenrolled(service),Body::from(delete.clone()),&config,Some(&identity),None).await.err(),Some(StatusCode::FORBIDDEN),"an unenrolled repository's main is never deleted");
         }
         assert_eq!(received.lock().await.len(),5);
         let mut feature = packet(&format!("{} {} refs/heads/feature", "1".repeat(40), "0".repeat(40))); feature.extend(b"0000");
-        let response = receive_request(&state,&unenrolled("worker"),Body::from(feature.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let response = receive_request(&state,&unenrolled("worker"),Body::from(feature.clone()),&config,Some(&identity),None).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
         let _ = axum::body::to_bytes(response.into_body(),1024).await?;
         let calls = received.lock().await;
         assert_eq!(calls.len(),6); assert_eq!(calls[5].1,feature);
@@ -304,6 +304,8 @@ async fn invalid_server_merger_credential_does_not_reject_the_users_credential()
         services: HashSet::new(),
         merge_services: HashSet::from(["source-merge".into()]),
         merge_authorization: Some(HeaderValue::from_static("Bearer invalid-server-token")),
+        read_authorization: None,
+        member_authorization: None,
         organization: None,
     };
     assert_eq!(
@@ -357,6 +359,8 @@ async fn early_answer(head: &'static str, reads: bool) -> (Config, tokio::task::
         services: HashSet::new(),
         merge_services: HashSet::new(),
         merge_authorization: None,
+        read_authorization: None,
+        member_authorization: None,
         organization: None,
     };
     (config, task)
@@ -374,6 +378,7 @@ fn open_upload() -> (
         stream: Body::from_stream(rest).into_data_stream(),
         refs: HashSet::new(),
         updates: Vec::new(),
+        capabilities: Vec::new(),
     };
     (prelude, upload)
 }
@@ -430,4 +435,72 @@ async fn a_refusal_returns_at_once_when_the_git_service_reads_no_more() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     drop(upload);
     service.abort();
+}
+
+#[test]
+fn a_refused_push_is_reported_per_ref_in_the_bands_git_asked_for() {
+    let prelude = |capabilities: &[&str]| Prelude {
+        bytes: Bytes::new(),
+        carry: Bytes::new(),
+        stream: Body::empty().into_data_stream(),
+        refs: HashSet::from(["refs/heads/main".to_owned()]),
+        updates: vec![
+            serde_json::json!({"ref":"refs/heads/main","old":"1","new":"2"}),
+            serde_json::json!({"ref":"refs/heads/feature","old":"1","new":"2"}),
+        ],
+        capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+    };
+    assert_eq!(report(&prelude(&["ofs-delta"]), BASE_REFUSAL), None);
+    let plain = report(&prelude(&["report-status"]), "no").unwrap();
+    assert_eq!(
+        plain,
+        [
+            packet("unpack ok\n"),
+            packet("ng refs/heads/main no\n"),
+            packet("ng refs/heads/feature no\n"),
+            b"0000".to_vec(),
+        ]
+        .concat()
+    );
+    let banded = report(&prelude(&["report-status", "side-band-64k"]), "no").unwrap();
+    let mut expected = b"0008\x02no\n".to_vec();
+    expected.extend(format!("{:04x}\x01", plain.len() + 5).as_bytes());
+    expected.extend(&plain);
+    expected.extend(b"0000");
+    assert_eq!(banded, expected);
+}
+
+#[test]
+fn people_push_branches_but_not_threads_tags_or_other_refs() {
+    let refusal = |name: &str| {
+        person_refusal(&Prelude {
+            bytes: Bytes::new(),
+            carry: Bytes::new(),
+            stream: Body::empty().into_data_stream(),
+            refs: HashSet::new(),
+            updates: vec![serde_json::json!({"ref":name})],
+            capabilities: Vec::new(),
+        })
+    };
+    assert_eq!(refusal("refs/heads/feature/x"), None);
+    assert_eq!(refusal("refs/heads/threads"), None);
+    assert_eq!(refusal("refs/heads/threads/abc"), Some(THREADS_REFUSAL));
+    assert_eq!(refusal("refs/tags/v1"), Some(REF_REFUSAL));
+    assert_eq!(refusal("refs/notes/commits"), Some(REF_REFUSAL));
+}
+
+#[test]
+fn the_first_command_records_what_the_client_asked_for() {
+    let mut bytes = packet(&format!(
+        "{} {} refs/heads/feature\0report-status side-band-64k agent=git/2",
+        "1".repeat(40),
+        "2".repeat(40)
+    ));
+    bytes.extend(b"0000PACK");
+    let mut commands = Commands::default();
+    assert!(commands.feed(Bytes::from(bytes)).unwrap().is_some());
+    assert_eq!(
+        commands.capabilities,
+        ["report-status", "side-band-64k", "agent=git/2"]
+    );
 }

@@ -7,6 +7,8 @@ fn config(address: std::net::SocketAddr) -> Config {
         services: HashSet::from(["source".to_owned()]),
         merge_services: HashSet::new(),
         merge_authorization: None,
+        read_authorization: None,
+        member_authorization: None,
         organization: None,
     }
 }

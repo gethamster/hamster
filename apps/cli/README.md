@@ -23,17 +23,27 @@ run failed (exit 125)`. A new membership can take a few minutes to apply. If you
 set `GOOGLE_CLOUD_PROJECT` to another project, your account also needs Vertex AI
 access there.
 
-To push, point `origin` at Foundry and store that host's credential in
-`~/.git-credentials`:
+To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
 ```sh
 git remote set-url origin https://foundry.tryhamster.dev/git/gethamster/oss-system.git
-git config --global credential.https://foundry.tryhamster.dev.helper 'store --file ~/.git-credentials'
 ```
 
-Sign in at <https://foundry.tryhamster.dev/git> and create an access token.
-The next `git fetch` or `git push` prompts once; use your Foundry email and
-that token. Git writes `~/.git-credentials`.
+With the Hamster OSS agent kit installed, its Git helper signs Git in on the first
+`git fetch` or `git push`: it opens the browser once and keeps the credential in
+your keychain. On a machine with no browser it prints a code to enter at
+<https://foundry.tryhamster.dev/device> from any other device. Without the kit,
+create a Git credential in Supabuild under Settings → Agents → Git connections and
+store it with your system's credential helper:
+
+```sh
+git config --global credential.https://foundry.tryhamster.dev/git.username hamster-oss
+git config --global credential.https://foundry.tryhamster.dev/git.helper osxkeychain
+```
+
+The next `git fetch` or `git push` asks once for the password: paste the `hog_`
+credential. It lasts at most 30 days; then Git asks again. An access token made
+on Foundry's older Git sign-in page keeps working until that page is retired.
 
 From this repository, run:
 
@@ -178,6 +188,10 @@ repository IDs and history. External provider connections are not rewritten.
 Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+Add `STUDIO_GIT_AUTH_URL` (that host's loopback `/_auth/me`), the two
+`STUDIO_GIT_*SERVICE_PRINCIPALS_JSON` lists and `STUDIO_OUR_GIT_MEMBER_TOKEN` for
+Studio to serve `/git/` in front of it, as an install that runs its own Git service
+does.
 A stack that ran the earlier `supabuild-dev-our-git` container starts with no
 repositories: that container is removed and its data volume is kept, not moved.
 Docker must reach the published address; check firewall rules if threads cannot clone.

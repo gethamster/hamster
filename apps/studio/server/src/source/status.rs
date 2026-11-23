@@ -79,7 +79,19 @@ pub(super) async fn get(
             result["connection"] = connection.clone();
         }
         result["provider"] = json!("our_git");
-        result["repositories"] = json!(repositories);
+        // Where a member clones and pushes each repository.
+        let origin = state.config.origin();
+        result["repositories"] = json!(
+            repositories
+                .iter()
+                .map(|binding| {
+                    let mut repository = json!(binding);
+                    repository["cloneUrl"] =
+                        json!(super::readiness::clone_url(origin, &binding.full_name));
+                    repository
+                })
+                .collect::<Vec<_>>()
+        );
         result["connections"] = json!(connections);
         return Ok(Json(result));
     }
