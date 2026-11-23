@@ -633,7 +633,7 @@ async fn record_incident(
             tracing::warn!(job = %job.id, project = %job.project_id, %error,
                 "Signals Discovery stopped trying to start this incident's work");
             Some(format!(
-                "starting it kept failing for {} hours",
+                "it could not start within {} hours of the incident arriving",
                 worker::MAX_JOB_AGE.num_hours()
             ))
         }
