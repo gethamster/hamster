@@ -11,7 +11,7 @@
 //!
 //! Bytes live in the knowledge object store at `media/<org>/<project>/<id>` and
 //! `…/<id>-preview`; the record pins each exact `ObjectRef` version, and no key or version
-//! ever leaves Studio. Records live in `media` and `media_attachments` (migration 0174).
+//! ever leaves Studio. Records live in `media` and `media_attachments` (migration 0175).
 //!
 //! # Retention
 //!
