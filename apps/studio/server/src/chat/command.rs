@@ -48,7 +48,10 @@ pub(crate) enum Command {
 pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
     let mut words = text.split_whitespace();
     match words.next().map(str::to_lowercase).as_deref() {
-        Some("ambient") => match (words.next().and_then(|w| Mode::parse(&w.to_lowercase())), words.next()) {
+        Some("ambient") => match (
+            words.next().and_then(|w| Mode::parse(&w.to_lowercase())),
+            words.next(),
+        ) {
             (Some(mode), None) => Ok(Command::Ambient(mode)),
             _ => Err("Say `/hamster ambient off`, `shadow` or `on`.".into()),
         },
@@ -158,9 +161,15 @@ pub(crate) async fn run(
     match command {
         Command::Ambient(mode) => {
             if !is_admin(state, install, org, user).await? {
+                let linked = is_linked(state, install, user).await?;
                 return Ok(format!(
-                    "Only an organization admin can change this. Ask one to run `/hamster ambient {}`. If you are one, message me directly to link your account, then run the command again.",
-                    mode.as_str()
+                    "Only an organization admin can change this. Ask one to run `/hamster ambient {}`.{}",
+                    mode.as_str(),
+                    if linked {
+                        ""
+                    } else {
+                        " If you are one, message me directly to link your account, then run the command again."
+                    }
                 ));
             }
             channels::set_mode(&state.pool, install, conversation, mode).await?;
@@ -220,17 +229,25 @@ fn describe(length: Duration) -> String {
     }
 }
 
-/// Whether the chat user is linked to a member who may manage the organization.
-async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppResult<bool> {
-    let actor: Option<Uuid> = sqlx::query(
+/// The member a chat user is linked to, if any.
+async fn linked_member(state: &AppState, install: Uuid, user: &str) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query(
         "SELECT actor_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
     )
     .bind(install)
     .bind(user)
     .fetch_optional(&state.pool)
     .await?
-    .map(|row| row.get("actor_id"));
-    let Some(actor) = actor else {
+    .map(|row| row.get("actor_id")))
+}
+
+async fn is_linked(state: &AppState, install: Uuid, user: &str) -> AppResult<bool> {
+    Ok(linked_member(state, install, user).await?.is_some())
+}
+
+/// Whether the chat user is linked to a member who may manage the organization.
+async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppResult<bool> {
+    let Some(actor) = linked_member(state, install, user).await? else {
         return Ok(false);
     };
     Ok(state
