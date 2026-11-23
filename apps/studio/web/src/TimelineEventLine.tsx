@@ -5,6 +5,7 @@ import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
 import { eventTime, type TimelineEvent } from "./thread-timeline.mjs";
+import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import "./timeline-event.css";
 
 const ICONS = {
@@ -15,7 +16,7 @@ const ICONS = {
  * One line of the thread's timeline among its messages: what happened, when, and a link or a
  * disclosure where there is more. Lines are quieter than messages, so the conversation stays first.
  */
-export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEvent; onOpenArtifact: (id: string) => void }) {
+export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
   const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : ICONS[event.kind];
   return (
     <div className="timeline-event" data-kind={event.kind} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
@@ -30,7 +31,7 @@ export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEv
           {event.at && <time className="timeline-event-time" dateTime={event.at}>{eventTime(event.at)}</time>}
         </p>
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className="timeline-event-detail" title={event.title}>{event.detail}</p>}
-        {event.kind === "question" && <QuestionAnswer event={event} />}
+        {event.kind === "question" && <QuestionAnswer event={event} answering={answering} />}
         {event.kind === "result" && <ResultDetail event={event} />}
         {/* Chief's opening line, when it says more than the thread's title. */}
         {event.kind === "origin" && event.opening && <div className="timeline-event-quote"><MarkdownView compact content={event.opening} /></div>}
@@ -43,12 +44,14 @@ export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEv
 type QuestionEvent = Extract<TimelineEvent, { kind: "question" }>;
 
 /** The question in full, then its answer or who it waits for. */
-function QuestionAnswer({ event }: { event: QuestionEvent }) {
+function QuestionAnswer({ event, answering }: { event: QuestionEvent; answering?: QuestionAnswering }) {
+  const mine = answering && event.questionId && event.respondentId === answering.currentUserId;
   return <div className="timeline-event-quote">
     <MarkdownView compact content={event.question} />
     {event.answer != null
       ? <MarkdownView compact content={`**${event.answeredBy} answered:** ${event.answer}`} />
-      : event.waitingFor && <p className="timeline-event-detail">Waiting for {event.waitingFor}</p>}
+      : mine ? <TeamQuestionAnswer questionId={event.questionId!} answering={answering} />
+        : event.waitingFor && <p className="timeline-event-detail">Waiting for {event.waitingFor}</p>}
   </div>;
 }
 

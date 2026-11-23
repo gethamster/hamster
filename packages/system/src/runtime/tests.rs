@@ -180,6 +180,8 @@ fn build_fixture() -> (tempfile::TempDir, Vec<String>) {
         package.to_str().unwrap().into(),
         "--output".into(),
         output.to_str().unwrap().into(),
+        "--sdk-repository".into(),
+        fixture.path().to_str().unwrap().into(),
     ];
     (fixture, args)
 }
@@ -226,6 +228,21 @@ fn candidate_pipeline_verifies_inputs_tags_native_and_actual_built_images() {
     );
     let studio = &builds.last().unwrap().1;
     assert_eq!(studio.last().unwrap(), builds[0].1.last().unwrap());
+    // Only Studio links the Adam SDK, and it reads the bundle made before the builds.
+    assert!(
+        studio
+            .iter()
+            .any(|argument| argument.starts_with("adam-sdk="))
+    );
+    assert!(
+        !builds[0]
+            .1
+            .iter()
+            .any(|argument| argument.starts_with("adam-sdk="))
+    );
+    assert!(calls.iter().any(|(program, args)| program == "git"
+        && args.contains(&"bundle".into())
+        && args.last().is_some_and(|arg| arg == "--all")));
     assert!(
         calls
             .iter()

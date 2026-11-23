@@ -848,112 +848,19 @@ async fn admit_external(
             }
         }
     } else if operation == "team.answer" {
-        let question = id(args, "questionId")?;
-        let answer = text(args, "answer", 10000)?;
-        let work =
-            sqlx::query("SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
-                .bind(thread)
-                .fetch_one(&mut *tx)
-                .await?;
-        let lifecycle: String = work.get("state");
-        let row =
-            sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
-                .bind(question)
-                .bind(thread)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(AppError::NotFound)?;
-        if row.get::<Uuid, _>("respondent_id") != grant.actor_id {
-            return Err(AppError::Forbidden);
-        }
-        if let Some(prior) = row.get::<Option<String>, _>("answer_operation") {
-            if prior != op
-                || row.get::<Option<String>, _>("answer").as_deref() != Some(answer)
-                || row.get::<Option<Uuid>, _>("answered_by") != Some(grant.actor_id)
-            {
-                return Err(AppError::Conflict(
-                    "This question already has a different answer.".into(),
-                ));
-            }
-        } else {
-            let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
-            if ended(&lifecycle) && !record_only {
-                return Err(AppError::Conflict(
-                    "Finished work cannot take an answer.".into(),
-                ));
-            }
-            // The owner's state matters only when this answer queues work under their
-            // authority, so finished work and a late answer say what they say for any owner.
-            // The starter's account or access state is for a caller who may execute the
-            // thread (ac3036061); a respondent who may only comment reads the generic line.
-            if !record_only
-                && let Err(refused) = owner_can_run(
-                    state,
-                    owner.take().ok_or(AppError::Forbidden)?,
-                    work.get("grant_id"),
-                    thread,
-                )
-                .await
-            {
-                let detailed = matches!(&refused, AppError::Conflict(reason)
-                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
-                if !detailed {
-                    return Err(refused);
-                }
-                return Err(
-                    match state
-                        .authz
-                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
-                        .await
-                    {
-                        Ok(()) => refused,
-                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
-                        Err(error) => error,
-                    },
-                );
-            }
-            sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
-            if record_only {
-                // Keep the completed artifact truthful. The client can request linked
-                // follow-up work after assessing this late answer against delivered behavior.
-                sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
-                    .bind(thread)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                return status(state, grant.actor_id, grant.org_id, thread).await;
-            }
-            // The question text travels with the answer: a replacement generation
-            // may not hold the turn that asked it. Members read this text in the
-            // conversation, so it quotes the question, as its card shows it; the id
-            // stays in the delivery's question_id.
-            let message = format!(
-                "{} answered the question \"{}\": {answer}. Continue the same work; this answer is clarification, not product acceptance.",
-                member_name(&mut tx, grant.actor_id).await?,
-                row.get::<String, _>("question"),
-            );
-            sqlx::query(
-                "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
-            )
-            .bind(Uuid::new_v4())
-            .bind(thread)
-            .bind(question)
-            .bind(message)
-            .bind(grant.actor_id)
-            .bind(grant.id)
-            .bind(op)
-            .execute(&mut *tx)
-            .await?;
-            let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
-                .bind(thread)
-                .execute(&mut *tx)
-                .await?;
-            if queued.rows_affected() != 1 {
-                return Err(AppError::Conflict(
-                    "Finished work cannot take an answer.".into(),
-                ));
-            }
-        }
+        answer_in_tx(
+            state,
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            Some(grant.id),
+            thread,
+            id(args, "questionId")?,
+            text(args, "answer", 10000)?,
+            op,
+            owner.take().ok_or(AppError::Forbidden)?,
+        )
+        .await?;
     } else if operation == "team.stop" {
         state
             .authz
@@ -967,6 +874,180 @@ async fn admit_external(
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
+}
+
+/// Records `actor`'s answer to a question the thread's delivery agent asked them and queues
+/// the answer for that agent, in the caller's transaction. `origin_grant` is the client grant
+/// that carried it, or none for a member answering from Studio. The caller commits.
+#[allow(clippy::too_many_arguments)]
+async fn answer_in_tx(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    origin_grant: Option<Uuid>,
+    thread: Uuid,
+    question: Uuid,
+    answer: &str,
+    op: &str,
+    owner: OwnerRecheck,
+) -> AppResult<()> {
+    let work = sqlx::query("SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    let lifecycle: String = work.get("state");
+    let row = sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
+        .bind(question)
+        .bind(thread)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if row.get::<Uuid, _>("respondent_id") != actor {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(prior) = row.get::<Option<String>, _>("answer_operation") {
+        if prior != op
+            || row.get::<Option<String>, _>("answer").as_deref() != Some(answer)
+            || row.get::<Option<Uuid>, _>("answered_by") != Some(actor)
+        {
+            return Err(AppError::Conflict(
+                "This question already has a different answer.".into(),
+            ));
+        }
+    } else {
+        let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
+        if ended(&lifecycle) && !record_only {
+            return Err(AppError::Conflict(
+                "Finished work cannot take an answer.".into(),
+            ));
+        }
+        // The owner's state matters only when this answer queues work under their
+        // authority, so finished work and a late answer say what they say for any owner.
+        // The starter's account or access state is for a caller who may execute the
+        // thread (ac3036061); a respondent who may only comment reads the generic line.
+        if !record_only
+            && let Err(refused) = owner_can_run(state, owner, work.get("grant_id"), thread).await
+        {
+            let detailed = matches!(&refused, AppError::Conflict(reason)
+                if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+            if !detailed {
+                return Err(refused);
+            }
+            return Err(
+                match state
+                    .authz
+                    .check_in_tx(tx, actor, org, thread, "execute")
+                    .await
+                {
+                    Ok(()) => refused,
+                    Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                    Err(error) => error,
+                },
+            );
+        }
+        sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(actor).bind(op).execute(&mut **tx).await?;
+        if record_only {
+            // Keep the completed artifact truthful. The client can request linked
+            // follow-up work after assessing this late answer against delivered behavior.
+            sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            return Ok(());
+        }
+        // The question text travels with the answer: a replacement generation
+        // may not hold the turn that asked it. Members read this text in the
+        // conversation, so it quotes the question, as its card shows it; the id
+        // stays in the delivery's question_id.
+        let message = format!(
+            "{} answered the question \"{}\": {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+            member_name(tx, actor).await?,
+            row.get::<String, _>("question"),
+        );
+        sqlx::query(
+            "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(question)
+        .bind(message)
+        .bind(actor)
+        .bind(origin_grant)
+        .bind(op)
+        .execute(&mut **tx)
+        .await?;
+        let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
+            .bind(thread)
+            .execute(&mut **tx)
+            .await?;
+        if queued.rows_affected() != 1 {
+            return Err(AppError::Conflict(
+                "Finished work cannot take an answer.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A member's answer from Studio to a question the thread's delivery agent asked them, as
+/// `team.answer` takes a connected client's. `Ok(false)` when `payload` names no such question
+/// on this thread's work. The member's own `comment` authority and being the asked respondent
+/// are the whole check; a thread whose owner's client is gone still takes it
+/// (`answer_in_tx` reports an owner who can no longer run it). A thread row it waited too
+/// long for once it held its organization's authorization row is `THREAD_BUSY` (`busy`).
+pub(crate) async fn member_answer(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    payload: &Value,
+    op: &str,
+) -> AppResult<bool> {
+    admit_member_answer(state, actor, org, thread, payload, op)
+        .await
+        .map_err(busy)
+}
+
+async fn admit_member_answer(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    payload: &Value,
+    op: &str,
+) -> AppResult<bool> {
+    let question = id(payload, "questionId")?;
+    let answer = text(payload, "answer", 10000)?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE id=$1 AND thread_id=$2)",
+    )
+    .bind(question)
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    if !known {
+        return Ok(false);
+    }
+    crate::integrations::operations::validate_operation(op)?;
+    let owner = recheck_owner(state, thread).await;
+    let mut tx = state.pool.begin().await?;
+    // The organization's authorization lock comes before the thread's, as for a client.
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "comment")
+        .await?;
+    bound_waits(&mut tx).await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    answer_in_tx(
+        state, &mut tx, actor, org, None, thread, question, answer, op, owner,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// A member's stop from Studio, as `team.stop` stops a connected client's: the

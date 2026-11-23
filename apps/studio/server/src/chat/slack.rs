@@ -188,7 +188,7 @@ pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResul
 
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
-    let response = api::read(token, "users.info", &[("user", user)]).await?;
+    let response = api::request(token, "users.info", json!({ "user": user })).await?;
     let profile = &response["user"]["profile"];
     Ok(["display_name", "real_name"]
         .iter()
@@ -311,23 +311,33 @@ pub(crate) fn verify(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> 
 }
 
 /// Ingress: what a verified Slack request carries. `None` for a request Studio cannot read.
+///
+/// Adam classifies the body (`parse_slack_webhook_body`). A mention or a direct message
+/// comes back without the envelope, so the provider event id — which lives only on the
+/// envelope — is still read here. A thread reply in a channel is `Unsupported` there and
+/// stays an event; [`message`] decides whether it is an ask.
 pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
-    let envelope: Value = serde_json::from_slice(body).ok()?;
-    Some(match envelope["type"].as_str()? {
-        // Slack checks the Request URL when an admin saves it.
-        "url_verification" => Inbound::Handshake(json!({
-            "challenge": envelope["challenge"].as_str()?
-        })),
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let text = std::str::from_utf8(body).ok()?;
+    let parsed = parse_slack_webhook_body(text, &SlackWebhookParseOptions::default()).ok()?;
+    if let SlackWebhookPayload::UrlVerification { challenge } = parsed {
+        return (!challenge.is_empty())
+            .then(|| Inbound::Handshake(json!({ "challenge": challenge })));
+    }
+    let envelope: Value = serde_json::from_str(text).ok()?;
+    match envelope["type"].as_str()? {
         "event_callback" => {
             let event_id = envelope["event_id"].as_str()?.to_owned();
             if event_id.is_empty() || event_id.len() > 128 {
                 return None;
             }
-            Inbound::Event { event_id, envelope }
+            Some(Inbound::Event { event_id, envelope })
         }
         // For example `app_rate_limited`: acknowledged, not queued.
-        _ => Inbound::Other,
-    })
+        _ => Some(Inbound::Other),
+    }
 }
 
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
@@ -356,7 +366,9 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
         return None;
     }
     let ts = e["ts"].as_str()?;
+    let mentions_other = raw.replace(&mention_tag, "").contains("<@");
     Some(Message {
+        mentions_other,
         user: user.to_owned(),
         conversation: e["channel"].as_str()?.to_owned(),
         thread: thread_ts.unwrap_or(ts).to_owned(),
@@ -369,9 +381,7 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
 
 /// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
 }
 
 #[cfg(test)]
@@ -391,7 +401,9 @@ mod tests {
         let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
         assert_eq!(quoted.text, "> a & b <3");
         let reply = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.3","thread_ts":"2.2","text":"more"})).unwrap();
-        assert!(reply.in_thread && reply.thread == "2.2");
+        assert!(reply.in_thread && reply.thread == "2.2" && !reply.mentions_other);
+        let handoff = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.4","thread_ts":"2.2","text":"<@U2> over to you"})).unwrap();
+        assert!(handoff.mentions_other);
         // Channel chatter, the reply copy of a mention, bots, the app itself and edits are ignored.
         assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"chatter"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"5.5","thread_ts":"2.2","text":"<@UBOT> again"})).is_none());

@@ -6,6 +6,13 @@
     "test": "test-tenant-service"
   },
   "source_argument": "source-identity",
+  "inputs_argument": "source-inputs",
+  "source_inputs": {
+    "sdk": {
+      "repository": "https://github.com/gethamster/adam.git",
+      "lock": "apps/studio/server/Cargo.lock"
+    }
+  },
   "variables_argument": "variables",
   "publication": {
     "function": "publish-tenant-service",

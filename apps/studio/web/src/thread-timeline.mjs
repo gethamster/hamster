@@ -193,6 +193,7 @@ function questions(thread) {
     const waiting = work?.state !== 'stopped' && work?.state !== 'failed';
     return [{
       key: `question:${question.id}`, kind: 'question', at: null, question: question.question, answer: null,
+      questionId: waiting ? question.id : null, respondentId: question.respondentId,
       waitingFor: waiting ? memberName(thread.members, question.respondentId, 'an authorized teammate') : null,
     }];
   });
