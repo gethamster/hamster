@@ -409,6 +409,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
             text: unescape(raw).trim().to_owned(),
             direct: false,
             mention: false,
+            mentions_other: raw.contains("<@"),
         },
         ts.to_owned(),
     ))
