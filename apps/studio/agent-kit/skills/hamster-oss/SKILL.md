@@ -187,12 +187,20 @@ lists documents in `published`, put each on the thread with
 
 ## 4. Close out
 
-1. **Push the branch to the project's code host.** Run the repository's own checks
-   before a push (its `AGENTS.md`). Push where `read source` says the project's code
-   lives: for a repository in Our Git, its `cloneUrl` (add it as a remote when the
-   checkout has none; Git signs in with the developer's own Git credential, never one
-   written into the address). Never push the base branch or a `threads/…` branch, and
-   never open a pull request on another host for a repository the project keeps in Our Git.
+1. **Push the branch with the developer's own Git credential.** Run the repository's
+   own checks before a push (its `AGENTS.md`). Push where `read source` says the
+   project's code lives: for a repository in Our Git, its `cloneUrl`. When the checkout
+   has no remote with that address, add it: as `origin` in a new clone, or as `hamster`
+   next to another `origin`. Push with plain `git push -u <remote> <branch>`. The agent
+   kit's Git helper signs Git in as the developer: the first push, or the first after
+   30 days or a revocation, opens the browser once to approve Git access. Tell the
+   developer before you push that a browser tab may open, and wait for the push. Never
+   put a token in the remote address, a command line or the chat, and never use an
+   installation credential. Never push the base branch or a `threads/…` branch: Studio
+   refuses them with its reason, which you tell the developer. Never open a pull request
+   on another host for a repository the project keeps in Our Git. When the push says
+   Authentication failed, run the kit's doctor and follow its `git` next step. When it
+   says the person cannot push here, tell them they need Write Git on the project.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and a

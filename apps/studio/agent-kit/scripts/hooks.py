@@ -20,6 +20,9 @@ Other commands:
   `read source` result on stdin, for the switch-on rule.
 - `install`, `uninstall` and `doctor --client claude|codex` set up the agent kit for a
   client (see kit.py).
+- `git-credential --origin <origin> <get|store|erase>` is the Git credential helper for the
+  instance's Our Git, and `git-logout --origin <origin>` revokes and forgets its token (see
+  git_credential.py).
 
 The hooks read the hook's JSON on stdin and never fail the session: any error,
 `HAMSTER_OSS_LOCAL_DEV=off` or a delivery environment makes them exit 0 quietly.
@@ -613,7 +616,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "The instance root says when this sign-in ends; if it says the end is near, "
         "tell the developer once and offer to reconnect.",
     ]
-    lines += signin_lines(url, home, now)
+    lines += signin_lines(url, home, now) + git_lines(url, now)
     lines.append(
         "If a call is refused as unauthorized, the sign-in has expired: help the "
         "developer reconnect, then continue."
@@ -647,6 +650,22 @@ def signin_lines(url, home, now):
             "day(s) and does not renew: if the instance root gives no end, mention "
             "it once and offer to reconnect."
         ]
+    return []
+
+
+def git_lines(url, now):
+    """A warning when this machine's Git access for the instance ends within 3 days."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import git_credential  # noqa: PLC0415
+
+        origin = normal_url(url)[: -len("/mcp")] if normal_url(url).endswith("/mcp") else url
+        state = git_credential.status(origin, now=now)
+    except Exception:  # noqa: BLE001 - the warning is optional
+        return []
+    if state.get("token") and state.get("expiresSoon") and not state.get("expired"):
+        return ["Git access on this machine ends within 3 days; after that the next git "
+                "fetch or push opens the browser once to approve it again. Mention it once."]
     return []
 
 
@@ -848,7 +867,35 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     return stop_output(fresh) if fresh else None
 
 
+GIT_COMMANDS = ("git-credential", "git-logout")
+
+
+def git_main(argv, stdin=None, stdout=None):
+    """`git-credential` and `git-logout`: Git's helper protocol, not a hook."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import git_credential  # noqa: PLC0415 - only these commands need it
+
+    parser = argparse.ArgumentParser(prog="hooks.py git-credential")
+    parser.add_argument("event", choices=GIT_COMMANDS)
+    parser.add_argument("--origin", required=True, help="the instance origin, https://<host>")
+    parser.add_argument("action", nargs="?", default="get", help="get, store or erase (from Git)")
+    args = parser.parse_intermixed_args(argv)
+    if args.event == "git-logout":
+        return git_credential.logout(args.origin)
+    git_credential.credential(args.action, args.origin, stdin, stdout)
+    return None
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] and sys.argv[1] in GIT_COMMANDS:
+        try:
+            result = git_main(sys.argv[1:])
+        except Exception as error:  # noqa: BLE001 - Git shows the reason on stderr
+            print(f"Hamster: {error}", file=sys.stderr)
+            sys.exit(1)
+        if result is not None:
+            print(json.dumps(result, indent=2))
+        sys.exit(0)
     if sys.argv[1:2] and sys.argv[1] in ("signed-in", "repos", "install", "uninstall", "doctor"):
         print(json.dumps(main(), indent=2))
         sys.exit(0)

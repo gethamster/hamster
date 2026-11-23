@@ -66,6 +66,18 @@ When the instance offers `read agent-kit`, follow the steps it returns. The hook
 script it installs also answers `hooks.py doctor --client claude|codex`, which reports
 what is installed and whether the current repository is switched on.
 
+The kit also signs Git in for the instance's Our Git: its install points Git's credential
+helper at the kit for the instance's Git address only (`credential.<origin>/git.helper`).
+The first fetch, clone or push to that address opens the browser once: the developer
+approves Git access on the instance's consent page, and the helper keeps the 30-day token
+in the system keychain (macOS Keychain, or the Secret Service on Linux; a 0600 file at
+`~/.hamster-oss/git-credentials.json` only where neither exists, or with
+`HAMSTER_OSS_GIT_STORE=file`). After 30 days, or when the developer revokes it in Settings,
+the next Git command opens the browser again. Doctor's `git` entry reports whether the
+helper is configured, whether a live token is stored, and whether `git ls-remote` of one
+project repository works; it never opens the browser or pushes. Uninstall revokes the
+token and removes the helper. `hooks.py git-logout --origin <origin>` does the revoke alone.
+
 ## Other clients
 
 Any MCP client with Streamable HTTP and OAuth works: add the same address as a remote
