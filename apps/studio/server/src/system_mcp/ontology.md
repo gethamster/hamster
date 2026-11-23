@@ -8,26 +8,17 @@ You have five tools: `read`, `search`, `create`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
 ontology is the whole contract: every path that exists, what each verb does on it, and what
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
-are its own. `read` with path `/` returns these rules and an index of the sections at any
-time; `read ontology/<section>` returns one section in full.
+are its own.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
 problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project, and `create feedback/supabuild` for their
 words about Supabuild itself.
 
-- `create` makes something new: a Discovery ask, a knowledge document, a retry of a delivery,
-  a suggested thread started, a project, an invitation, a role grant, feedback, or a private fact.
-- `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
-- `update` changes something that exists: answers a question or a message, corrects a private
-  fact, records a decision, moves a Source change or an incident to its next step, revokes a
-  credential, or changes this connection's setup. It also ends things: stopping a delivery
-  thread's work, the cancel call for a Discovery ask, revoking an invitation, removing a grant,
-  forgetting a private fact, or removing the webhook.
-- `search` finds by words or by a request: published knowledge, the team's terms, or your
-  private facts. It changes nothing.
-- `message` sends a message to an agent conversation (a thread's delivery sandbox or a Discovery ask),
-  or word for word to teammates.
+- `create` makes something new; each tool's description lists what.
+- `read` reads one thing or lists a collection; `search` finds by words or by a request. Neither changes anything.
+- `update` changes or ends something that exists (see below).
+- `message` sends a message to an agent conversation, or word for word to teammates.
 
 The verbs are the only actions. A step on something that exists is a noun under it, not a new
 verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
@@ -68,8 +59,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Introduce working together, then act.** In your first update, explain how knowledge keeps
   shared context, decisions capture agreed direction, and threads carry work forward together.
   Relate this to the request. Encourage involving teammates who can contribute context or
-  decisions; ask who to involve while continuing authorized work. Use `ontology/help` for
-  common read paths. Read further sections for unfamiliar operations and write contracts.
+  decisions; ask who to involve while continuing authorized work. Read further sections for
+  unfamiliar operations and write contracts.
   Find relevant context and existing work, continue matching work, and verify outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
@@ -81,8 +72,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `## Connections for coding work` and its `nextStep`, or the Access section if only their own GitHub link is missing. `ready` is true even before
   setup: a thread can start. It changes code with the hosted model (`hostedCoding`) or the starter's coding subscription.
   Without the hosted model it waits until they connect one: do that with GitHub. Otherwise connect one only when the person asks. A thread checks
-  out project repositories only when its work needs them: work that needs a repository waits
-  until they are chosen, and work that needs none can start without them. When the person
+  out project repositories only when its work needs them. When a code change (even a README edit) needs a repository and none is selected, do not start the delivery or send the person to connect GitHub: read source and follow it. When the person
   asks for work that has to wait, save it with `create memory` as
   `Waiting for setup: <their request in their words>` so it survives a disconnect, finish
   what it needs, then `create discovery` with it. Forget that fact only after `create discovery`
@@ -90,14 +80,12 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
   Coding subscriptions are per member.
-  Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
-  when unclear. Do not ask which repository: the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
-  `provider: github` is a default. Read `ontology/source` and source settings before describing support.
+  when unclear, and only when the person asked to use a host other than Our Git.
+  Read `ontology/source` before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
-  Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
   When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once that they can connect their own, and sign in only when they ask. Follow `providers`
@@ -268,7 +256,7 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads[?q=<words>][&state=working\|needsYou\|done][&limit=1-100][&offset=<offset>]` | none | Lists the project's threads, most recently updated first (`q` keeps only threads whose title or brief holds every word, ignoring case; `state` keeps only threads in that state: `needsYou` waits for a person; `limit` and `offset` page what the filters keep), each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents, and `knowledge`: the documents on it, each with its `studioUrl`. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's delivery sandbox was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its delivery sandbox chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. `yourAccess` says what you may do on this thread: `comment` to message it, `execute` to steer, retry or stop its work; when `comment` is false, do not message it: tell the person Read only access or higher can. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents, and `knowledge`: the documents on it, each with its `studioUrl`. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's delivery sandbox was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `media` lists its images and videos in timeline order, each with `id`, `kind`, `caption`, `side`, `pair`, `at`, `by`, the `changes` it is evidence on, and a `url` and `previewUrl` issued to you (see `media`); `screenshots` is the old list of its walkthrough alone, kept for one release; an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. While no delivery runs, the result also holds the newest walkthrough and the newest media people added after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. `yourAccess` says what you may do on this thread: `comment` to message it, `execute` to steer, retry or stop its work; when `comment` is false, do not message it: tell the person Read only access or higher can. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the delivery sandbox | Needs `comment` on the thread (`yourAccess`). Steers the delivery sandbox's work: it continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
@@ -277,10 +265,11 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 | create | `threads/<threadId>/knowledge?key=<key>&document=<documentId>` | none | Puts a published knowledge document on the thread, as one of what it produced: it shows in the thread's artifacts and on its timeline with its type and standing, and `read threads/<threadId>` lists it in `knowledge`. Needs read on the thread and on the document; it adds no authority and changes neither the document nor who can read it. A proposal also waits on the thread for a person's decision. A document is on one thread: putting it on the same thread again changes nothing (`attached: false`), and another thread is refused (`conflict`). A local session that joined a thread publishes its lessons, results and proposals onto it with `create knowledge/<document path>?key=<key>&thread=<threadId>`. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority or on its starting member's access, or a failed execution, which continues in a new session. The member who started the thread must still have a live connection, an active account and access to the thread. A thread whose starting connection ended cannot be retried: start new work. |
 | update | `threads/<threadId>/cancellation?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its delivery sandbox is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
-| create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>` | none | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch does not contain its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. Supabuild never writes to or deletes the branch: when the base moves, the change is held until the member merges the base, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
+| create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>[&title=<title>]` | none | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. `title` is optional: one line of up to 200 characters that names the change on the thread and in review. Without it, the change is named by the subject of its first own commit: not a merge, and not a commit of another change raised on the thread that this branch was built on or copied. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch does not contain its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. Supabuild never writes to or deletes the branch: when the base moves, the change is held until the member merges the base, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
 
 To start a thread, `create discovery` with the delivery request in the body. A local session
-looks for its idea with `read threads?q=<words>` first and joins a matching thread.
+looks for its idea with `read threads?q=<words>` first and joins a matching thread. It shares
+screenshots on the thread with `create media` (see `media`).
 
 ## changes
 
@@ -307,7 +296,7 @@ read it is refused (`conflict`) and nothing changes.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `changes[?state=<state>,<state>...][&limit=1-200]` | none | Lists the project's open and recent changes the member can read as `changes`, each with `id`, `provider`, `state`, `title`, `repository`, `branch`, `baseBranch`, `threadId` when a thread made it, `headSha`, `baseSha`, `mergeSha`, `blockers`, `checks`, `canReview`, `canApprove`, `canReject` and `studioUrl`. `errors` names sources that could not be read just now. `state` keeps only changes in the states it names, comma-separated: `state=available,pending,held` lists the open ones. `limit` keeps the first that many. |
-| read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well. |
+| read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well, and `media`: its evidence, as a thread's `media` lists it, each with the `headSha` it was taken at. |
 | update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in Supabuild: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. A `held` thread change (the base moved past it) is submitted the same way: its submission stays `held` while Supabuild brings the thread up to date, then becomes `pending`. Needs Write Git. A retry with the same key returns the same submission. |
 | update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (admin of this instance for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused while Supabuild brings its thread up to date; approve it when it is `pending` again. An approval given before the base moved stays when the base merges cleanly into the thread. Once Supabuild records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
@@ -322,16 +311,42 @@ Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRe
 An Our Git approval usually returns `approved`, since Source merges it just after; read
 the change again for `merged` and its `mergeSha`.
 
+## media
+
+Images and short videos on threads, changes and releases. Each is one stored item with a
+caption. Anyone who can read a thread or change can see its media; a release's needs the
+member's manage access. Images are PNG, JPEG, WebP or GIF up to 10 MiB and 8,000 px; videos
+are MP4 or WebM up to 50 MiB. SVG and other files are refused. The type is read from the
+file, not from what you declare. A thread holds at most 500 items and 2 GiB.
+
+A target is `thread:<threadId>`, `change:<changeId>` (as `read changes` gives it, for
+example `change:submission:<id>`) or `release:<buildId>`. Adding to a target needs
+`comment` on it. An item on a change also shows on that change's thread, and records the
+change's head. An item on no target is visible only to you, and is removed after 24 hours.
+
+Thread and change reads give each item a `url` (the file) and `previewUrl` (an image's JPEG
+preview, or a video's poster) that open with no sign-in. They are issued to you: they act as
+you, end at `linksExpireAt` (at most 24 hours) and stop at once when your access, this
+connection or the item ends. Read again for fresh ones. Show media with the card where the
+host offers one. Otherwise give the person the link. Do not write it as an inline image on
+ChatGPT, which shows private links as unverified images.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| create | `media?key=<key>[&type=<media type>&size=<bytes>&sha256=<hex>][&target=<target>,<target>...][&side=before\|after][&pair=<pair>][&poster=<mediaId>]` | required: the caption, one line of at most 200 characters (also the alt text) | Creates the item and returns `media` (its `id` and `state`), `attachments` (each with its `id`), and `uploadUrl`, `expiresAt` and `uploadWith`. Upload the file within 15 minutes with `curl --fail --upload-file <file> '<uploadUrl>'`: the link works once, only for that exact file. Studio checks the size, digest and type, and the item becomes `ready`. A second upload is refused: "This item is already uploaded.". A retry with the same key returns the same item and a fresh link while it waits for its file. `side` and `pair` show two items side by side as before and after. A video's `poster` is an uploaded image. A client that cannot run `curl` leaves out `type`, `size` and `sha256` and puts one image of at most 1 MiB in the body, after the caption on its own line, as `data:image/png;base64,<data>`: the item is ready at once, with no link. Video always needs the link. |
+| read | `media/<mediaId>` | none | The item and its live `attachments`. |
+| create | `media/<mediaId>/attachments?key=<key>&target=<target>[&side=before\|after][&pair=<pair>]` | none | Shows the item on another target too, without uploading it again. Already there, it returns that attachment. |
+| update | `media/<mediaId>/attachments/<attachmentId>/removal` | none | Removes the item from that target, for its uploader or anyone with `comment` there. `mediaDeleted: true` means that was its last target: the item is deleted at once. |
+
 ## source
 
 The project's connected repositories and their base branches. Chief can research them
 with the conversation's permissions, and threads can check them out as needed. An
 admin of this instance connects the requested source (GitHub installations, exports). A member who can merge Git changes in the project (a Contributor or an Admin) chooses and creates its repositories. Reuse selected
-repositories. Establish the host before starting authorization when none are selected.
-GitHub can be connected through the paths below. Our Git is Supabuild's own Git server: a
-project needs no GitHub connection or account to use it. When `ourGitCreationAvailable` is
-true and no repository is selected, an agent of a member who can merge Git changes in the project can create one with
-`create source/our-git/repositories`. Importing a repository from GitLab, Bitbucket, Gitea
+repositories. Accept a host the person names without listing every provider; an empty project's
+`provider: github` is a default, not a request to connect GitHub. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is Supabuild's own Git server: a
+project needs no GitHub connection or account to use it, and a person can deliver on it without connecting GitHub or any other git provider. When no repository is selected, do not start a delivery that needs one, including a README edit. Creating the Our Git repository is an admin's step, already expected to be done: read `teammates?grantors=git_merge`, offer to message an admin or a member who can merge Git changes in the project (a Contributor or an Admin), and send it with `message teammates/<memberId>` only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. They create it on the project's Source page (`studioUrl`), or, when `ourGitCreationAvailable` is
+true, with `create source/our-git/repositories?key=<key>`. A name is required. The base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of the delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository starts without one; a README edit needs a repository. GitHub can be connected through the paths below when the person asks for GitHub. Do not ask which repository: on GitHub, the person picks it on GitHub's install page. Importing a repository from GitLab, Bitbucket, Gitea
 or another Git host stays in the project's Source settings at the returned `studioUrl`,
 with its HTTPS address and an access token. An Our Git repository can also have an export:
 a copy of its base branch on GitHub, GitLab, Bitbucket or Gitea, where each submitted
@@ -385,7 +400,7 @@ If `githubUnavailable` is true, GitHub cannot be checked now; this does not prov
 |---|---|---|---|
 | read | `source[?wait=github\|export&remote=<address>]` | none | `wait=export` with `remote` (the export's HTTPS address) holds the read up to 45 seconds until the project's export to that address has finished its first push, failed or diverged, and then returns the normal result; a `pending` export, or an export to another address, keeps waiting, and at the cap the read returns the current state, not an error. Read the export's `state` in `exports` (`current`, `pending`, `failed`, `diverged`, with a `detail` sentence). An admin of this instance can read `exports`; `exportAvailable` says whether this installation can keep an export's access token, and `ourGitCreationAvailable` whether it can create a repository in Our Git. `wait=github` holds the read up to 45 seconds while this member's GitHub code in this instance waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true, `mustConnectGitHub` is not true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this instance has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubLogin` is the GitHub account this member linked (null when none); after `wait=github`, `githubPreviousLogin` is the account the new link replaced, when it replaced one. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt; for an admin of this instance it reports the install code only, so a waiting personal link code reads `none`. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` is true for a member who can merge Git changes in the project (Contributors and admins). |
 | create | `source/project` | the project name | An admin of this instance creates a project in this instance, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
-| create | `source/our-git/repositories?key=<key>` | the repository name: 1 to 64 letters, digits, hyphens or underscores | A member who can merge Git changes in the project creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a Supabuild Settings step). |
+| create | `source/our-git/repositories?key=<key>[&branch=<branch>]` | the repository name: 1 to 64 letters, digits, hyphens or underscores | A member who can merge Git changes in the project creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. Omit `branch` for `main`; set it only when the person names another base branch. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a Supabuild Settings step). |
 | update | `source/export?kind=<github\|gitlab\|bitbucket\|gitea>&remote=<HTTPS address>` | none, or the access token | Exports the project's selected Our Git repository to an empty repository on another Git host (no README). Both forms check the host kind and the address (HTTPS, no user name or password in it, a public host), and need an Our Git repository and `exportAvailable`. Without a body it stores nothing and does not contact the other host: it returns `state` `waiting_for_token`, `kind`, `remote`, `host`, `connectUrl` and `guidance`. Send the person `connectUrl` first: they check the host, paste an access token that can write repository contents and pull requests, and save. Repeating that call changes nothing. Say once that they can paste the token in chat instead and that it then stays in the chat's history, so a token for this one repository with a short expiry is best. With the token as body, the call reads the repository on the other host with it, stores it and starts the first push; the result is the export with `state` `pending`. A token for the address already connected replaces the stored one; another address is refused with `conflict` until `update source/export/removal`. After either form, `read source?wait=export&remote=<same address>`. Never put the token in a path or an address, and never repeat it. |
 | update | `source/export/removal` | none | Removes the selected repository's export and revokes its stored access token. The repository on the other host is not changed. The result says with `removed` whether there was an export. Repeating it changes nothing more. |
 | read | `source/repositories` | none | Only members who can merge Git changes in the project (Contributors and admins). `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized member names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before treating an empty list as empty. `newRepository` gives each connected account's `account`, `installationId`, `createUrl` (GitHub's new-repository page for that account) and `shareWithAppUrl` (where the person adds a repository to the GitHub App). Once GitHub connects and the person named no repository, ask once whether the project uses an existing repository or a new one, offering `createUrl` for the new one. After they create it, read again: a repository added to a connected installation appears when GitHub confirms the member can push to it. If it is still missing, give `shareWithAppUrl`, read again, and only then follow `newRepositoryRefresh` (a new GitHub authorization). Saving an empty repository adds its first commit. Reads expose no raw upstream errors and never mint authorization links. |
@@ -759,6 +774,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
+| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
 Keep knowledge and planning moving while a required connection waits. Account signup and
@@ -935,6 +951,22 @@ attempt.
 | update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
+## agent-kit
+
+Sets up local coding agents. The agent kit is the skill and session
+hooks that connect a person's own coding agent to this instance, served by this instance.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `agent-kit[?client=claude-code\|codex]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+
+When the person asks to set up the Hamster agent kit, or for their coding agent to work with
+this instance, read it with their client and follow its `steps` one at a time, from a client
+with a shell on their computer. In a chat app without one, say they can ask for it later from
+Claude Code or Codex. Ask the person once before anything is written. The kit holds no
+secret: only this instance's public MCP address. The same manifest is served without sign-in
+at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
 
 ## models
 

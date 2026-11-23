@@ -20,6 +20,7 @@ pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
 pub(super) mod our_git;
+pub(crate) use our_git::backfill::keep_change_counts;
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -377,6 +378,25 @@ async fn detail_as(
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     Ok(access.apply(value))
+}
+
+/// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
+/// to a change is served on this answer. An unknown or malformed id is not readable.
+pub(crate) async fn readable(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: &str,
+) -> AppResult<bool> {
+    let Ok(id) = ChangeId::parse(id) else {
+        return Ok(false);
+    };
+    match require_change(state, actor, org, project, &id).await {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn require_change(
@@ -1054,6 +1074,7 @@ pub(crate) async fn raise_as_member(
     repository: Uuid,
     branch: String,
     head_sha: String,
+    title: Option<String>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -1069,6 +1090,7 @@ pub(crate) async fn raise_as_member(
             repository_id: repository,
             branch,
             head_sha,
+            title,
         },
     )
     .await?;

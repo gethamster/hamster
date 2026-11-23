@@ -1,7 +1,11 @@
 /** Message attachment policy, shared by the composers and their tests. The server
  * decides types from the bytes; the browser checks count and size, after images are
  * resized, so a screenshot fits. Every agent request is capped at 2 MiB, which is why a
- * message's files total 1 MB. */
+ * message's files total 1 MB.
+ *
+ * In a thread, images and videos go up as media instead (decision 622a0587, 4.2): stored
+ * whole, up to 10 MiB per image and 50 MiB per video, shown on the thread's timeline, and
+ * the agent gets each one's preview. They count toward the file count, not the 1 MB. */
 
 export const MAX_FILES = 8;
 export const MAX_MESSAGE_BYTES = 1 << 20;
@@ -14,7 +18,7 @@ export const IMAGE_TARGET_BYTES = 512 * 1024;
 export const IMAGE_MIN_EDGE = 512;
 
 export const ATTACHMENT_ACCEPT = [
-  "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/*", "application/json",
+  "image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "application/pdf", "text/*", "application/json",
   ".md", ".markdown", ".csv", ".json", ".txt", ".log", ".yaml", ".yml", ".toml", ".xml", ".html", ".css",
   ".js", ".jsx", ".ts", ".tsx", ".mjs", ".py", ".rb", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h",
   ".cpp", ".sh", ".sql",
@@ -30,8 +34,29 @@ export function isImage(mediaType) {
   return /^image\/(png|jpeg|gif|webp)$/.test(mediaType);
 }
 
+/** The largest image and video a thread's media take (`media/kind.rs`). */
+export const MEDIA_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MEDIA_VIDEO_BYTES = 50 * 1024 * 1024;
+
+export function isVideo(mediaType) {
+  return /^video\/(mp4|webm)$/.test(mediaType);
+}
+
+/** Whether a picked file goes up as media: an image or a video a thread's timeline can show. */
+export function isMediaUpload(mediaType) {
+  return isImage(mediaType) || isVideo(mediaType);
+}
+
+/** Why a picked image or video can't go up as media, or null when its size fits. */
+export function mediaLimitError(name, mediaType, size) {
+  if (isVideo(mediaType) && size > MEDIA_VIDEO_BYTES) return `${name} is ${formatBytes(size)}; a video can be at most 50 MB. Send a shorter or smaller video.`;
+  if (isImage(mediaType) && size > MEDIA_IMAGE_BYTES) return `${name} is ${formatBytes(size)}; an image can be at most 10 MB. Send a smaller image.`;
+  return null;
+}
+
 export function typeLabel(mediaType) {
   if (isImage(mediaType)) return "Image";
+  if (isVideo(mediaType)) return "Video";
   return { "application/pdf": "PDF", "text/markdown": "Markdown", "text/csv": "CSV", "application/json": "JSON" }[mediaType] ?? "Text";
 }
 
@@ -74,7 +99,8 @@ export function canSend(text, chips) {
 /** The finished uploads among a composer's chips, as the server's references to them: what a
  * message sends, and what a draft keeps. A chip still uploading or failed is not one. */
 export function readyFiles(chips) {
-  return chips.flatMap(({ status, id, name, mediaType, size }) => (status === "ready" && id ? [{ id, name, mediaType, size }] : []));
+  return chips.flatMap(({ status, id, name, mediaType, size, media }) => (status === "ready" && id
+    ? [{ id, name, mediaType, size, ...(media ? { media: true } : {}) }] : []));
 }
 
 /** Files kept with a draft, read back from storage: the references, or none when what was
@@ -82,6 +108,6 @@ export function readyFiles(chips) {
 export function keptFiles(value) {
   const valid = Array.isArray(value) && value.length <= MAX_FILES && value.every((file) => file
     && typeof file.id === "string" && typeof file.name === "string" && typeof file.mediaType === "string"
-    && Number.isSafeInteger(file.size));
-  return valid ? value.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size })) : [];
+    && Number.isSafeInteger(file.size) && (file.media === undefined || file.media === true));
+  return valid ? value.map(({ id, name, mediaType, size, media }) => ({ id, name, mediaType, size, ...(media ? { media: true } : {}) })) : [];
 }

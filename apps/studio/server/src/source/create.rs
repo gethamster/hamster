@@ -423,6 +423,12 @@ impl Creation {
             from: None,
         }
     }
+
+    /// The base branch the person named. Unset stays `main`.
+    pub(super) fn on_branch(mut self, branch: &str) -> Self {
+        self.base_branch = branch.to_owned();
+        self
+    }
 }
 
 /// What the HTTP handler runs; the System MCP runs it too, under the member's own authority.

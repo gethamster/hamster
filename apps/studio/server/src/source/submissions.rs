@@ -266,9 +266,11 @@ pub(super) async fn submit_as(
     // The counts the change's status shows, kept now so its first read downloads nothing.
     // A held change is brought up to date first, and a count that fails is read later.
     let file_stats = match submitted {
-        "pending" => super::changes::our_git::kept_stats(&checkout, &base, &head)
-            .await
-            .ok(),
+        "pending" => {
+            super::changes::our_git::kept_stats(&checkout, &base, &head, &Default::default(), None)
+                .await
+                .ok()
+        }
         _ => None,
     };
     let mut tx = state.pool.begin().await?;
@@ -291,6 +293,8 @@ pub(super) async fn submit_as(
         }
     }
     tx.commit().await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, input.operation_id).await;
     Ok(json!({"id":input.operation_id}))
 }
 

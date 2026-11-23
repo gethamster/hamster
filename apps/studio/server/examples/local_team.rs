@@ -213,6 +213,8 @@ async fn main() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // As `studio serve`: media nobody attached, and the stored files of deleted media.
+    tokio::spawn(studio::media::run(state.clone()));
     studio::github::start(state.config.origin())?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: finish the GitHub device codes members approve.

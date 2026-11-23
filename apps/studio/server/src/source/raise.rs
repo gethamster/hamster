@@ -13,13 +13,32 @@ use sqlx::Row;
 use uuid::Uuid;
 
 /// What a member asks to raise: `branch` in `repository` at exactly `head_sha`, on `thread`.
-/// `operation_id` names the raise, so a retry returns the same change.
+/// `operation_id` names the raise, so a retry returns the same change. `title` is the change's
+/// one-line summary, when the member gives one; without it the change is named by its commits.
 pub(super) struct Raise {
     pub(super) operation_id: Uuid,
     pub(super) thread_id: Uuid,
     pub(super) repository_id: Uuid,
     pub(super) branch: String,
     pub(super) head_sha: String,
+    pub(super) title: Option<String>,
+}
+
+/// The longest title a change keeps, as its commit subject is kept.
+const TITLE_MAX: usize = 200;
+
+/// The member's title as the change keeps it: one trimmed line of at most [`TITLE_MAX`]
+/// characters. None when they gave none.
+fn title(title: Option<&str>) -> AppResult<Option<String>> {
+    let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) else {
+        return Ok(None);
+    };
+    if title.chars().count() > TITLE_MAX || title.chars().any(char::is_control) {
+        return Err(AppError::Invalid(format!(
+            "Give title as one line of up to {TITLE_MAX} characters."
+        )));
+    }
+    Ok(Some(title.to_owned()))
 }
 
 /// The blocker of a raised change whose base moved: Studio does not write to the branch.
@@ -105,6 +124,7 @@ pub(super) async fn raise_as(
     if let Some(refusal) = check_branch(&raise.branch, None) {
         return Err(refusal);
     }
+    let title = title(raise.title.as_deref())?;
     let binding = submissions::project_repository(state, org, project, raise.repository_id)
         .await?
         .ok_or_else(|| {
@@ -120,8 +140,24 @@ pub(super) async fn raise_as(
     if let Some(id) = replayed(state, project, &raise).await? {
         return Ok(id);
     }
-    let frozen = freeze(&binding, &raise).await?;
-    record(state, actor, org, project, &binding, &raise, frozen).await
+    let others =
+        super::changes::our_git::others(state, raise.thread_id, raise.repository_id, &raise.branch)
+            .await?;
+    let frozen = freeze(&binding, &raise, &others, title.as_deref()).await?;
+    let id = record(
+        state,
+        actor,
+        org,
+        project,
+        &binding,
+        &raise,
+        title.is_some(),
+        frozen,
+    )
+    .await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, id).await;
+    Ok(id)
 }
 
 /// The change this raise already made, when its operation was recorded before.
@@ -157,8 +193,14 @@ struct Frozen {
 }
 
 /// Read the branch and its base from Our Git, and check the branch is still at the head the
-/// member named and holds commits beyond the base.
-async fn freeze(binding: &RepositoryBinding, raise: &Raise) -> AppResult<Frozen> {
+/// member named and holds commits beyond the base. `others` is what the thread's other raised
+/// changes hold, so the change is named by its own commits (`kept_stats`).
+async fn freeze(
+    binding: &RepositoryBinding,
+    raise: &Raise,
+    others: &super::changes::our_git::Others,
+    title: Option<&str>,
+) -> AppResult<Frozen> {
     let branch = &raise.branch;
     let checkout = Checkout::fetch_if_exists(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
@@ -217,12 +259,11 @@ async fn freeze(binding: &RepositoryBinding, raise: &Raise) -> AppResult<Frozen>
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
-    let file_stats = match state {
-        "pending" => super::changes::our_git::kept_stats(&checkout, &base, &head)
-            .await
-            .ok(),
-        _ => None,
-    };
+    // The counts and the summary the thread page shows, kept now for a held change too: it
+    // waits for its member, so nothing reads it again. A count that fails is read later.
+    let file_stats = super::changes::our_git::kept_stats(&checkout, &base, &head, others, title)
+        .await
+        .ok();
     Ok(Frozen {
         base,
         head,
@@ -233,6 +274,8 @@ async fn freeze(binding: &RepositoryBinding, raise: &Raise) -> AppResult<Frozen>
 }
 
 /// Record the frozen change: the open change of this branch frozen again, or a new one.
+/// `titled` says the member gave the change a title in this raise.
+#[allow(clippy::too_many_arguments)]
 async fn record(
     state: &AppState,
     actor: Uuid,
@@ -240,6 +283,7 @@ async fn record(
     project: Uuid,
     binding: &RepositoryBinding,
     raise: &Raise,
+    titled: bool,
     frozen: Frozen,
 ) -> AppResult<Uuid> {
     let mut tx = state.pool.begin().await?;
@@ -256,8 +300,17 @@ async fn record(
         .bind(raise.thread_id).bind(project).bind(raise.repository_id).bind(&raise.branch)
         .fetch_optional(&mut *tx).await?;
     let id = match open {
-        // The same head again changes nothing, and keeps an approval of it.
-        Some((id, _, head, _)) if head == frozen.head => id,
+        // The same head again keeps the change and an approval of it. It names the change again:
+        // by the title given now, else by its commits unless a member titled it before.
+        Some((id, _, head, _)) if head == frozen.head => {
+            if frozen.file_stats.is_some() {
+                sqlx::query("UPDATE source_submissions SET file_stats=$2 WHERE id=$1 AND ($3 OR file_stats IS NULL OR COALESCE(file_stats->>'subjectFrom','')<>$4)")
+                    .bind(id).bind(&frozen.file_stats).bind(titled)
+                    .bind(super::changes::our_git::RAISER)
+                    .execute(&mut *tx).await?;
+            }
+            id
+        }
         Some((_, recorded, _, true)) if recorded == "approved" => {
             return Err(refused(
                 format!("The change of {} is merging now.", raise.branch),
@@ -315,6 +368,19 @@ mod tests {
         assert!(recovery("-x", None).is_some_and(|r| r.contains("Push your work")));
         assert!(recovery("main", Some("main")).is_some_and(|r| r.contains("branch of your own")));
         assert!(recovery("max/pc1", Some("main")).is_none());
+    }
+
+    #[test]
+    fn a_title_is_one_line_of_up_to_200_characters() {
+        assert_eq!(title(None).unwrap(), None);
+        assert_eq!(title(Some("  ")).unwrap(), None);
+        assert_eq!(
+            title(Some("  Media upload links \t")).unwrap().as_deref(),
+            Some("Media upload links")
+        );
+        assert!(title(Some(&"a".repeat(200))).unwrap().is_some());
+        assert!(title(Some(&"a".repeat(201))).is_err());
+        assert!(title(Some("first\nsecond")).is_err());
     }
 
     #[test]

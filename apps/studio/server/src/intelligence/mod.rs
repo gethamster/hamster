@@ -231,6 +231,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.authorize_remote"
             | "team.source.submit"
             | "team.delivery_screenshot"
+            | "team.media"
             | "terminology.check"
     )
 }
@@ -254,6 +255,8 @@ fn minion_authority_excludes_chief_operations() {
         // The screenshots a delivery's coding session captured reach the thread through
         // `delivery_run`, whether or not its repository has pull requests.
         "team.delivery_screenshot",
+        // Larger images and video in parts, and the thread's media for /sandbox/media.
+        "team.media",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
@@ -476,6 +479,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.source.authorize_remote",
         "team.source.submit",
         "team.delivery_screenshot",
+        "team.media",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",
@@ -509,6 +513,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.get",
         "knowledge.neighbors",
         "knowledge.context",
+        "media.read",
         "collaboration.decisions",
         "collaboration.feature",
         "vocabulary.glossary",
@@ -809,6 +814,9 @@ pub async fn execute(
         "organization" => organization::execute(state, context, capability, args).await,
         "goals" => goals::execute(state, context, capability, args).await,
         "memory" => memory::execute(state, context, capability, args).await,
+        "media" if capability == "media.read" => {
+            crate::media::layout::execute_native(state, context, args).await
+        }
         "outreach" => outreach::execute(state, context, capability, args).await,
         "outbound" => outbound_connections::execute(state, context, capability, args).await,
         "event" => events::execute(state, context, capability, args).await,

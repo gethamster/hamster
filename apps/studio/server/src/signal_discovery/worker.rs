@@ -78,6 +78,9 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            if let Err(error) = super::handoff::renew(&state).await {
+                tracing::warn!(%error, "Signals Discovery could not read the hand-offs to renew");
+            }
             let grants = match grants(&state).await {
                 Ok(grants) => grants,
                 Err(error) => {

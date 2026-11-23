@@ -42,7 +42,7 @@ pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 fn check_ports() -> Result<()> {
     let ports = ports();
-    // The stack's own containers keep their ports while it is stopped.
+    // A killed stack's own containers can still hold their ports.
     let containers = [
         (ports.postgres, services::postgres()),
         (ports.rustfs, services::rustfs()),
@@ -77,11 +77,20 @@ fn wait_for(
             bail!("{name} exited during startup; see its log above");
         }
         if ready() {
+            eprintln!("    {name} ready: {:.1}s", started.elapsed().as_secs_f64());
             return Ok(());
         }
         thread::sleep(Duration::from_millis(500));
     }
     bail!("{name} did not become ready within three minutes")
+}
+
+/// Runs one startup step and prints how long it took, so slow steps show in the log.
+fn timed<T>(what: &str, step: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    let value = step()?;
+    eprintln!("    {what}: {:.1}s", started.elapsed().as_secs_f64());
+    Ok(value)
 }
 
 /// Studio refuses a database migrated before the squashed baseline (ADR 0008); local
@@ -505,11 +514,15 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = sandboxes.then(|| std::thread::spawn(access::provisioner_token));
+    let started = Instant::now();
     let artifacts = build::all(layout, sandboxes)?;
+    let built = started.elapsed();
     let preparation = if !sandboxes {
         None
     } else {
-        match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+        match timed("dependency preparation", || {
+            super::preparation::prepare(layout, &secrets, &artifacts.minion_image)
+        }) {
             Ok(preparation) => preparation,
             Err(error) => {
                 eprintln!(
@@ -519,12 +532,14 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             }
         }
     };
-    let mut vite = web(layout)?;
+    let mut vite = timed("web dependencies", || web(layout))?;
     eprintln!("==> Start Postgres and RustFS");
-    services::ensure_all(layout, &secrets)?;
+    timed("Postgres and RustFS", || {
+        services::ensure_all(layout, &secrets)
+    })?;
     let our_git = super::our_git::ensure(layout, &secrets);
     let minion_image = &artifacts.minion_image;
-    identity::ensure(layout)?;
+    timed("identity service", || identity::ensure(layout))?;
     supervise::install_signal_handlers();
     let mut supervisor = Supervisor::new(&layout.path("logs"))?;
     let mut model = true;
@@ -554,11 +569,13 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
         let token = token
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
-        access::enroll(&token)?;
+        timed("enrollment", || access::enroll(&token))?;
         gateway::ensure_profiles(layout)?;
-        model = gateway::ensure_vertex(layout)?;
+        model = timed("model access", || gateway::ensure_vertex(layout))?;
     }
-    compile_chief(layout, &secrets, &artifacts)?;
+    timed("Chief's definitions", || {
+        compile_chief(layout, &secrets, &artifacts)
+    })?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
     let mut preparation_ready = false;
@@ -610,6 +627,12 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
+    eprintln!(
+        "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
+        started.elapsed().as_secs_f64(),
+        built.as_secs_f64(),
+        (started.elapsed() - built).as_secs_f64()
+    );
     if !sandboxes {
         eprintln!(
             "Started with --no-sandboxes: no sandbox images, OpenShell gateway, sandbox access or \
@@ -622,6 +645,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     }
     let outcome = supervisor.wait()?;
     supervisor.shutdown();
+    stop_containers(slot());
     match outcome {
         Some((name, status)) => bail!(
             "{name} exited ({status}); stopped the stack. Its log is in {}",
@@ -672,10 +696,44 @@ pub fn reset(layout: &Layout) -> Result<()> {
 }
 
 /// Whether a slot's stack is up: its Studio or OpenShell gateway is listening.
-/// Its Postgres and RustFS containers keep running after the stack stops.
+/// Its containers stop with it, but a killed stack can leave them running.
 pub(super) fn running(slot: Slot) -> bool {
     let ports = slot.ports();
     [ports.studio, ports.gateway].into_iter().any(listening)
+}
+
+/// Stops the slot's supporting containers (Postgres, RustFS, identity, Our Git) so an
+/// idle slot holds no memory. Their data volumes stay; the next start restarts them.
+pub(super) fn stop_containers(slot: Slot) {
+    let filter = format!("label={}", slot.label());
+    let mut names: Vec<String> = services::docker(&["ps", "-q", "--filter", &filter])
+        .map(|ids| {
+            ids.lines()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    // The identity container carries its own label, not the slot's.
+    let identity = slot.container("identity");
+    if services::running(&identity) {
+        names.push(identity);
+    }
+    if names.is_empty() {
+        return;
+    }
+    eprintln!(
+        "[dev] stopping slot {}'s containers (their data is kept)",
+        slot.number()
+    );
+    let mut args = vec!["stop"];
+    args.extend(names.iter().map(String::as_str));
+    if let Err(error) = services::docker(&args) {
+        eprintln!(
+            "[dev] warning: could not stop slot {}'s containers: {error:#}",
+            slot.number()
+        );
+    }
 }
 
 /// Removes one slot's containers, volumes, sandboxes and private state (but `bin/`).

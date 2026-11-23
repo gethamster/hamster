@@ -186,6 +186,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .grant_invited_member_in_tx(&mut tx, org, visitor)
         .await?;
     tx.commit().await?;
+    // The incident hand-off's connection Studio holds for the visitor is not one to delegate under.
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off',md5($1::text),now()+interval '30 days')")
+        .bind(Uuid::new_v4()).bind(visitor).bind(org).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&state.pool).await?;
     let unconnected = browser_chief(&state, visitor, org, project).await?;
     let refused = delegate(&state, &unconnected, &request).await;
     let Err(AppError::Conflict(message)) = refused else {

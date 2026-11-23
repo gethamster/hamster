@@ -1,0 +1,31 @@
+/* Evidence on a change review or a Releases build: a heading with Add evidence, then each item with its caption
+   under it; a before and an after sit side by side, a single item at the width of a pair. */
+.evidence { display: grid; gap: var(--space-3); min-width: 0; }
+.evidence-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.evidence-head h3 { font-size: 14px; font-weight: 500; }
+.evidence-row { display: grid; grid-template-columns: minmax(0, calc(40rem + var(--space-3))); align-items: start; gap: var(--space-3); }
+.evidence-row[data-pair] { grid-template-columns: repeat(2, minmax(0, 20rem)); }
+.evidence-row figure { display: flex; flex-direction: column; gap: var(--space-1_5); margin: 0; min-width: 0; }
+.evidence-row figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.evidence-side { font-weight: 500; color: var(--text-primary, inherit); }
+.evidence-taken { color: var(--text-muted); }
+.evidence-row button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  cursor: zoom-in;
+}
+.evidence-row button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: 2px; }
+.evidence-row img { display: block; width: 100%; height: auto; max-height: 25rem; object-fit: cover; object-position: top; }
+.evidence-row video { display: block; width: 100%; max-height: 25rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--muted); }
+.evidence-form { display: grid; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-panel); max-width: 40rem; }
+.evidence-field { display: grid; gap: var(--space-1_5); font-size: 13px; }
+.evidence-field > span { color: var(--text-secondary); }
+.evidence-actions { display: flex; gap: var(--space-2); }
+@media (max-width: 640px) {
+  .evidence-row[data-pair] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

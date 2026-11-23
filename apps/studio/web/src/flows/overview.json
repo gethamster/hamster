@@ -172,13 +172,6 @@
           "proof": "local"
         },
         {
-          "id": "D8",
-          "label": "A pull request is opened",
-          "actor": "system",
-          "built": true,
-          "proof": "unproven"
-        },
-        {
           "id": "D4",
           "label": "Web changes get a preview",
           "actor": "system",
@@ -209,6 +202,13 @@
           }
         },
         {
+          "id": "D8",
+          "label": "A pull request is opened",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
           "id": "D9",
           "label": "Your coding agent joins the idea's thread",
           "actor": "bot",
@@ -219,17 +219,6 @@
             "step": "find-and-join-the-ideas-thread"
           },
           "breakBefore": true
-        },
-        {
-          "id": "D15",
-          "label": "Chief opens a thread without delivery",
-          "actor": "system",
-          "built": true,
-          "proof": "local",
-          "link": {
-            "file": "19-local-dev.json",
-            "step": "ask-chief-for-a-thread-without-delivery"
-          }
         },
         {
           "id": "D10",
@@ -287,6 +276,17 @@
           }
         },
         {
+          "id": "D15",
+          "label": "Chief opens a thread without delivery",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "ask-chief-for-a-thread-without-delivery"
+          }
+        },
+        {
           "id": "D16",
           "label": "The thread tells its story",
           "actor": "system",
@@ -295,6 +295,227 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "the-thread-tells-its-story"
+          }
+        },
+        {
+          "id": "D17",
+          "label": "Your coding agent shares a screenshot on the thread",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-a-screenshot-on-the-thread"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D18",
+          "label": "The screenshot goes on your change as evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "evidence-goes-on-the-change"
+          }
+        },
+        {
+          "id": "D19",
+          "label": "A teammate's bot opens it by link",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-teammates-bot-opens-the-screenshot-by-link"
+          }
+        },
+        {
+          "id": "D20",
+          "label": "The link ends with access",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-link-stops-when-access-ends"
+          }
+        },
+        {
+          "id": "D21",
+          "label": "Your delivery's walkthrough screenshots are media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-delivery-walkthrough-is-media"
+          }
+        },
+        {
+          "id": "D22",
+          "label": "Older walkthroughs move into media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "older-walkthroughs-move-into-media"
+          }
+        },
+        {
+          "id": "D23",
+          "label": "Your teammates see the screenshots on the thread",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "media-shows-on-the-timeline"
+          }
+        },
+        {
+          "id": "D24",
+          "label": "Add a photo or clip with the composer",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-images-from-the-composer"
+          }
+        },
+        {
+          "id": "D25",
+          "label": "Reviewers see evidence on the change",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "add-evidence-on-the-change-review"
+          }
+        },
+        {
+          "id": "D26",
+          "label": "Evidence goes on the release build",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "evidence-on-a-release-build"
+          }
+        },
+        {
+          "id": "D27",
+          "label": "Chief answers from the screenshots on its disk",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "chief-answers-from-the-media-on-disk"
+          }
+        },
+        {
+          "id": "D28",
+          "label": "Media leaves Chief's disk when access ends",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "media-leaves-the-disk-when-access-ends"
+          }
+        },
+        {
+          "id": "D29",
+          "label": "Your bot reads the media with its own links",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-bot-reads-the-thread-with-its-media"
+          }
+        },
+        {
+          "id": "D30",
+          "label": "The card shows the media and plays video",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-card-shows-media-and-plays-video"
+          }
+        },
+        {
+          "id": "D31",
+          "label": "A Slack answer names the thread's media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-slack-answer-names-the-media"
+          }
+        },
+        {
+          "id": "D32",
+          "label": "A Slack DM adds your own link",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-private-slack-message-adds-her-own-link"
+          }
+        },
+        {
+          "id": "D33",
+          "label": "The delivery sends a recording and a full-size image",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-delivery-sends-video-and-a-large-image"
+          }
+        },
+        {
+          "id": "D34",
+          "label": "A steered delivery sees new media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-steered-delivery-sees-new-media"
+          }
+        },
+        {
+          "id": "D35",
+          "label": "Your agent shares screenshots as it goes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-skill-shares-screenshots-as-it-goes"
+          }
+        },
+        {
+          "id": "D36",
+          "label": "Your change is raised with evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-change-is-raised-with-evidence"
           }
         }
       ]

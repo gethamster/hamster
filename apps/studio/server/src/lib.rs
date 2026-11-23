@@ -4,6 +4,7 @@ pub use studio_core::{error, http};
 pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
+pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
 pub mod cli;
@@ -15,6 +16,7 @@ pub mod intelligence;
 pub mod knowledge_files;
 mod log_redact;
 pub mod managed_releases;
+pub mod media;
 pub mod model_access;
 pub mod our_git_child;
 pub mod platform_telemetry;
@@ -203,6 +205,7 @@ pub fn router(state: AppState) -> Router {
         .merge(system_updates::router())
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
+        .merge(agent_kit::router())
         .merge(system_mcp::hosted_feedback::router())
         .merge(chat::router())
         .merge(system_mcp::events::settings::router())
@@ -219,6 +222,7 @@ pub fn router(state: AppState) -> Router {
         .merge(telemetry::router())
         .merge(alerts::router())
         .merge(knowledge_files::router())
+        .merge(media::router())
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::preview::router())

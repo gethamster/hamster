@@ -333,8 +333,32 @@ async fn policy(
     )
     .map_err(error)
 }
-fn output_is_text(output: &ToolResultOutput) -> bool {
-    !matches!(output,ToolResultOutput::Content{value} if value.iter().any(|p|!matches!(p,ToolResultContentPart::Text{..})))
+/// A tool result is measured when every part's bytes are in the request: text, or an
+/// inline file or image (base64), as a user's own image is. A file by URL or provider
+/// reference, or one carrying provider options, is not.
+fn output_is_inline(output: &ToolResultOutput) -> bool {
+    let ToolResultOutput::Content { value } = output else {
+        return true;
+    };
+    value.iter().all(|part| match part {
+        ToolResultContentPart::Text { .. } => true,
+        ToolResultContentPart::Media {
+            data,
+            provider_options: None,
+            ..
+        }
+        | ToolResultContentPart::FileData {
+            data,
+            provider_options: None,
+            ..
+        } => !data.contains("://") && !adam_protocol::attachments::has_internal_ref_scheme(data),
+        ToolResultContentPart::File {
+            data,
+            provider_options: None,
+            ..
+        } => inline(data),
+        _ => false,
+    })
 }
 /// A user's file or image counts toward the byte bound only when its bytes are in the
 /// request (inline bytes, base64 or a `data:` URL). A URL or internal reference would let
@@ -374,7 +398,7 @@ pub(crate) fn request_bytes(
                     output,
                     provider_executed,
                     ..
-                } => *provider_executed != Some(true) && output_is_text(output),
+                } => *provider_executed != Some(true) && output_is_inline(output),
                 AssistantContentPart::ToolCall {
                     provider_executed, ..
                 } => *provider_executed != Some(true),
@@ -383,7 +407,7 @@ pub(crate) fn request_bytes(
                 | AssistantContentPart::ToolApprovalRequest { .. } => true,
             }),
             ModelMessage::Tool { content, .. } => content.iter().all(|p| match p {
-                ToolContentPart::ToolResult { output, .. } => output_is_text(output),
+                ToolContentPart::ToolResult { output, .. } => output_is_inline(output),
                 ToolContentPart::ToolApprovalResponse { .. } => true,
             }),
             _ => true,
@@ -1049,6 +1073,30 @@ mod tests {
             static_prefix_hash(&request(vec![tool("read")], "changed")).unwrap(),
             base
         );
+    }
+    #[test]
+    fn a_tool_result_image_counts_only_when_its_bytes_are_inline() {
+        let with = |part: serde_json::Value| {
+            let output: ToolResultOutput = serde_json::from_value(
+                json!({"type":"content","value":[{"type":"text","text":"caption"}, part]}),
+            )
+            .unwrap();
+            ModelRequest::new(vec![ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call".into(),
+                    tool_name: "media_files".into(),
+                    output,
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }])
+        };
+        let inline = with(json!({"type":"media","data":"AAAA","mediaType":"image/jpeg"}));
+        assert!(request_bytes(&inline).is_ok());
+        let by_url = with(
+            json!({"type":"media","data":"https://example.test/a.jpg","mediaType":"image/jpeg"}),
+        );
+        assert!(request_bytes(&by_url).is_err());
     }
     #[test]
     fn safety_identifier_is_unavailable_without_verified_auth() {

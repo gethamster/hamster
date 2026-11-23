@@ -10182,6 +10182,406 @@
         "findings": [],
         "otherPaths": []
       },
+      "D17": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The coding agent asks for an upload link for the screenshot on the idea's thread and uploads the file to it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "share-a-screenshot-on-the-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D18": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The coding agent shows the same screenshot on the raised change, which records the change's head.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "evidence-goes-on-the-change"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "studio",
+            "text": "The change review shows its evidence above the files, before and after side by side, with the head each was taken at; Add evidence uploads more to the change and its thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "add-evidence-on-the-change-review"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D26": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "studio",
+            "text": "A Releases build shows its evidence; whoever can manage the organization adds it by hand with Add evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "evidence-on-a-release-build"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D19": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "text": "The teammate's bot fetches the screenshot through a link issued to him and his connection, with no Studio session.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-teammates-bot-opens-the-screenshot-by-link"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D20": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio checks access, the connection, the item and the expiry on every fetch and answers 404 once any of them ends.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-link-stops-when-access-ends"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D27": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief syncs the thread's and change's media into /workspace/media, views the screenshots from disk and answers from what they show.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "chief-answers-from-the-media-on-disk"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D28": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each sync asks Studio again; files of items the member can no longer read leave Chief's disk.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "media-leaves-the-disk-when-access-ends"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D31": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio posts the answer in the Slack thread with each media item's caption and a Studio link that opens only after sign-in; Slack unfurls nothing and gets no bytes.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-slack-answer-names-the-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D32": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "In a direct message with the linked member, each item also gets a link issued to that member's Slack connection, which opens without a Studio session for at most 24 hours.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-private-slack-message-adds-her-own-link"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D33": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery sends the recording and the full-size image its report lists to the thread with team.media, in parts of at most 1 MiB.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-delivery-sends-video-and-a-large-image"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery refreshes /sandbox/media before the steered turn and names the new item; the coding session reads it there.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-steered-delivery-sees-new-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D21": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio keeps each walkthrough screenshot the delivery sandbox sends as a media item on the thread and its change; a retake removes the item it replaces.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-delivery-walkthrough-is-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D22": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio moves walkthrough screenshots recorded before media into media under their old ids, so the thread shows them unchanged.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "older-walkthroughs-move-into-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D23": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread page shows the thread's images and videos as cards at the time they were added: one card per person's burst, pairs side by side, video playing in place.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "media-shows-on-the-timeline"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D24": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The composer's + uploads photos and clips as the thread's media; they show under the message and the agent gets each preview.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "share-images-from-the-composer"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D29": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "text": "Thread and change reads list each item's media with a url and previewUrl issued to the reading member, and the thread's newest previews as image blocks.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-bot-reads-the-thread-with-its-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D30": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate",
+            "surface": "claude",
+            "text": "The thread card draws the media from widget-only data and plays a video from its member link; the change shows its evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-card-shows-media-and-plays-video"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D35": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your coding agent asks once, then puts each working state on the idea's thread with create media and curl --upload-file, and lists it in its work file.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-skill-shares-screenshots-as-it-goes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D36": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "At close-out the agent raises the change with a title and attaches the before and after already on the thread to it; the stop hook reminds it once when a UI change has no evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-change-is-raised-with-evidence"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {

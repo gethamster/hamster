@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub(crate) use handoff::CLIENT as HANDOFF_CLIENT;
 pub use worker::start;
 
 pub(crate) const CONVERSATION_PREFIX: &str = "signals-discovery:";

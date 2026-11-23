@@ -78,6 +78,7 @@ network_policies:
   cursor:
     name: cursor
     binaries:
+      - path: /usr/local/lib/cursor-agent/node
       - path: /opt/cursor-agent/node
     endpoints:
       - host: api2.cursor.sh

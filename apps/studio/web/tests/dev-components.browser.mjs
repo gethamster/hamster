@@ -1041,7 +1041,7 @@ try {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
       if (screen.chat) await rendered.locator('.mcp-index-chat').getByText(shownLine(screen.chat[0].text)).first().waitFor();
-      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).waitFor();
+      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).first().waitFor();
       if (screen.wireframe) await (screen.wireframe.title
         ? rendered.locator('.mcp-index-wireframe strong', { hasText: screen.wireframe.title })
         : rendered.locator('.mcp-index-wireframe').getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
@@ -1063,7 +1063,8 @@ try {
       const article = region.getByRole('article', { name: ours(each, step.title, step), exact: true });
       await article.waitFor();
       // One frame per place the person is: a bot's chat and cards share one, a page has its own.
-      assert.equal(await article.locator('figure').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
+      // Only outermost frames: a web screen's own figures (a media card's images) sit inside its frame.
+      assert.equal(await article.locator('figure:not(figure figure)').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
       await assertToolCalls(article.locator('.mcp-index-step-text'), callsForStep(each, step), `${each.id}#${step.id}: step-through`);

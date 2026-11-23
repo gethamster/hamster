@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{people, signals, variables};
+use crate::system_mcp::{media, people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -124,7 +124,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
             Seg::Lit("repositories"),
         ],
         None,
-        "create with path source/our-git/repositories?key=<key> and the repository name as body",
+        "create with path source/our-git/repositories?key=<key> and the repository name as body; add &branch=<branch> only when the person names a base branch other than main",
     ),
     // A secret's value never passes through this connection: the person adds it in Supabuild.
     (
@@ -300,6 +300,10 @@ const SECRET: Seg = Seg::Id {
     name: "secretId",
     arg: "secretId",
 };
+const MEDIA: Seg = Seg::Id {
+    name: "mediaId",
+    arg: "mediaId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -330,7 +334,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 106] = [
+pub(super) static ROUTES: [Route; 111] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -853,6 +857,7 @@ pub(super) static ROUTES: [Route; 106] = [
             Query::Text("repository", "repositoryId"),
             Query::Text("branch", "branch"),
             HEAD,
+            Query::Text("title", "title"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
@@ -867,11 +872,12 @@ pub(super) static ROUTES: [Route; 106] = [
         ..base(&[Seg::Lit("source")], "source.get")
     },
     // Our Git: the repository's name is the body, and the key names the creation so a retry
-    // applies once.
+    // applies once. The base branch is main unless `&branch` names another.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[Query::Text("branch", "branch")],
         ..base(
             &[
                 Seg::Lit("source"),
@@ -1013,6 +1019,11 @@ pub(super) static ROUTES: [Route; 106] = [
     },
     // What this connection's client needs to receive System events.
     base(&[Seg::Lit("help")], "help.get"),
+    // The agent kit this instance serves, with each client's steps (`agent_kit.rs`).
+    Route {
+        query: &[Query::Text("client", "client")],
+        ..base(&[Seg::Lit("agent-kit")], crate::agent_kit::READ)
+    },
     // This connection's own event webhook: the one Settings > Agents also sets.
     base(&[Seg::Lit("webhook")], "webhook.get"),
     Route {
@@ -1247,6 +1258,56 @@ pub(super) static ROUTES: [Route; 106] = [
                 Seg::Lit("thread"),
             ],
             signals::START,
+        )
+    },
+    // Media (decision 622a0587, 4.1): the key names the item, so a retry finds it and gets a
+    // fresh upload link while it waits for its file.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Int("size", "size"),
+            Query::Text("sha256", "sha256"),
+            Query::List("target", "targets"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+            Query::Text("poster", "poster"),
+        ],
+        ..base(&[Seg::Lit("media")], media::CREATE)
+    },
+    base(&[Seg::Lit("media"), MEDIA], media::GET),
+    // Attaching where the item already shows returns that attachment, so a retry is safe.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("target", "target"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+        ],
+        requires: Some("target"),
+        ..base(
+            &[Seg::Lit("media"), MEDIA, Seg::Lit("attachments")],
+            media::ATTACH,
+        )
+    },
+    // Removing a removed attachment answers the same, so it needs no key.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("media"),
+                MEDIA,
+                Seg::Lit("attachments"),
+                Seg::Id {
+                    name: "attachmentId",
+                    arg: "attachmentId",
+                },
+                Seg::Lit("removal"),
+            ],
+            media::DETACH,
         )
     },
     Route {

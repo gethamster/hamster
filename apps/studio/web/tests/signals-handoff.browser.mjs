@@ -7,8 +7,8 @@ const server = await createServer({ root: fileURLToPath(new URL('..', import.met
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
-const connection = { id: 'connection-1', label: 'Incidents', projectId: 'project-1', alsoProjects: [], status: 'connected', expiresAt: '2026-12-21T00:00:00Z' };
-const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' }, connection };
+const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
+const other = { id: 'user-2', name: 'Other', at: '2026-11-22T00:00:00Z' };
 
 // The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
 async function open(handoff, canManageAccess = true) {
@@ -22,7 +22,6 @@ async function open(handoff, canManageAccess = true) {
     projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: null, telemetryConfigured: true, canManageAccess }],
   }));
   await page.route('**/api/**', route => reply(route, []));
-  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [connection, { ...connection, id: 'connection-2', label: 'Elsewhere', projectId: 'project-2' }] }));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items: [], endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' }));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry/handoff', route => {
     const method = route.request().method();
@@ -41,76 +40,78 @@ async function open(handoff, canManageAccess = true) {
   return { page, errors, sent, section: page.getByRole('region', { name: 'Incident hand-off', exact: true }) };
 }
 try {
-  // The hand-off is one row named for itself: its state, who turned it on and its controls, with the picker opened from it.
+  // The hand-off is one row named for itself: its state, who it runs as and its controls. It runs as the member who
+  // turns it on, with nothing to pick.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText(/^Off\./).waitFor();
+  await off.section.getByText('New incidents wait on the Signals page until a member starts work.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
-  assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker opens from the row');
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
-  await off.section.getByRole('combobox', { name: 'Agent connection' }).click();
-  assert.equal(await off.page.getByRole('option', { name: 'Elsewhere' }).count(), 0, 'Only connections that reach this project are offered');
-  await off.page.getByRole('option', { name: 'Incidents' }).click();
-  await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
-  await off.section.getByText(/^On\. .*Turned on by Member with the agent connection Incidents, which ends on/).waitFor();
-  assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker closes once the hand-off is on');
-  assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
+  await off.section.getByText('Running as you.', { exact: true }).waitFor();
+  assert.equal(await off.section.getByRole('combobox').count(), 0, 'There is no connection to pick');
+  assert.equal(await off.section.getByText(/connection|expires/).count(), 0, 'A running hand-off names no connection or expiry');
+  assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
+  assert.equal(await off.section.getByRole('button', { name: /^(Turn on|Run as you)$/ }).count(), 0, 'Running as you, it only turns off');
   await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
-  await off.section.getByText(/^Off\./).waitFor();
+  await off.section.getByText('New incidents wait on the Signals page until a member starts work.', { exact: true }).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
-  const changing = await open(on);
-  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).click();
-  await changing.section.getByRole('button', { name: 'Cancel', exact: true }).click();
-  assert.equal(await changing.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'Cancel closes the picker');
-  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).click();
-  await changing.section.getByRole('combobox', { name: 'Agent connection' }).click();
-  await changing.page.getByRole('option', { name: 'Incidents' }).click();
-  await changing.section.getByRole('button', { name: 'Use this connection', exact: true }).click();
-  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).waitFor();
-  assert.deepEqual(changing.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
-  assert.deepEqual(changing.errors, []);
-  await changing.page.close();
+  // Another manager runs a member's hand-off as themselves instead.
+  const taking = await open({ ...on, turnedOnBy: other, canStartWork: false });
+  await taking.section.getByText('Running as Other.', { exact: true }).waitFor();
+  await taking.section.getByRole('button', { name: 'Run as you', exact: true }).click();
+  await taking.section.getByText('Running as you.', { exact: true }).waitFor();
+  assert.deepEqual(taking.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
+  assert.deepEqual(taking.errors, []);
+  await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
-  await starting.section.getByText(/^On\. When Chief recommends work/).waitFor();
+  await starting.section.getByText(/^When Chief recommends work .* as you, with your edit and approve permission\./).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
 
   const another = await open({ ...on, canStartWork: false });
-  await another.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await another.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
   assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, "Only the hand-off's own member changes Start work");
   await another.page.close();
 
   const operator = await open({ on: true, operator: true, canManage: false, active: true, stopped: null });
-  await operator.section.getByText(/operator set it/).waitFor();
+  await operator.section.getByText('Running, managed by this installation.', { exact: true }).waitFor();
   assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
-  // A hand-off that cannot run says so, and why, instead of On.
+  // A hand-off that cannot run says so, and why, instead of reading as running.
   for (const [handoff, why] of [
-    [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
-    [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
-    [{ on: true, operator: true, canManage: false, active: false, stopped: 'connection' }, /^Stopped: the agent connection this installation's operator set has ended/],
-    [{ ...on, active: false, stopped: 'connection' }, /^Stopped: its agent connection has ended/],
+    [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],
+    [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],
+    [{ on: true, operator: true, canManage: false, active: false, stopped: 'connection' }, /^Stopped: this installation’s agent connection expired or no longer reaches this project\. Ask your instance operator\.$/],
+    [{ ...on, active: false, stopped: 'access' }, /^Stopped: you no longer have the access the hand-off needs in this project\.$/],
+    [{ ...on, turnedOnBy: other, active: false, stopped: 'access' }, /^Stopped: Other no longer has the access the hand-off needs in this project\.$/],
+    [{ ...on, active: false, stopped: 'connection' }, /^Stopped: your Incident hand-off connection was revoked or has ended\.$/],
+    [{ ...on, turnedOnBy: other, active: false, stopped: 'connection' }, /^Stopped: Other’s Incident hand-off connection was revoked or has ended\.$/],
   ]) {
     const stopped = await open(handoff);
     await stopped.section.getByText(why).waitFor();
-    assert.equal(await stopped.section.getByText(/^On\./).count(), 0, 'A hand-off that cannot run is not shown as On');
+    assert.equal(await stopped.section.getByText(/^Running/).count(), 0, 'A hand-off that cannot run is not shown as running');
+    if (!handoff.operator) {
+      // A manager turns a stopped hand-off on again as themselves; a Signals outage is not theirs to fix.
+      assert.equal(await stopped.section.getByRole('button', { name: 'Turn on', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
+    }
     assert.deepEqual(stopped.errors, []);
     await stopped.page.close();
   }
 
-  const reader = await open({ ...on, canManage: false, canStartWork: false }, false);
-  await reader.section.getByText(/^On\./).waitFor();
+  const reader = await open({ ...on, turnedOnBy: other, canManage: false, canStartWork: false, startWork: true }, false);
+  await reader.section.getByText('Running as Other.', { exact: true }).waitFor();
+  await reader.section.getByText(/^When Chief recommends work .* as Other, with their edit and approve permission\./).waitFor();
   assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
-  console.log('PASS A member who manages access turns the incident hand-off and its Start work on and off; others only read it.');
+  console.log('PASS A member who manages access turns the incident hand-off on as themselves and its Start work on and off; others only read it.');
 } finally {
   await browser.close();
   await server.close();

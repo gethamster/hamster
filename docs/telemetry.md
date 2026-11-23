@@ -71,19 +71,28 @@ GitHub show no verified merge.
 Operator closure records a reason independently of measured recovery.
 
 A member who manages a project's access, and may create its Threads and run its
-agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**
-with one of their own agent connections that reaches the project. Chief then works
-in that member's name; turning it off drops the project's event cursor and ends
-incidents still waiting for analysis, and reconnecting the connection keeps the
-hand-off. Once it is on, any member who presses **Investigate** runs Chief in the
-name of the member who turned it on. An operator can also set it with private
+agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**.
+Chief then works as that member, through a connection Studio holds for them and
+lists in Settings > Agents as **Incident hand-off**, as it does for a member who
+asks from Slack. A connection lasts 30 days and never renews, so Studio makes the
+next one once the current one has less than 15 days left, and only while the
+member is active and may still read the project, create its Threads and run its
+agents. A member who is deactivated or can no longer read the project stops the
+hand-off on the next pass; one who can no longer create its Threads or run its
+agents stops it when its connection lapses, at the latest. Turning it off drops
+the project's event cursor, ends incidents still waiting for analysis and ends
+the connection, unless Thread work was started under it. A replaced or turned-off
+connection that Thread work was started under stays listed until it lapses, so
+that work's retries and previews keep working. Once it is on, any member who presses **Investigate** runs Chief as the
+member who turned it on. An operator can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
 on every pass, so neither needs a restart. The card says **Stopped**, and why, when
-the hand-off's agent connection has ended or no longer reaches the project, or when
-Signals does not answer the project's event head within 3 seconds; its new incidents
-are then not analysed. An operator's hand-off reports the same.
+the member no longer has the access the hand-off needs, when its connection was
+revoked or has ended, or when Signals does not answer the project's event head
+within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
+reports its own connection and Signals the same way.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
 thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the

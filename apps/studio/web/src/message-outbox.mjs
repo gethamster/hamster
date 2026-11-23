@@ -11,16 +11,18 @@ import { isSessionExpired } from './session-expiry.mjs';
 export const reservationName = (threadId, conversationId) => `thread-message:${threadId}:${conversationId}`;
 
 /** The reserved value of a message: its command fields, with the text trimmed once so a
- * resend carries exactly the same body, and its files for its bubble. */
+ * resend carries exactly the same body, and its files for its bubble. Files marked `media` are
+ * media items (`mediaIds`); the rest are message files (`attachmentIds`). */
 export function messageValue({ text, files = [], resourceId, expectedVersion }) {
   return {
     expectedVersion: expectedVersion ?? null,
     payload: {
       text: text.trim(),
       ...(resourceId ? { resourceId } : {}),
-      ...(files.length ? { attachmentIds: files.map(file => file.id) } : {}),
+      ...(files.some(file => !file.media) ? { attachmentIds: files.filter(file => !file.media).map(file => file.id) } : {}),
+      ...(files.some(file => file.media) ? { mediaIds: files.filter(file => file.media).map(file => file.id) } : {}),
     },
-    attachments: files.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size })),
+    attachments: files.map(({ id, name, mediaType, size, media }) => ({ id, name, mediaType, size, ...(media ? { media: true } : {}) })),
   };
 }
 

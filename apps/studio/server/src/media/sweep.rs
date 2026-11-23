@@ -1,0 +1,132 @@
+//! The sweeper: deletes items nobody attached, then the stored files of deleted items.
+use crate::{AppState, error::AppResult, knowledge_files::Storage};
+use serde::Serialize;
+use sqlx::Row;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// How often the sweeper runs. A deleted item's files are gone well within the 24 hours
+/// the retention rule allows.
+const INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Items handled per pass and step; a backlog drains over the following passes.
+const BATCH: i64 = 200;
+
+/// What one pass did.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Swept {
+    /// Items deleted because their upload never finished or nothing attached them.
+    pub(crate) expired: u64,
+    /// Deleted items whose stored files were deleted.
+    pub(crate) purged: u64,
+    /// Member-scoped link records deleted a day after they expired.
+    pub(crate) links: u64,
+}
+
+/// Runs [`sweep`] every [`INTERVAL`] for as long as Studio serves, after moving the delivery
+/// walkthrough items recorded before media into media (`screenshot::backfill`: every one on
+/// the first pass, then those added since). Any Studio may run it: each step is safe to run
+/// twice.
+pub async fn run(state: AppState) {
+    let mut interval = tokio::time::interval(INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut backfilled = 0;
+    loop {
+        interval.tick().await;
+        match crate::team_work::screenshot::backfill(&state, backfilled).await {
+            Ok(done) => {
+                backfilled = done.through;
+                if done.moved > 0 || done.failed > 0 {
+                    tracing::info!(
+                        moved = done.moved,
+                        failed = done.failed,
+                        "Walkthrough items moved into media"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Moving walkthrough items into media pending"),
+        }
+        match sweep(&state).await {
+            Ok(swept) if swept != Swept::default() => {
+                tracing::info!(
+                    expired = swept.expired,
+                    purged = swept.purged,
+                    links = swept.links,
+                    "Media sweep"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "Media sweep pending"),
+        }
+    }
+}
+
+/// One pass. First, items past `expires_at` become `deleted` and lose any attachment
+/// (an unfinished upload after 1 hour, a finished but unattached item after 24 hours).
+/// Then every stored version of deleted items (and any parts a delivery sandbox sent) is
+/// deleted and the item marked swept; the record stays as a tombstone. Last, link records a day past their expiry are deleted.
+pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
+    let mut tx = state.pool.begin().await?;
+    let expired: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT id FROM media WHERE expires_at<now() AND state<>'deleted' ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING id",
+    )
+    .bind(BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !expired.is_empty() {
+        // An unfinished upload's attachments go with it, removed in its uploader's name.
+        sqlx::query("UPDATE media_attachments a SET removed_at=now(),removed_by=m.uploader_id FROM media m WHERE m.id=a.media_id AND a.media_id=ANY($1) AND a.removed_at IS NULL")
+            .bind(&expired)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let unswept = sqlx::query(
+        "SELECT id,org_id,object,preview_object FROM media WHERE state='deleted' AND swept_at IS NULL ORDER BY deleted_at LIMIT $1",
+    )
+    .bind(BATCH)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut purged = 0;
+    if !unswept.is_empty() {
+        let storage = Storage::configured()?;
+        for row in unswept {
+            let id: Uuid = row.get("id");
+            let mut complete = true;
+            for column in ["object", "preview_object"] {
+                let Some(value) = row.get::<Option<serde_json::Value>, _>(column) else {
+                    continue;
+                };
+                let purge = match serde_json::from_value(value) {
+                    Ok(object) => storage.purge(&object).await,
+                    Err(error) => Err(anyhow::Error::from(error).into()),
+                };
+                if let Err(error) = purge {
+                    tracing::warn!(media = %id, %error, "A deleted media file is not deleted yet");
+                    complete = false;
+                }
+            }
+            // Parts a delivery sandbox sent for an upload that never finished.
+            let org: Uuid = row.get("org_id");
+            if let Err(error) = crate::team_work::delivery_media::purge_parts(state, org, id).await
+            {
+                tracing::warn!(media = %id, %error, "A deleted media item's parts are not deleted yet");
+                complete = false;
+            }
+            if complete {
+                purged +=
+                    sqlx::query("UPDATE media SET swept_at=now() WHERE id=$1 AND swept_at IS NULL")
+                        .bind(id)
+                        .execute(&state.pool)
+                        .await?
+                        .rows_affected();
+            }
+        }
+    }
+    let links = super::member_link::sweep(state, BATCH).await?;
+    Ok(Swept {
+        expired: expired.len() as u64,
+        purged,
+        links,
+    })
+}

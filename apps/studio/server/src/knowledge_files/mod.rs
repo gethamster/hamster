@@ -127,7 +127,7 @@ struct ManifestFile {
     path: String,
     object: ObjectRef,
 }
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn invalid(message: &str) -> AppError {
@@ -537,18 +537,31 @@ async fn readable_files(
     authority: &Authority<'_>,
     ids: Vec<Uuid>,
 ) -> AppResult<BTreeSet<Uuid>> {
-    let visible: Vec<Option<Uuid>> = futures::stream::iter(ids)
-        .map(|id| async move {
-            match authorize_file(state, authority, id, "read").await {
-                Ok(()) => Ok(Some(id)),
-                Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
-        })
-        .buffer_unordered(8)
-        .try_collect()
-        .await?;
-    Ok(visible.into_iter().flatten().collect())
+    // A file with no resource is readable to every reader of the project (`authorize_file`),
+    // so one read finds the few files that have their own resource, and only those are checked.
+    let governed: BTreeSet<Uuid> = sqlx::query_scalar("SELECT id FROM resources WHERE id=ANY($1)")
+        .bind(&ids)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+    let checked: Vec<Option<Uuid>> =
+        futures::stream::iter(ids.iter().copied().filter(|id| governed.contains(id)))
+            .map(|id| async move {
+                match authorize_file(state, authority, id, "read").await {
+                    Ok(()) => Ok(Some(id)),
+                    Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .buffer_unordered(8)
+            .try_collect()
+            .await?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| !governed.contains(id))
+        .chain(checked.into_iter().flatten())
+        .collect())
 }
 
 async fn filter_snapshot(
@@ -1213,6 +1226,49 @@ pub(crate) async fn load_unchecked(
     revision: Option<Uuid>,
     storage: &Storage,
 ) -> AppResult<Snapshot> {
+    let (revision, manifest) = manifest_at(state, project, revision, storage).await?;
+    let files = futures::stream::iter(manifest.files)
+        .map(|file| async move {
+            let bytes = storage.read(&file.object).await?;
+            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+            Ok::<_, AppError>((file.id, file.path, content, file.object))
+        })
+        .buffered(8)
+        .try_collect()
+        .await?;
+    Ok(Snapshot {
+        revision,
+        parent_revision: manifest.parent_revision,
+        files,
+    })
+}
+
+/// File `file` (its path, content and object) as published at `revision`, reading the
+/// revision's manifest and that one file: a caller that shows one document does not read the
+/// project's other files. The caller already enforced resource authority.
+pub(crate) async fn file_unchecked(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+    file: Uuid,
+    storage: &Storage,
+) -> AppResult<Option<(String, String, ObjectRef)>> {
+    let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+    let Some(found) = manifest.files.into_iter().find(|f| f.id == file) else {
+        return Ok(None);
+    };
+    let content =
+        String::from_utf8(storage.read(&found.object).await?).map_err(anyhow::Error::from)?;
+    Ok(Some((found.path, content, found.object)))
+}
+
+/// The manifest published at `revision` (the head by default), checked against its identity.
+async fn manifest_at(
+    state: &AppState,
+    project: Uuid,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<(Uuid, Manifest)> {
     let revision = match revision {
         Some(revision) => revision,
         None => sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1243,20 +1299,7 @@ pub(crate) async fn load_unchecked(
             "Published manifest identity mismatch.".into(),
         ));
     }
-    let files = futures::stream::iter(manifest.files)
-        .map(|file| async move {
-            let bytes = storage.read(&file.object).await?;
-            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
-            Ok::<_, AppError>((file.id, file.path, content, file.object))
-        })
-        .buffered(8)
-        .try_collect()
-        .await?;
-    Ok(Snapshot {
-        revision,
-        parent_revision: manifest.parent_revision,
-        files,
-    })
+    Ok((revision, manifest))
 }
 
 /// Public filesystem API uses the same opaque grant and live authority as System MCP.

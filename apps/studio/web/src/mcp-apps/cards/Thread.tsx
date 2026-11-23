@@ -1,10 +1,10 @@
 import { repositoryLabel } from '../../repository-label.mjs';
 import { useEffect, useRef, useState } from "react";
-import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-react";
+import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -104,36 +104,67 @@ function useThreadActions(card: ThreadCard) {
   return { actions, notice };
 }
 
-/** The walkthrough inline: up to three thumbnails across the card's width, then how many more. With fullscreen it
- * opens the gallery. */
+/** One tile of the inline strip: an image's thumbnail, or a video's poster (or a play tile without one) with a play
+ * mark. */
+function Thumb({ image }: { image: MediaImage }) {
+  if (!image.video) return <img className="mcp-apps-thumb" src={image.src} alt={image.name} />;
+  return <span className="mcp-apps-thumb mcp-apps-thumb-video" role="img" aria-label={image.name}>
+    {image.src && <img src={image.src} alt="" />}
+    <Play size={20} aria-hidden="true" />
+  </span>;
+}
+
+/** The media inline: up to three thumbnails across the card's width, then how many more. With fullscreen it opens the
+ * gallery, where video plays. */
 function Strip({ card }: { card: ThreadCard }) {
-  const { images } = card.walkthrough;
+  const { images } = card.media;
   if (!images.length) return null;
   const shown = images.slice(0, 3);
   const more = images.length - shown.length;
   const tiles = <>
-    {shown.map(image => <img key={image.index} className="mcp-apps-thumb" src={image.src} alt={image.name} />)}
+    {shown.map(image => <Thumb key={image.index} image={image} />)}
     {more > 0 && <span className="mcp-apps-thumb-more">+{more}</span>}
   </>;
   return bridge.canExpand()
-    ? <button type="button" className="mcp-apps-strip" data-count={shown.length} title="Show the walkthrough" onClick={() => void bridge.expand()}>{tiles}</button>
+    ? <button type="button" className="mcp-apps-strip" data-count={shown.length} title={THREAD_WORDS.showMedia} onClick={() => void bridge.expand()}>{tiles}</button>
     : <div className="mcp-apps-strip" data-count={shown.length}>{tiles}</div>;
 }
 
-/** Fullscreen's walkthrough: each image at the column's width with its caption under it, a Before / After pair side by
- * side. */
+/** One item at the column's width with its caption under it: an image, or a video that plays here from its member
+ * link, with its poster until it starts. */
+function Figure({ image, note }: { image: MediaImage; note?: string }) {
+  return <figure>
+    {image.video
+      ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={image.video} aria-label={image.name} />
+      : <img src={image.src} alt="" />}
+    <figcaption dir="auto">{image.name}{note && <span className="mcp-apps-muted"> · {note}</span>}</figcaption>
+  </figure>;
+}
+
+/** Fullscreen's media: each item at the column's width with its caption under it, a Before / After pair side by side. */
 function Gallery({ card }: { card: ThreadCard }) {
-  if (!card.walkthrough.rows.length) return null;
-  return <Section label={THREAD_WORDS.walkthrough}>
+  if (!card.media.rows.length) return null;
+  return <Section label={THREAD_WORDS.mediaSection}>
     <div className="mcp-apps-gallery">
-      {card.walkthrough.rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
-        {row.map(image => <figure key={image.index}>
-          <img src={image.src} alt="" />
-          <figcaption dir="auto">{image.name}</figcaption>
-        </figure>)}
+      {card.media.rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
+        {row.map(image => <Figure key={image.index} image={image} />)}
       </div>)}
     </div>
   </Section>;
+}
+
+/** The change's evidence: the media attached to it, a pair side by side, each taken at an older head saying so. */
+function Evidence({ card }: { card: ThreadCard }) {
+  const rows = changeEvidence(card.media, card.change);
+  if (!rows.length) return null;
+  return <div className="mcp-apps-stack-tight">
+    <p className="mcp-apps-muted">{THREAD_WORDS.evidence}</p>
+    <div className="mcp-apps-gallery">
+      {rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
+        {row.map(image => <Figure key={image.index} image={image} note={image.takenAt ? THREAD_WORDS.takenAt(image.takenAt) : undefined} />)}
+      </div>)}
+    </div>
+  </div>;
 }
 
 function SourceChangeLinks({ card }: { card: ThreadCard }) {
@@ -160,6 +191,7 @@ function Changes({ card }: { card: ThreadCard }) {
       {change.state === "merged" && change.mergeSha && <p className="mcp-apps-prose">{THREAD_WORDS.mergedAs(change.mergeSha)}</p>}
       {note && <p className="mcp-apps-prose" role="status">{note}</p>}
     </div>
+    <Evidence card={card} />
     {change.files.length > 0 && <ul className="mcp-apps-files">
       {change.files.map(file => <li key={file.path}>
         <span className="mcp-apps-file-path" dir="auto">{file.path}</span>
@@ -220,7 +252,7 @@ function Composer({ card }: { card: ThreadCard }) {
   </Section>;
 }
 
-/** The thread's full page: title and pill, and the meta line; the walkthrough, the change, the agent's progress,
+/** The thread's full page: title and pill, and the meta line; the media, the change with its evidence, the agent's progress,
  * questions and any delivery that hasn't landed; then, below the scrolling page, the composer and the change's
  * actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
@@ -256,7 +288,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
 }
 
 /** The inline card, the decision card's anatomy: title and pill (the change's state once it has one) with Expand on
- * one row, the muted meta line, the walkthrough strip, what stops this person from acting, then at most two actions.
+ * one row, the muted meta line, the media strip, what stops this person from acting, then at most two actions.
  * A delivered thread's title opens Studio. */
 function Compact({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card);

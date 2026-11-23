@@ -777,9 +777,10 @@ pub(crate) async fn proposals(
             Err(error) => return Err(error),
         }
         let head = head(state, project).await?;
-        let snapshot =
-            load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
-        let Some(file) = snapshot.files.iter().find(|f| f.0 == file_id) else {
+        let storage = Storage::configured()?;
+        let Some((path, content, _)) =
+            file_unchecked(state, project, revision, file_id, &storage).await?
+        else {
             continue;
         };
         // When it was published, and when and by whom it was accepted, for the thread page's timeline.
@@ -794,17 +795,14 @@ pub(crate) async fn proposals(
         // is taken at the current head), and `proposedRevision` keeps where it was brought.
         let decidable = match head {
             Some(head) if head == revision => Some(head),
-            Some(head) => load_unchecked(state, project, Some(head), &Storage::configured()?)
+            Some(head) => file_unchecked(state, project, head, file_id, &storage)
                 .await?
-                .files
-                .iter()
-                .find(|f| f.0 == file_id)
-                .filter(|f| f.2 == file.2)
+                .filter(|(_, at_head, _)| *at_head == content)
                 .map(|_| head),
             None => None,
         };
         type At = Option<chrono::DateTime<chrono::Utc>>;
-        proposals.push(json!({"fileId":file_id,"revision":decidable.unwrap_or(revision),"proposedRevision":revision,"current":decidable.is_some(),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2},
+        proposals.push(json!({"fileId":file_id,"revision":decidable.unwrap_or(revision),"proposedRevision":revision,"current":decidable.is_some(),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file_id,"path":path,"content":content},
             "proposedAt":times.get::<At,_>("proposed_at"),"acceptedAt":times.get::<At,_>("accepted_at"),"acceptedBy":times.get::<Option<String>,_>("accepted_by")}));
     }
     Ok(json!(proposals))
