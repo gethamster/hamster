@@ -127,6 +127,11 @@ pub fn addressed_p(answers: &Value) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Whether a decision-model error means no model is configured (as opposed to a failed call).
+pub fn is_unconfigured(error: &str) -> bool {
+    error.starts_with("not_configured")
+}
+
 /// Whether the app takes part.
 pub fn engages(p: f64) -> bool {
     p >= T_ADDRESSED
@@ -182,6 +187,8 @@ pub(crate) async fn engages_reply(
                 detail,
             )
         }
+        // No decision model is set up: Tier 1 cannot run, so the reply behaves as before it.
+        Err(error) if is_unconfigured(&error) => return Ok(true),
         Err(error) => {
             tracing::warn!(install = %install.id, %error, "addressee check failed; no turn");
             (
@@ -326,6 +333,21 @@ mod tests {
         let q = questions();
         assert_eq!(q.as_object().unwrap().len(), 1);
         assert_eq!(q[QUESTION]["type"], "noul");
+    }
+
+    #[test]
+    fn only_a_missing_model_is_unconfigured() {
+        assert!(is_unconfigured(
+            "not_configured: STUDIO_TYPESAFE_API_KEY is not set"
+        ));
+        for error in [
+            "transport: timed out",
+            "status 500: boom",
+            "schema: no answers",
+            "body: eof",
+        ] {
+            assert!(!is_unconfigured(error), "{error}");
+        }
     }
 
     #[test]
