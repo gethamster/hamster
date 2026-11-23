@@ -7,9 +7,10 @@
 //! a retake replaced stays as it is. A moved item is never moved again, so every Studio may
 //! run this, and a Studio of an earlier release that records an item while releases are mixed
 //! is moved on the next pass.
-use super::{ACTION, items, placed};
+use super::{ACTION, items, pair, placed};
 use crate::{AppState, error::AppResult, knowledge_files::storage::ObjectRef, media};
 use serde::Serialize;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// What one pass did.
@@ -76,11 +77,27 @@ async fn thread_items(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<(u
     let ids: Vec<Uuid> = current.iter().map(|event| event.id).collect();
     let moved = items::moved(state, &ids).await?;
     let (mut done, mut failed) = (0, 0);
+    // Each place's side, so an After pairs only with a Before just before it.
+    let sides: HashMap<(i64, i64), String> = current
+        .iter()
+        .filter_map(|event| {
+            let data = &event.data;
+            Some((
+                (data["generation"].as_i64()?, data["index"].as_i64()?),
+                data["side"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
     for event in current
         .into_iter()
         .filter(|event| !moved.contains(&event.id))
     {
-        match one(state, org, project, uploader, thread, &event).await {
+        let previous = event.data["generation"]
+            .as_i64()
+            .zip(event.data["index"].as_i64())
+            .and_then(|(generation, index)| sides.get(&(generation, index - 1)))
+            .map(String::as_str);
+        match one(state, org, project, uploader, thread, &event, previous).await {
             Ok(true) => done += 1,
             Ok(false) => {}
             Err(error) => {
@@ -99,6 +116,7 @@ async fn one(
     uploader: Uuid,
     thread: Uuid,
     event: &items::Event,
+    previous: Option<&str>,
 ) -> AppResult<bool> {
     let data = &event.data;
     let object: ObjectRef =
@@ -117,7 +135,12 @@ async fn one(
             uploader,
             caption: data["caption"].as_str().unwrap_or_default().to_owned(),
             object,
-            target: placed(media::TargetRef::Thread(thread), generation, index, side),
+            target: placed(
+                media::TargetRef::Thread(thread),
+                (generation, index),
+                side,
+                pair(generation, index, side, previous),
+            ),
             at: event.at,
         },
     )

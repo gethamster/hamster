@@ -159,25 +159,32 @@ fn replay(
 }
 
 /// The pair key of a walkthrough item's media attachment: a Before at an index pairs with the
-/// After at the next index, as the thread page and the pull request show them.
-pub(crate) fn pair(generation: i64, index: u64, side: Option<media::Side>) -> Option<String> {
+/// After at the next index, as the thread page and the pull request show them. An After pairs
+/// only when the item before it (`previous`, its side) is a Before.
+pub(crate) fn pair(
+    generation: i64,
+    index: u64,
+    side: Option<media::Side>,
+    previous: Option<&str>,
+) -> Option<String> {
     let first = match side? {
         media::Side::Before => index,
-        media::Side::After => index.checked_sub(1)?,
+        media::Side::After if previous == Some("before") => index.checked_sub(1)?,
+        media::Side::After => return None,
     };
     Some(format!("walkthrough-{generation}-{first}"))
 }
 
-/// The thread attachment of a walkthrough item at `index` of `generation`.
+/// The attachment of a walkthrough item at `index` of `generation` to `target`.
 pub(crate) fn placed(
     target: media::TargetRef,
-    generation: i64,
-    index: u64,
+    (generation, index): (i64, u64),
     side: Option<media::Side>,
+    pair: Option<String>,
 ) -> media::Target {
     media::Target {
         side,
-        pair: pair(generation, index, side),
+        pair,
         walkthrough: Some((generation, index as u8)),
         ..media::Target::new(target, media::Source::Walkthrough)
     }
@@ -205,11 +212,19 @@ pub(super) async fn save(
     .await?
     .flatten();
     let side = shot.side.map(media::Side::parse).transpose()?;
+    let previous = items::current(state, binding.org, binding.thread)
+        .await?
+        .into_iter()
+        .find(|entry| {
+            entry.data["generation"] == binding.generation
+                && entry.data["index"].as_u64().map(|index| index + 1) == Some(shot.index)
+        })
+        .and_then(|entry| entry.data["side"].as_str().map(str::to_owned));
     let target = placed(
         media::TargetRef::Thread(binding.thread),
-        binding.generation,
-        shot.index,
+        (binding.generation, shot.index),
         side,
+        pair(binding.generation, shot.index, side, previous.as_deref()),
     );
     // The upload runs outside the thread lock. A racing retry or a failure after it leaves an
     // item that `discard` detaches; an upload that never finished is swept within an hour.
@@ -398,7 +413,12 @@ fn placed_target(
     item: &items::Placed,
     side: Option<media::Side>,
 ) -> media::Target {
-    placed(target, item.generation, item.index as u64, side)
+    placed(
+        target,
+        (item.generation, item.index as u64),
+        side,
+        item.pair.clone(),
+    )
 }
 
 /// The thread's walkthrough items for its newest Our Git change, raised by `actor`.
@@ -648,15 +668,23 @@ mod tests {
     #[test]
     fn a_before_pairs_with_the_after_at_the_next_index() {
         use media::Side::{After, Before};
-        assert_eq!(pair(7, 2, Some(Before)).as_deref(), Some("walkthrough-7-2"));
-        assert_eq!(pair(7, 3, Some(After)).as_deref(), Some("walkthrough-7-2"));
         assert_eq!(
-            pair(7, 0, Some(After)),
-            None,
-            "nothing comes before index 0"
+            pair(7, 2, Some(Before), None).as_deref(),
+            Some("walkthrough-7-2")
         );
-        assert_eq!(pair(7, 4, None), None);
-        let longest = pair(i64::MAX, 7, Some(Before)).unwrap();
+        assert_eq!(
+            pair(7, 3, Some(After), Some("before")).as_deref(),
+            Some("walkthrough-7-2")
+        );
+        assert_eq!(
+            pair(7, 3, Some(After), Some("after")),
+            None,
+            "an After after an After pairs with nothing"
+        );
+        assert_eq!(pair(7, 3, Some(After), None), None);
+        assert_eq!(pair(7, 0, Some(After), Some("before")), None);
+        assert_eq!(pair(7, 4, None, Some("before")), None);
+        let longest = pair(i64::MAX, 7, Some(Before), None).unwrap();
         assert!(
             longest.len() <= 40,
             "a pair key holds at most 40 characters: {longest}"

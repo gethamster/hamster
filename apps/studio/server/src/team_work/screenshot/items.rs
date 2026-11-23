@@ -31,6 +31,7 @@ pub(super) struct Placed {
     pub(super) sha256: String,
     pub(super) object: Option<ObjectRef>,
     pub(super) side: Option<String>,
+    pub(super) pair: Option<String>,
     pub(super) generation: i64,
     pub(super) index: i64,
     pub(super) attached_at: chrono::DateTime<chrono::Utc>,
@@ -85,7 +86,7 @@ pub(super) async fn moved(state: &AppState, ids: &[Uuid]) -> AppResult<HashSet<U
 /// The thread's live, ready walkthrough media items.
 pub(super) async fn placed_media(state: &AppState, thread: Uuid) -> AppResult<Vec<Placed>> {
     let rows = sqlx::query(
-        "SELECT m.id,m.uploader_id,m.caption,m.size,m.sha256,m.object,a.side,a.generation,a.walkthrough_index,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.source='walkthrough' AND a.removed_at IS NULL AND m.state='ready' AND a.generation IS NOT NULL AND a.walkthrough_index IS NOT NULL ORDER BY a.attached_at,a.id",
+        "SELECT m.id,m.uploader_id,m.caption,m.size,m.sha256,m.object,a.side,a.pair,a.generation,a.walkthrough_index,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.source='walkthrough' AND a.removed_at IS NULL AND m.state='ready' AND a.generation IS NOT NULL AND a.walkthrough_index IS NOT NULL ORDER BY a.attached_at,a.id",
     )
     .bind(thread.to_string())
     .fetch_all(&state.pool)
@@ -104,6 +105,7 @@ pub(super) async fn placed_media(state: &AppState, thread: Uuid) -> AppResult<Ve
                     .transpose()
                     .map_err(anyhow::Error::from)?,
                 side: row.get("side"),
+                pair: row.get("pair"),
                 generation: row.get("generation"),
                 index: row.get("walkthrough_index"),
                 attached_at: row.get("attached_at"),
@@ -239,6 +241,7 @@ mod tests {
             sha256: "a".repeat(64),
             object: None,
             side: None,
+            pair: None,
             generation: 3,
             index: 1,
             attached_at: chrono::Utc::now(),
