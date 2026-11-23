@@ -8,6 +8,8 @@ use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "our_git_backfill.rs"]
+pub(super) mod backfill;
 #[path = "our_git_metadata.rs"]
 mod metadata;
 #[path = "our_git_reconcile.rs"]
@@ -652,41 +654,128 @@ pub(in crate::source) async fn file_stats(
 }
 
 /// What a submission keeps on its row (`file_stats`): the counts of `head` against `base`
-/// (`file_stats`) and the change's own subject, for the commits they were read between.
+/// (`file_stats`), the change's own subject and the subjects of its commits
+/// (`commitSubjects`), for the commits they were read between. `others` is what the thread's
+/// other raised changes hold (`others`); `title` is the summary the member gave when raising
+/// it, which stands instead of the commits' subject.
 pub(in crate::source) async fn kept_stats(
     checkout: &Checkout,
     base: &str,
     head: &str,
+    others: &Others,
+    title: Option<&str>,
 ) -> AppResult<Value> {
     let files = file_stats(checkout, base, head).await?;
-    let subject = subject(checkout, base, head).await;
-    Ok(serde_json::json!({"base": base, "head": head, "files": files, "subject": subject}))
+    let (named, commits) = subject(checkout, base, head, others).await;
+    let (subject, from) = match title {
+        Some(title) => (Some(title.to_owned()), RAISER),
+        None => (named, COMMITS),
+    };
+    Ok(serde_json::json!({
+        "base": base, "head": head, "files": files, "subject": subject, "subjectFrom": from,
+        "commitSubjects": commits,
+    }))
 }
 
-/// The change's own summary: the subject of its first commit that is not a merge, after where
-/// `head` last met `base`. Commit text is untrusted, and a subject that cannot be read is none:
-/// the thread page then names the change by its branch.
-async fn subject(checkout: &Checkout, base: &str, head: &str) -> Option<String> {
-    let merge_base = checkout
-        .run(&["merge-base", base, head], None, None)
-        .await
-        .ok()?;
+/// Where a kept subject came from (`file_stats.subjectFrom`): the change's own commits, or the
+/// title the member raised it with. A row without it was named by an older rule and is named
+/// again once (`backfill`).
+pub(in crate::source) const COMMITS: &str = "commits";
+pub(in crate::source) const RAISER: &str = "raiser";
+/// How many commit subjects a change keeps for the changes raised after it.
+const KEPT_SUBJECTS: usize = 200;
+/// The longest subject a change keeps.
+const SUBJECT_MAX: usize = 200;
+
+/// What the thread's other raised changes hold, so a change is named by its own work: their
+/// heads, in any state (a branch built on a change that was rejected or raised again is still
+/// built on its commits), and the commit subjects of those raised before it, which name the
+/// commits a branch copied from them rather than built on.
+#[derive(Default)]
+pub(in crate::source) struct Others {
+    heads: Vec<String>,
+    subjects: std::collections::HashSet<String>,
+}
+
+/// What the changes raised on `thread` in `repository` from branches other than `branch` hold.
+pub(in crate::source) async fn others(
+    state: &AppState,
+    thread: Uuid,
+    repository: Uuid,
+    branch: &str,
+) -> AppResult<Others> {
+    let heads = sqlx::query_scalar("SELECT DISTINCT head_sha FROM source_submissions WHERE thread_id=$1 AND repository_id=$2 AND source_branch IS NOT NULL AND source_branch<>$3")
+        .bind(thread)
+        .bind(repository)
+        .bind(branch)
+        .fetch_all(&state.pool)
+        .await?;
+    let subjects: Vec<String> = sqlx::query_scalar("SELECT DISTINCT jsonb_array_elements_text(file_stats->'commitSubjects') FROM source_submissions WHERE thread_id=$1 AND repository_id=$2 AND source_branch IS NOT NULL AND source_branch<>$3 AND jsonb_typeof(file_stats->'commitSubjects')='array' AND created_at<COALESCE((SELECT min(created_at) FROM source_submissions WHERE thread_id=$1 AND repository_id=$2 AND source_branch=$3),now())")
+        .bind(thread)
+        .bind(repository)
+        .bind(branch)
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Others {
+        heads,
+        subjects: subjects.into_iter().collect(),
+    })
+}
+
+/// The change's own summary, and the subjects of all its commits after where `head` last met
+/// `base`. The summary is the subject of its first commit that is not a merge, not a commit of
+/// another raised change whose head this branch contains, and not a subject an earlier change
+/// on the thread already holds: a branch built on, or copied from, another change's branch is
+/// named by its own work. Without such a commit it is the first own commit's subject. Commit
+/// text is untrusted, and a subject that cannot be read is none: the thread page then names the
+/// change by its branch.
+async fn subject(
+    checkout: &Checkout,
+    base: &str,
+    head: &str,
+    others: &Others,
+) -> (Option<String>, Vec<String>) {
+    let Ok(merge_base) = checkout.run(&["merge-base", base, head], None, None).await else {
+        return (None, Vec::new());
+    };
     let range = format!("{}..{head}", merge_base.trim());
-    let log = checkout
-        .run(
-            &["log", "--no-merges", "--reverse", "--format=%s", &range],
-            None,
-            None,
-        )
-        .await
-        .ok()?;
-    first_subject(&log)
+    let mut args = vec!["log", "--no-merges", "--reverse", "--format=%s", &range];
+    let all = subjects(&checkout.run(&args, None, None).await.unwrap_or_default());
+    let mut excluded = Vec::new();
+    for other in &others.heads {
+        let contained = other != head
+            && other.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(
+                checkout
+                    .exit(&["merge-base", "--is-ancestor", other, head], None, None)
+                    .await,
+                Ok((0, _))
+            );
+        if contained {
+            excluded.push(format!("^{other}"));
+        }
+    }
+    let own = if excluded.is_empty() {
+        all.clone()
+    } else {
+        args.extend(excluded.iter().map(String::as_str));
+        subjects(&checkout.run(&args, None, None).await.unwrap_or_default())
+    };
+    let named = own
+        .iter()
+        .find(|subject| !others.subjects.contains(*subject))
+        .or(own.first())
+        .cloned();
+    (named, all.into_iter().take(KEPT_SUBJECTS).collect())
 }
 
-/// The first non-empty line of `git log --format=%s`, at most 200 characters.
-fn first_subject(log: &str) -> Option<String> {
-    let line = log.lines().map(str::trim).find(|line| !line.is_empty())?;
-    Some(line.chars().take(200).collect())
+/// The non-empty lines of `git log --format=%s`, each at most [`SUBJECT_MAX`] characters.
+fn subjects(log: &str) -> Vec<String> {
+    log.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.chars().take(SUBJECT_MAX).collect())
+        .collect()
 }
 
 async fn numstat(checkout: &Checkout, from: &str, head: &str) -> AppResult<Vec<Value>> {
@@ -783,14 +872,16 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_named_by_its_first_subject() {
+    fn a_change_keeps_its_commit_subjects_as_one_line_each() {
         assert_eq!(
-            first_subject("\nfeat(studio): the thread page tells its story\nfix: review\n")
-                .as_deref(),
-            Some("feat(studio): the thread page tells its story")
+            subjects("\nfeat(studio): the thread page tells its story\nfix: review\n"),
+            [
+                "feat(studio): the thread page tells its story",
+                "fix: review"
+            ]
         );
-        assert_eq!(first_subject(""), None);
-        assert_eq!(first_subject(&"a".repeat(300)).map(|s| s.len()), Some(200));
+        assert!(subjects("").is_empty());
+        assert_eq!(subjects(&"a".repeat(300))[0].len(), 200);
     }
     #[test]
     fn file_stats_keep_spaces_and_binary_files() {
