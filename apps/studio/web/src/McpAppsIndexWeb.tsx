@@ -65,7 +65,7 @@ function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string
   return <section className="release-detail" aria-label={title}>
     <header className="release-detail-header"><div className="min-w-0"><h2>{title}</h2>
       {headSha && <div className="release-metadata"><code title={headSha}>{headSha.slice(0, 12)}</code></div>}</div></header>
-    <EvidenceView listing={listing} headSha={headSha} adding={adding} of={of} onAdd={async () => {}}
+    <EvidenceView key={`${of}:${headSha ?? ""}:${listing.media.length}:${adding ? 1 : 0}`} listing={listing} headSha={headSha} adding={adding} of={of} onAdd={async () => {}}
       linksFor={media => { const still = fixtureStill(media.caption, sides.get(media.id)); return { src: still, still }; }} />
   </section>;
 }

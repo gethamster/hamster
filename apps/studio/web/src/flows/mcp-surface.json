@@ -10222,6 +10222,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "studio",
+            "text": "The change review shows its evidence above the files, before and after side by side, with the head each was taken at; Add evidence uploads more to the change and its thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "add-evidence-on-the-change-review"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D26": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "studio",
+            "text": "A Releases build shows its evidence; whoever can manage the organization adds it by hand with Add evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "evidence-on-a-release-build"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {
