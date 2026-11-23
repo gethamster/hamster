@@ -576,7 +576,7 @@ async fn record_incident(
                     grant.actor_id,
                     thread_request(job),
                     Some(job.project_id),
-                    None,
+                    Some(&job.title),
                 )
                 .await?;
                 if fix_merged_at.is_some() && current == newest {

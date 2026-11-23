@@ -1160,12 +1160,40 @@ fn describe(analysis: &Analysis, reference: &Value) -> String {
             result.push_str(&format!("\n- {}", clipped(item, 130)));
         }
     }
-    clipped(&result, 750)
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_analysis_keeps_every_hypothesis_in_the_thread_text() {
+        let line = "x".repeat(130);
+        let analysis = Analysis {
+            outcome: Outcome::Suggested,
+            summary: "s".repeat(400),
+            observations: vec![line.clone(); 5],
+            hypotheses: (1..=5).map(|n| format!("Hypothesis {n} {line}")).collect(),
+            evidence_ids: vec!["evidence-1".into()],
+        };
+        let text = describe(
+            &analysis,
+            &json!({"incidentId": "7f068aa0-888b-4db4-b3cf-d72e9cf24c16"}),
+        );
+        let hypotheses = text
+            .split("\n\nHypotheses\n")
+            .nth(1)
+            .expect("hypotheses section");
+        assert_eq!(
+            hypotheses
+                .lines()
+                .filter(|line| line.starts_with("- Hypothesis"))
+                .count(),
+            5
+        );
+        assert!(hypotheses.ends_with(&clipped(&format!("Hypothesis 5 {line}"), 130)));
+    }
 
     #[test]
     fn an_analysed_incident_is_titled_by_the_service_signals_recorded() {
@@ -1643,6 +1671,11 @@ mod tests {
             // A suggested, open incident starts work on its issue's thread; a recurrence joins it.
             let (_, first, notice) = incident("checkout", open.clone(), true).await?;
             assert_eq!((work(first).await?, notice), (1, None));
+            let (title, headline): (String, String) = sqlx::query_as(
+                "SELECT t.title, j.title FROM workspace_threads t JOIN signals_discovery_jobs j ON j.thread_id=t.id WHERE t.id=$1 LIMIT 1",
+            )
+            .bind(first).fetch_one(&state.pool).await?;
+            assert_eq!(title, headline, "an incident thread is titled by its headline alone");
             let (_, again, _) = incident("checkout", open.clone(), true).await?;
             assert_eq!((again, work(first).await?), (first, 1), "one piece of work per thread");
 
