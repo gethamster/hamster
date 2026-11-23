@@ -189,8 +189,10 @@ lists documents in `published`, put each on the thread with
 
 1. **Push the branch to the project's code host.** Run the repository's own checks
    before a push (its `AGENTS.md`). Push where `read source` says the project's code
-   lives: for a repository in Our Git, the instance's own Git remote; never open a pull
-   request on another host for a repository the project keeps in Our Git.
+   lives: for a repository in Our Git, its `cloneUrl` (add it as a remote when the
+   checkout has none; Git signs in with the developer's own Git credential, never one
+   written into the address). Never push the base branch or a `threads/…` branch, and
+   never open a pull request on another host for a repository the project keeps in Our Git.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and a
