@@ -7,7 +7,7 @@ export type TimelineEvent =
   | (Base & { kind: 'result'; at: string; text: string; details: string | null; checks: { command: string; passed: boolean }[]; repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[] })
   | (Base & { kind: 'change'; at: string; text: string; change: string; href: string | null })
   | (Base & { kind: 'knowledge'; at: string; text: string; change: string; artifactId: string | null; href: string | null; quiet?: boolean })
-  | (Base & { kind: 'question'; question: string; answer: string | null; answeredBy?: string; waitingFor?: string | null });
+  | (Base & { kind: 'question'; question: string; answer: string | null; answeredBy?: string; waitingFor?: string | null; questionId?: string | null; respondentId?: string });
 
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown }) | null | undefined): TimelineEvent[];
 export function timelinePlacements(messages: { at?: string }[], events: TimelineEvent[]): { event: TimelineEvent; index: number }[];

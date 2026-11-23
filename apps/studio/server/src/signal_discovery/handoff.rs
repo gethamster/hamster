@@ -9,6 +9,7 @@ use crate::{
     AppState, agent_access,
     auth::CurrentUser,
     error::{AppError, AppResult},
+    integrations::clients::Clients,
 };
 use axum::{
     Json,
@@ -18,18 +19,43 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
 use uuid::Uuid;
 
 const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
 
-fn operator_set(project: Uuid) -> AppResult<bool> {
+const SIGNALS_READ: Duration = Duration::from_secs(3);
+
+fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
     Ok(worker::configured()
         .map_err(AppError::Internal)?
-        .contains_key(&project))
+        .get(&project)
+        .copied())
 }
 
-/// The project's hand-off: off, the operator's, or a member's, with whether its connection
-/// still reaches the project.
+/// Why a hand-off cannot run now, by the first checks of each worker pass: its agent
+/// connection still reaches the project, and Signals answers the project's event head. A
+/// slow or failed read means it is not running; it never fails the page.
+async fn stopped(state: &AppState, org: Uuid, project: Uuid, grant: Uuid) -> Option<&'static str> {
+    if agent_access::active_grant(state, grant, project)
+        .await
+        .is_err()
+    {
+        return Some("connection");
+    }
+    let head = async {
+        let (tenant, backend) = worker::project_binding(state, org, project).await?;
+        let client = Clients::configured(org)?.within_signals_project(project);
+        worker::event_head(&client, (&tenant, &backend)).await
+    };
+    match tokio::time::timeout(SIGNALS_READ, head).await {
+        Ok(Ok(_)) => None,
+        _ => Some("signals"),
+    }
+}
+
+/// The project's hand-off: off, the operator's, or a member's, with whether it can run and,
+/// when it cannot, why.
 pub(super) async fn read(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -45,8 +71,11 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
         .check(actor, org, project, "manage_access")
         .await
         .is_ok();
-    if operator_set(project)? {
-        return Ok(json!({"on":true,"operator":true,"canManage":false}));
+    if let Some(grant) = operator_set(project)? {
+        let stopped = stopped(state, org, project, grant).await;
+        return Ok(json!({
+            "on":true,"operator":true,"canManage":false,"active":stopped.is_none(),"stopped":stopped,
+        }));
     }
     type Row = (
         Uuid,
@@ -70,11 +99,10 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
     let Some((connection, label, expires_at, by, name, at, start_work)) = row else {
         return Ok(json!({"on":false,"canManage":can_manage}));
     };
-    let active = agent_access::active_grant(state, connection, project)
-        .await
-        .is_ok();
+    let stopped = stopped(state, org, project, connection).await;
     Ok(json!({
-        "on":true,"operator":false,"canManage":can_manage,"active":active,"startWork":start_work,
+        "on":true,"operator":false,"canManage":can_manage,"active":stopped.is_none(),
+        "stopped":stopped,"startWork":start_work,
         "canStartWork":can_manage && by == actor,
         "turnedOnBy":{"id":by,"name":name,"at":at},
         "connection":{"id":connection,"label":label,"expiresAt":expires_at},
@@ -101,7 +129,7 @@ pub(super) async fn turn_on(
     for action in ["create", "execute"] {
         state.authz.check(actor, org, project, action).await?;
     }
-    if operator_set(project)? {
+    if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
     let owner: Option<Uuid> =
@@ -191,7 +219,7 @@ pub(super) async fn set_start_work(
     for action in ["create", "execute"] {
         state.authz.check(actor, org, project, action).await?;
     }
-    if operator_set(project)? {
+    if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
     let member: Option<Uuid> = sqlx::query_scalar(
@@ -232,7 +260,7 @@ pub(super) async fn turn_off(
         .authz
         .check(actor, org, project, "manage_access")
         .await?;
-    if operator_set(project)? {
+    if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
     let mut tx = state.pool.begin().await?;

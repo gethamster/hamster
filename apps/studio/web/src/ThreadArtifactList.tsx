@@ -14,6 +14,7 @@ import { memberName } from "./member-name.mjs";
 import { involvedPeople, threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
+import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import "./lifecycle-panel.css";
 import "./timeline-event.css";
 
@@ -27,7 +28,7 @@ const shownElsewhere = (waiting: WaitingFor) =>
  * The questions any delivery sandbox asked, at the thread level. A stored projection only:
  * rendering it never asks Chief to reason.
  */
-export function ThreadQuestions({ work, members = [] }: { work?: TeamWorkStatus; members?: { id: string; name: string }[] }) {
+export function ThreadQuestions({ work, members = [], answering }: { work?: TeamWorkStatus; members?: { id: string; name: string }[]; answering?: QuestionAnswering }) {
   const questions = work?.questions ?? [];
   if (!questions.length) return null;
   return <section className="lifecycle-section" aria-label="Questions">
@@ -38,7 +39,9 @@ export function ThreadQuestions({ work, members = [] }: { work?: TeamWorkStatus;
         <MarkdownView compact content={question.question} />
         {question.answer
           ? <MarkdownView compact content={`${memberName(members, question.answeredBy)} answered: ${question.answer}`} />
-          : work?.state !== "stopped" && work?.state !== "failed" && <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
+          : work?.state === "stopped" || work?.state === "failed" ? null
+            : answering && question.respondentId === answering.currentUserId ? <TeamQuestionAnswer questionId={question.id} answering={answering} />
+            : <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
       </div>)}
     </div>
   </section>;

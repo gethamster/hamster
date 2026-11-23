@@ -265,6 +265,18 @@ async fn dispatch_as(
         crate::team_work::member_stop(state, actor, org, id).await?;
         return Ok(json!({}));
     }
+    // A native delivery's question is a `team_questions` row, answered by the member it asked.
+    if action == "answer_question"
+        && origin == AnswerOrigin::BrowserHuman
+        && let Some(org) =
+            sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM team_work WHERE thread_id=$1")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?
+        && crate::team_work::member_answer(state, actor, org, id, payload, operation_id).await?
+    {
+        return Ok(json!({}));
+    }
     let scope = scope(state, actor, id, permission).await?;
     if action == "answer_question" && origin == AnswerOrigin::Agent {
         state.authz.check(actor, scope.org, id, "execute").await?;
