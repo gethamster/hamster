@@ -1,7 +1,8 @@
 //! Which decision model an organization's channels use (feature note §12.1): the stored choice,
 //! the admin API, and building the provider from them. The default, with no row, is Jev through
-//! the instance's own key or the model broker. A row picks one decision provider with its model,
-//! thresholds and, for a bring-your-own key, a reference into the secret store (as the chat app
+//! the model broker, which holds the platform key. A row picks one decision provider with its
+//! model, thresholds and, for another provider's bring-your-own key, a reference into the secret
+//! store (as the chat app
 //! tokens do). There is no fallback: a row that cannot be built or read fails the decision, and
 //! the channel stays silent. It never falls back to Jev.
 use super::decide::Thresholds;
@@ -124,14 +125,10 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
         ));
     }
     Ok(match kind {
+        // Jev runs only through the model broker; a key stored before that is never used.
         Kind::Typesafe => Box::new(Jev {
             model: row.model.clone(),
             thresholds,
-            via: if row.secret_reference.is_none() {
-                jev::Via::Broker
-            } else {
-                jev::Via::Typesafe
-            },
         }),
         Kind::Gemini => Box::new(Gemini { thresholds }),
         Kind::Openai => Box::new(Openai { thresholds }),
@@ -143,28 +140,18 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
     })
 }
 
-/// Jev with no stored choice: the instance's own key, else the model broker, else not configured.
+/// Jev with no stored choice: through the model broker (hosted Studio), else not configured.
+/// There is no direct path: an installation without a broker has no decision model by default.
 fn default_resolved() -> Result<Resolved, String> {
-    let key = std::env::var("STUDIO_TYPESAFE_API_KEY")
-        .ok()
-        .map(|k| k.trim().to_owned())
-        .filter(|k| !k.is_empty());
-    let broker = key.is_none()
-        && studio_core::env::var("STUDIO_VERTEX_TRANSPORT").as_deref() == Ok("broker");
-    if key.is_none() && !broker {
-        return Err("not_configured: STUDIO_TYPESAFE_API_KEY is not set".into());
+    if studio_core::env::var("STUDIO_VERTEX_TRANSPORT").as_deref() != Ok("broker") {
+        return Err("not_configured: decision calls need the model broker".into());
     }
     Ok(Resolved {
         provider: Box::new(Jev {
             model: jev::MODEL.into(),
             thresholds: jev::DEFAULT_THRESHOLDS,
-            via: if broker {
-                jev::Via::Broker
-            } else {
-                jev::Via::Typesafe
-            },
         }),
-        key: key.map(Zeroizing::new),
+        key: None,
     })
 }
 
@@ -232,12 +219,13 @@ pub(crate) async fn resolve(
     };
     let provider = build_provider(&row).map_err(failed)?;
     let key = match &row.secret_reference {
+        None if row.provider == Kind::Typesafe.as_str() => None,
+        Some(_) if row.provider == Kind::Typesafe.as_str() => None,
         Some(reference) => Some(Zeroizing::new(
             secret_store::read(row.id, reference)
                 .await
                 .map_err(|_| failed("credential: the stored key cannot be read".into()))?,
         )),
-        None if row.provider == Kind::Typesafe.as_str() => None,
         None => return Err(failed("credential: no key is stored".into())),
     };
     Ok(Resolved { provider, key })
@@ -362,13 +350,19 @@ async fn save(
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty());
+    if key.is_some() && input.provider == Kind::Typesafe.as_str() {
+        return Err(invalid(
+            "Jev runs on Hamster's key through the model broker, so it takes no API key.",
+        ));
+    }
     if key.is_some_and(|k| k.len() > 8192) {
         return Err(invalid("The API key is too long."));
     }
-    // A key already stored stays when the provider is the same and no new key comes.
+    // A key already stored stays when the provider is the same and no new key comes. Jev keeps
+    // none: a key stored before Jev moved to the broker is revoked on this save.
     let kept = existing
         .as_ref()
-        .filter(|r| r.provider == input.provider)
+        .filter(|r| r.provider == input.provider && r.provider != Kind::Typesafe.as_str())
         .and_then(|r| r.secret_reference.clone());
     let candidate = Choice {
         id,
@@ -611,10 +605,11 @@ mod tests {
             route,
             super::super::provider::Route::Broker { .. }
         ));
+        // A key stored before Jev moved to the broker is never used.
         let own = build_provider(&row("typesafe", "jev-1.14.0")).unwrap();
         assert!(matches!(
             own.request("s", &[]).unwrap().route,
-            super::super::provider::Route::Direct { .. }
+            super::super::provider::Route::Broker { .. }
         ));
     }
 }

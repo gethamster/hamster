@@ -1,16 +1,13 @@
-//! Jev (TypeSafe), the default decision model. With `STUDIO_TYPESAFE_API_KEY` set (`cargo dev`,
-//! a self-hosted operator's own key) or an organization's own TypeSafe key, Studio calls TypeSafe
-//! directly. Studio never calls OpenRouter itself. Without either, hosted Studio (`STUDIO_VERTEX_TRANSPORT=broker`) calls through the
-//! shared model broker, which holds the one platform key, picks the upstream (OpenRouter by
-//! default) and bills the instance (`/sessions/typesafe`). Verified against TypeSafe's published
-//! API (feature note §1.1): `POST /v1/systemone` with `state`, `model` and keyed `questions`;
-//! OpenRouter serves the same shape at `/api/v1/systemone` and adds `usage.cost`.
-use super::{Auth, Decision, DecisionProvider, Kind, Request, Route, wire};
+//! Jev (TypeSafe), the default decision model. Studio always asks it through the shared model
+//! broker (`/sessions/typesafe`): the broker holds the one platform OpenRouter key, calls Jev
+//! on OpenRouter and bills the calling instance. Studio holds no Jev or OpenRouter key and
+//! calls neither itself. The body is TypeSafe's native request (feature note §1.1): `state`,
+//! `model` and keyed `questions`; OpenRouter answers in the same shape and adds `usage.cost`.
+use super::{Decision, DecisionProvider, Kind, Request, Route, wire};
 use crate::chat::ambient::decide::{Question, Thresholds};
 use serde_json::{Value, json};
 
 pub const MODEL: &str = "jev-1.14.0";
-const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const BROKER_PATH: &str = "/sessions/typesafe";
 
 /// Starting settings for Jev 1.14 (D10, E5). Other versions start here too until re-tuned.
@@ -33,19 +30,9 @@ pub fn pinned_version(model: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Where a Jev request goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Via {
-    /// TypeSafe, with the caller's TypeSafe key.
-    Typesafe,
-    /// The model broker, which holds the platform key and bills the instance.
-    Broker,
-}
-
 pub struct Jev {
     pub model: String,
     pub thresholds: Thresholds,
-    pub via: Via,
 }
 
 impl DecisionProvider for Jev {
@@ -60,15 +47,8 @@ impl DecisionProvider for Jev {
     }
 
     fn request(&self, state: &str, questions: &[Question]) -> Result<Request, String> {
-        let route = match self.via {
-            Via::Broker => Route::Broker { path: BROKER_PATH },
-            Via::Typesafe => Route::Direct {
-                url: ENDPOINT.into(),
-                auth: Auth::Bearer,
-            },
-        };
         Ok(Request {
-            route,
+            route: Route::Broker { path: BROKER_PATH },
             body: json!({
                 "model": self.model,
                 "state": state,
@@ -94,11 +74,10 @@ mod tests {
     use super::*;
     use crate::chat::ambient::decide::{Answer, questions};
 
-    fn jev(via: Via) -> Jev {
+    fn jev() -> Jev {
         Jev {
             model: MODEL.into(),
             thresholds: DEFAULT_THRESHOLDS,
-            via,
         }
     }
 
@@ -133,14 +112,9 @@ mod tests {
 
     #[test]
     fn builds_the_native_request() {
-        let r = jev(Via::Typesafe).request("state text", &asked()).unwrap();
-        assert_eq!(
-            r.route,
-            Route::Direct {
-                url: ENDPOINT.into(),
-                auth: Auth::Bearer
-            }
-        );
+        let r = jev().request("state text", &asked()).unwrap();
+        // Always the model broker: Studio holds no Jev key and never calls OpenRouter itself.
+        assert_eq!(r.route, Route::Broker { path: BROKER_PATH });
         assert_eq!(r.body["model"], MODEL);
         assert_eq!(r.body["state"], "state text");
         let q = &r.body["questions"];
@@ -150,21 +124,17 @@ mod tests {
         assert_eq!(q["welcome"]["criteria"].as_array().unwrap().len(), 4);
         assert!(q["mode"]["criteria"]["stay_silent"].is_string());
         assert!(r.body["provider"].is_null());
-        assert_eq!(
-            jev(Via::Broker).request("s", &asked()).unwrap().route,
-            Route::Broker { path: BROKER_PATH }
-        );
     }
 
     #[test]
     fn reads_the_documented_answers() {
-        let d = jev(Via::Typesafe).parse(&response(), &asked()).unwrap();
+        let d = jev().parse(&response(), &asked()).unwrap();
         assert_eq!(d.input_tokens, Some(1460));
         assert_eq!(d.cost_usd, None, "TypeSafe reports no cost");
         let mut priced = response();
         priced["usage"]["cost"] = json!(0.0000613);
         assert_eq!(
-            jev(Via::Broker).parse(&priced, &asked()).unwrap().cost_usd,
+            jev().parse(&priced, &asked()).unwrap().cost_usd,
             Some(0.0000613)
         );
         assert_eq!(d.answers["rel_k1"], Answer::YesNo(0.93));
@@ -178,11 +148,11 @@ mod tests {
     fn a_missing_or_bad_answer_is_an_error_not_a_zero() {
         let mut missing = response();
         missing["answers"].as_object_mut().unwrap().remove("mode");
-        assert!(jev(Via::Typesafe).parse(&missing, &asked()).is_err());
+        assert!(jev().parse(&missing, &asked()).is_err());
         let mut bad = response();
         bad["answers"]["rel_k1"]["noul"] = json!(1.5);
-        assert!(jev(Via::Typesafe).parse(&bad, &asked()).is_err());
-        assert!(jev(Via::Typesafe).parse(&json!({}), &asked()).is_err());
+        assert!(jev().parse(&bad, &asked()).is_err());
+        assert!(jev().parse(&json!({}), &asked()).is_err());
     }
 
     #[test]

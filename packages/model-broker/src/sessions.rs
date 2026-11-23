@@ -66,22 +66,29 @@ pub(crate) async fn issue(State(broker): State<Broker>, headers: HeaderMap) -> R
     }
 }
 
-async fn credential(broker: &Broker, headers: &HeaderMap) -> Result<Value, StatusCode> {
-    let tenant = tenant(broker, headers)?;
-    let billing = billing(&tenant)?;
-    billing
+/// The billing authority's read-only credit check for `tenant`, before any platform-funded
+/// model call: a refusal (no credits) is `402`; no billing authority, or one that does not
+/// answer, is `503`.
+pub(crate) async fn credits(tenant: &Tenant) -> Result<(), StatusCode> {
+    billing(tenant)?
         .post::<_, Value>(
             "/api/internal/billing/model-session",
             &json!({"resourceId":tenant.binding.id}),
         )
         .await
+        .map(drop)
         .map_err(|error| {
             if crate::authority::is_refusal(&error) {
                 StatusCode::PAYMENT_REQUIRED
             } else {
                 StatusCode::SERVICE_UNAVAILABLE
             }
-        })?;
+        })
+}
+
+async fn credential(broker: &Broker, headers: &HeaderMap) -> Result<Value, StatusCode> {
+    let tenant = tenant(broker, headers)?;
+    credits(&tenant).await?;
     let source = tenant
         .sources
         .iter()

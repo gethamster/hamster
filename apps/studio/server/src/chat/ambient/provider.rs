@@ -48,7 +48,7 @@ impl Kind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Typesafe => "Jev (TypeSafe)",
+            Kind::Typesafe => "Jev (through Hamster's model broker)",
             Kind::Gemini => "Gemini Decision 1 (Gemini API)",
             Kind::Openai => "OpenAI Decisions",
             Kind::AzureFoundry => "Microsoft-Decision-1.1 (Azure AI Foundry)",

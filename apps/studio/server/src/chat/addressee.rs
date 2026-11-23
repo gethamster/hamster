@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn only_a_missing_model_is_unconfigured() {
         assert!(is_unconfigured(
-            "not_configured: STUDIO_TYPESAFE_API_KEY is not set"
+            "not_configured: decision calls need the model broker"
         ));
         for error in [
             "transport: timed out",

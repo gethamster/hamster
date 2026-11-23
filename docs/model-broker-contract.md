@@ -274,15 +274,15 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
   (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a
   moving alias, is `400 invalid_request`. The broker forwards only `model`, `state` and
-  `questions`, with the model as the upstream names it.
-- Upstream: with `MODEL_BROKER_OPENROUTER_API_KEY` set, the broker posts to
-  `https://openrouter.ai/api/v1/systemone` and adds
+  `questions`, with the model as OpenRouter names it.
+- Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
+  `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds
   `provider: {"zdr": true, "allow_fallbacks": false}`, so only zero-data-retention endpoints
-  serve the call and OpenRouter never falls back to another model. With only
-  `MODEL_BROKER_TYPESAFE_API_KEY` set, it posts to `https://api.typesafe.ai/v1/systemone`.
-  OpenRouter wins when both are set.
+  serve the call and OpenRouter never falls back to another model. Studio has no other path
+  to a decision model's Jev: no instance holds a Jev or OpenRouter key, and an installation
+  without a broker has no Jev.
 - It returns the upstream's status and JSON body, at most 256 KiB, with
-  `cache-control: no-store` and `x-decision-upstream: openrouter|typesafe`. OpenRouter's body
+  `cache-control: no-store` and `x-decision-upstream: openrouter`. OpenRouter's body
   carries `usage.cost` (USD).
 - Billing: after an answered call that reports `usage.input_tokens`, the broker stores a
   receipt for the calling instance and returns its id in `x-billing-event-id`. The receipt

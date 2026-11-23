@@ -1,8 +1,8 @@
 //! Decision-model calls for Studio (TypeSafe's Jev). Studio sends Jev's native request with
 //! its broker authority; the broker holds the one platform key and adds it, so no tenant
-//! ever holds the key. The default upstream is OpenRouter (feature note §12: Jev through
-//! OpenRouter, zero data retention, no router-side fallback); TypeSafe direct is used when
-//! only a TypeSafe key is set. Each answered call stores a billing receipt for the calling
+//! ever holds the key. The upstream is OpenRouter (feature note §12: Jev through OpenRouter,
+//! zero data retention, no router-side fallback); no instance calls OpenRouter or TypeSafe
+//! itself. Each answered call stores a billing receipt for the calling
 //! instance, which the delivery round sends to the billing authority.
 use crate::{
     config::Tenant,
@@ -25,29 +25,25 @@ use std::{
 use tokio::time::Instant;
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/systemone";
-const TYPESAFE: &str = "https://api.typesafe.ai/v1/systemone";
 /// Models a decision may name, as (TypeSafe id, OpenRouter id). Studio may send either; the
-/// broker sends the upstream's own. Thresholds in Studio belong to a version, so a moving
+/// broker sends OpenRouter's. Thresholds in Studio belong to a version, so a moving
 /// alias (`jev-latest`, `~typesafe/jev-latest`) is refused.
 const MODELS: &[(&str, &str)] = &[("jev-1.14.0", "typesafe/jev-1.14")];
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// The operator sets one of these on the broker; OpenRouter wins when both are set. Without
-/// either the route answers `not_configured`.
+/// The operator sets this on the broker; without it the route answers `not_configured`.
 const OPENROUTER_KEY_ENV: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
-const TYPESAFE_KEY_ENV: &str = "MODEL_BROKER_TYPESAFE_API_KEY";
 /// The response header that names the call's billing receipt, so Studio can keep it with
 /// the decision.
 pub(crate) const EVENT_HEADER: &str = "x-billing-event-id";
-/// The response header that names the upstream that answered: `openrouter` or `typesafe`.
+/// The response header that names the upstream that answered: `openrouter`.
 pub(crate) const UPSTREAM_HEADER: &str = "x-decision-upstream";
 
 /// Where a decision call goes, and with which key.
 pub(crate) struct Upstream<'a> {
     pub endpoint: &'a str,
     pub key: &'a str,
-    pub openrouter: bool,
 }
 
 pub(crate) async fn decide(
@@ -55,21 +51,11 @@ pub(crate) async fn decide(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    let openrouter = std::env::var(OPENROUTER_KEY_ENV).ok();
-    let typesafe = std::env::var(TYPESAFE_KEY_ENV).ok();
-    let upstream = match (openrouter.as_deref(), typesafe.as_deref()) {
-        (Some(key), _) => Some(Upstream {
-            endpoint: OPENROUTER,
-            key,
-            openrouter: true,
-        }),
-        (None, Some(key)) => Some(Upstream {
-            endpoint: TYPESAFE,
-            key,
-            openrouter: false,
-        }),
-        (None, None) => None,
-    };
+    let key = std::env::var(OPENROUTER_KEY_ENV).ok();
+    let upstream = key.as_deref().map(|key| Upstream {
+        endpoint: OPENROUTER,
+        key,
+    });
     relay(&broker, &headers, &bytes, upstream).await
 }
 
@@ -91,7 +77,7 @@ pub(crate) async fn relay(
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_configured");
     };
     let Some(request) = (bytes.len() <= MAX_INPUT_BYTES)
-        .then(|| upstream_body(bytes, upstream.openrouter))
+        .then(|| upstream_body(bytes))
         .flatten()
     else {
         return refuse(StatusCode::BAD_REQUEST, "invalid_request");
@@ -100,6 +86,9 @@ pub(crate) async fn relay(
         Ok(permit) => permit,
         Err(status) => return refuse(status, "rate_limited"),
     };
+    if let Err((status, error)) = gate(&tenant).await {
+        return refuse(status, error);
+    }
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     let Some(client) = CLIENT
         .get_or_init(|| {
@@ -137,12 +126,10 @@ pub(crate) async fn relay(
         _ => None,
     };
     let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let name = if upstream.openrouter {
-        "openrouter"
-    } else {
-        "typesafe"
-    };
-    let headers = [("cache-control", "no-store"), (UPSTREAM_HEADER, name)];
+    let headers = [
+        ("cache-control", "no-store"),
+        (UPSTREAM_HEADER, "openrouter"),
+    ];
     let mut response = (status, headers, axum::Json(body)).into_response();
     if let Some(event) = event.and_then(|e| e.to_string().parse().ok()) {
         response.headers_mut().insert(EVENT_HEADER, event);
@@ -150,37 +137,51 @@ pub(crate) async fn relay(
     response
 }
 
-/// The request the upstream gets: only `model`, `state` and `questions` from the caller, the
-/// model as the upstream names it, and on OpenRouter the broker's own routing (zero data
-/// retention, no fallback to another provider, which could be a language model). `None`
-/// when the body is not a JSON object naming a pinned model, with a state and questions.
-fn upstream_body(bytes: &[u8], openrouter: bool) -> Option<Value> {
+/// The instance's prepaid credits allow a call, checked exactly as for a Vertex session. A
+/// refusal (no credits) is `402 payment_required`; no billing authority, or one that does not
+/// answer, is `503 billing_unavailable`. Either way nothing is sent upstream or charged.
+// ponytail: one authority round trip per call; cache an allow for a few seconds per tenant if
+// it shows in decision latency.
+async fn gate(tenant: &Tenant) -> Result<(), (StatusCode, &'static str)> {
+    crate::sessions::credits(tenant).await.map_err(|status| {
+        if status == StatusCode::PAYMENT_REQUIRED {
+            (status, "payment_required")
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable")
+        }
+    })
+}
+
+/// The request OpenRouter gets: only `model`, `state` and `questions` from the caller, the
+/// model as OpenRouter names it, and the broker's own routing (zero data retention, no
+/// fallback to another provider, which could be a language model). `None` when the body is
+/// not a JSON object naming a pinned model, with a state and questions.
+fn upstream_body(bytes: &[u8]) -> Option<Value> {
     let value = serde_json::from_slice::<Value>(bytes).ok()?;
     let model = value["model"].as_str()?;
-    let &(typesafe, routed) = MODELS
+    let &(_, routed) = MODELS
         .iter()
         .find(|(typesafe, routed)| model == *typesafe || model == *routed)?;
     if !value["state"].is_string() || !value["questions"].is_object() {
         return None;
     }
-    let mut body = json!({
-        "model": if openrouter { routed } else { typesafe },
+    Some(json!({
+        "model": routed,
         "state": value["state"],
         "questions": value["questions"],
-    });
-    if openrouter {
-        body["provider"] = json!({"zdr": true, "allow_fallbacks": false});
-    }
-    Some(body)
+        "provider": {"zdr": true, "allow_fallbacks": false},
+    }))
 }
 
 /// Stores the receipt of one answered call for `tenant`: meter `inference`, the input
 /// tokens as units (output is free). Delivery is left to the round, so the answer is not
-/// held. `None` when the tenant has no billing or no decision outbox, or the receipt could
-/// not be stored; the call is answered either way.
+/// held. `None` when the tenant has no decision outbox or the receipt could not be stored;
+/// the call is answered either way.
 async fn charge(tenant: &Tenant, tokens: u64) -> Option<uuid::Uuid> {
-    let outbox = tenant.decisions.as_ref()?;
-    crate::sessions::billing(tenant).ok()?;
+    let Some(outbox) = tenant.decisions.as_ref() else {
+        tracing::warn!(tenant = %tenant.binding.id, "A billed decision call has no receipt outbox; the call needs reconciliation");
+        return None;
+    };
     let event = uuid::Uuid::new_v4();
     let value = receipt(&tenant.binding.id, event, tokens, chrono::Utc::now());
     match outbox
@@ -283,12 +284,9 @@ mod tests {
         .unwrap()
     }
 
-    fn sent(model: &str, openrouter: bool) -> Value {
-        let mut body = json!({"model":model,"state":"s","questions":{"q":{"type":"noul"}}});
-        if openrouter {
-            body["provider"] = json!({"zdr":true,"allow_fallbacks":false});
-        }
-        body
+    fn sent(model: &str) -> Value {
+        json!({"model":model,"state":"s","questions":{"q":{"type":"noul"}},
+            "provider":{"zdr":true,"allow_fallbacks":false}})
     }
 
     fn answer() -> Value {
@@ -322,6 +320,15 @@ mod tests {
             }),
             rejected_sha256: None,
         });
+    }
+
+    /// The instance has credits: the billing authority allows a model session.
+    async fn credits(billing: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/model-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"allowed":true})))
+            .mount(billing)
+            .await;
     }
 
     async fn call(
@@ -361,10 +368,11 @@ mod tests {
         let (upstream, billing) = (MockServer::start().await, MockServer::start().await);
         let directory = tempfile::tempdir().unwrap();
         billed(&fixture, &billing, directory.path());
+        credits(&billing).await;
         Mock::given(method("POST"))
             .and(path("/api/v1/systemone"))
             .and(header("authorization", format!("Bearer {KEY}").as_str()))
-            .and(body_json(sent("typesafe/jev-1.14", true)))
+            .and(body_json(sent("typesafe/jev-1.14")))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
             .expect(2)
             .mount(&upstream)
@@ -374,7 +382,6 @@ mod tests {
             Some(Upstream {
                 endpoint: &endpoint,
                 key: KEY,
-                openrouter: true,
             })
         };
         for model in ["jev-1.14.0", "typesafe/jev-1.14"] {
@@ -416,37 +423,62 @@ mod tests {
         assert_ne!(receipts[0]["eventId"], receipts[1]["eventId"]);
     }
 
-    /// With only a TypeSafe key, OpenRouter's id reaches TypeSafe as TypeSafe's, with no
-    /// OpenRouter routing.
+    /// Credits are checked before every call, as for a Vertex session. An instance whose
+    /// credits are spent (a refusal), whose billing authority is down, or that has no billing
+    /// authority never reaches OpenRouter and is never charged.
     #[tokio::test]
-    async fn typesafe_direct_gets_its_own_model_id() {
-        let fixture = crate::tests::Fixture::new().await;
+    async fn no_credits_or_no_billing_never_reaches_openrouter() {
         let upstream = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/v1/systemone"))
-            .and(body_json(sent("jev-1.14.0", false)))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
-            .expect(1)
+            .expect(0)
             .mount(&upstream)
             .await;
-        let endpoint = format!("{}/v1/systemone", upstream.uri());
-        let upstream = Upstream {
-            endpoint: &endpoint,
-            key: KEY,
-            openrouter: false,
+        let endpoint = format!("{}/api/v1/systemone", upstream.uri());
+        let openrouter = || {
+            Some(Upstream {
+                endpoint: &endpoint,
+                key: KEY,
+            })
         };
-        let (status, event, _) = call(
-            &fixture,
+        // No billing authority at all.
+        let unbilled = crate::tests::Fixture::new().await;
+        let (status, event, body) = call(
+            &unbilled,
             "authority-only",
-            &request("typesafe/jev-1.14"),
-            Some(upstream),
+            &request("jev-1.14.0"),
+            openrouter(),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            event.is_none(),
-            "an instance with no billing stores no receipt"
-        );
+        assert_eq!((status, event), (StatusCode::SERVICE_UNAVAILABLE, None));
+        assert_eq!(body, json!({"error":"billing_unavailable"}));
+        for (answer, want, error) in [
+            (409, StatusCode::PAYMENT_REQUIRED, "payment_required"),
+            (500, StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable"),
+        ] {
+            let fixture = crate::tests::Fixture::new().await;
+            let billing = MockServer::start().await;
+            let directory = tempfile::tempdir().unwrap();
+            billed(&fixture, &billing, directory.path());
+            Mock::given(method("POST"))
+                .and(path("/api/internal/billing/model-session"))
+                .and(body_json(json!({"resourceId":"one"})))
+                .respond_with(ResponseTemplate::new(answer))
+                .expect(1)
+                .mount(&billing)
+                .await;
+            let (status, event, body) = call(
+                &fixture,
+                "authority-only",
+                &request("jev-1.14.0"),
+                openrouter(),
+            )
+            .await;
+            assert_eq!((status, event), (want, None));
+            assert_eq!(body, json!({"error":error}));
+            assert!(pending(directory.path()).is_empty(), "nothing is charged");
+            billing.verify().await;
+        }
     }
 
     /// A receipt the authority does not take stays and is sent again as stored, so the
@@ -458,12 +490,12 @@ mod tests {
         let (upstream, billing) = (MockServer::start().await, MockServer::start().await);
         let directory = tempfile::tempdir().unwrap();
         billed(&fixture, &billing, directory.path());
+        credits(&billing).await;
         let endpoint = format!("{}/api/v1/systemone", upstream.uri());
         let openrouter = || {
             Some(Upstream {
                 endpoint: &endpoint,
                 key: KEY,
-                openrouter: true,
             })
         };
         let refused = Mock::given(method("POST"))
@@ -590,7 +622,6 @@ mod tests {
             let upstream = key.map(|key| Upstream {
                 endpoint: &endpoint,
                 key,
-                openrouter: true,
             });
             let (status, _, body) = call(&fixture, token, &body, upstream).await;
             assert_eq!(status, want, "{body}");
@@ -601,9 +632,7 @@ mod tests {
     #[tokio::test]
     async fn the_broker_serves_the_route_and_without_a_key_answers_not_configured() {
         use tower::ServiceExt;
-        assert!(
-            std::env::var(OPENROUTER_KEY_ENV).is_err() && std::env::var(TYPESAFE_KEY_ENV).is_err()
-        );
+        assert!(std::env::var(OPENROUTER_KEY_ENV).is_err());
         let fixture = crate::tests::Fixture::new().await;
         let request = axum::http::Request::post("/sessions/typesafe")
             .header("authorization", "Bearer authority-only")
