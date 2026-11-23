@@ -28,3 +28,8 @@
 .evidence-disclosure dd { margin: 0; }
 .status-pill { display: inline-flex; align-items: center; gap: var(--space-1_5); width: fit-content; padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill); background: var(--hover-solid); color: var(--text-secondary); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); }
 .detail-row { font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.status-pill[data-tone]::before { content: ""; flex: none; width: var(--space-1_5); height: var(--space-1_5); border-radius: var(--radius-pill); background: currentColor; }
+.status-pill[data-tone="waiting"]::before { background: var(--info); }
+.status-pill[data-tone="done"]::before { background: var(--success); }
+.status-pill[data-tone="attention"]::before { background: var(--warning); }
+.status-pill[data-tone="ended"]::before { background: var(--text-muted); }

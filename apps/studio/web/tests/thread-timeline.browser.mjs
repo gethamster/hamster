@@ -113,7 +113,7 @@ try {
     // Each change is named by its own words; the repository and branch are its detail.
     const artifacts = detail.getByRole('region', { name: 'Artifacts' });
     const row = detail.getByRole('region', { name: 'Changes' }).getByRole('listitem').filter({ hasText: 'An instance sends its product reports' });
-    await row.getByText('gethamster/oss-system · Raised by Jeremiah Harvey from feat/instance-sends-product-reports', { exact: true }).waitFor();
+    await row.getByText('gethamster/oss-system · Raised by Jeremiah Harvey from feat/instance-sends-product-reports · Merged by Max Tuzzolino', { exact: true }).waitFor();
     // The delivery sandbox: a short status and a plain summary; ids only behind Details.
     const sandbox = artifacts.getByRole('listitem').filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
     await sandbox.getByText('Finished · paused, draft saved', { exact: true }).waitFor();

@@ -1,7 +1,7 @@
 <!doctype html><html><body><div id="root"></div><script type="module">
   import React from 'react';
   import { createRoot } from 'react-dom/client';
-  import { PeoplePanel } from '/src/components/PeoplePanel.tsx';
+  import { AddPersonAction } from '/src/components/AddPersonAction.tsx';
   import '/src/index.css';
-  createRoot(document.getElementById('root')).render(React.createElement(PeoplePanel, { members: [], orgId: 'org-1', secondApprover: '', onAdd: async () => true }));
+  createRoot(document.getElementById('root')).render(React.createElement(AddPersonAction, { members: [], orgId: 'org-1', onAdd: async () => true }));
 </script></body></html>
