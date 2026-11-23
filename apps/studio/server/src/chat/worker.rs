@@ -653,12 +653,10 @@ async fn remember_deliveries(
         else {
             continue;
         };
-        let current = sqlx::query(
-            "SELECT phase, revision FROM workspace_threads WHERE id=$1",
-        )
-        .bind(delivery)
-        .fetch_optional(&state.pool)
-        .await?;
+        let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
+            .bind(delivery)
+            .fetch_optional(&state.pool)
+            .await?;
         let noticed = current.map(|row| {
             format!(
                 "{}:{}",
@@ -855,7 +853,10 @@ fn delivery_outcomes(
     } else if posted.split_whitespace().any(|item| item == "failed") {
         // The failure was recorded, then the delivery left that state. Say so, and forget the
         // failure, so a later failure is posted again instead of being treated as the old one.
-        push("running".to_owned(), "The delivery is running again.".to_owned());
+        push(
+            "running".to_owned(),
+            "The delivery is running again.".to_owned(),
+        );
     }
     notices
 }
@@ -954,7 +955,10 @@ pub(in crate::chat) mod tests {
             }
         }));
         assert!(submitted.starts_with("On Login: "), "{submitted}");
-        assert!(submitted.contains(head) && !submitted.contains(merge), "{submitted}");
+        assert!(
+            submitted.contains(head) && !submitted.contains(merge),
+            "{submitted}"
+        );
         let named = slack_notice(&json!({
             "data": {
                 "change": "merged",
@@ -965,7 +969,10 @@ pub(in crate::chat) mod tests {
         }));
         assert!(named.starts_with("“Login” was merged."), "{named}");
         assert!(!named.contains("On Login:"), "{named}");
-        assert!(named.contains(merge) && !named.contains(&format!("Commit {head}")), "{named}");
+        assert!(
+            named.contains(merge) && !named.contains(&format!("Commit {head}")),
+            "{named}"
+        );
         let other = slack_notice(&json!({
             "data": {"change": "failed", "summary": "A thread's delivery failed.", "sourceChange": {"headSha": head}}
         }));
@@ -975,10 +982,15 @@ pub(in crate::chat) mod tests {
     #[test]
     fn one_subscription_does_not_post_the_same_change_twice() {
         let data = json!({"sourceChange": {"id": "c1"}, "questions": [{"id": "q1"}]});
-        assert_eq!(bridge_key("submitted", &data), bridge_key("submitted", &data));
-        assert_ne!(bridge_key("submitted", &data), bridge_key("approved", &data));
+        assert_eq!(
+            bridge_key("submitted", &data),
+            bridge_key("submitted", &data)
+        );
+        assert_ne!(
+            bridge_key("submitted", &data),
+            bridge_key("approved", &data)
+        );
     }
-
 
     use serde_json::json;
     use sqlx::Row;
@@ -1062,7 +1074,10 @@ pub(in crate::chat) mod tests {
             super::phase_notice("Billing", "building", "https://x/t/2"),
             "Billing is building. https://x/t/2"
         );
-        assert_eq!(super::phase_notice("", "released", ""), "Delivery is released.");
+        assert_eq!(
+            super::phase_notice("", "released", ""),
+            "Delivery is released."
+        );
         assert_eq!(
             super::delivery_outcomes("", Some("failed"), None)
                 .into_iter()
@@ -1109,7 +1124,9 @@ pub(in crate::chat) mod tests {
         };
         let both = super::delivery_outcomes("", Some("failed"), Some(&merged));
         assert_eq!(
-            both.iter().map(|(_, text)| text.clone()).collect::<Vec<_>>(),
+            both.iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>(),
             vec![
                 format!("A change was submitted: {head}."),
                 format!("The change is merged as {merge}."),
@@ -1136,7 +1153,10 @@ pub(in crate::chat) mod tests {
             vec!["The change was not accepted.".to_owned()]
         );
         let delivery_asked = super::delivery_question("Which file?", "https://x/t/2");
-        assert!(delivery_asked.contains("Reply in this thread") && delivery_asked.contains("• Which file?"));
+        assert!(
+            delivery_asked.contains("Reply in this thread")
+                && delivery_asked.contains("• Which file?")
+        );
         assert!(delivery_asked.ends_with("https://x/t/2"));
         let asked = super::questions(
             &json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}),
