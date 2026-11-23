@@ -7,10 +7,10 @@ pub(crate) fn base() -> String {
     studio_core::env::var("STUDIO_SLACK_API_URL").unwrap_or_else(|_| "https://slack.com/api".into())
 }
 
-/// Slack's `markdown` block holds at most 12 000 characters; a longer answer is sent as plain text.
-const MARKDOWN_BLOCK_MAX: usize = 12_000;
-/// Slack refuses a message text above 40 000 characters; long answers are cut with a note.
-const MAX_TEXT: usize = 39_000;
+/// Slack's `markdown` block holds at most this many characters; a longer answer is sent as plain text.
+const MARKDOWN_BLOCK_MAX: usize = adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
+/// Slack refuses a longer message text; long answers are cut, leaving room for the note.
+const MAX_TEXT: usize = adam_channel_slack::limits::SLACK_MESSAGE_TEXT_MAX_LENGTH - 1_000;
 
 fn bounded(text: &str) -> String {
     if text.chars().count() <= MAX_TEXT {

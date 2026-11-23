@@ -379,9 +379,7 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
 
 /// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
 }
 
 #[cfg(test)]
