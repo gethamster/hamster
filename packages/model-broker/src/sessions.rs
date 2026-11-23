@@ -48,7 +48,7 @@ fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, StatusCode> 
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
-fn tenant(broker: &Broker, headers: &HeaderMap) -> Result<Arc<Tenant>, StatusCode> {
+pub(crate) fn tenant(broker: &Broker, headers: &HeaderMap) -> Result<Arc<Tenant>, StatusCode> {
     let token = crate::proxy::bearer(headers, "authorization")?;
     broker
         .table()

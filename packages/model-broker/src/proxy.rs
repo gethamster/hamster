@@ -41,6 +41,7 @@ impl Broker {
             .route("/readyz", get(ready))
             .route("/sessions/vertex", post(crate::sessions::issue))
             .route("/sessions/usage", post(crate::sessions::usage))
+            .route("/sessions/typesafe", post(crate::decisions::decide))
             .route("/openai/v1/responses", post(openai))
             .route("/openrouter/v1/chat/completions", post(openrouter))
             .route("/tuara/v1/chat/completions", post(tuara))
@@ -131,6 +132,29 @@ pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, S
         .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_graphic()))
         .ok_or(StatusCode::UNAUTHORIZED)
 }
+/// A tenant's share of the broker: at most 4 calls at once and 60 a minute, across routes.
+pub(crate) async fn throttle(
+    tenant: &Tenant,
+) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+    let capacity = tenant
+        .limits
+        .capacity
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let now = tokio::time::Instant::now();
+    let mut rate = tenant.limits.rate.lock().await;
+    let recent: Vec<_> = rate
+        .iter()
+        .copied()
+        .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
+        .collect();
+    if recent.len() >= 60 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    *rate = recent.into_iter().chain(std::iter::once(now)).collect();
+    Ok(capacity)
+}
 async fn admit(
     broker: Broker,
     route: &'static str,
@@ -154,25 +178,7 @@ async fn admit(
         .find(|t| bool::from(t.binding.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let capacity = tenant
-        .limits
-        .capacity
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    {
-        let now = tokio::time::Instant::now();
-        let mut rate = tenant.limits.rate.lock().await;
-        let recent: Vec<_> = rate
-            .iter()
-            .copied()
-            .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
-            .collect();
-        if recent.len() >= 60 {
-            return Err(StatusCode::TOO_MANY_REQUESTS.into());
-        }
-        *rate = recent.into_iter().chain(std::iter::once(now)).collect();
-    }
+    let capacity = throttle(&tenant).await?;
     let permit = bearer(&headers, "authorization")?;
     let request = match model {
         Some(model) => crate::google::inspect(model, &bytes),

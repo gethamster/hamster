@@ -263,6 +263,24 @@ before `verified:true` and administrator selection. Local simulated-provider
 tests do not authorize activation. When paid calls are disallowed, keep the
 connection pending and report that live inference remains unverified.
 
+## Decision-model calls
+
+Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the broker so
+no tenant holds the TypeSafe key.
+
+- `POST /sessions/typesafe`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
+  with the tenant's Studio broker authority. No permit or claim.
+- The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
+  `questions` object, at most 64 KiB. `model` must be a pinned version (`jev-1.14.0`);
+  anything else is `400 invalid_request`.
+- The broker adds `Authorization: Bearer <MODEL_BROKER_TYPESAFE_API_KEY>` and posts to the
+  fixed `https://api.typesafe.ai/v1/systemone`. It returns TypeSafe's status and JSON body,
+  at most 256 KiB, with `cache-control: no-store`.
+- Without the key the route answers `503 not_configured`; the broker still starts and
+  serves every other route. An unknown authority is `401`. The call counts against the
+  tenant's share (4 at once, 60 a minute, across all routes).
+- Calls are not metered per tenant.
+
 ## OpenShell sandbox transport
 
 Bound Discovery and Delivery runtimes use the same broker through an

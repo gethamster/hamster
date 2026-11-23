@@ -20,6 +20,7 @@ pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
 pub(super) mod our_git;
+pub(crate) use our_git::backfill::keep_change_counts;
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -1073,6 +1074,7 @@ pub(crate) async fn raise_as_member(
     repository: Uuid,
     branch: String,
     head_sha: String,
+    title: Option<String>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -1088,6 +1090,7 @@ pub(crate) async fn raise_as_member(
             repository_id: repository,
             branch,
             head_sha,
+            title,
         },
     )
     .await?;

@@ -43,6 +43,7 @@ pub(crate) async fn create_repository(
     project: Uuid,
     operation: Uuid,
     name: &str,
+    branch: Option<&str>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_merge").await?;
     if !create::available() {
@@ -65,7 +66,16 @@ pub(crate) async fn create_repository(
         ));
     }
     let user = user(actor);
-    let created = create::create_in(state, user, org, project, Creation::named(operation, name))
+    let mut creation = Creation::named(operation, name);
+    if let Some(branch) = branch.map(str::trim).filter(|branch| !branch.is_empty()) {
+        if !super::config::valid_branch(branch) {
+            return Err(AppError::Invalid(
+                "Use a base branch of up to 255 letters, numbers, and . - _ /, or leave it unset for main.".into(),
+            ));
+        }
+        creation = creation.on_branch(branch);
+    }
+    let created = create::create_in(state, user, org, project, creation)
         .await?
         .0;
     let id: Uuid = serde_json::from_value(created["repositoryId"].clone())

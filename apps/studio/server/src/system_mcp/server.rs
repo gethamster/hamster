@@ -1431,6 +1431,7 @@ impl SystemMcp {
                 id("repositoryId")?,
                 text("branch").ok_or(AppError::NotFound)?,
                 text("headSha").ok_or(AppError::NotFound)?,
+                text("title"),
                 operation,
             )
             .await?;

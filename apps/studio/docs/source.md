@@ -537,6 +537,20 @@ names the branch in `source_submissions.source_branch`. It starts `pending`, or
 raised it, and it lists under **Releases → Changes** and in the Thread's
 `sourceChanges`. Each raise writes a `source.raise` audit event.
 
+The raise also keeps what the Thread page shows of the change on its row
+(`source_submissions.file_stats`): the per-file line counts and the change's
+`subject`, for held changes too, so reading the Thread never downloads the branch
+for it. The subject is the optional `&title=` (one line, up to 200 characters), or
+else the subject of the branch's first own commit: not a merge, not a commit of
+another change raised on the Thread whose head this branch contains, and not a
+subject a change raised earlier on the Thread already holds
+(`file_stats.commitSubjects`, which names commits a branch copied rather than built
+on). A series of branches built on each other is so named step by step.
+`file_stats.subjectFrom` says which (`raiser` or `commits`). Raising the same head
+again with a title renames the change. Changes recorded before Studio kept these,
+rejected raised changes included, are counted and named once at start, oldest
+first (`source/changes/our_git_backfill.rs`).
+
 Approval and rejection use the same paths and permissions as any submission. The
 differences come from the branch belonging to the member:
 

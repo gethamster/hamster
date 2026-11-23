@@ -144,12 +144,9 @@ async fn reference(state: &AppState, id: Uuid) -> AppResult<(Uuid, Value, i64)> 
 pub async fn content_at(state: &AppState, id: Uuid, revision: Uuid) -> AppResult<String> {
     let (_, data, _) = reference(state, id).await?;
     let project = serde_json::from_value(data["projectId"].clone()).map_err(anyhow::Error::from)?;
-    let snapshot = load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
-    snapshot
-        .files
-        .into_iter()
-        .find(|f| f.0 == id)
-        .map(|f| f.2)
+    super::file_unchecked(state, project, revision, id, &Storage::configured()?)
+        .await?
+        .map(|(_, content, _)| content)
         .ok_or(AppError::NotFound)
 }
 

@@ -3,9 +3,8 @@ name: rust-build-disk
 description: >-
   Use when creating Rust worktrees, clones, or agent runs, when setting up a
   contributor machine for parallel Rust iteration, or when Cargo build output is
-  filling the disk. Keep each build small, share compiled dependencies across
-  checkouts through a bounded sccache, place agent checkouts in a fixed slot
-  pool, and retire build output with its checkout.
+  filling the disk. Keep each build small, bound sccache, cap the number of
+  live checkouts, and retire build output with its checkout.
 metadata:
   audience: "contributors"
 ---

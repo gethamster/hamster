@@ -77,11 +77,20 @@ fn wait_for(
             bail!("{name} exited during startup; see its log above");
         }
         if ready() {
+            eprintln!("    {name} ready: {:.1}s", started.elapsed().as_secs_f64());
             return Ok(());
         }
         thread::sleep(Duration::from_millis(500));
     }
     bail!("{name} did not become ready within three minutes")
+}
+
+/// Runs one startup step and prints how long it took, so slow steps show in the log.
+fn timed<T>(what: &str, step: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    let value = step()?;
+    eprintln!("    {what}: {:.1}s", started.elapsed().as_secs_f64());
+    Ok(value)
 }
 
 /// Studio refuses a database migrated before the squashed baseline (ADR 0008); local
@@ -504,11 +513,15 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = sandboxes.then(|| std::thread::spawn(access::provisioner_token));
+    let started = Instant::now();
     let artifacts = build::all(layout, sandboxes)?;
+    let built = started.elapsed();
     let preparation = if !sandboxes {
         None
     } else {
-        match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+        match timed("dependency preparation", || {
+            super::preparation::prepare(layout, &secrets, &artifacts.minion_image)
+        }) {
             Ok(preparation) => preparation,
             Err(error) => {
                 eprintln!(
@@ -518,12 +531,14 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             }
         }
     };
-    let mut vite = web(layout)?;
+    let mut vite = timed("web dependencies", || web(layout))?;
     eprintln!("==> Start Postgres and RustFS");
-    services::ensure_all(layout, &secrets)?;
+    timed("Postgres and RustFS", || {
+        services::ensure_all(layout, &secrets)
+    })?;
     let our_git = super::our_git::ensure(layout, &secrets);
     let minion_image = &artifacts.minion_image;
-    identity::ensure(layout)?;
+    timed("identity service", || identity::ensure(layout))?;
     supervise::install_signal_handlers();
     let mut supervisor = Supervisor::new(&layout.path("logs"))?;
     let mut model = true;
@@ -553,11 +568,13 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
         let token = token
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
-        access::enroll(&token)?;
+        timed("enrollment", || access::enroll(&token))?;
         gateway::ensure_profiles(layout)?;
-        model = gateway::ensure_vertex(layout)?;
+        model = timed("model access", || gateway::ensure_vertex(layout))?;
     }
-    compile_chief(layout, &secrets, &artifacts)?;
+    timed("Chief's definitions", || {
+        compile_chief(layout, &secrets, &artifacts)
+    })?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
     let mut preparation_ready = false;
@@ -609,6 +626,12 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
+    eprintln!(
+        "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
+        started.elapsed().as_secs_f64(),
+        built.as_secs_f64(),
+        (started.elapsed() - built).as_secs_f64()
+    );
     if !sandboxes {
         eprintln!(
             "Started with --no-sandboxes: no sandbox images, OpenShell gateway, sandbox access or \

@@ -16,44 +16,113 @@ use sqlx::{Postgres, Transaction};
 /// timeline dates the document by its own history, not by when it was put on the thread.
 pub(crate) const ATTACHED: &str = "thread.knowledge";
 
-/// When and by whom document `file` was first published in `project`, from its revision history
-/// (`studio::history`, newest first), or None when the history can't tell. Kept per file once
-/// read: a document's first publication never changes, and the thread page reads it on every poll
-/// for documents put on a thread before the audit event kept it.
+/// When and by whom document `file` was first published in `project`: the earliest publication
+/// whose manifest holds it, or None when the project's newest publication no longer holds it.
+/// A file stays in each publication after its first until it is removed, so a binary search over
+/// the publications reads about log2(n) manifests, however long the history is. The attach
+/// event keeps the answer (`ATTACHED`), so the thread page never reads it.
 pub(crate) async fn first_publication(
     state: &AppState,
     project: Uuid,
     file: Uuid,
 ) -> AppResult<Option<(chrono::DateTime<chrono::Utc>, String)>> {
-    use std::{
-        collections::HashMap,
-        sync::{LazyLock, Mutex},
-    };
-    type First = Option<(chrono::DateTime<chrono::Utc>, String)>;
-    static KNOWN: LazyLock<Mutex<HashMap<(Uuid, Uuid), First>>> = LazyLock::new(Default::default);
-    if let Some(found) = KNOWN
-        .lock()
-        .ok()
-        .and_then(|known| known.get(&(project, file)).cloned())
-    {
-        return Ok(found);
-    }
-    let history = super::studio::history(state, project, file, &Storage::configured()?).await?;
-    let first = history
-        .as_array()
-        .and_then(|entries| entries.last())
-        .and_then(|entry| {
-            let at = serde_json::from_value(entry["at"].clone()).ok()?;
-            Some((at, entry["actor"].as_str().unwrap_or_default().to_owned()))
-        });
-    if let Ok(mut known) = KNOWN.lock() {
-        // ponytail: cleared whole when full, as the live branch cache is.
-        if known.len() >= 4096 {
-            known.clear();
+    let storage = Storage::configured()?;
+    let rows = sqlx::query("SELECT p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at,p.revision")
+        .bind(project)
+        .fetch_all(&state.pool)
+        .await?;
+    let holds = |i: usize| {
+        let (row, storage) = (&rows[i], &storage);
+        async move {
+            let reference: ObjectRef =
+                serde_json::from_value(row.get("manifest_ref")).map_err(anyhow::Error::from)?;
+            let manifest: Manifest = serde_json::from_slice(&storage.read(&reference).await?)
+                .map_err(anyhow::Error::from)?;
+            Ok::<_, AppError>(manifest.files.iter().any(|f| f.id == file))
         }
-        known.insert((project, file), first.clone());
+    };
+    let Some(last) = rows.len().checked_sub(1) else {
+        return Ok(None);
+    };
+    if !holds(last).await? {
+        return Ok(None);
     }
-    Ok(first)
+    // The earliest publication that holds the file is in lo..=hi, and hi holds it.
+    let (mut lo, mut hi) = (0, last);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if holds(mid).await? {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(Some((rows[hi].get("created_at"), rows[hi].get("name"))))
+}
+
+/// How many attach events one pass of `keep_first_publications` fills.
+const KEEP_BATCH: i64 = 200;
+/// How long `keep_first_publications` waits before it retries events it could not fill.
+const KEEP_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Fills the first publication on attach events recorded before they kept it, once, so the
+/// thread page reads it from the event and never from storage. An event whose history can't
+/// tell keeps `publishedAt: null`, as `attach` records it. Stops when every event has it, or
+/// when a pass fills none (storage is unavailable): the next start tries again.
+pub(crate) async fn keep_first_publications(state: AppState) {
+    loop {
+        match keep_first_publications_pass(&state).await {
+            Ok((filled, left)) => {
+                if filled > 0 {
+                    tracing::info!(
+                        filled,
+                        left,
+                        "Kept the first publication of documents put on threads"
+                    );
+                }
+                if left == 0 || filled == 0 {
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Keeping the first publication of documents put on threads is pending");
+            }
+        }
+        tokio::time::sleep(KEEP_RETRY).await;
+    }
+}
+
+/// One pass: the events it filled, and how many are left without a first publication.
+async fn keep_first_publications_pass(state: &AppState) -> AppResult<(usize, usize)> {
+    let rows = sqlx::query("SELECT e.id,e.resource_id,r.project_id FROM audit_events e JOIN resources r ON r.id=e.resource_id WHERE e.action=$1 AND NOT e.data ? 'publishedAt' AND r.project_id IS NOT NULL ORDER BY e.id LIMIT $2")
+        .bind(ATTACHED)
+        .bind(KEEP_BATCH)
+        .fetch_all(&state.pool)
+        .await?;
+    let (mut filled, mut left) = (0, 0);
+    for row in &rows {
+        let (event, file, project): (i64, Uuid, Uuid) =
+            (row.get("id"), row.get("resource_id"), row.get("project_id"));
+        let first = match first_publication(state, project, file).await {
+            Ok(first) => first,
+            Err(error) => {
+                tracing::warn!(%file, %error, "A thread document's first publication could not be read");
+                left += 1;
+                continue;
+            }
+        };
+        sqlx::query("UPDATE audit_events SET data=data||jsonb_build_object('publishedAt',$2::timestamptz,'publishedBy',$3::text) WHERE id=$1 AND NOT data ? 'publishedAt'")
+            .bind(event)
+            .bind(first.as_ref().map(|(at, _)| *at))
+            .bind(first.as_ref().map(|(_, by)| by.as_str()))
+            .execute(&state.pool)
+            .await?;
+        filled += 1;
+    }
+    if rows.len() as i64 == KEEP_BATCH {
+        left += 1;
+    }
+    Ok((filled, left))
 }
 
 /// The thread artifact type a document reads as, from its OKF `type`.
@@ -217,6 +286,10 @@ async fn reference_in_project(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "thread_tests.rs"]
+mod database_tests;
 
 #[cfg(test)]
 mod tests {

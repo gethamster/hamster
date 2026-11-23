@@ -538,7 +538,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_RAISE,
             object(
-                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha()}),
+                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200}}),
                 &[
                     "threadId",
                     "repositoryId",
@@ -637,7 +637,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::source_export::OUR_GIT_CREATE,
             object(
-                json!({"operationId":key(),"body":text()}),
+                json!({"operationId":key(),"body":text(),"branch":{"type":"string","minLength":1,"maxLength":255}}),
                 &["operationId", "body"],
             ),
         ),
