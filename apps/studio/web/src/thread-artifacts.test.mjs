@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changeOrigin, involvedPeople, roleWords, threadArtifacts } from './thread-artifacts.mjs';
+import { changeOrigin, involvedPeople, roleWords, threadArtifacts, threadChanges } from './thread-artifacts.mjs';
 
 const threadId = '7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f';
 const base = {
@@ -56,7 +56,10 @@ test('a change is named by its own words and says its state, repository and wher
     { id: 'submission:2', repository: 'gethamster/shop', state: 'held', branch: 'feature/retry-failed-payments', requestedBy: 'Grace Hopper' },
     { id: 'submission:3', repository: 'gethamster/shop', state: 'merged', sourceBranch: 'fix/x', subject: 'feat(checkout): retry a failed payment once', raisedBy: 'Ada' },
   ];
-  const list = threadArtifacts({ ...base, teamWork: { ...base.teamWork, sourceChanges } });
+  // Listed apart from the artifacts: what waits for a merge first, then what is settled.
+  const reordered = threadChanges({ ...base, teamWork: { ...base.teamWork, sourceChanges: [sourceChanges[2], sourceChanges[0]] } });
+  assert.deepEqual(reordered.map(change => change.state), ['pending', 'merged']);
+  const list = threadChanges({ ...base, teamWork: { ...base.teamWork, sourceChanges } });
   assert.deepEqual(list.map(item => [item.title, item.label, item.meta]), [
     ['shop', 'Awaiting approval', 'shop · From the delivery sandbox'],
     ['Retry failed payments', 'Needs attention', 'gethamster/shop · Raised by Grace Hopper from feature/retry-failed-payments'],
@@ -64,12 +67,12 @@ test('a change is named by its own words and says its state, repository and wher
   ]);
   // The sandbox's own change takes what the delivery said it delivered, then its scope.
   const delivered = { ...base.teamWork, sourceChanges: [sourceChanges[0]], results: [{ delivered: { title: 'Retry checkout payments', repositories: [] } }] };
-  assert.equal(threadArtifacts({ ...base, teamWork: delivered })[0].title, 'Retry checkout payments');
+  assert.equal(threadChanges({ ...base, teamWork: delivered })[0].title, 'Retry checkout payments');
   const scoped = { ...base.teamWork, sourceChanges: [sourceChanges[0]], scopeBinding: { revision: 'r', scope: { title: 'Checkout retries', path: 's.md' }, decisions: [], method: [] } };
-  assert.equal(threadArtifacts({ ...base, teamWork: scoped })[0].title, 'Checkout retries');
+  assert.equal(threadChanges({ ...base, teamWork: scoped })[0].title, 'Checkout retries');
   assert.equal(list[0].href, '#releases?project=project&change=submission%3A1');
   // Without a project the viewer reads no changes.
-  assert.deepEqual(threadArtifacts({ ...base, projectId: null, teamWork: { ...base.teamWork, sourceChanges } }), []);
+  assert.deepEqual(threadChanges({ ...base, projectId: null, teamWork: { ...base.teamWork, sourceChanges } }), []);
 });
 
 test('the origin degrades to the delivery sandbox without a branch name and prefers the raised branch', () => {
@@ -96,13 +99,14 @@ test('delegated work is one delivery sandbox with its status and summary, and an
   assert.equal(closed.href, null);
 });
 
-test('the list orders knowledge, changes, then the delivery sandbox', () => {
+test('the artifacts are knowledge, then the delivery sandbox; changes are listed apart', () => {
   const list = threadArtifacts({
     ...base,
     records: { artifacts: [{ id: 'a1', fileId: 'f1', title: 'Doc', path: 'notes/doc.md', content: '' }] },
     teamWork: { ...base.teamWork, state: 'completed', progress: 'Done', sourceChanges: [{ id: 'c', repository: 'r', state: 'merged' }] },
   });
-  assert.deepEqual(list.map(item => item.kind), ['knowledge', 'change', 'sandbox']);
+  // Changes are listed apart, in their own section (`threadChanges`).
+  assert.deepEqual(list.map(item => item.kind), ['knowledge', 'sandbox']);
 });
 
 test('who is involved lists the members, then local sessions on their rows or on their own', () => {

@@ -102,9 +102,22 @@ function sandboxes(thread) {
   }];
 }
 
-/** The thread's artifacts as one list: knowledge, changes, then delivery sandboxes, newest first. */
+/** What the thread produced: its knowledge, then its delivery sandboxes. Changes are listed apart (`threadChanges`). */
 export function threadArtifacts(thread) {
-  return [...knowledge(thread), ...changes(thread), ...sandboxes(thread)];
+  return [...knowledge(thread), ...sandboxes(thread)];
+}
+
+/** Changes still waiting for a person or a merge come first; merged, rejected and closed ones after. */
+const SETTLED = new Set(['merged', 'rejected', 'closed']);
+
+/**
+ * The changes raised on the thread, as Releases → Changes lists them: open ones (waiting for
+ * approval, held or available to submit) first, then those already merged or rejected, each
+ * group in the order the thread reads them.
+ */
+export function threadChanges(thread) {
+  const all = changes(thread);
+  return [...all.filter(change => !SETTLED.has(change.state)), ...all.filter(change => SETTLED.has(change.state))];
 }
 
 const ROLE_WORDS = { owner: 'Thread owner', reviewer: 'Release reviewer' };

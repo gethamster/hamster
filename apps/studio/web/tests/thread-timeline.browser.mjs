@@ -30,13 +30,14 @@ try {
   const detail = page.locator('.detail-pane');
   const conversation = detail.getByRole('region', { name: 'Conversation' });
   const lines = conversation.locator('.timeline-event');
-  async function open(snapshot) {
+  /** Opens the thread fresh on `snapshot` and waits for `text`, its opening message by default. */
+  async function open(snapshot, text = opening.text) {
     fixture.setList(null);
     fixture.set(snapshot);
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
-    await detail.getByText(opening.text).first().waitFor();
-    await detail.getByRole('region', { name: 'Artifacts' }).waitFor();
+    await detail.getByText(text).first().waitFor();
+    await detail.getByRole('region', { name: /^(Artifacts|Changes)$/ }).first().waitFor();
   }
   /** Each line's sentence, without its time. */
   const texts = () => lines.locator('.timeline-event-line').evaluateAll(nodes => nodes.map(node => {
@@ -111,7 +112,7 @@ try {
     await conversation.getByText('Yes, push it.').waitFor();
     // Each change is named by its own words; the repository and branch are its detail.
     const artifacts = detail.getByRole('region', { name: 'Artifacts' });
-    const row = artifacts.getByRole('listitem').filter({ hasText: 'An instance sends its product reports' });
+    const row = detail.getByRole('region', { name: 'Changes' }).getByRole('listitem').filter({ hasText: 'An instance sends its product reports' });
     await row.getByText('gethamster/oss-system · Raised by Jeremiah Harvey from feat/instance-sends-product-reports', { exact: true }).waitFor();
     // The delivery sandbox: a short status and a plain summary; ids only behind Details.
     const sandbox = artifacts.getByRole('listitem').filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
@@ -167,6 +168,39 @@ try {
     await detail.getByText('Nothing produced yet.', { exact: true }).waitFor();
     await capture('fresh');
     console.log('PASS fresh: no timeline lines, the empty artifacts list.');
+  }
+
+  // The media thread on Foundry, 23 November 2026: Chief's opening line only restated the title,
+  // the decision was put on the thread after it was accepted, and one change waits for a merge.
+  {
+    const title = 'Media on threads, changes and releases';
+    const content = `---\ntype: decision\ntitle: Media is one stored item\nsupabuild:\n  status: accepted\n---\n\nMedia is one stored item.\n`;
+    await open(thread({ delegated: false, stage: 'Review the change', state: null }, {
+      title,
+      messages: [{ ...opening, text: title, operationId: 'delegate-thread:media' }],
+      origin: { conversationId: null, at: '2026-11-22T22:48:00.000Z', by: 'Max Tuzzolino' },
+      records: { artifacts: [{ id: 'media', documentId: 'media', fileId: 'media', threadId, kind: 'decision', title: 'Media is one stored item', path: 'decisions/media.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'Media is one stored item.', content, permissions: { read: true }, at: '2026-11-23T00:22:31.000Z', attachedAt: '2026-11-23T00:22:31.000Z', attachedBy: 'Max Tuzzolino', publishedAt: '2026-11-22T22:59:00.000Z', publishedBy: 'Max Tuzzolino', acceptedAt: '2026-11-23T00:00:12.000Z', acceptedBy: 'Max Tuzzolino', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null }], prototypes: [], releases: [], approvals: [] },
+      teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:media', repository: 'gethamster/oss-system', state: 'pending', sourceBranch: 'maxtuzz/media-1-store', raisedBy: 'Max Tuzzolino', raisedAt: '2026-11-23T00:53:23.000Z', subject: 'feat(studio): media store and model' }] },
+    }), title);
+    // No bubble repeating the title: the page heading already says it.
+    assert.equal(await conversation.locator('.chat-message').count(), 0, 'The opening line that restates the title is gone');
+    assert.deepEqual(await texts(), [
+      "Started from Max Tuzzolino's conversation with Chief",
+      'Max Tuzzolino proposed a decision · Media is one stored item',
+      'Max Tuzzolino accepted the decision · Media is one stored item',
+      'Max Tuzzolino added the decision to this thread · Media is one stored item',
+      'Max Tuzzolino raised a change · Media store and model',
+    ]);
+    assert.equal(await lines.filter({ hasText: 'added the decision' }).getAttribute('data-quiet'), 'true');
+    // The change waiting for a merge has its own section, before Artifacts.
+    const changes = detail.getByRole('region', { name: 'Changes' });
+    await changes.getByRole('listitem').filter({ hasText: 'Media store and model' }).getByText('Awaiting approval', { exact: true }).waitFor();
+    const order = await detail.locator('section[aria-label]').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')));
+    assert.ok(order.indexOf('Changes') < order.indexOf('Artifacts'), `Changes, then Artifacts: ${order}`);
+    assert.equal(await detail.getByRole('region', { name: 'Artifacts' }).getByText('Media store and model').count(), 0, 'Artifacts hold no change');
+    await capture('media');
+    await narrow('media');
+    console.log('PASS media: no title-only opening message, the decision dated by its own history, the change under Changes.');
   }
 
   assert.deepEqual(errors, []);
