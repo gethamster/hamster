@@ -43,8 +43,8 @@
 //! 5. [`read`] an item's original or preview bytes ([`Rendition`]) for a member who can
 //!    read at least one target (or the uploader of an unattached item); [`readable`] for
 //!    the record alone, [`attachments`] for where it shows.
-//! 6. [`issue_links`] with a connection grant id and item ids: a member-scoped `url` and
-//!    `previewUrl` ([`Links`]) for each item the connection's member can read now, for
+//! 6. [`issue_member_links`] with a connection grant id and item ids: a member-scoped
+//!    `url` and `previewUrl` ([`MemberLinks`]) for each item the connection's member can read now, for
 //!    MCP read results (build step 6). Items they cannot read are left out.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
@@ -65,23 +65,28 @@
 #![allow(dead_code, unused_imports)]
 mod access;
 mod kind;
-mod link;
+mod member_link;
 mod read;
 mod store;
 mod sweep;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 pub(crate) use access::{
-    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach, attachments,
-    detach,
+    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
+    attachment_media, attachments, detach,
 };
 pub(crate) use kind::{Kind, MediaType};
-pub(crate) use link::{LIFE as LINK_LIFE, Links, issue as issue_links, issue_for as issue_links_for};
+pub(crate) use member_link::{
+    LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
+    issue_for as issue_member_links_for,
+};
 pub(crate) use read::{Rendition, Served, read, readable};
-pub(crate) use store::{NewMedia, create, finish};
+pub(crate) use store::{NewMedia, create, create_with_id, finish};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
+pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
 
 use crate::{
     AppState,
@@ -93,7 +98,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
-    read::routes().merge(link::routes())
+    read::routes()
+        .merge(upload::routes())
+        .merge(member_link::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

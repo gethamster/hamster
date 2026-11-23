@@ -58,7 +58,11 @@ pub(crate) async fn read(
 }
 
 /// The bytes of `rendition` of an item the caller already found readable.
-pub(super) async fn bytes(state: &AppState, item: &Item, rendition: Rendition) -> AppResult<Served> {
+pub(super) async fn bytes(
+    state: &AppState,
+    item: &Item,
+    rendition: Rendition,
+) -> AppResult<Served> {
     let media = item.id;
     let (object, media_type) = match (rendition, item.kind) {
         (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),

@@ -100,7 +100,7 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
             }
         }
     }
-    let links = super::link::sweep(state, BATCH).await?;
+    let links = super::member_link::sweep(state, BATCH).await?;
     Ok(Swept {
         expired: expired.len() as u64,
         purged,

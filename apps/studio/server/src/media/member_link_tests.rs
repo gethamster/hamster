@@ -12,14 +12,22 @@ async fn connection(pool: &sqlx::PgPool, org: Uuid, project: Uuid, member: Uuid)
 }
 
 async fn fetch(app: &Router, url: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let path = url.strip_prefix("http://localhost").expect("links are absolute");
+    let path = url
+        .strip_prefix("http://localhost")
+        .expect("links are absolute");
     let mut request = Request::get(path);
     if let Some(range) = range {
         request = request.header("Range", range);
     }
-    let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
-    let body = axum::body::to_bytes(response.into_body(), 64 << 20).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 64 << 20)
+        .await
+        .unwrap();
     (status, headers, body.to_vec())
 }
 
@@ -30,10 +38,16 @@ async fn fetches(pool: &sqlx::PgPool, media: Uuid) -> Vec<(Uuid, serde_json::Val
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
-async fn postgres_member_links_serve_one_file_while_the_member_connection_and_item_last() -> anyhow::Result<()> {
+async fn postgres_member_links_serve_one_file_while_the_member_connection_and_item_last()
+-> anyhow::Result<()> {
     if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
         // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
-        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "isolated-media-link-test-secret-0123456789") };
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-media-link-test-secret-0123456789",
+            )
+        };
     }
     studio_db::test_util::isolated("media_links", |pool| async move {
         let (owner, reader, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -65,19 +79,19 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         finish(&state, other.id, owner, other_bytes).await?;
 
         // Issue: the reviewer's connection gets a link and a preview link; the outsider's none.
-        let links = issue_links(&state, as_reader, &[item.id]).await?;
+        let links = issue_member_links(&state, as_reader, &[item.id]).await?;
         assert_eq!(links.len(), 1);
         let link = &links[0];
         let life = (link.expires_at - chrono::Utc::now()).num_minutes();
         assert!((1435..=1440).contains(&life), "a link lasts at most 24 hours: {life} min");
         assert!(link.url.starts_with(&format!("http://localhost/m/{}/original/", item.id)), "{}", link.url);
         assert!(!link.url.contains(&reader.to_string()) && !link.url.contains(&as_reader.to_string()), "the link carries no member or grant");
-        assert!(issue_links(&state, as_outsider, &[item.id]).await?.is_empty(), "no link for a member who can't read the thread");
-        let again = issue_links(&state, as_reader, &[item.id]).await?;
+        assert!(issue_member_links(&state, as_outsider, &[item.id]).await?.is_empty(), "no link for a member who can't read the thread");
+        let again = issue_member_links(&state, as_reader, &[item.id]).await?;
         assert!(again[0].url == link.url || again[0].expires_at - link.expires_at == chrono::Duration::minutes(1), "one minute, one link");
         assert_eq!(link.expires_at.timestamp() % 60, 0, "a 24-hour link ends on a whole minute");
-        let long = issue_links_for(&state, as_reader, &[item.id], chrono::Duration::days(7)).await?;
-        assert!(long[0].expires_at <= chrono::Utc::now() + LINK_LIFE, "no link outlives 24 hours");
+        let long = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::days(7)).await?;
+        assert!(long[0].expires_at <= chrono::Utc::now() + MEMBER_LINK_LIFE, "no link outlives 24 hours");
 
         // Fetch without a session: 200, the bytes, and the 5.2.6 headers.
         let (status, headers, body) = fetch(&app, &link.url, None).await;
@@ -130,9 +144,9 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         // Revoking the connection stops it.
         sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(as_reader).execute(&pool).await?;
         assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::NOT_FOUND, "connection revoked");
-        assert!(issue_links(&state, as_reader, &[item.id]).await?.is_empty(), "a revoked connection gets no links");
+        assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty(), "a revoked connection gets no links");
         let as_reader = connection(&pool, org, project, reader).await;
-        let fresh = issue_links_for(&state, as_reader, &[item.id], chrono::Duration::seconds(2)).await?;
+        let fresh = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::seconds(2)).await?;
         let fresh = fresh[0].url.clone();
         assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::OK);
 
@@ -141,12 +155,12 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::NOT_FOUND, "expired");
 
         // Deleting the item stops it.
-        let live = issue_links(&state, as_reader, &[item.id]).await?[0].url.clone();
+        let live = issue_member_links(&state, as_reader, &[item.id]).await?[0].url.clone();
         assert_eq!(fetch(&app, &live, None).await.0, StatusCode::OK);
         let attachment = attachments(&state, item.id).await?[0].id;
         assert!(detach(&state, owner, attachment).await?.media_deleted);
         assert_eq!(fetch(&app, &live, None).await.0, StatusCode::NOT_FOUND, "item deleted");
-        assert!(issue_links(&state, as_reader, &[item.id]).await?.is_empty());
+        assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty());
 
         let refusals: Vec<String> = fetches(&pool, item.id).await.into_iter()
             .filter_map(|(_, data)| data["refusal"].as_str().map(str::to_owned)).collect();
@@ -157,7 +171,7 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         let draft = create(&state, new(org, project, owner, &draft_bytes, "image/png", vec![])).await?;
         finish(&state, draft.id, owner, draft_bytes).await?;
         let as_owner = connection(&pool, org, project, owner).await;
-        assert!(issue_links(&state, as_owner, &[draft.id]).await?.is_empty());
+        assert!(issue_member_links(&state, as_owner, &[draft.id]).await?.is_empty());
 
         // Records are swept a day after they expire.
         sqlx::query("UPDATE media_links SET expires_at=now()-interval '2 days',created_at=now()-interval '3 days'").execute(&pool).await?;

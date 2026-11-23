@@ -322,10 +322,11 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         let wide = png(8001, 4);
         let wide_item = create(&state, new(org, project, owner, &wide, "image/png", vec![])).await?;
         assert!(refused(finish(&state, wide_item.id, owner, wide).await).contains("8,000 pixels"));
-        assert!(matches!(create(&state, new(org, project, outsider, &shot, "image/png", vec![on(thread_id)])).await, Err(AppError::Forbidden)), "attaching needs comment on the target");
+        assert!(matches!(create(&state, new(org, project, reader, &shot, "image/png", vec![on(thread_id)])).await, Err(AppError::Forbidden)), "attaching needs comment on the target");
+        assert!(matches!(create(&state, new(org, project, outsider, &shot, "image/png", vec![on(thread_id)])).await, Err(AppError::NotFound)), "a target the member cannot see is not found");
         let elsewhere = Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')").bind(elsewhere).bind(org).execute(&pool).await?;
-        assert!(matches!(create(&state, new(org, elsewhere, owner, &shot, "image/png", vec![on(thread_id)])).await, Err(AppError::Forbidden)), "every target is in the item's project");
+        assert!(matches!(create(&state, new(org, elsewhere, owner, &shot, "image/png", vec![on(thread_id)])).await, Err(AppError::NotFound)), "every target is in the item's project");
 
         // A thread holds at most 500 live items.
         let full = thread(&pool, org, project, owner).await;
@@ -352,5 +353,5 @@ fn json_names_follow_the_api() {
     assert_eq!(json!(Source::Walkthrough), "walkthrough");
 }
 
-#[path = "link_tests.rs"]
-mod links;
+#[path = "member_link_tests.rs"]
+mod member_links;

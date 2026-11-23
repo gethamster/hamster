@@ -45,7 +45,7 @@ pub(super) fn routes() -> Router<AppState> {
 /// Links to one item, issued to the member behind a connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Links {
+pub(crate) struct MemberLinks {
     pub(crate) media_id: Uuid,
     /// The uploaded file.
     pub(crate) url: String,
@@ -58,7 +58,11 @@ pub(crate) struct Links {
 /// to that member and connection for [`LIFE`]. Items the member cannot read, deleted items
 /// and items in a project the connection does not cover are left out. MCP read results call
 /// this with the connection that made the read.
-pub(crate) async fn issue(state: &AppState, grant: Uuid, media: &[Uuid]) -> AppResult<Vec<Links>> {
+pub(crate) async fn issue(
+    state: &AppState,
+    grant: Uuid,
+    media: &[Uuid],
+) -> AppResult<Vec<MemberLinks>> {
     issue_for(state, grant, media, LIFE).await
 }
 
@@ -68,7 +72,7 @@ pub(crate) async fn issue_for(
     grant: Uuid,
     media: &[Uuid],
     life: chrono::Duration,
-) -> AppResult<Vec<Links>> {
+) -> AppResult<Vec<MemberLinks>> {
     if life <= chrono::Duration::zero() {
         return Err(AppError::Invalid("A link must last some time.".into()));
     }
@@ -105,12 +109,32 @@ pub(crate) async fn issue_for(
         if !may_read(state, live.actor_id, &item).await? {
             continue;
         }
-        let url = record(state, &item, Rendition::Original, &live, version, now, expires).await?;
+        let url = record(
+            state,
+            &item,
+            Rendition::Original,
+            &live,
+            version,
+            now,
+            expires,
+        )
+        .await?;
         let preview_url = match has_preview(state, &item).await? {
-            true => Some(record(state, &item, Rendition::Preview, &live, version, now, expires).await?),
+            true => Some(
+                record(
+                    state,
+                    &item,
+                    Rendition::Preview,
+                    &live,
+                    version,
+                    now,
+                    expires,
+                )
+                .await?,
+            ),
             false => None,
         };
-        issued.push(Links {
+        issued.push(MemberLinks {
             media_id: item.id,
             url,
             preview_url,
@@ -332,11 +356,7 @@ async fn fetch(
 
 /// The one refusal a link fetch gives, whatever failed.
 fn not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        [(header::CACHE_CONTROL, "no-store")],
-    )
-        .into_response()
+    (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response()
 }
 
 async fn serve(
@@ -525,7 +545,11 @@ pub(super) mod key {
 
     /// The version new links are signed with.
     pub(crate) fn current() -> AppResult<i64> {
-        parse(studio_core::env::var("STUDIO_MEDIA_LINK_KEY_VERSION").ok().as_deref())
+        parse(
+            studio_core::env::var("STUDIO_MEDIA_LINK_KEY_VERSION")
+                .ok()
+                .as_deref(),
+        )
     }
 
     fn parse(value: Option<&str>) -> AppResult<i64> {
@@ -558,7 +582,7 @@ pub(super) mod key {
     pub(super) fn derive_with(secret: &str, version: i64) -> [u8; 32] {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
             .expect("HMAC takes a key of any length");
-        mac.update(format!("studio media-link key v{version}").as_bytes());
+        mac.update(format!("studio media member-link key v{version}").as_bytes());
         mac.finalize().into_bytes().into()
     }
 
@@ -603,12 +627,30 @@ mod tests {
         assert_eq!(signature.len(), 43);
         assert!(claims().verify(&key, &signature));
         let changed = [
-            Claims { media: Uuid::from_u128(9), ..claims() },
-            Claims { rendition: Rendition::Preview, ..claims() },
-            Claims { expires: 1_800_000_001, ..claims() },
-            Claims { member: Uuid::from_u128(9), ..claims() },
-            Claims { grant: Uuid::from_u128(9), ..claims() },
-            Claims { version: 2, ..claims() },
+            Claims {
+                media: Uuid::from_u128(9),
+                ..claims()
+            },
+            Claims {
+                rendition: Rendition::Preview,
+                ..claims()
+            },
+            Claims {
+                expires: 1_800_000_001,
+                ..claims()
+            },
+            Claims {
+                member: Uuid::from_u128(9),
+                ..claims()
+            },
+            Claims {
+                grant: Uuid::from_u128(9),
+                ..claims()
+            },
+            Claims {
+                version: 2,
+                ..claims()
+            },
         ];
         for other in changed {
             assert!(!other.verify(&key, &signature), "{}", other.message());
