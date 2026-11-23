@@ -12,10 +12,12 @@
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
-mod jev;
+mod provider;
+mod settings;
 
 use super::Provider;
 use crate::{AppState, error::AppResult};
+use axum::Router;
 use decide::Candidate;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -221,6 +223,8 @@ struct Decided {
     input_tokens: Option<i64>,
     detail: Value,
     failure: Option<String>,
+    /// The decision provider and model asked, or that the burst's settings named.
+    provider: Option<(String, String)>,
 }
 
 impl Decided {
@@ -234,8 +238,14 @@ impl Decided {
             input_tokens: None,
             detail,
             failure: None,
+            provider: None,
         }
     }
+}
+
+/// Admin routes for the decision provider (`settings`).
+pub fn router() -> Router<AppState> {
+    settings::router()
 }
 
 async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
@@ -271,33 +281,60 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             .unwrap_or(cut);
         conversation = conversation.split_off(cut);
     }
+    // The provider is the burst's own: its project's choice, else the organization's, else the
+    // default. A choice that cannot be built or read fails the burst. It never falls back to
+    // another provider, so no channel text goes to a provider the organization did not pick.
+    let resolved = match settings::resolve(&state.pool, burst.org, Some(project)).await {
+        Ok(r) => r,
+        Err(f) => {
+            tracing::warn!(install = %burst.install, error = %f.message, "ambient decision provider unavailable; staying silent");
+            return Decided {
+                outcome: "failed",
+                verdict: None,
+                latency_ms: None,
+                input_tokens: None,
+                detail: json!({"scope": scope, "candidates": listed}),
+                failure: Some(f.message.chars().take(500).collect()),
+                provider: f.provider.zip(f.model),
+            };
+        }
+    };
+    let thresholds = resolved.provider.thresholds();
+    let asked = decide::questions(&candidates);
     let started = Instant::now();
-    let result = jev::decide(
+    let result = provider::decide(
+        resolved.provider.as_ref(),
+        resolved.key.as_ref().map(|k| k.as_str()),
         &decide::state(&conversation, &candidates),
-        &decide::questions(&candidates),
+        &asked,
     )
     .await;
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let who = Some((
+        resolved.provider.kind().as_str().to_owned(),
+        resolved.provider.model().to_owned(),
+    ));
     let detail = json!({
         "scope": scope,
         "candidates": listed,
-        "thresholds": {"engage": decide::T_ENGAGE, "reply": decide::T_REPLY},
+        "thresholds": {"engage": thresholds.engage, "reply": thresholds.reply, "addressee": thresholds.addressee},
     });
     match result {
-        Ok(response) => {
-            let verdict = decide::combine(&response["answers"], &candidates);
+        Ok(decision) => {
+            let verdict = decide::combine(&decision.answers, &candidates, &thresholds);
             let mut detail = detail;
-            detail["answers"] = response["answers"].clone();
+            detail["answers"] = decide::answers_json(&decision.answers);
             detail["engage_p"] = json!(verdict.engage_p);
             detail["cite"] = json!(verdict.best);
             detail["suppressed_reason"] = json!("posting_not_built");
             Decided {
                 outcome: "decided",
                 latency_ms: Some(latency),
-                input_tokens: response["usage"]["input_tokens"].as_i64(),
+                input_tokens: decision.input_tokens,
                 verdict: Some(verdict),
                 detail,
                 failure: None,
+                provider: who,
             }
         }
         Err(error) => {
@@ -309,6 +346,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 input_tokens: None,
                 detail,
                 failure: Some(error.chars().take(500).collect()),
+                provider: who,
             }
         }
     }
@@ -390,8 +428,8 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<()>
     .bind(d.outcome)
     .bind(engage)
     .bind(mode)
-    .bind((d.outcome != "vetoed").then_some(jev::PROVIDER))
-    .bind((d.outcome != "vetoed").then_some(jev::MODEL))
+    .bind(d.provider.as_ref().map(|p| p.0.as_str()))
+    .bind(d.provider.as_ref().map(|p| p.1.as_str()))
     .bind(d.latency_ms)
     .bind(d.input_tokens)
     .bind(&d.detail)

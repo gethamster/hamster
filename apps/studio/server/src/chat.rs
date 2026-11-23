@@ -429,6 +429,7 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
+        .merge(ambient::router())
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
