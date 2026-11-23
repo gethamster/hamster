@@ -451,6 +451,13 @@ fn thread_request(job: &Job) -> workspace::CreateThread {
         idea.push_str("\n\n");
         idea.push_str(&context);
     }
+    if idea.len() > workspace::IDEA_MAX {
+        let mut end = workspace::IDEA_MAX;
+        while !idea.is_char_boundary(end) {
+            end -= 1;
+        }
+        idea.truncate(end);
+    }
     workspace::CreateThread {
         org_id: job.org_id,
         project_id: Some(job.project_id),
@@ -633,7 +640,7 @@ async fn record_incident(
             tracing::warn!(job = %job.id, project = %job.project_id, %error,
                 "Signals Discovery stopped trying to start this incident's work");
             Some(format!(
-                "starting it kept failing for {} hours",
+                "it could not start within {} hours of the incident arriving",
                 worker::MAX_JOB_AGE.num_hours()
             ))
         }

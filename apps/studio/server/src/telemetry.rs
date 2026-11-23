@@ -208,8 +208,7 @@ async fn create(
     Json(input): Json<Create>,
 ) -> AppResult<Response> {
     scope(&state, user.user_id, org, project, true).await?;
-    let (tenant, backend) =
-        crate::integrations::issue_telemetry_scope(&state.pool, org, project).await?;
+    let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
     let thread = crate::workspace::create_thread_as(
@@ -231,6 +230,7 @@ async fn create(
         .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
     client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
     let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
+    crate::integrations::keep_telemetry_scope(&state.pool, project, &tenant, &backend).await?;
     Ok(private(result))
 }
 #[derive(Deserialize)]
