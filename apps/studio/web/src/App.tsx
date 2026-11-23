@@ -4,7 +4,7 @@ import { toast } from "./components/ui/sonner";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
@@ -46,7 +46,6 @@ import { projectOrganization } from "./project-selection.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
-import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { ChatLink } from "./ChatLink";
 import { HostedDashboard } from "./auth/HostedDashboard";
@@ -137,11 +136,9 @@ function WorkspaceApp() {
   const [filter,setFilter] = useState<string[]>([]);
   const [group,setGroup] = useState("None");
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
-  const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
-  const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
   const [createdProjectId, setCreatedProjectId] = useState("");
@@ -269,7 +266,7 @@ function WorkspaceApp() {
       if (releases) {
         const targetOrganization = projectOrganization(session.projects, releases.projectId);
         if (targetOrganization) setOrgId(targetOrganization);
-        setSettingsOpen(false); setSection("Releases"); setSelected(null); setNativeRecordId(null);
+        setSettingsOpen(false); setSection("Releases"); setSelected(null);
         return;
       }
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
@@ -283,7 +280,7 @@ function WorkspaceApp() {
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
-      setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
+      setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
@@ -324,23 +321,10 @@ function WorkspaceApp() {
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
-  const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
-  const visibleNativeRecords=intelligence.records.filter(record=>{
-    const state = record.data?.state;
-    if(filter.length && !filter.some(value => value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
-    return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
-  });
-  function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
-  function backToThreads(){setNativeRecordId(null);setSelected(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
-  function openIntelligenceSource(id:string){
-    if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
-    const owner=items.find(item=>item.id===id||item.records.artifacts.some(record=>record.id===id||record.documentId===id));
-    if(owner){const artifact=owner.records.artifacts.find(record=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
-    else window.location.hash=new URLSearchParams({document:id}).toString();
-  }
+  function backToThreads(){setSelected(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
   const pins:PinTarget[]=items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
@@ -350,7 +334,7 @@ function WorkspaceApp() {
   const projectThreadIds = new Set(items.filter(inProject).map(item => item.id));
   const availablePins=pins.filter(target=>target.section==="Threads"&&projectThreadIds.has(target.threadId)&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
-  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
     const node=conversationForRecord(conversations,ownerId,kind,id);
     if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
@@ -408,14 +392,9 @@ function WorkspaceApp() {
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
   const visible:ListItem[]=listItems.filter(row=>matchingIds.has(row.id));
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
-  // Goal and initiative records join the status groups; otherwise they follow the threads.
-  const recordGroup=group==="Status"?recordStatusGroup:null;
-  const statusRanking=new Map<string,{state?:string}[]>(grouped);
-  if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
-  const groupLabels=group==="Status"?statusGroupOrder(statusRanking):[...grouped.keys()];
-  const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
+  const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
-  function openChief(){window.location.hash="system";setSection("System");setSelected(null);setNativeRecordId(null);setRecordTarget(null);}
+  function openChief(){window.location.hash="system";setSection("System");setSelected(null);setRecordTarget(null);}
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
@@ -433,7 +412,6 @@ function WorkspaceApp() {
           setNextCursor(null);
           setLoading(true);
           setSelected(null);
-          setNativeRecordId(null);
           setRecordTarget(null);
           uncertain.clear();
           setQuery("");
@@ -442,7 +420,7 @@ function WorkspaceApp() {
         }}
         onSettings={() => setSettingsOpen(true)}
         onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
-        onSignals={() => { setSection("Signals"); setSelected(null); setNativeRecordId(null); window.location.hash=pageRoutes.current.Signals; }}
+        onSignals={() => { setSection("Signals"); setSelected(null); window.location.hash=pageRoutes.current.Signals; }}
         signalsActive={section === "Signals"}
         onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = pageRoutes.current.Releases; } : undefined}
         releasesActive={section === "Releases"}
@@ -466,14 +444,13 @@ function WorkspaceApp() {
           history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setSelected(null);
-          setNativeRecordId(null);
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
         onUnpin={target => void pin(target, { kind: "pins" })}
       />
       <PageShell
-        screenKey={`${section}:${nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
+        screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >
         {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
@@ -481,7 +458,7 @@ function WorkspaceApp() {
 
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
-        {section === "Threads" && !listed && !nativeRecordId && (
+        {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} onAskChief={openChief}>
               {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
@@ -501,24 +478,16 @@ function WorkspaceApp() {
                   />
                 );
               })}
-              {recordGroup && visibleNativeRecords.filter(record => recordGroup(record) === label).map(nativeRow)}
               </section>)}
-              {!recordGroup && visibleNativeRecords.length > 0 && <section className="thread-list-group">
-                {visibleNativeRecords.map(nativeRow)}
-              </section>}
-              {intelligence.error&&<EmptyList role="alert" message={intelligence.error} />}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
-              {loaded && !listFailure && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
+              {loaded && !listFailure && !visible.length && (listItems.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
           </ThreadInbox>
         )}
-        {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
-          <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
-        </>:<InPlaceOfThread role="status" message="This record is unavailable." onBack={backToThreads}/>)}
         {/* The open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
           onRead={(next, ticket) => {

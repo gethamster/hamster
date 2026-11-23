@@ -836,6 +836,140 @@
       "falsifier": "An item shows at the wrong time or twice, a pair is split, a video needs a download to play, or someone who cannot read the thread can load an item"
     },
     {
+      "id": "media-sit-among-what-happened",
+      "label": "Media in order",
+      "title": "Screenshots sit among what happened, in the order it happened",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Save a cart for later",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "o",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Save a cart for later: a customer keeps a cart and comes back to it after signing out.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "origin": null,
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-24T09:20:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "l",
+                  "documentId": "l",
+                  "fileId": "l",
+                  "kind": "document",
+                  "title": "Cart session cookies are cleared at sign-out",
+                  "path": "notes/lessons/cart-cookies.md",
+                  "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                  "at": "2026-11-24T09:05:00Z",
+                  "attachedAt": "2026-11-24T09:05:00Z",
+                  "attachedBy": "Priya",
+                  "publishedAt": "2026-11-24T09:05:00Z",
+                  "publishedBy": "Priya"
+                }
+              ],
+              "prototypes": [],
+              "approvals": [],
+              "releases": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "pending",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "raisedAt": "2026-11-24T09:15:00Z",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            },
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000c1",
+                "attachmentId": "c1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-24T09:10:00Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000c2",
+                "attachmentId": "c2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-24T09:10:20Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000c3",
+                "attachmentId": "c3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-24T09:25:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A thread with one opening message where Priya published a lesson, shared a Before / After pair, raised a change, joined from a local session and then shared one more screenshot",
+      "when": "Lena opens the thread",
+      "then": "the timeline reads: the lesson, the Before / After card, the change raised, Priya joining, then the last screenshot; the lesson is listed under Artifacts as Lesson with Reference and no Accept or Reject; the side panel still shows every screenshot as Media tiles",
+      "falsifier": "Every screenshot sits after the last line, a screenshot shows before something that happened earlier, or a lesson offers Accept"
+    },
+    {
       "id": "share-images-from-the-composer",
       "label": "Add from composer",
       "title": "A teammate adds a photo and a clip to the thread with the composer's +",
@@ -2280,6 +2414,145 @@
           "build": "oss-system e8267534"
         },
         "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): uploads two minutes apart showed a single card, a group card, a side-by-side pair and a video card; the WebM played in place, an image opened full size (780x1688), light, dark and 390 px fit with no horizontal scroll."
+      },
+      {
+        "step": "media-sit-among-what-happened",
+        "title": "A screenshot shared before a lesson and one after it sit on either side of it; lessons read Reference with no Accept",
+        "who": "Lena",
+        "given": "A local cargo dev stack (no sandboxes) with the side panel thread from the local-dev journey (one opening message, changes raised, merged, rejected and held, decisions accepted, a lesson, three screenshots, a teammate's local session) and a lesson row planted as a proposal the way propose_knowledge stored one",
+        "when": "Studio starts, then the founder shares a screenshot, publishes a lesson on the thread and shares another screenshot over the MCP harness a few seconds apart, and opens the thread, light, dark and at 390 px",
+        "then": "Studio logged \"Placed reference documents brought to threads as their artifacts placed=1\" and the planted proposal was gone; the publish answered standing reference; the timeline read \"accepted the decision\", the card \"Saved badge on a narrow cart\", \"published a lesson · A saved cart keeps its own currency\", then the card \"Item count after the lesson\" (before the fix both screenshots were one card after every line); the earlier Before / After card sat between the lesson and the changes raised after it; Artifacts listed both lessons as \"Lesson · … Reference\" with no Accept or Reject; the thread read listed media oldest first and nothing waiting for a decision; the thread list said review none instead of draft; at 390 px nothing scrolled sideways",
+        "screens": [
+          {
+            "web": "thread-timeline",
+            "data": {
+              "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+              "projectId": "tessera",
+              "title": "Save a cart for later",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "o",
+                  "authorId": "lena",
+                  "author": "Lena",
+                  "text": "Save a cart for later: a customer keeps a cart and comes back to it after signing out.",
+                  "at": "2026-11-24T09:00:00Z"
+                }
+              ],
+              "origin": null,
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "carts",
+                  "branch": "priya/cart-count",
+                  "at": "2026-11-24T09:20:00Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "l",
+                    "documentId": "l",
+                    "fileId": "l",
+                    "kind": "document",
+                    "title": "Cart session cookies are cleared at sign-out",
+                    "path": "notes/lessons/cart-cookies.md",
+                    "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                    "at": "2026-11-24T09:05:00Z",
+                    "attachedAt": "2026-11-24T09:05:00Z",
+                    "attachedBy": "Priya",
+                    "publishedAt": "2026-11-24T09:05:00Z",
+                    "publishedBy": "Priya"
+                  }
+                ],
+                "prototypes": [],
+                "approvals": [],
+                "releases": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "workspace": null,
+                "previews": [],
+                "sourceChanges": [
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/carts",
+                    "state": "pending",
+                    "sourceBranch": "priya/saved-carts",
+                    "raisedBy": "Priya",
+                    "raisedAt": "2026-11-24T09:15:00Z",
+                    "subject": "feat(cart): saved carts survive sign-out"
+                  }
+                ]
+              },
+              "media": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000c1",
+                  "attachmentId": "c1",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "The cart before saved carts",
+                  "side": "before",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "priya",
+                  "by": "Priya",
+                  "at": "2026-11-24T09:10:00Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000c2",
+                  "attachmentId": "c2",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "Save this cart for later, with its Saved badge",
+                  "side": "after",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "priya",
+                  "by": "Priya",
+                  "at": "2026-11-24T09:10:20Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000c3",
+                  "attachmentId": "c3",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "A saved cart counts its items",
+                  "source": "local",
+                  "byId": "priya",
+                  "by": "Priya",
+                  "at": "2026-11-24T09:25:00Z"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Lena, in Studio on a local cargo dev stack, with the data made over the live-eval MCP harness",
+        "departs": "The thread was seeded with the operator command, and the lesson proposal was planted in the slot database because Chief, which brings documents with propose_knowledge, needs sandboxes; the database test covers propose itself.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 15e70107"
+        }
       },
       {
         "step": "share-images-from-the-composer",

@@ -49,6 +49,7 @@ import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
 import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { inTimeOrder } from "./timeline-order.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
 import type { TeamWorkActions } from "./TeamWorkActions";
@@ -122,12 +123,12 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const messages = [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
       .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? ""));
     const placed = timelinePlacements(messages, timelineEvents(thread));
-    const media = mediaCards(messages, thread.media, referencedMedia(messages));
-    const at = (index: number) => [
+    const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
+    const at = (index: number) => inTimeOrder([
       ...placed.filter(entry => entry.index === index)
-        .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />),
-      ...media.filter(entry => entry.index === index).map(entry => <MediaCard key={entry.card.key} card={drawn(entry.card)} />),
-    ];
+        .map(entry => ({ at: entry.event.at, node: <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} /> })),
+      ...media.filter(entry => entry.index === index).map(entry => ({ at: entry.at, node: <MediaCard key={entry.card.key} card={drawn(entry.card)} /> })),
+    ]).map(entry => entry.node);
     const own = (message: (typeof messages)[number]) => {
       const card = messageMediaCard(message, thread.media);
       return card ? <MediaCard card={drawn(card)} bare /> : undefined;

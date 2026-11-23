@@ -34,6 +34,13 @@ function standingOf(content, fallback) {
   return status && STANDING_LABELS[status] ? status : fallback;
 }
 
+/** A proposal's standing from its file: proposed when the file says so (or cannot be read), reference
+ * when the file has no lifecycle status, as a lesson or a result has. */
+function proposalStanding(proposal) {
+  const content = proposal?.file?.content;
+  return content ? standingOf(content, 'reference') : 'proposed';
+}
+
 /** What kind of knowledge it is, then where it lives: "Lesson · notes/lessons/x.md". */
 function metaOf(type, path) {
   return [kindLabel(type), path].filter(Boolean).join(' · ');
@@ -58,7 +65,10 @@ function knowledge(thread) {
   return [
     ...artifacts.map(artifact => {
       const proposal = (artifact.fileId && proposals.find(proposal => proposal.fileId === artifact.fileId)) || null;
-      const standing = proposal?.acceptedAt ? 'accepted' : standingOf(artifact.content, proposed.has(artifact.fileId) ? 'proposed' : 'reference');
+      // A document's standing is its own: a lesson or result without a lifecycle status is reference, even
+      // when an agent brought it to the thread as a proposal, so it offers no decision.
+      const standing = proposal?.acceptedAt ? 'accepted'
+        : standingOf(artifact.content, proposed.has(artifact.fileId) ? proposalStanding(proposal) : 'reference');
       const type = knowledgeKind(artifact.content, artifact.path);
       return {
         kind: 'knowledge', key: `artifact:${artifact.id}`, title: artifact.title || titleOf(artifact.content, artifact.path),
@@ -69,7 +79,7 @@ function knowledge(thread) {
     }),
     ...proposals.filter(proposal => !shown.has(proposal.fileId)).map(proposal => {
       // A proposal accepted at its revision is accepted, though its file still says proposed.
-      const standing = proposal.acceptedAt ? 'accepted' : standingOf(proposal.file?.content, 'proposed');
+      const standing = proposal.acceptedAt ? 'accepted' : proposalStanding(proposal);
       const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
       return {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,

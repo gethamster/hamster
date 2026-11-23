@@ -8,6 +8,7 @@ import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { inTimeOrder } from "./timeline-order.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
@@ -167,24 +168,28 @@ export function Detail({
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} />);
+    .map(placed => ({ at: placed.event.at, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} /> }));
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
     : [];
   const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
-    .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
+    .map(placed => ({ at: placed.preview.at, node: <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} /> }));
   // The thread's media sit at their attach time, one card per person's burst or walkthrough generation; items a
   // message refers to show under that message. Walkthrough screenshots not moved into media yet show the same way.
   const timedMessages = timed ? displayedConversation.messages : [];
   const media = conversation.id === thread.id ? [
     // A walkthrough item already in `media` shows from there; `screenshots` would show it again.
     ...walkthroughs(thread.id, timedMessages, screenshotsOutsideMedia(thread.teamWork?.screenshots, thread.media))
-      .map(placed => ({ index: placed.index, card: walkthroughCard(placed.walkthrough) })),
-    ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages)),
+      .map(placed => ({ index: placed.index, at: placed.at, card: walkthroughCard(placed.walkthrough) })),
+    ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages),
+      [...events.map(placed => placed.event.at), ...previews.map(placed => placed.preview.at)]),
   ] : [];
   const screenshotsAt = (index: number) => media.filter(placed => placed.index === index)
-    .map(placed => <MediaCard key={placed.card.key} card={placed.card} />);
+    .map(placed => ({ at: placed.at, node: <MediaCard key={placed.card.key} card={placed.card} /> }));
+  // Lines, previews and media that share a place among the messages read in the order they happened.
+  const placedAt = (index: number) => inTimeOrder([...eventsAt(index), ...previewsAt(index), ...screenshotsAt(index)])
+    .map(entry => entry.node);
   const messageMedia = (message: { id?: string; mediaIds?: string[] }) => {
     const card = messageMediaCard(message, thread.media);
     return card ? <MediaCard card={card} bare /> : null;
@@ -551,9 +556,7 @@ export function Detail({
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
                   return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
-                  {eventsAt(index)}
-                  {previewsAt(index)}
-                  {screenshotsAt(index)}
+                  {placedAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
@@ -629,9 +632,7 @@ export function Detail({
                   );
                 },
               )}
-              {eventsAt(displayedConversation.messages.length)}
-              {previewsAt(displayedConversation.messages.length)}
-              {screenshotsAt(displayedConversation.messages.length)}
+              {placedAt(displayedConversation.messages.length)}
               {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
               {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}
               {bubbles.map((message, index) => (
