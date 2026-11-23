@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
     let image = RgbaImage::from_fn(width, height, |x, y| {
         if (x / 100 + y / 100) % 2 == 0 {
             Rgba([40, 90, 200, 255])
@@ -40,13 +40,17 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-struct Session {
+pub(crate) struct Session {
     app: Router,
     cookie: String,
 }
 
 impl Session {
-    async fn get(&self, uri: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    pub(crate) async fn get(
+        &self,
+        uri: &str,
+        range: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
         let mut request = Request::get(uri)
             .header("Origin", "http://localhost")
             .header("Cookie", &self.cookie);
@@ -67,7 +71,7 @@ impl Session {
     }
 }
 
-async fn session(pool: &sqlx::PgPool, app: &Router, user: Uuid, token: &str) -> Session {
+pub(crate) async fn session(pool: &sqlx::PgPool, app: &Router, user: Uuid, token: &str) -> Session {
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
         .bind(Uuid::new_v4()).bind(user).bind(hex::encode(Sha256::digest(token.as_bytes())))
         .execute(pool).await.unwrap();
@@ -81,7 +85,7 @@ async fn session(pool: &sqlx::PgPool, app: &Router, user: Uuid, token: &str) -> 
     }
 }
 
-fn state(pool: &sqlx::PgPool, authz: crate::authz::Authorization) -> AppState {
+pub(crate) fn state(pool: &sqlx::PgPool, authz: crate::authz::Authorization) -> AppState {
     AppState {
         pool: pool.clone(),
         authz: Arc::new(authz),
@@ -105,7 +109,13 @@ fn state(pool: &sqlx::PgPool, authz: crate::authz::Authorization) -> AppState {
 }
 
 /// A role of `actions` for `user` on `resource`.
-async fn grant(pool: &sqlx::PgPool, org: Uuid, resource: Uuid, user: Uuid, actions: &[&str]) {
+pub(crate) async fn grant(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    resource: Uuid,
+    user: Uuid,
+    actions: &[&str],
+) {
     let role = Uuid::new_v4();
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
         .bind(role)
@@ -125,7 +135,7 @@ async fn grant(pool: &sqlx::PgPool, org: Uuid, resource: Uuid, user: Uuid, actio
         .unwrap();
 }
 
-async fn thread(pool: &sqlx::PgPool, org: Uuid, project: Uuid, creator: Uuid) -> Uuid {
+pub(crate) async fn thread(pool: &sqlx::PgPool, org: Uuid, project: Uuid, creator: Uuid) -> Uuid {
     let thread = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
         .bind(thread).bind(org).bind(project).bind(creator)

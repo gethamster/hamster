@@ -268,6 +268,110 @@ pub(crate) async fn finish(
     super::item(state, media).await
 }
 
+/// A stored image from before media, to keep as a `ready` item (see [`import`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Imported {
+    /// The item's id: the record it moves keeps its id, so its links keep working.
+    pub(crate) id: Uuid,
+    pub(crate) org: Uuid,
+    pub(crate) project: Uuid,
+    pub(crate) uploader: Uuid,
+    pub(crate) caption: String,
+    /// The stored version, which the item pins as its original. No bytes are copied.
+    pub(crate) object: ObjectRef,
+    pub(crate) target: access::Target,
+    /// When the record was made: the item's upload time and its attachment's time.
+    pub(crate) at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Keeps an image Studio stored before media as a `ready` item with one attachment, for
+/// moving such records into media. It checks no member's access: the record was already
+/// shown on its target. The stored version becomes the item's original, so deleting the
+/// item later deletes it; only the preview is new. Returns false when an item with this id
+/// already exists, so a second run changes nothing.
+pub(crate) async fn import(state: &AppState, imported: Imported) -> AppResult<bool> {
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM media WHERE id=$1)")
+        .bind(imported.id)
+        .fetch_one(&state.pool)
+        .await?
+    {
+        return Ok(false);
+    }
+    let caption = kind::caption(&imported.caption)?.to_owned();
+    let storage = Storage::configured()?;
+    let bytes = storage.read(&imported.object).await?;
+    if crate::knowledge_files::digest(&bytes) != imported.object.sha256() {
+        return Err(anyhow::anyhow!(
+            "media {} has bytes that do not match their digest",
+            imported.id
+        )
+        .into());
+    }
+    let media_type = kind::sniff(&bytes)?;
+    let format = media_type
+        .image_format()
+        .ok_or_else(|| AppError::Invalid("Only an image can be moved into media.".into()))?;
+    let size = bytes.len() as i64;
+    let sha256 = imported.object.sha256().to_owned();
+    let still = still(bytes, format).await?;
+    let draft = Item {
+        id: imported.id,
+        org: imported.org,
+        project: imported.project,
+        uploader: imported.uploader,
+        kind: media_type.kind(),
+        media_type,
+        size,
+        sha256: sha256.clone(),
+        width: Some(i64::from(still.width)),
+        height: Some(i64::from(still.height)),
+        caption: caption.clone(),
+        poster: None,
+        state: State::Ready,
+        created_at: imported.at,
+        ready_at: Some(imported.at),
+        object: Some(imported.object.clone()),
+        preview_object: None,
+    };
+    let preview = storage
+        .put(
+            &format!("{}-preview", super::object_key(&draft)),
+            still.preview,
+        )
+        .await
+        .map_err(saving_failed)?;
+    let mut tx = state.pool.begin().await?;
+    let inserted = sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,width,height,caption,object,preview_object,state,created_at,ready_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ready',$14,$14) ON CONFLICT (id) DO NOTHING")
+        .bind(draft.id).bind(draft.org).bind(draft.project).bind(draft.uploader)
+        .bind(draft.kind.as_str()).bind(media_type.as_str()).bind(size).bind(&sha256)
+        .bind(draft.width).bind(draft.height).bind(&caption)
+        .bind(serde_json::to_value(&imported.object).map_err(anyhow::Error::from)?)
+        .bind(serde_json::to_value(&preview).map_err(anyhow::Error::from)?)
+        .bind(imported.at)
+        .execute(&mut *tx).await?.rows_affected() > 0;
+    let attached = match inserted {
+        true => access::attach_in_tx(&mut tx, &draft, imported.uploader, &imported.target)
+            .await
+            .map(Some),
+        false => Ok(None),
+    };
+    let attachment = match attached {
+        Ok(Some(attachment)) => attachment,
+        outcome => {
+            tx.rollback().await?;
+            purge_quietly(&storage, [Some(&preview)]).await;
+            return outcome.map(|_| false);
+        }
+    };
+    sqlx::query("UPDATE media_attachments SET attached_at=$2 WHERE id=$1")
+        .bind(attachment.id)
+        .bind(imported.at)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Deletes object versions nothing refers to. A failure is logged: the versions are orphans
 /// either way.
 async fn purge_quietly<'a>(

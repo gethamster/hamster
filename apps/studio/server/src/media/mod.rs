@@ -11,7 +11,8 @@
 //!
 //! Bytes live in the knowledge object store at `media/<org>/<project>/<id>` and
 //! `…/<id>-preview`; the record pins each exact `ObjectRef` version, and no key or version
-//! ever leaves Studio. Records live in `media` and `media_attachments` (migration 0174).
+//! ever leaves Studio. A walkthrough item moved in from before media keeps its original at
+//! its old key (`threads/<thread>/screenshots/…`). Records live in `media` and `media_attachments` (migration 0174).
 //!
 //! # Retention
 //!
@@ -43,6 +44,9 @@
 //! 5. [`read`] an item's original or preview bytes ([`Rendition`]) for a member who can
 //!    read at least one target (or the uploader of an unattached item); [`readable`] for
 //!    the record alone, [`attachments`] for where it shows.
+//! 6. [`import`] keeps an image stored before media (a delivery walkthrough item) as a
+//!    ready item with its old id, time and stored version, for moving such records into
+//!    media. It checks no member's access.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -66,7 +70,7 @@ mod read;
 mod store;
 mod sweep;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use access::{
     Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach, attachments,
@@ -74,7 +78,7 @@ pub(crate) use access::{
 };
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use read::{Rendition, Served, read, readable};
-pub(crate) use store::{NewMedia, create, finish};
+pub(crate) use store::{Imported, NewMedia, create, finish, import};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
 

@@ -2,16 +2,26 @@
 //!
 //! `delivery_run` sends one item with `team.delivery_screenshot` (`save`). An item has its
 //! place (`index`, 0 to 7), a plain-text `caption`, and `side` when it is half of a Before /
-//! After pair. Studio stores the bytes in knowledge object storage and keeps one
-//! `thread.screenshot` audit event per item, like `thread.start_image`; a later item at the
-//! same index of the same sandbox generation replaces it (a retake). A member who can read the
-//! thread fetches
+//! After pair. The operation's shape never changes, so delivery sandboxes already running keep
+//! working.
+//!
+//! Each item is a media item (accepted decision 622a0587, section 4.3) attached to the thread
+//! with source `walkthrough`, its sandbox generation and index on the attachment, and to the
+//! thread's open Our Git change; a change raised later gets the thread's walkthrough items
+//! then (`to_change`). A later item at the same index of the same generation replaces it (a
+//! retake): the item it replaces is detached. One `thread.screenshot` audit event per item
+//! records the operation, so a retry gets the item it stored.
+//!
+//! Before media, the audit event was the item itself and pinned the stored PNG. Reads accept
+//! both forms side by side (`items`), and `backfill` moves those items into media under their
+//! old ids, so every link keeps working. A member who can read the thread fetches
 //! `/api/v1/threads/{id}/screenshots/{screenshot}`, and an assistant reading a delivered thread
 //! gets the newest generation's images, each with its caption (`walkthrough`).
 use super::*;
 use crate::{
     auth::CurrentUser,
     knowledge_files::{Storage, storage::ObjectRef},
+    media,
 };
 use axum::{
     Router,
@@ -32,8 +42,13 @@ const ITEMS: u64 = 8;
 const CAPTION: usize = 200;
 const SIDES: [&str; 2] = ["before", "after"];
 
+mod backfill;
+mod items;
 pub(crate) mod jpeg;
 mod pull_request;
+#[cfg(test)]
+mod store_tests;
+pub(crate) use backfill::backfill;
 pub(super) use pull_request::publish;
 
 /// The Studio path that serves one screenshot.
@@ -143,38 +158,110 @@ fn replay(
     Ok(found)
 }
 
-/// `team.delivery_screenshot`: stores one item of the current generation's walkthrough,
-/// replacing any earlier one at its index.
+/// The pair key of a walkthrough item's media attachment: a Before at an index pairs with the
+/// After at the next index, as the thread page and the pull request show them.
+pub(crate) fn pair(generation: i64, index: u64, side: Option<media::Side>) -> Option<String> {
+    let first = match side? {
+        media::Side::Before => index,
+        media::Side::After => index.checked_sub(1)?,
+    };
+    Some(format!("walkthrough-{generation}-{first}"))
+}
+
+/// The thread attachment of a walkthrough item at `index` of `generation`.
+pub(crate) fn placed(
+    target: media::TargetRef,
+    generation: i64,
+    index: u64,
+    side: Option<media::Side>,
+) -> media::Target {
+    media::Target {
+        side,
+        pair: pair(generation, index, side),
+        walkthrough: Some((generation, index as u8)),
+        ..media::Target::new(target, media::Source::Walkthrough)
+    }
+}
+
+/// `team.delivery_screenshot`: stores one item of the current generation's walkthrough as a
+/// media item, replacing any earlier one at its index.
 pub(super) async fn save(
     state: &AppState,
     context: &ExecutionContext,
     binding: &minion::Binding,
     args: &Value,
 ) -> AppResult<Value> {
-    let Shot {
-        index,
-        caption,
-        side,
-        operation,
-        png,
-    } = arguments(args)?;
-    if let Some(found) = recorded(&state.pool, binding, operation).await? {
-        let (data, at) = replay(found, index)?;
+    let mut shot = arguments(args)?;
+    if let Some(found) = recorded(&state.pool, binding, shot.operation).await? {
+        let (data, at) = replay(found, shot.index)?;
         return Ok(json!({"screenshot": item(binding.thread, data, at)}));
     }
-    // The upload runs outside the thread lock. Its key names the generation and index, so a
-    // retake or a racing retry leaves only a non-current version of the same key, never a new
-    // key; each record pins the exact version it stored.
-    let size = png.len();
-    let object = Storage::configured()?
-        .put(
-            &format!(
-                "threads/{}/screenshots/{}-{index}",
-                binding.thread, binding.generation
-            ),
-            png,
-        )
-        .await?;
+    let project: Option<Uuid> = sqlx::query_scalar(
+        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
+    )
+    .bind(binding.thread)
+    .bind(binding.org)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let side = shot.side.map(media::Side::parse).transpose()?;
+    let target = placed(
+        media::TargetRef::Thread(binding.thread),
+        binding.generation,
+        shot.index,
+        side,
+    );
+    // The upload runs outside the thread lock. A racing retry or a failure after it leaves an
+    // item that `discard` detaches; an upload that never finished is swept within an hour.
+    let size = shot.png.len();
+    let created = media::create(
+        state,
+        media::NewMedia {
+            org: binding.org,
+            project: project.ok_or(AppError::NotFound)?,
+            uploader: binding.actor,
+            media_type: "image/png".into(),
+            size: size as u64,
+            sha256: crate::knowledge_files::digest(&shot.png),
+            caption: shot.caption.to_owned(),
+            poster: None,
+            targets: vec![target.clone()],
+        },
+    )
+    .await?;
+    let ready = media::finish(
+        state,
+        created.id,
+        binding.actor,
+        std::mem::take(&mut shot.png),
+    )
+    .await?;
+    let saved = record(state, context, binding, &shot, &ready).await;
+    match saved {
+        Ok((data, at, true)) => {
+            to_open_changes(state, binding.actor, binding.thread, ready.id, &target).await;
+            Ok(json!({"screenshot": item(binding.thread, data, at)}))
+        }
+        Ok((data, at, false)) => {
+            discard(state, binding.actor, ready.id).await;
+            Ok(json!({"screenshot": item(binding.thread, data, at)}))
+        }
+        Err(error) => {
+            discard(state, binding.actor, ready.id).await;
+            Err(error)
+        }
+    }
+}
+
+/// Records the operation for `ready` under the thread lock and detaches the item it replaces.
+/// A racing retry that recorded first wins: its item is returned with `false`.
+async fn record(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: &minion::Binding,
+    shot: &Shot<'_>,
+    ready: &media::Item,
+) -> AppResult<(Value, chrono::DateTime<chrono::Utc>, bool)> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -190,30 +277,154 @@ pub(super) async fn save(
         .bind(binding.thread)
         .fetch_one(&mut *tx)
         .await?;
-    let (data, at) = match recorded(&mut *tx, binding, operation).await? {
-        Some(found) => replay(found, index)?,
-        None => {
-            let mut data = json!({"id":Uuid::new_v4(),"index":index,"kind":"image",
-                "caption":caption,"operationId":operation,"size":size,"sha256":object.sha256(),
-                "sandboxId":binding.sandbox_name,"generation":binding.generation,
-                "object":object});
-            if let Some(side) = side {
-                data["side"] = json!(side);
-            }
-            let at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-                "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4) RETURNING created_at",
-            )
-            .bind(binding.org)
-            .bind(binding.thread)
-            .bind(ACTION)
-            .bind(&data)
-            .fetch_one(&mut *tx)
-            .await?;
-            (data, at)
+    if let Some(found) = recorded(&mut *tx, binding, shot.operation).await? {
+        let (data, at) = replay(found, shot.index)?;
+        return Ok((data, at, false));
+    }
+    // The record keeps the pre-media shape, stored version included, so a Studio of an
+    // earlier release still reads it while releases are mixed.
+    let mut data = json!({"id":ready.id,"index":shot.index,"kind":"image",
+        "caption":shot.caption,"operationId":shot.operation,"size":ready.size,"sha256":ready.sha256,
+        "sandboxId":binding.sandbox_name,"generation":binding.generation,
+        "object":ready.object});
+    if let Some(side) = shot.side {
+        data["side"] = json!(side);
+    }
+    let at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4) RETURNING created_at",
+    )
+    .bind(binding.org)
+    .bind(binding.thread)
+    .bind(ACTION)
+    .bind(&data)
+    .fetch_one(&mut *tx)
+    .await?;
+    // Still under the lock, so a later retake at this index never sees this item as current.
+    for replaced in items::placed_media(state, binding.thread)
+        .await?
+        .into_iter()
+        .filter(|placed| {
+            placed.media != ready.id
+                && placed.generation == binding.generation
+                && placed.index == shot.index as i64
+        })
+    {
+        discard(state, binding.actor, replaced.media).await;
+    }
+    tx.commit().await?;
+    Ok((data, at, true))
+}
+
+/// Detaches `media` from everything it is attached to. A failure is logged: a retake reads
+/// as the newest item at its place either way.
+async fn discard(state: &AppState, actor: Uuid, media: Uuid) {
+    let attachments = match media::attachments(state, media).await {
+        Ok(attachments) => attachments,
+        Err(error) => {
+            tracing::warn!(%media, %error, "A replaced walkthrough item could not be read");
+            return;
         }
     };
-    tx.commit().await?;
-    Ok(json!({"screenshot": item(binding.thread, data, at)}))
+    for attachment in attachments {
+        if let Err(error) = media::detach(state, actor, attachment.id).await {
+            tracing::warn!(%media, %error, "A replaced walkthrough item could not be detached");
+        }
+    }
+}
+
+/// Attaches a new item to the thread's open Our Git changes.
+async fn to_open_changes(
+    state: &AppState,
+    actor: Uuid,
+    thread: Uuid,
+    media: Uuid,
+    target: &media::Target,
+) {
+    let open: Vec<Uuid> = match sqlx::query_scalar(
+        "SELECT id FROM source_submissions WHERE thread_id=$1 AND state IN ('pending','held','approved') ORDER BY created_at",
+    )
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(open) => open,
+        Err(error) => {
+            tracing::warn!(%thread, %error, "The thread's changes could not be read for its walkthrough");
+            return;
+        }
+    };
+    for submission in open {
+        let change = media::Target {
+            target: media::TargetRef::Change(format!("submission:{submission}")),
+            ..target.clone()
+        };
+        if let Err(error) = media::attach(state, actor, media, change).await {
+            tracing::warn!(%thread, %submission, %error, "A walkthrough item could not be attached to the thread's change");
+        }
+    }
+}
+
+/// Attaches the thread's current walkthrough items to `change`, as `actor`, or as each item's
+/// uploader when `actor` is None. Attaching an item twice keeps its first attachment. A
+/// failure is logged and never stops the caller.
+pub(crate) async fn to_change(
+    state: &AppState,
+    actor: Option<Uuid>,
+    thread: Uuid,
+    change: media::TargetRef,
+) {
+    let placed = match items::placed_media(state, thread).await {
+        Ok(placed) => placed,
+        Err(error) => {
+            tracing::warn!(%thread, %error, "The thread's walkthrough could not be read for its change");
+            return;
+        }
+    };
+    for item in placed {
+        let side = item
+            .side
+            .as_deref()
+            .and_then(|side| media::Side::parse(side).ok());
+        let target = placed_target(change.clone(), &item, side);
+        let actor = actor.unwrap_or(item.uploader);
+        if let Err(error) = media::attach(state, actor, item.media, target).await {
+            tracing::warn!(%thread, %change, media = %item.media, %error, "A walkthrough item could not be attached to the thread's change");
+        }
+    }
+}
+
+fn placed_target(
+    target: media::TargetRef,
+    item: &items::Placed,
+    side: Option<media::Side>,
+) -> media::Target {
+    placed(target, item.generation, item.index as u64, side)
+}
+
+/// The thread's walkthrough items for its newest Our Git change, raised by `actor`.
+pub(crate) async fn to_submission(state: &AppState, actor: Uuid, submission: Uuid) {
+    let thread: Option<Uuid> = match sqlx::query_scalar(
+        "SELECT thread_id FROM source_submissions WHERE id=$1",
+    )
+    .bind(submission)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(thread) => thread,
+        Err(error) => {
+            tracing::warn!(%submission, %error, "A raised change's thread could not be read for its walkthrough");
+            return;
+        }
+    };
+    if let Some(thread) = thread {
+        to_change(
+            state,
+            Some(actor),
+            thread,
+            media::TargetRef::Change(format!("submission:{submission}")),
+        )
+        .await;
+    }
 }
 
 /// An item's caption as the pull request and the assistant show it: a side first, as in
@@ -238,30 +449,13 @@ fn item(thread: Uuid, mut data: Value, at: chrono::DateTime<chrono::Utc>) -> Val
     data
 }
 
-/// Each generation's walkthrough as stored: the newest item at each index, by generation, then
-/// index.
-async fn current(
-    state: &AppState,
-    org: Uuid,
-    thread: Uuid,
-) -> AppResult<Vec<(Value, chrono::DateTime<chrono::Utc>)>> {
-    Ok(sqlx::query_as(
-        "SELECT data,created_at FROM (SELECT DISTINCT ON ((data->>'generation')::bigint,(data->>'index')::int) data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 ORDER BY (data->>'generation')::bigint,(data->>'index')::int,id DESC) items ORDER BY (data->>'generation')::bigint,(data->>'index')::int",
-    )
-    .bind(org)
-    .bind(thread)
-    .bind(ACTION)
-    .fetch_all(&state.pool)
-    .await?)
-}
-
 /// The thread's walkthroughs: each generation's current items, oldest generation first, each in
 /// index order.
 pub(super) async fn list(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<Value>> {
-    Ok(current(state, org, thread)
+    Ok(items::current(state, org, thread)
         .await?
         .into_iter()
-        .map(|(data, at)| item(thread, data, at))
+        .map(|entry| item(thread, entry.data, entry.at))
         .collect())
 }
 
@@ -272,7 +466,8 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-/// The stored PNG, for a member who can read the thread. Anyone else gets 404.
+/// The stored PNG, for a member who can read the thread. Anyone else gets 404. An item moved
+/// into media is served from media, and only while it is attached to this thread.
 pub(super) async fn download(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -284,23 +479,33 @@ pub(super) async fn download(
         .check(user.user_id, org, thread, "read")
         .await
         .map_err(|_| AppError::NotFound)?;
-    let data: Value = sqlx::query_scalar(
-        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data->>'id'=$4",
-    )
-    .bind(org)
-    .bind(thread)
-    .bind(ACTION)
-    .bind(screenshot.to_string())
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let object: ObjectRef =
-        serde_json::from_value(data["object"].clone()).map_err(anyhow::Error::from)?;
-    let bytes = Storage::configured()?.read(&object).await?;
+    let (bytes, media_type) = match items::in_media(&state, thread, screenshot).await? {
+        Some(true) => {
+            let served =
+                media::read(&state, user.user_id, screenshot, media::Rendition::Original).await?;
+            (served.bytes, served.media_type)
+        }
+        Some(false) => return Err(AppError::NotFound),
+        None => {
+            let data: Value = sqlx::query_scalar(
+                "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data->>'id'=$4",
+            )
+            .bind(org)
+            .bind(thread)
+            .bind(ACTION)
+            .bind(screenshot.to_string())
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+            let object: ObjectRef =
+                serde_json::from_value(data["object"].clone()).map_err(anyhow::Error::from)?;
+            (Storage::configured()?.read(&object).await?, "image/png")
+        }
+    };
     // Studio's API boundary adds `nosniff` and `no-store` to every /api/ response.
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static("inline"),
@@ -311,24 +516,18 @@ pub(super) async fn download(
 /// The newest sandbox generation's walkthrough items that can be read, in index order, each
 /// as its record and PNG. An item that can't be read is left out.
 async fn newest(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<(Value, Vec<u8>)>> {
-    let mut items: Vec<Value> = current(state, org, thread)
-        .await?
-        .into_iter()
-        .map(|(data, _)| data)
-        .collect();
-    let Some(generation) = items.last().map(|item| item["generation"].clone()) else {
+    let mut entries = items::current(state, org, thread).await?;
+    let Some(generation) = entries.last().map(|entry| entry.data["generation"].clone()) else {
         return Ok(Vec::new());
     };
-    items.retain(|item| item["generation"] == generation);
+    entries.retain(|entry| entry.data["generation"] == generation);
     let storage = Storage::configured()?;
-    let mut images = Vec::with_capacity(items.len());
-    for item in items {
-        let object: ObjectRef =
-            serde_json::from_value(item["object"].clone()).map_err(anyhow::Error::from)?;
-        match storage.read(&object).await {
-            Ok(png) => images.push((item, png)),
+    let mut images = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match storage.read(&entry.object).await {
+            Ok(png) => images.push((entry.data, png)),
             Err(error) => {
-                tracing::warn!(%thread, index = %item["index"], ?error, "A walkthrough image can't be read")
+                tracing::warn!(%thread, index = %entry.data["index"], ?error, "A walkthrough image can't be read")
             }
         }
     }
@@ -444,6 +643,24 @@ mod tests {
         label["label"] = json!("after");
         assert!(matches!(arguments(&label), Err(AppError::Invalid(message))
                 if message == "Send an item with index, kind and caption; this operation takes no label."),);
+    }
+
+    #[test]
+    fn a_before_pairs_with_the_after_at_the_next_index() {
+        use media::Side::{After, Before};
+        assert_eq!(pair(7, 2, Some(Before)).as_deref(), Some("walkthrough-7-2"));
+        assert_eq!(pair(7, 3, Some(After)).as_deref(), Some("walkthrough-7-2"));
+        assert_eq!(
+            pair(7, 0, Some(After)),
+            None,
+            "nothing comes before index 0"
+        );
+        assert_eq!(pair(7, 4, None), None);
+        let longest = pair(i64::MAX, 7, Some(Before)).unwrap();
+        assert!(
+            longest.len() <= 40,
+            "a pair key holds at most 40 characters: {longest}"
+        );
     }
 
     #[test]
