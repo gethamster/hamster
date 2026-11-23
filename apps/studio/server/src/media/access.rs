@@ -449,6 +449,15 @@ pub(super) async fn attach_in_tx(
     Ok(attachment(&row))
 }
 
+/// The item an attachment belongs to, live or removed, with no access check.
+pub(crate) async fn attachment_media(state: &AppState, attachment: Uuid) -> AppResult<Uuid> {
+    sqlx::query_scalar("SELECT media_id FROM media_attachments WHERE id=$1")
+        .bind(attachment)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
 /// The outcome of a detach.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

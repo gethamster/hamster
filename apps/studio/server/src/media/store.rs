@@ -32,6 +32,13 @@ pub(crate) struct NewMedia {
 /// [`access::Access::Comment`] on every target, and the item must fit every limit. The
 /// upload must finish within an hour.
 pub(crate) async fn create(state: &AppState, new: NewMedia) -> AppResult<Item> {
+    create_with_id(state, Uuid::new_v4(), new).await
+}
+
+/// [`create`] with the item's id chosen by the caller, so a keyed request that is retried
+/// finds the item it made (`create media?key=` derives the id from its key). An id already
+/// taken is a `Conflict`; the caller reads that item instead.
+pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) -> AppResult<Item> {
     let media_type = kind::MediaType::parse(&new.media_type).ok_or_else(|| {
         AppError::Invalid("Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.".into())
     })?;
@@ -64,7 +71,7 @@ pub(crate) async fn create(state: &AppState, new: NewMedia) -> AppResult<Item> {
         check_poster(state, &new, media_type, poster).await?;
     }
     let draft = Item {
-        id: Uuid::new_v4(),
+        id,
         org: new.org,
         project: new.project,
         uploader: new.uploader,
@@ -91,7 +98,13 @@ pub(crate) async fn create(state: &AppState, new: NewMedia) -> AppResult<Item> {
         .bind(draft.id).bind(draft.org).bind(draft.project).bind(draft.uploader)
         .bind(draft.kind.as_str()).bind(media_type.as_str()).bind(draft.size).bind(&sha256)
         .bind(&caption).bind(draft.poster)
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx).await
+        .map_err(|error| match &error {
+            sqlx::Error::Database(db) if db.is_unique_violation() => {
+                AppError::Conflict("This media item already exists.".into())
+            }
+            _ => error.into(),
+        })?;
     for target in &targets {
         access::attach_in_tx(&mut tx, &draft, new.uploader, target).await?;
     }
