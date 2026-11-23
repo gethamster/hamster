@@ -179,15 +179,13 @@ async fn used(tx: &mut PgConnection, connection: Uuid) -> AppResult<()> {
 }
 
 /// Ends a hand-off connection the hand-off no longer runs on. Thread work started under it
-/// that has not ended keeps it until it lapses.
+/// keeps it until it lapses: deliveries, a retry and a completed thread's previews all re-read
+/// the starter's grant.
 async fn release(tx: &mut PgConnection, connection: Uuid) -> AppResult<()> {
-    let held: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_work WHERE grant_id=$1
-         AND state NOT IN ('completed','failed','stopped'))",
-    )
-    .bind(connection)
-    .fetch_one(&mut *tx)
-    .await?;
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE grant_id=$1)")
+        .bind(connection)
+        .fetch_one(&mut *tx)
+        .await?;
     if held {
         return Ok(());
     }

@@ -226,7 +226,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
 
         // Another manager taking the hand-off over runs it as themselves and reads on from the
         // same cursor with the incidents it has not ended. The previous member's connection
-        // ends, unless thread work started under it has not ended.
+        // ends, unless thread work was started under it.
         sqlx::query("UPDATE signals_discovery_cursors SET grant_id=$2,cursor='last-read' WHERE project_id=$1")
             .bind(project).bind(own).execute(&state.pool).await?;
         for (key, job_state) in [("incident:waiting", "pending"), ("incident:analysed", "thread_pending"), ("incident:recorded", "suggested")] {
@@ -241,13 +241,13 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(thread).execute(&state.pool).await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$6,'system-agent')")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&state.pool).await?;
-        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(own).execute(&state.pool).await?;
         let taken = body(turn_on(manager).await?).await?;
         assert_eq!((taken["turnedOnBy"]["id"].clone(), taken["active"].clone()), (json!(manager), json!(true)), "{taken}");
         let another = held().await?;
         assert_eq!(connection(another).await?.0, manager);
-        assert!(live(own).await?, "the owner's running thread work keeps its connection");
+        assert!(live(own).await?, "the owner's thread work, even completed, keeps its connection");
         let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
             .bind(project).fetch_one(&state.pool).await?;
         assert_eq!(cursor, (another, "last-read".to_owned()), "no incident opened since the last read is skipped");
