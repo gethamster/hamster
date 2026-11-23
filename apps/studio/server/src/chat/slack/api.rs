@@ -136,44 +136,45 @@ pub(crate) async fn post(
         .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
-/// `conversations.replies`: the thread's last `limit` messages, oldest first, as
-/// (user, text, from a bot). Needs `channels:history` or `groups:history`.
+/// The thread's last `limit` messages, oldest first, as (user, text, from a bot), through
+/// adam's `fetch_slack_thread_replies` (which pages through the whole thread and keeps the
+/// newest). Needs `channels:history` or `groups:history`.
 pub(crate) async fn replies(
     token: &str,
     channel: &str,
     thread_ts: &str,
     limit: u32,
 ) -> AppResult<Vec<(String, String, bool)>> {
-    let response = call(
-        token,
-        "conversations.replies",
-        json!({"channel": channel, "ts": thread_ts, "limit": 200}),
-    )
-    .await?;
-    Ok(reply_lines(&response, limit))
+    use adam_channel_slack::chat_adapter_slack::api::{
+        SlackThreadRepliesOptions, fetch_slack_thread_replies,
+    };
+    let options = SlackThreadRepliesOptions {
+        api: adam_api(token),
+        channel: channel.to_owned(),
+        ts: thread_ts.to_owned(),
+        limit,
+    };
+    let messages = fetch_slack_thread_replies(&options)
+        .await
+        .map_err(|error| slack_refused("conversations.replies", error))?;
+    Ok(reply_lines(&messages))
 }
 
-fn reply_lines(response: &Value, limit: u32) -> Vec<(String, String, bool)> {
-    let lines: Vec<(String, String, bool)> = response["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
+fn reply_lines(messages: &[serde_json::Map<String, Value>]) -> Vec<(String, String, bool)> {
+    messages
+        .iter()
         .filter(|m| {
             m.get("subtype")
                 .is_none_or(|v| v.is_null() || v == "bot_message")
         })
         .map(|m| {
+            let text_of = |k: &str| m.get(k).and_then(Value::as_str);
             let bot = m.get("bot_id").is_some_and(|v| !v.is_null());
-            let user = m["user"]
-                .as_str()
-                .or(m["bot_id"].as_str())
-                .unwrap_or_default();
-            let text = super::unescape(super::strip_footer(m["text"].as_str().unwrap_or_default()));
+            let user = text_of("user").or(text_of("bot_id")).unwrap_or_default();
+            let text = super::unescape(super::strip_footer(text_of("text").unwrap_or_default()));
             (user.to_owned(), text.trim().to_owned(), bot)
         })
-        .collect();
-    let skip = lines.len().saturating_sub(limit as usize);
-    lines.into_iter().skip(skip).collect()
+        .collect()
 }
 
 /// One reaction on the message `timestamp` in `channel`. `emoji` is a Slack name without
@@ -245,6 +246,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(other.contains("message_not_found"), "{other}");
+    }
+
+    #[test]
+    fn thread_messages_become_lines_without_edits_or_footers() {
+        let messages: Vec<serde_json::Map<String, Value>> = [
+            json!({"user":"U1","text":"a &amp; b"}),
+            json!({"bot_id":"B1","subtype":"bot_message","text":"ok *Sent using* <@UAPP>"}),
+            json!({"user":"U1","subtype":"message_changed","text":"edit"}),
+        ]
+        .into_iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+        assert_eq!(
+            reply_lines(&messages),
+            vec![
+                ("U1".into(), "a & b".into(), false),
+                ("B1".into(), "ok".into(), true)
+            ]
+        );
     }
 
     #[test]
