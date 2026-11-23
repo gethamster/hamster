@@ -23,3 +23,6 @@ __pycache__/
 !**/*.env.example
 !packages/system/tests/fixtures/cluster/stack.json
 
+
+# The adam bundle a local Studio image build reads (apps/studio/Dockerfile).
+/.release-inputs/

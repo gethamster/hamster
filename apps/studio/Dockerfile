@@ -40,6 +40,13 @@ else
 fi
 SEED
 
+# The pinned adam source: Studio links adam's chat adapters (`adam-channel-slack`), and
+# gethamster/adam is private, so the build reads a Git bundle instead of the network.
+# Builders put the bundle at `.release-inputs/sdk.bundle` in the context, or replace this
+# stage with `--build-context adam-sdk=<directory holding sdk.bundle>`.
+FROM scratch AS adam-sdk
+COPY .release-inputs/sdk.bundle /sdk.bundle
+
 FROM cargo-cache-seed AS backend
 WORKDIR /src/apps/studio/server
 COPY packages/github-authority /src/packages/github-authority
@@ -70,7 +77,8 @@ COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-vers
 # The source commit is stamped after this layer (see runtime), so a commit that changes no
 # backend input reuses this compile.
 ARG TARGETARCH
-RUN --mount=type=cache,id=studio-cargo-home-${TARGETARCH},from=cargo-cache-seed,source=/warm/cargo-home,target=/usr/local/cargo,sharing=shared \
+RUN --mount=type=bind,from=adam-sdk,target=/adam-sdk \
+    --mount=type=cache,id=studio-cargo-home-${TARGETARCH},from=cargo-cache-seed,source=/warm/cargo-home,target=/usr/local/cargo,sharing=shared \
     --mount=type=cache,id=studio-cargo-target-${TARGETARCH}-0,from=cargo-cache-seed,source=/warm/target,target=/cargo-target-0,sharing=shared \
     --mount=type=cache,id=studio-cargo-target-${TARGETARCH}-1,from=cargo-cache-seed,source=/warm/target,target=/cargo-target-1,sharing=shared <<'BUILD'
 set -eu
@@ -86,6 +94,15 @@ fi
 printf 'Studio compiler cache %s\n' "$target"
 ln -s "$target" target
 find /src -path /src/apps/studio/server/target -prune -o -type f -exec touch {} +
+# Serve gethamster/adam from the bundle, at the one commit Cargo.lock pins.
+adam=https://github.com/gethamster/adam.git
+pins=$(sed -n "s|^source = \"git+$adam?rev=\([0-9a-f]\{40\}\)#\1\"$|\1|p" Cargo.lock | sort -u)
+test "$(printf '%s\n' "$pins" | grep -c .)" -eq 1 || { echo "Cargo.lock must pin exactly one adam commit" >&2; exit 1; }
+rm -rf /tmp/adam.git
+git clone --quiet --mirror /adam-sdk/sdk.bundle /tmp/adam.git
+git -C /tmp/adam.git cat-file -e "$pins^{commit}" || { echo "The adam bundle lacks commit $pins, which Cargo.lock pins" >&2; exit 1; }
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.file:///tmp/adam.git.insteadOf GIT_CONFIG_VALUE_0=$adam \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true
 cargo build --release --locked --jobs 16
 cp target/release/studio /studio
 BUILD

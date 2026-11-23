@@ -546,6 +546,23 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     external(&state, &owner_grant, "team.answer", &answer).await?;
     external(&state, &owner_grant, "team.answer", &answer).await?;
     assert!(matches!(external(&state, &owner_grant, "team.answer", &json!({"threadId":thread,"questionId":second,"operationId":"wrong-respondent","answer":"cart"})).await, Err(AppError::Forbidden)));
+    // A member's answer from Studio takes the same rules: the asked respondent only, a replay
+    // queues nothing more, and an id that is no question here is left for the old path.
+    let member = |question: &Value, actor: Uuid, op: &str, answer: &str| {
+        let payload = json!({"questionId":question,"answer":answer});
+        let (state, op) = (state.clone(), op.to_owned());
+        async move { member_answer(&state, actor, org, thread, &payload, &op).await }
+    };
+    assert!(member(&first, owner, "answer-product", "CSV").await?);
+    assert!(matches!(
+        member(&second, owner, "member-wrong-respondent", "cart").await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        member(&first, owner, "answer-product", "JSON").await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(!member(&json!(Uuid::new_v4()), owner, "member-unknown", "x").await?);
     let pending = read_pending_questions(&state, thread).await?;
     assert_eq!(pending["questions"].as_array().unwrap().len(), 1);
     assert_eq!(

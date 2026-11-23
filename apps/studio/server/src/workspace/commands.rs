@@ -953,7 +953,11 @@ async fn validate_answer(
 ) -> AppResult<()> {
     let question = payload_id(p, "questionId")?;
     text(p, "answer", 10000)?;
-    let row=sqlx::query("SELECT assignee_id,status,answer FROM workspace_questions WHERE thread_id=$1 AND id=$2 FOR UPDATE").bind(thread).bind(question).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let Some(row)=sqlx::query("SELECT assignee_id,status,answer FROM workspace_questions WHERE thread_id=$1 AND id=$2 FOR UPDATE").bind(thread).bind(question).fetch_optional(&mut **tx).await? else {
+        // A native delivery's question: `team_work::member_answer` checks its respondent.
+        let native:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND id=$2)").bind(thread).bind(question).fetch_one(&mut **tx).await?;
+        return if native { Ok(()) } else { Err(AppError::NotFound) };
+    };
     if row.get::<Option<Uuid>, _>("assignee_id") != Some(actor) {
         return Err(AppError::Forbidden);
     }

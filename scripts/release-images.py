@@ -118,15 +118,15 @@ def plan(args):
     print(json.dumps(dict(include=matrix), separators=(',', ':')))
 
 
-def locked_sdk():
-    lock = (ROOT / 'apps/agent/Cargo.lock').read_text()
+def locked_sdk(lock='apps/agent/Cargo.lock'):
+    lock = (ROOT / lock).read_text()
     revisions = set(re.findall(r'source = "git\+https://github\.com/gethamster/adam\.git\?rev=([0-9a-f]{40})#\1"', lock))
     require(len(revisions) == 1, 'Adam SDK must be exactly pinned to one revision')
     return revisions.pop()
 
 
-def bundle_context(directory):
-    """Assemble the verified-bundle context: two Git bundles plus the tracked recipes."""
+def sdk_bundle(directory, destination, lock='apps/agent/Cargo.lock'):
+    """Write a Git bundle of the private Adam SDK holding the commit `lock` pins."""
     token = os.environ.pop('SDK_READ_TOKEN', '')
     require(token, 'Read-only Adam SDK token required')
     sdk = directory / 'sdk.git'
@@ -134,17 +134,23 @@ def bundle_context(directory):
     environment = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='1',
                        GIT_CONFIG_KEY_0='http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0=header)
     run(['git', 'clone', '--quiet', '--bare', SDK_REPOSITORY, str(sdk)], env=environment)
-    revision = locked_sdk()
+    revision = locked_sdk(lock)
     require(output(['git', '-C', str(sdk), 'rev-parse', '--verify', revision + '^{commit}'], text=True).strip() == revision,
             'Locked Adam SDK revision is missing from its repository')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    run(['git', '-C', str(sdk), 'bundle', 'create', '--quiet', str(destination), '--all'])
+    shutil.rmtree(sdk)
+
+
+def bundle_context(directory):
+    """Assemble the verified-bundle context: two Git bundles plus the tracked recipes."""
     context = directory / 'context'
     (context / 'sandboxes/environments').mkdir(parents=True)
     run(['git', '-C', str(ROOT), 'bundle', 'create', '--quiet', str(context / 'system.bundle'), 'HEAD'])
-    run(['git', '-C', str(sdk), 'bundle', 'create', '--quiet', str(context / 'sdk.bundle'), '--all'])
+    sdk_bundle(directory, context / 'sdk.bundle')
     shutil.copyfile(ROOT / 'discovery/containers/native-package/Dockerfile', context / 'Dockerfile')
     for name in ('Dockerfile', 'Dockerfile.dockerignore'):
         shutil.copyfile(ROOT / 'sandboxes/environments' / name, context / 'sandboxes/environments' / name)
-    shutil.rmtree(sdk)
     return context
 
 
@@ -208,6 +214,9 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix='release-image-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
         directory = Path(temporary)
         context = bundle_context(directory) if entry['context'] == 'bundles' else tracked_context(directory, commit)
+        if entry['key'] == 'studio':
+            # Studio links private Adam crates; apps/studio/Dockerfile reads them from this bundle.
+            sdk_bundle(directory, context / '.release-inputs/sdk.bundle', 'apps/studio/server/Cargo.lock')
         run(['docker', 'build', '--provenance=false', '--sbom=false', '--platform=linux/amd64',
              *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
             cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))

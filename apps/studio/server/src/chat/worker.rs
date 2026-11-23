@@ -576,7 +576,8 @@ fn status_line(progress: &Value) -> String {
         None => format!("is working ({steps} steps done)…"),
         Some(tool) => format!("is working: {tool} ({steps} steps done)…"),
     };
-    line.chars().take(100).collect()
+    // Slack's assistant status is short; adam applies its limit and Markdown stripping.
+    adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
 /// An open ask, as `next_answer` read it.
@@ -1170,6 +1171,13 @@ pub(in crate::chat) mod tests {
         assert_eq!(
             super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"]})),
             "is working: search (3 steps done)…"
+        );
+        let long = super::status_line(
+            &json!({"stepsCompleted":12,"recentTools":["a_very_long_tool_name_that_overflows_the_status"]}),
+        );
+        assert!(
+            long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
+            "{long}"
         );
     }
 }
