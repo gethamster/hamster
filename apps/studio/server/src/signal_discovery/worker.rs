@@ -289,6 +289,26 @@ async fn enrolled_cursor(
             return Ok(None);
         }
     }
+    let head = event_head(client, (tenant, backend)).await?;
+    sqlx::query(
+        "INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)
+         ON CONFLICT (project_id) DO UPDATE
+         SET grant_id=EXCLUDED.grant_id,cursor=EXCLUDED.cursor,enabled_at=now()",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .bind(&head)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(head))
+}
+
+/// The project's current Signals event head, where a hand-off starts reading.
+pub(super) async fn event_head(
+    client: &Clients,
+    (tenant, backend): (&str, &str),
+) -> AppResult<String> {
     let head: Page = serde_json::from_value(
         client
             .signals_read_query(backend, tenant, &["v1", "events"], &[("head", "true")])
@@ -302,18 +322,7 @@ async fn enrolled_cursor(
             "Signals returned an invalid project event head.".into(),
         ));
     }
-    sqlx::query(
-        "INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)
-         ON CONFLICT (project_id) DO UPDATE
-         SET grant_id=EXCLUDED.grant_id,cursor=EXCLUDED.cursor,enabled_at=now()",
-    )
-    .bind(project)
-    .bind(grant_id)
-    .bind(&head.next_cursor)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Some(head.next_cursor))
+    Ok(head.next_cursor)
 }
 
 fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'static>> {
