@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, CircleCheck, FileText, GitMerge, GitPullRequest, MessageCircleQuestion, MessagesSquare, UserPlus } from "lucide-react";
+import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
@@ -9,7 +9,11 @@ import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer
 import "./timeline-event.css";
 
 const ICONS = {
-  origin: MessagesSquare, person: UserPlus, sandbox: Box, result: CircleCheck, knowledge: FileText, question: MessageCircleQuestion,
+  origin: MessagesSquare, person: UserPlus, sandbox: Box, result: CircleCheck, knowledge: FileText, question: MessageCircleQuestion, conversation: MessageSquare,
+};
+/** A conversation entry's own icon, by what happened. */
+const ENTRY_ICONS: Record<string, typeof Box> = {
+  participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, decision: FileText,
 };
 
 /**
@@ -17,7 +21,8 @@ const ICONS = {
  * disclosure where there is more. Lines are quieter than messages, so the conversation stays first.
  */
 export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
-  const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : ICONS[event.kind];
+  const entry = "entry" in event ? event.entry : undefined;
+  const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
   return (
     <div className="timeline-event" data-kind={event.kind} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
       <Icon size={16} aria-hidden="true" className="timeline-event-icon" />
@@ -31,6 +36,9 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           {event.at && <time className="timeline-event-time" dateTime={event.at}>{eventTime(event.at)}</time>}
         </p>
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className="timeline-event-detail" title={event.title}>{event.detail}</p>}
+        {(event.kind === "knowledge" || event.kind === "conversation") && event.detail && <p className="timeline-event-detail">{event.detail}</p>}
+        {/* A comment's, review note's or decision reason's own words. */}
+        {event.kind === "conversation" && event.quote && <div className="timeline-event-quote"><MarkdownView compact frontmatter={false} content={event.quote} /></div>}
         {event.kind === "question" && <QuestionAnswer event={event} answering={answering} />}
         {event.kind === "result" && <ResultDetail event={event} />}
         {/* Chief's opening line, when it says more than the thread's title. */}

@@ -304,6 +304,10 @@ const MEDIA: Seg = Seg::Id {
     name: "mediaId",
     arg: "mediaId",
 };
+const ENTRY: Seg = Seg::Id {
+    name: "entryId",
+    arg: "entryId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -334,7 +338,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 111] = [
+pub(super) static ROUTES: [Route; 119] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -476,6 +480,53 @@ pub(super) static ROUTES: [Route; 111] = [
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("knowledge")],
             "knowledge.attach",
+        )
+    },
+    // A thread's conversation (`thread_conversation`): what happened around it, attributed,
+    // and whether the member follows it. Following and removing a participant grant nothing.
+    Route {
+        query: &[LIMIT, Query::Text("before", "before")],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation")],
+            "threads.conversation",
+        )
+    },
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation"), ENTRY],
+        "threads.entry",
+    ),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("subscription")],
+            "threads.subscribe",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("subscription"),
+                Seg::Lit("removal"),
+            ],
+            "threads.unsubscribe",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("participants"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "threads.participants.remove",
         )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
@@ -773,9 +824,19 @@ pub(super) static ROUTES: [Route; 111] = [
         verb: Verb::Update,
         key: Some("operationId"),
         body: Body::Required("content"),
-        query: &[REVISION],
+        query: &[REVISION, Query::Text("respondsTo", "respondsTo")],
         requires: Some("revision"),
         ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.revise")
+    },
+    // A comment on a document, shown on it and on its thread; it decides nothing.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("comments")],
+            "knowledge.comment",
+        )
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
     // Changing an existing document still goes through Chief.
@@ -813,6 +874,28 @@ pub(super) static ROUTES: [Route; 111] = [
         ..base(&[Seg::Lit("changes")], CHANGES_LIST)
     },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    // A comment on a change, and asking a named teammate to review it: shown on the change
+    // and its thread. Neither grants merge authority.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("comments")],
+            "changes.comment",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[Query::Text("member", "memberId")],
+        requires: Some("member"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("reviewers")],
+            "changes.reviewers.add",
+        )
+    },
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
@@ -1104,13 +1187,21 @@ pub(super) static ROUTES: [Route; 111] = [
         verb: Verb::Message,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[
+            Query::Text("thread", "threadId"),
+            Query::List("media", "mediaIds"),
+        ],
         ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
     },
     Route {
         verb: Verb::Message,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::List("to", "recipientIds")],
+        query: &[
+            Query::List("to", "recipientIds"),
+            Query::Text("thread", "threadId"),
+            Query::List("media", "mediaIds"),
+        ],
         requires: Some("to"),
         ..base(&[Seg::Lit("teammates")], "messages.send")
     },

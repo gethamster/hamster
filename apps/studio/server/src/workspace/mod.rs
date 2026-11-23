@@ -303,6 +303,15 @@ pub(crate) async fn create_thread_in_tx(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
+    // Whoever starts a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
+        input.org_id,
+        id,
+        &[actor],
+        crate::thread_conversation::Reason::Started,
+    )
+    .await?;
     commands::set_parents(
         state,
         tx,

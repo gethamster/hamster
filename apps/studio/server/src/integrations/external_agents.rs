@@ -283,7 +283,7 @@ async fn scoped(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<()
         .await
 }
 
-async fn target(state: &AppState, grant: &Grant, args: &Value, key: &str) -> AppResult<Uuid> {
+pub(crate) async fn target(state: &AppState, grant: &Grant, args: &Value, key: &str) -> AppResult<Uuid> {
     let resource = id(args, key)?;
     scoped(state, grant, resource).await?;
     Ok(resource)
@@ -367,6 +367,9 @@ async fn execute_observed(
         | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
+        operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
+            crate::thread_conversation::operations::execute(state, grant, operation, args).await
+        }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await

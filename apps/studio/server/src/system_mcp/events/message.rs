@@ -138,7 +138,9 @@ pub fn payload(change: &str, status: &Value) -> Value {
         "replyTo": status["replyTo"],
         "sentAt": status["sentAt"],
         "sentIn": status["sentIn"],
-        "untrusted": ["from", "to", "body", "sentIn"],
+        "thread": status["thread"],
+        "media": status["media"],
+        "untrusted": ["from", "to", "body", "sentIn", "thread", "media"],
     });
     if let Some(state) = status["yourState"].as_str() {
         data["yourState"] = json!(state);
@@ -177,10 +179,21 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
         (Some(name), project) if data["sentIn"]["projectId"] != *project => format!(" in {name}"),
         _ => String::new(),
     };
-    let summary = format!(
+    let mut summary = format!(
         "{from} {verb}{place}{when}: {}",
         quote(&data["body"], QUOTE_CHARS)
     );
+    // Images go with the message itself: show their previews, not just the thread's link.
+    let shown: Vec<&str> = data["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["previewUrl"].as_str().or(m["url"].as_str()))
+        .collect();
+    if !shown.is_empty() {
+        let what = if shown.len() == 1 { "image" } else { "images" };
+        summary.push_str(&format!(" With {} {what}: {}", shown.len(), shown.join(" ")));
+    }
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",

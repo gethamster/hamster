@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { Plus } from "lucide-react";
+import { Plus, UserMinus } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { request } from "../api";
 import { PersonAvatar } from "./PersonAvatar";
@@ -24,12 +24,15 @@ export function PeoplePanel({
   orgId,
   secondApprover,
   onAdd,
+  onRemove,
   initiallyAdding = false,
 }: {
   members: Member[];
   orgId: string;
   secondApprover: string;
   onAdd: (userId: string) => boolean | Promise<boolean>;
+  /** Takes someone off the list. A record, not access control: a project member still reads the thread. */
+  onRemove?: (userId: string) => boolean | Promise<boolean>;
   initiallyAdding?: boolean;
 }) {
   const [open, setOpen] = useState(initiallyAdding);
@@ -38,6 +41,7 @@ export function PeoplePanel({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [adding, setAdding] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const listId = useId();
   useEffect(() => {
     if (!open || !orgId) return;
@@ -50,6 +54,11 @@ export function PeoplePanel({
   const people = directory ? peopleToAdd(directory, members, query) : [];
   const addable = people.filter(person => !person.added);
   const activeIndex = Math.min(active, Math.max(addable.length - 1, 0));
+  async function remove(userId: string) {
+    if (removing) return;
+    setRemoving(userId);
+    try { await onRemove?.(userId); } finally { setRemoving(null); }
+  }
   async function add(userId: string) {
     if (adding) return;
     setAdding(userId);
@@ -121,7 +130,13 @@ export function PeoplePanel({
         </div>
       } />
       <PeopleList people={members.map(member => ({ id: member.id, name: member.name,
-        detail: `${member.role === "owner" ? "Thread owner" : member.role === "reviewer" ? "Release reviewer" : "Participant"}${secondApprover === member.id ? " · Second approver" : ""}` }))} />
+        detail: `${member.role === "owner" ? "Thread owner" : member.role === "reviewer" ? "Release reviewer" : "Participant"}${secondApprover === member.id ? " · Second approver" : ""}`,
+        // The owner stays; anyone else can be taken off the list by someone who manages access.
+        action: onRemove && member.role !== "owner" ? <Button type="button" size="sm" variant="ghost" disabled={!!removing}
+          aria-label={`Remove ${member.name} from this thread`} title="Takes them off this list. A project member can still read the thread."
+          onClick={() => void remove(member.id)}>
+          <UserMinus size={14} aria-hidden="true" />{removing === member.id ? "Removing…" : "Remove"}
+        </Button> : undefined }))} />
     </section>
   );
 }

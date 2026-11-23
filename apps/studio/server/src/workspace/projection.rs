@@ -189,6 +189,15 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     result["discussions"] = json!(discussions);
     // Who is working on it from a local session (`join.rs`), beside `members`.
     result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
+    // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
+    {
+        let mut conn = state.pool.acquire().await?;
+        result["conversation"] = json!(
+            crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?
+        );
+        result["following"] =
+            crate::thread_conversation::subscription(&mut conn, id, actor).await?;
+    }
     // The images and videos shown on its timeline (`media/composer.rs`).
     result["media"] = json!(crate::media::thread_media(state, id).await?);
     // Where the thread started: the conversation with Chief that opened it.

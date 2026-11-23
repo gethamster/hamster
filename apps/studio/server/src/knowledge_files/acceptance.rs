@@ -366,6 +366,33 @@ async fn record_tx(
             .execute(&mut **tx)
             .await?;
     }
+    // A decision on a document on a thread shows there, and its followers hear of it: this is
+    // how a participant without approve learns the outcome. The named deciders are addressed.
+    let on = match thread {
+        Some(thread) => Some(thread),
+        None => crate::thread_conversation::document_thread(tx, input.file_id).await?,
+    };
+    if let Some(on) = on {
+        let concept = node.concept.as_ref();
+        crate::thread_conversation::record(
+            tx,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(on),
+                actor: Some(actor),
+                kind: "decision",
+                subject: Some(crate::thread_conversation::Subject::Document(input.file_id)),
+                addressed: concept
+                    .map(|c| c.deciders.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+                    .unwrap_or_default(),
+                body: Some(input.rationale.trim()).filter(|note| !note.is_empty()),
+                data: json!({"action": action, "title": concept.map(|c| c.title.clone()), "revision": result}),
+                operation: format!("decision:{project}:{actor}:{operation}"),
+            },
+        )
+        .await?;
+    }
     Ok(
         json!({"fileId":input.file_id,"action":action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false,"repaired":outcome.repair}),
     )
@@ -743,6 +770,32 @@ pub(crate) async fn propose(
     }
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
         .bind(thread).bind(input.file_id).bind(input.revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
+    // The proposal shows on the thread with who brought it and who it waits on; its named
+    // deciders hear of it and follow the thread, whether or not they may approve.
+    let deciders: Vec<Uuid> = concept
+        .deciders
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    use crate::thread_conversation::{self as conversation, Reason, Subject};
+    conversation::record(
+        conn,
+        conversation::Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "proposal",
+            subject: Some(Subject::Document(input.file_id)),
+            addressed: deciders.clone(),
+            body: None,
+            data: json!({"title": concept.title, "revision": input.revision}),
+            operation: format!("proposal:{thread}:{}", input.file_id),
+        },
+    )
+    .await?;
+    conversation::subscribe(conn, org, thread, &deciders, Reason::Decider).await?;
+    conversation::subscribe(conn, org, thread, &[actor], Reason::Posted).await?;
     Ok(())
 }
 

@@ -826,6 +826,9 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
     if event == super::MESSAGE_UPDATED {
         return super::message::facts(change, data);
     }
+    if event == super::THREAD_ACTIVITY {
+        return super::activity::facts(change, data, actor);
+    }
     let (summary, written) = spoken(event, change, data, actor);
     let (read, act) = calls(event, change, data, actor);
     (summary, written, read, act)
@@ -2849,6 +2852,7 @@ mod tests {
                 super::super::THREAD_UPDATED,
                 super::super::DECISION_REQUESTED,
                 super::super::MESSAGE_UPDATED,
+                super::super::THREAD_ACTIVITY,
                 super::super::SETUP_UPDATED
             ]
         );

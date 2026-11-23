@@ -90,6 +90,35 @@ pub(crate) async fn join_in_tx(
         .bind(actor)
         .execute(&mut **tx)
         .await?;
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    // Joining follows the thread again, even after an unsubscribe.
+    crate::thread_conversation::subscribe(
+        tx,
+        org,
+        thread,
+        &[actor],
+        crate::thread_conversation::Reason::Joined,
+    )
+    .await?;
+    crate::thread_conversation::record(
+        tx,
+        crate::thread_conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "joined",
+            subject: None,
+            addressed: Vec::new(),
+            body: None,
+            data: json!({"repository": data["repository"], "branch": data["branch"]}),
+            operation: format!("joined:{thread}:{actor}:{operation}"),
+        },
+    )
+    .await?;
     super::audit(tx, org, actor, thread, SESSION_EVENT, data).await
 }
 

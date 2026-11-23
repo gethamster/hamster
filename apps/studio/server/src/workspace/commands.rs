@@ -662,6 +662,15 @@ async fn mutate(
             // A member and a reviewer both hold the Contributor role on the thread, which
             // includes review and approve; `role` records how the thread lists them.
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
+            participant_entry(tx, org, id, actor, target, "participant_added", &c.operation_id, json!({"role": role})).await?;
+            crate::thread_conversation::subscribe(
+                tx,
+                org,
+                id,
+                &[target],
+                crate::thread_conversation::Reason::Added,
+            )
+            .await?;
         }
         "remove_participant" => {
             let target = payload_id(p, "userId")?;
@@ -686,6 +695,9 @@ async fn mutate(
                 .bind(target)
                 .execute(&mut **tx)
                 .await?;
+            participant_entry(tx, org, id, actor, target, "participant_removed", &c.operation_id, json!({})).await?;
+            // Removal is a record, not access control: it ends their following the thread.
+            crate::thread_conversation::unsubscribe(tx, org, id, target, "removed").await?;
         }
         "add_link" => {
             let label = text(p, "label", 120)?;
@@ -851,6 +863,41 @@ pub(super) async fn artifact(
     state.authz.check_in_tx(tx, actor, org, id, action).await?;
     Ok(id)
 }
+/// Records that `actor` added or removed `target` on the thread, addressed to `target`.
+#[allow(clippy::too_many_arguments)]
+async fn participant_entry(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    actor: Uuid,
+    target: Uuid,
+    kind: &'static str,
+    operation: &str,
+    data: Value,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind,
+            subject: Some(Subject::Member(target)),
+            addressed: vec![target],
+            body: None,
+            data,
+            operation: format!("{kind}:{thread}:{actor}:{operation}"),
+        },
+    )
+    .await?;
+    Ok(())
+}
 async fn store_message(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -900,6 +947,15 @@ async fn store_message(
     }
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(provenance).execute(&mut **tx).await?;
     crate::media::attach_to_message(state, tx, actor, thread, &media_ids).await?;
+    // Posting on a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
+        org,
+        thread,
+        &[actor],
+        crate::thread_conversation::Reason::Posted,
+    )
+    .await?;
     if !attachment_ids.is_empty() {
         let message: Uuid = sqlx::query_scalar("SELECT id FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3")
             .bind(thread).bind(actor).bind(&c.operation_id).fetch_one(&mut **tx).await?;

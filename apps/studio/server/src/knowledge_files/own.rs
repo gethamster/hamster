@@ -1,7 +1,10 @@
 //! A person's own reference text. Whoever wrote a document's current bytes, while it has no
 //! lifecycle status (reference standing), changes it in place under their edit permission, and
-//! retires it (`acceptance`) without approve permission. Decisions and proposals keep their
-//! own paths: Chief to change them, a person with approve to decide them (ADR 0007).
+//! retires it (`acceptance`) without approve permission. Decisions keep their own paths: Chief
+//! to change them, a person with approve to decide them (ADR 0007). A proposal's author may
+//! also revise it while it waits, so the revision answers the exchange that asked for it
+//! (decision "A thread carries its conversation", rule 3); it stays proposed, and a decision
+//! taken at the earlier revision is refused as stale.
 use super::*;
 
 /// How many publications one read of the history takes.
@@ -103,6 +106,8 @@ pub(super) struct Revise {
     /// The exact published revision the caller read; must still be the head.
     revision: Uuid,
     content: String,
+    /// The teammate message or thread conversation entry this revision answers.
+    responds_to: Option<Uuid>,
 }
 
 /// Replaces the content of the caller's own reference document at the revision they read,
@@ -123,25 +128,44 @@ pub(super) async fn revise(
         .iter()
         .find(|f| f.0 == input.id)
         .ok_or(AppError::NotFound)?;
-    require_own_reference(
-        state,
-        grant.project_id,
-        grant.actor_id,
-        *id,
-        input.revision,
-        content,
-        storage,
-    )
-    .await?;
-    if okf::parse(&input.content)
-        .ok()
-        .and_then(|c| c.status)
-        .is_some()
-    {
-        return Err(invalid(
-            "Keep the document reference text: leave out status. Publish a decision or proposal as a new document.",
-        ));
+    let status = |text: &str| okf::parse(text).ok().and_then(|c| c.status);
+    let proposal = status(content) == Some(okf::Status::Proposed);
+    if proposal {
+        // The author of its current text revises a proposal; it stays a proposal.
+        if writer(state, grant.project_id, *id, input.revision, storage).await?
+            != Some(grant.actor_id)
+        {
+            return Err(AppError::Forbidden);
+        }
+        if status(&input.content) != Some(okf::Status::Proposed) {
+            return Err(invalid(
+                "Keep the proposal proposed: its status stays proposed. A person with approve decides it.",
+            ));
+        }
+    } else {
+        require_own_reference(
+            state,
+            grant.project_id,
+            grant.actor_id,
+            *id,
+            input.revision,
+            content,
+            storage,
+        )
+        .await?;
+        if status(&input.content).is_some() {
+            return Err(invalid(
+                "Keep the document reference text: leave out status. Publish a decision or proposal as a new document.",
+            ));
+        }
     }
+    let answers = match input.responds_to {
+        Some(reference) => Some(
+            crate::thread_conversation::exchange(state, grant.org_id, grant.actor_id, reference)
+                .await?,
+        ),
+        None => None,
+    };
     let publication = Publish {
         operation_id: input.operation_id,
         expected_revision: Some(input.revision),
@@ -154,5 +178,22 @@ pub(super) async fn revise(
         removed: None,
     };
     let published = publish(state, grant, publication, storage).await?;
-    Ok(json!({"documentId":id,"path":path,"revision":published["revision"]}))
+    let mut receipt = json!({"documentId":id,"path":path,"revision":published["revision"]});
+    if let (Some(answers), Some(revision)) = (
+        answers,
+        published["revision"]
+            .as_str()
+            .and_then(|r| Uuid::parse_str(r).ok()),
+    ) {
+        let linked = crate::thread_conversation::answering(
+            &state.pool,
+            grant.org_id,
+            crate::thread_conversation::revision_operation(revision, *id),
+            &answers,
+        )
+        .await?;
+        receipt["respondsTo"] = answers;
+        receipt["onThread"] = json!(linked);
+    }
+    Ok(receipt)
 }

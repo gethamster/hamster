@@ -57,7 +57,7 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
 pub(super) struct Callback {
     echo: bool,
     statuses: Arc<Mutex<Vec<u16>>>,
-    seen: Seen,
+    pub(super) seen: Seen,
     pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) verifications: Seen,
 }

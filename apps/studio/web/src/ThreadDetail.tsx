@@ -6,7 +6,7 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
@@ -148,11 +148,13 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number]})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
     ...agentMessages.filter(message=>message.role==="assistant").map(message=>({id:message.id,author:"Chief",text:message.text,at:message.at,assistant:true})),
+    // Teammate messages that name this thread are people's words on it, so they read as bubbles too.
+    ...(conversation.id === thread.id ? exchangeMessages(thread) : []),
   ];
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
@@ -456,6 +458,9 @@ export function Detail({
     });
     if (outcome !== "ok") navigate("handoff");
   }
+  async function removeParticipant(userId: string) {
+    return await runThreadAction(async () => { await command("remove_participant", { userId }); }, { toastId: "thread:remove-participant" }) === "ok";
+  }
   async function invite(userId: string) {
     let updated: ThreadDetail | undefined;
     if (await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, { toastId: "thread:add-participant" }) !== "ok") return false;
@@ -544,8 +549,10 @@ export function Detail({
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
-                    showAuthor={!!timestamp || !sameMessageAuthor(previous, m)}
+                    showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
+                    // A teammate message on the thread says who it was for.
+                    metadata={m.metadata ?? undefined}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)
@@ -560,7 +567,7 @@ export function Detail({
                           : m.author === "You"
                     }
                     actions={
-                      m.text.trim() ? <ThreadMessageAction
+                      m.text.trim() && !m.exchange ? <ThreadMessageAction
                         currentId={conversation.id}
                         nodes={conversations}
                         text={m.text}
@@ -895,6 +902,7 @@ export function Detail({
               members={thread.members}
               secondApprover={jobsFor(thread).secondApprover}
               onAdd={invite}
+              onRemove={removeParticipant}
               key={peopleAddRequest}
               initiallyAdding={!!pendingMention.current}
             />
