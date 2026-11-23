@@ -11,7 +11,7 @@ import { PeopleList } from "./components/PeopleList";
 import { StatusPill } from "./components/StatusPill";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
-import { involvedPeople, threadArtifacts, type ThreadArtifact } from "./thread-artifacts.mjs";
+import { involvedPeople, threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import "./lifecycle-panel.css";
@@ -45,9 +45,12 @@ export function ThreadQuestions({ work, members = [] }: { work?: TeamWorkStatus;
 }
 
 /**
- * Everything the thread produced, in one list: knowledge, changes and delivery sandboxes. With
- * nothing produced, the list says so and offers its one action. The work's status line lives
- * above the composer and its stop on the composer or in the thread header menu.
+ * What the thread produced, in two sections. **Changes** (as Releases → Changes names them) lists
+ * the changes raised on the thread with their review state, those still waiting first, so what
+ * waits for a merge is plain. **Artifacts** lists its knowledge and delivery sandboxes. With
+ * nothing at all, Artifacts says so and offers its one action; a section with nothing in it is
+ * left out otherwise. The work's status line lives above the composer and its stop on the
+ * composer or in the thread header menu.
  */
 export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery }: {
   thread: Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title">;
@@ -56,15 +59,37 @@ export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDel
   /** Offered only with nothing produced, to a viewer who can message the thread. */
   onStartDelivery?: () => void;
 }) {
+  const changes = threadChanges(thread);
   const artifacts = threadArtifacts(thread);
-  return <section className="lifecycle-section" aria-label="Artifacts">
-    <PanelContentHeader title="Artifacts" />
-    {artifacts.length === 0
-      ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
-      : <DividedList aria-label="Artifacts">
-        {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
-      </DividedList>}
-  </section>;
+  return <>
+    {changes.length > 0 && <section className="lifecycle-section" aria-label="Changes">
+      <PanelContentHeader title="Changes" />
+      <DividedList aria-label="Changes">
+        {changes.map(change => <ChangeRow key={change.key} change={change} />)}
+      </DividedList>
+    </section>}
+    {(artifacts.length > 0 || changes.length === 0) && <section className="lifecycle-section" aria-label="Artifacts">
+      <PanelContentHeader title="Artifacts" />
+      {artifacts.length === 0
+        ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
+        : <DividedList aria-label="Artifacts">
+          {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
+        </DividedList>}
+    </section>}
+  </>;
+}
+
+/** A change raised on the thread: its own title, its repository and origin, its review state and a link to Releases. */
+function ChangeRow({ change }: { change: ChangeArtifact }) {
+  return <DetailRow
+    icon={<GitPullRequest size={18} aria-hidden="true" />}
+    title={change.title}
+    meta={change.meta}
+    actions={<>
+      <StatusPill>{change.label}</StatusPill>
+      <Button variant="outline" size="sm" nativeButton={false} render={<a href={change.href} />}>Open</Button>
+    </>}
+  />;
 }
 
 function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
@@ -84,15 +109,6 @@ function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
         : artifact.href && <Button variant="outline" size="sm" nativeButton={false} render={<a href={artifact.href} />}>Open</Button>}
     </>}
   >{artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />}</DetailRow>;
-  if (artifact.kind === "change") return <DetailRow
-    icon={<GitPullRequest size={18} aria-hidden="true" />}
-    title={artifact.title}
-    meta={artifact.meta}
-    actions={<>
-      <StatusPill>{artifact.label}</StatusPill>
-      <Button variant="outline" size="sm" nativeButton={false} render={<a href={artifact.href} />}>Open</Button>
-    </>}
-  />;
   return <DetailRow
     icon={<Box size={18} aria-hidden="true" />}
     title={artifact.title}

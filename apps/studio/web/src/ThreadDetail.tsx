@@ -6,7 +6,7 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
@@ -148,7 +148,9 @@ export function Detail({
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
   const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number]})[]=[
-    ...conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})),
+    // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
+    ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
+      : conversation.messages),
     ...agentMessages.filter(message=>message.role==="assistant").map(message=>({id:message.id,author:"Chief",text:message.text,at:message.at,assistant:true})),
   ];
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.

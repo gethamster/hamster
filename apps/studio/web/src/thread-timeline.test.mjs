@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { openingMessage, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -119,4 +119,45 @@ test('knowledge a member put on the thread reads as who published or proposed it
     ['Ada accepted the decision', 'Knowledge goes on its thread'],
     ['Published a result', 'Result: thread timeline'],
   ]);
+});
+
+// Foundry, 23 November 2026 (thread 2796b5ad): the media decision was proposed at 22:59 UTC and
+// accepted at 00:00 UTC, then put on the thread at 00:22 UTC. The page said "proposed" at the
+// time it was put on the thread, after its acceptance.
+test('knowledge put on the thread later is dated by its own history, and says when it was added', () => {
+  const content = '---\ntype: decision\ntitle: Media is one stored item\nsupabuild:\n  status: accepted\n---\n';
+  const decision = { id: 'm', fileId: 'm', title: 'Media is one stored item', path: 'decisions/media.md', content,
+    at: '2026-11-23T00:22:31Z', attachedAt: '2026-11-23T00:22:31Z', attachedBy: 'Max', publishedAt: '2026-11-22T22:59:00Z', publishedBy: 'Max',
+    acceptedAt: '2026-11-23T00:00:12Z', acceptedBy: 'Max' };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [decision] }, teamWork: null });
+  assert.deepEqual(events.map(event => [event.at, event.text, Boolean(event.quiet)]), [
+    ['2026-11-22T22:59:00Z', 'Max proposed a decision', false],
+    ['2026-11-23T00:00:12Z', 'Max accepted the decision', false],
+    ['2026-11-23T00:22:31Z', 'Max added the decision to this thread', true],
+  ]);
+  // Put on the thread as it was published: no separate line.
+  const together = { ...decision, attachedAt: '2026-11-22T22:59:20Z', at: '2026-11-22T22:59:20Z' };
+  assert.equal(timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [together] }, teamWork: null }).filter(event => event.quiet).length, 0);
+});
+
+test("Chief's opening line goes when it restates the title, and joins the start line when it says more", () => {
+  const origin = { conversationId: null, at: '2026-11-22T22:48:00Z', by: 'Max' };
+  const line = text => ({ id: 'o', authorId: 'max', author: 'Max', text, at: '2026-11-22T22:48:01Z', operationId: 'delegate-thread:media' });
+  const written = { id: 'w', authorId: 'max', author: 'Max', text: 'Media on threads, changes and releases', at: '2026-11-22T22:50:00Z', operationId: 'web:1' };
+  const thread = messages => ({ id: 't', title: 'Media on threads, changes and releases', members, records: { artifacts: [] }, teamWork: null, origin, messages });
+  // The same words as the title, whatever the case or a closing stop: gone, and nothing joins the start line.
+  const same = thread([line('media on threads, changes and releases.'), written]);
+  assert.deepEqual(shownMessages(same, same.messages).map(message => message.id), ['w']);
+  assert.equal(timelineEvents(same)[0].opening, null);
+  // More than the title: it moves onto the start line.
+  const more = thread([line('Media on threads, changes and releases: images and short videos, one stored item.')]);
+  assert.deepEqual(shownMessages(more, more.messages), []);
+  assert.equal(timelineEvents(more)[0].opening, 'Media on threads, changes and releases: images and short videos, one stored item.');
+  // Without a start line to carry it, a line that says more stays a message.
+  const unplaced = { ...more, origin: null };
+  assert.deepEqual(shownMessages(unplaced, unplaced.messages).map(message => message.id), ['o']);
+  // A message a person wrote first is never dropped, even with the title's words.
+  const person = thread([written]);
+  assert.deepEqual(shownMessages(person, person.messages).map(message => message.id), ['w']);
+  assert.equal(openingMessage(person), null);
 });
