@@ -276,6 +276,17 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(held().await?, another, "nothing is replaced while it has time left");
         sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '10 days' WHERE id=$1")
             .bind(another).execute(&state.pool).await?;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id": project, "grant_id": theirs}]).to_string(),
+            );
+        }
+        handoff::renew(&state).await?;
+        assert_eq!(held().await?, another, "a project the operator's setting names is not replaced");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
         handoff::renew(&state).await?;
         let next = held().await?;
         assert_ne!(next, another);
@@ -319,7 +330,6 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert!(matches!(turn_on(owner).await, Err(AppError::Conflict(_))));
         assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
-        handoff::renew(&state).await?;
         // The operator's hand-off is not running once its connection has ended.
         sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1")
             .bind(theirs).execute(&state.pool).await?;
@@ -333,7 +343,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Result<()> {
     use crate::agent_access_capacity_smoke::{sign_in, state};
-    studio_db::test_util::isolated("signals_handoff_reconnect", |pool| async move {
+    studio_db::test_util::isolated("signals_handoff_move", |pool| async move {
         let state = state(pool).await?;
         let member = sign_in(&state).await?;
         let (old, _) = member.connect().await?;
