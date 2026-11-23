@@ -99,28 +99,35 @@ whenever a change alters what one released component sends to or accepts from an
 remove one release later: `contracts/interfaces.json` never raises a `min` and a `max` in one change,
 and a `speaks` rises only after its provider's `max` is published.
 
-## Local sessions and the team's Supabuild
+## Local sessions and your Hamster instance
 
-Inside a Supabuild delivery sandbox or Chief's workspace, ignore this section and the
-local-dev-workflow skill: Supabuild already runs this loop there.
+Inside a Hamster OSS delivery sandbox or Chief's workspace, ignore this section and the
+hamster-oss skill: the instance already runs this loop there.
 
 A developer's own agent session (Claude Code, Codex or another client) on an oss-system
-branch applies [local-dev-workflow](.agents/skills/local-dev-workflow/SKILL.md), which
-is repository-local. At session start, read the team's Supabuild over MCP and say how
-many teammate messages wait; help connect it when it is missing, without blocking other
-work. Before writing code for a larger feature, look for the idea's thread
-(`threads?q=`), open changes and open proposals; stop and tell the developer when
-someone is actively on it, otherwise join the matching thread, or ask Chief to open one
-with no delivery sandbox and join that. Follow the guidance and terms the knowledge
-context returns, and stop before coding against an accepted decision. Save each lesson
-as its own note, raise real design choices as decision proposals, and close out by
-pushing the branch to Our Git (never GitHub) and raising it as a change on the thread.
-A thread is a record of one idea started from Chief, not an agent (accepted decision
-`6cbd22ee`), and delivery runs in a delivery sandbox; do not open a thread any other
-way. Claim notes remain only as a fallback for an instance without joins. Talk to the
-developer in plain words, never naming tools, paths or ids, and publish nothing without
-their go-ahead. Session hooks in `.claude/settings.json` and `.codex/hooks.json` prompt
-these steps and stay quiet when Supabuild is not connected.
+branch applies [hamster-oss](.agents/skills/hamster-oss/SKILL.md). It is the agent
+kit's skill (`apps/studio/agent-kit/`, the generic skill, hooks and client settings
+every instance serves), plus this repository's rules: run [pre-pr](.agents/skills/pre-pr/SKILL.md)
+before a push and push to Our Git, never GitHub. At session start, read the team's
+Hamster instance over MCP and say how many teammate messages wait; help connect it when
+it is missing, without blocking other work. Before writing code for a larger feature,
+look for the idea's thread (`threads?q=`), open changes and open proposals; stop and
+tell the developer when someone is actively on it, otherwise join the matching thread,
+or ask Chief to open one with no delivery sandbox and join that. Follow the guidance and
+terms the knowledge context returns, and stop before coding against an accepted
+decision. Save each lesson as its own note, raise real design choices as decision
+proposals, and close out by pushing the branch to Our Git and raising it as a change on
+the thread. A thread is a record of one idea started from Chief, not an agent (accepted
+decision `6cbd22ee`), and delivery runs in a delivery sandbox; do not open a thread any
+other way. Claim notes remain only as a fallback for an instance without joins. Talk to
+the developer in plain words, never naming tools, paths or ids, call the product Hamster
+OSS, and publish nothing without their go-ahead. Session hooks in `.claude/settings.json`
+and `.codex/hooks.json` run the kit's `hooks.py` with `--project-hook`: they prompt these
+steps, stay quiet when the instance is not connected or in delivery, and give way to the
+user-level agent kit when it is installed. The work folder is `.hamster-oss/` (an older
+`.supabuild/` still works); `HAMSTER_OSS_LOCAL_DEV=off` silences the hooks. Edit the
+skill and hooks in `apps/studio/agent-kit/` and keep them generic; test them with
+`python3 -I apps/studio/agent-kit/scripts/hooks_test.py`.
 
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
 change, and use the affected local checks. Follow the user's authorized workflow

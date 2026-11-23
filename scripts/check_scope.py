@@ -137,6 +137,11 @@ def ignored(path):
         return False
     if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/', '.codex/')):
         return True
+    # The agent kit's skill, hooks and client settings: contributor and user files that
+    # no job compiles yet. When Studio embeds them (agent-kit step 2), classify them
+    # with the Studio jobs instead.
+    if under(path, 'apps/studio/agent-kit'):
+        return True
     return path.startswith('.github/') and path != '.github/workflows/check.yml'
 
 

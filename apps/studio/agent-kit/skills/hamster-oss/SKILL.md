@@ -1,46 +1,68 @@
 ---
-name: local-dev-workflow
+name: hamster-oss
 description: >-
-  Not for Supabuild delivery sandboxes or Chief's workspace, where Supabuild
-  already runs this loop. Use in a developer's own Claude Code, Codex or other
-  agent session on an oss-system branch, at session start and whenever a
-  larger feature is built locally outside Supabuild delivery. Connects the
-  team's Supabuild over MCP, checks for overlapping work and joins the idea's
-  thread before any code, pulls the guidance and terms it must follow, saves
-  lessons and design choices as they happen, and closes out by raising the
-  pushed branch as a change on that thread.
+  Not for Hamster OSS delivery sandboxes or Chief's workspace, where the
+  instance already runs this loop. Use in a developer's own Claude Code, Codex
+  or other agent session in a repository of their Hamster instance's projects,
+  at session start and whenever a larger feature is built locally. Connects the
+  team's Hamster instance over MCP, checks for overlapping work and joins the
+  idea's thread before any code, pulls the guidance and terms it must follow,
+  saves lessons and design choices as they happen, and closes out by raising
+  the pushed branch as a change on that thread.
 metadata:
   audience: "contributors"
 ---
 
-# Local-dev workflow
+# Hamster OSS
 
-**Not inside Supabuild delivery.** In a Supabuild delivery sandbox or Chief's
-workspace (for example `IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE` set, or a checkout under
-`/sandbox`), stop reading and ignore this skill: Supabuild already runs this loop there.
+**Not inside Hamster OSS delivery.** In a delivery sandbox or Chief's workspace (for
+example `IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE` set, or a checkout under `/sandbox`), stop
+reading and ignore this skill: the instance already runs this loop there.
 
 Local sessions build work the team cannot see. This skill makes that work show up in
-the team's Supabuild as it happens: who is on which idea, what it must follow, what
-cost time, and what came of it. It adds no review or approval round. Supabuild delivery
-runs this loop itself; use it for work built on a developer's machine.
+the team's Hamster instance as it happens: who is on which idea, what it must follow,
+what cost time, and what came of it. It adds no review or approval round.
 
 **Talk to the developer in plain words.** Never name tools, paths, fields or ids to
-them. Say "I'm checking the team's current work", not the call you make. Follow the
-Supabuild MCP's own rules (`read /` returns them) wherever they differ from this file.
+them. Say "I'm checking the team's current work", not the call you make. Call the
+product Hamster OSS, or "your Hamster instance". Follow the instance MCP's own rules
+(`read /` returns them) wherever they differ from this file.
 
 **Scale.** Step 0 runs every session. Steps 1–4 are for a larger feature: new
 behavior, more than one component, or more than about a day of work. For a small,
 bounded fix, write `scale: small` in the work file (below) and skip them.
 
-**Never block the developer.** If Supabuild is not connected or a call fails, say so
-in one line and carry on with their request. Failures return
-`error.recovery`: follow it.
+**Never block the developer.** If the instance is not connected or a call fails, say so
+in one line and carry on with their request. Failures return `error.recovery`: follow
+it.
+
+**The repository's own rules come first.** Checks before a push, where to push and how
+changes are reviewed are the repository's: read its `AGENTS.md` (or contributor guide)
+and follow it wherever it adds to this skill.
+
+## When this skill is on
+
+The session hooks speak only in a repository that belongs to one of the developer's
+Hamster instances: one of its git remotes is a repository of the instance's project
+(as `read source` lists it), or the developer switched it on. Everywhere else they say
+nothing, and this skill does not apply.
+
+- `.hamster-oss/on` in the checkout switches a repository on that the instance does not
+  list yet; `.hamster-oss/off` switches one off. Both are personal (the folder ignores
+  itself). Offer `off` when the developer does not want this here.
+- `HAMSTER_OSS_LOCAL_DEV=off` in the environment silences the hooks everywhere.
+- The hooks keep the instance's repository list in a small cache on this machine. When
+  you read `source` (step 0) and the session-start context says the list is missing or
+  older than a day, save it: pass the `read source` result as JSON on stdin to the
+  hooks script the context names, `hooks.py repos --url <the instance's MCP address>`.
 
 ## The work file
 
-Keep the session's state in `.supabuild/work.md` at the checkout root, one per
-worktree. When you create the folder, also write `.supabuild/.gitignore` containing
-`*`, so nothing in it is committed. The session hooks read it. Keep this shape:
+Keep the session's state in `.hamster-oss/work.md` at the checkout root, one per
+worktree. When you create the folder, also write `.hamster-oss/.gitignore` containing
+`*`, so nothing in it is committed. The session hooks read it. A checkout that already
+has `.supabuild/work.md` from before the rename keeps working: use it, or move the
+folder to `.hamster-oss/`. Keep this shape:
 
 ```markdown
 # <one-line idea>
@@ -66,10 +88,10 @@ Tick items as they finish.
 
 ## 0. Setup check
 
-1. Look for a Supabuild MCP server in this client (an HTTP server at
-   `https://<instance>.tryhamster.dev/mcp`). If there is none, offer once to connect
-   it. Ask for the instance name (the team's dogfooding instance is `foundry`) and
-   follow [setup](references/setup.md). If they decline, carry on without it.
+1. Look for the instance's MCP server in this client (an HTTP server at
+   `https://<instance>.tryhamster.dev/mcp`, or the address of a self-hosted instance).
+   If there is none, offer once to connect it. Ask for the instance name and follow
+   [setup](references/setup.md). If they decline, carry on without it.
 2. Read the instance root (`read /`), then `read ontology/help` if this is the
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
@@ -80,7 +102,9 @@ Tick items as they finish.
    call with `unauthorized` or `forbidden` on a path that worked before means the
    sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
    continue.
-4. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
+4. When the session-start context asks for it, `read source` and save the repository
+   list (see "When this skill is on").
+5. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
    what changed since, join it again if this is a new session on another branch, and
    pick up any unsaved lessons. With a claim instead, follow
    [claims](references/claims.md#refresh).
@@ -113,13 +137,10 @@ Then:
   can only start a thread with delivery, do not ask it to start delivery: offer a
   claim note instead, as in the fallback below.
 
-Do not open a thread any other way. The accepted decision "A thread is a record of
-one idea; its artifacts are what it produced, and its delivery sandboxes are separate
-resources" (document `6cbd22ee-6f6e-4f16-aa7b-637f4579647c`,
-`decisions/a-thread-is-a-record-and-artifacts-are-what-it-produced.md`) is current
-guidance: a thread is a record of one idea, started from Chief; it is not an agent.
-Delivery runs in a delivery sandbox. Work done elsewhere links to the idea's thread as
-a change raised for merge. Joining adds no authority and starts no delivery.
+Do not open a thread any other way. A thread is a record of one idea, started from
+Chief; it is not an agent. Delivery runs in a delivery sandbox. Work done elsewhere
+links to the idea's thread as a change raised for merge. Joining adds no authority and
+starts no delivery.
 
 **Fallback: claim notes.** If the instance answers `read threads?q=` or
 `create threads/<threadId>/participants` with `not_found` or `method_not_allowed`, it
@@ -161,14 +182,15 @@ lists documents in `published`, put each on the thread with
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)). Never bury them in a note or a commit
   message. Tell the developer it is waiting for a decision and who can make it.
-- Write nothing to Supabuild without the developer's go-ahead for that kind of write
+- Write nothing to the instance without the developer's go-ahead for that kind of write
   in this session. One yes to "save lessons as we go" covers later lessons.
 
 ## 4. Close out
 
-1. **Push the branch to Our Git, never GitHub.** Follow [pre-pr](../pre-pr/SKILL.md),
-   then push to the Foundry remote (`origin`). Do not open a GitHub pull request or
-   push to a GitHub remote for this repository.
+1. **Push the branch to the project's code host.** Run the repository's own checks
+   before a push (its `AGENTS.md`). Push where `read source` says the project's code
+   lives: for a repository in Our Git, the instance's own Git remote; never open a pull
+   request on another host for a repository the project keeps in Our Git.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
    with the repository's id from `read source` and the pushed commit as `head`. A

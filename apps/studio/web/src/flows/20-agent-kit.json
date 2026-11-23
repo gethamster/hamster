@@ -1,0 +1,298 @@
+{
+  "id": "agent-kit",
+  "title": "Set up your coding agents with your Hamster instance's agent kit",
+  "story": "Priya installs the agent kit her Hamster instance serves into her own Claude Code and Codex; their sessions then check in with the instance in her project's repositories and nowhere else.",
+  "done": {
+    "given": "Priya has a Hamster instance with project repositories and Claude Code or Codex on her own computer",
+    "when": "her agent installs the agent kit once and she codes in several repositories",
+    "then": "sessions in her project's repositories follow the hamster-oss skill with her instance, every other repository and every delivery sandbox stays silent, and a newer kit is offered once",
+    "falsifier": "A hook speaks in an unrelated repository or a delivery sandbox, stays silent in a project repository, speaks twice in one session start, or the install writes before she agrees"
+  },
+  "steps": [
+    {
+      "id": "offer-the-kit-in-onboarding",
+      "label": "Offer the kit",
+      "title": "Onboarding offers to set up her coding agents",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The account MCP's start guide offers the agent kit once, after the instance MCP is connected, and hands over to the instance's own install steps."
+        }
+      ],
+      "given": "Priya is signing up through her agent, and her instance is ready and connected",
+      "when": "the onboarding reaches its end, or her prompt's optional line asked for it",
+      "then": "her agent offers once to set up Claude Code or Codex on this computer, or says she can ask for it later",
+      "falsifier": "The offer repeats, comes before the instance is connected, or blocks the rest of onboarding"
+    },
+    {
+      "id": "install-the-kit-at-user-level",
+      "label": "Install the kit",
+      "title": "Her agent installs the kit her instance serves, once per machine",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The instance serves its agent kit with a manifest and hash, and read agent-kit returns the install steps for Claude Code and Codex."
+        }
+      ],
+      "given": "Priya said yes and Claude Code or Codex is on her computer",
+      "when": "her agent fetches the kit from her instance and installs it",
+      "then": "after one confirmation of what will be written, Claude Code has the hamster-oss plugin, Codex has the hamster-oss skill and two user hooks, and doctor reports the kit ready",
+      "falsifier": "Anything is written before her yes, the bundle's hash is not checked, or her own Codex hooks are changed"
+    },
+    {
+      "id": "hooks-speak-in-a-project-repository",
+      "label": "On in project",
+      "title": "Sessions in her project's repositories check in with the instance",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "In a repository whose git remote is one of the instance's project repositories, the session-start hook tells the agent to follow the hamster-oss skill with that instance."
+        }
+      ],
+      "given": "The kit is installed and her instance's repository list is saved on this machine",
+      "when": "she starts a session in a checkout of one of her project's repositories",
+      "then": "the agent is told to read the instance root first, report waiting teammate messages and look for the idea's thread before code",
+      "falsifier": "The hook is silent in a project repository, or names the product other than Hamster OSS"
+    },
+    {
+      "id": "hooks-stay-silent-elsewhere",
+      "label": "Silent elsewhere",
+      "title": "Every other repository stays silent",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "In a repository that is not one of the instance's project repositories, and not switched on by hand, both hooks print nothing."
+        }
+      ],
+      "given": "The kit is installed",
+      "when": "she starts a session in an unrelated repository, or one she switched off",
+      "then": "neither hook adds anything, and nothing is written into that repository",
+      "falsifier": "A hook speaks, nags or writes a work folder in a repository that is not her project's"
+    },
+    {
+      "id": "hooks-stay-silent-in-delivery",
+      "label": "Silent in delivery",
+      "title": "Delivery sandboxes and Chief's workspace stay silent",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "With a delivery sandbox's signals (IS_SANDBOX=1, SYSTEM_AGENT_ROLE or its marker files), both hooks print nothing, even in a project repository."
+        }
+      ],
+      "given": "A coding session runs inside a delivery sandbox on a project repository",
+      "when": "the session starts and ends a turn",
+      "then": "neither hook adds anything, because the instance already runs this loop there",
+      "falsifier": "A hook speaks inside a delivery sandbox or Chief's workspace"
+    },
+    {
+      "id": "one-voice-where-the-repository-ships-hooks",
+      "label": "One voice",
+      "title": "A repository that ships the hooks itself does not prompt twice",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A repository's own copy of the hooks runs with --project-hook and stays quiet when the user-level kit is installed for that client."
+        }
+      ],
+      "given": "Priya works in a project repository that also ships the hamster-oss hooks, with the kit installed",
+      "when": "a session starts",
+      "then": "exactly one hook adds the context, and without the kit the repository's own hook still does",
+      "falsifier": "The session start carries the context twice, or none at all"
+    },
+    {
+      "id": "a-newer-kit-is-offered-once",
+      "label": "Offer update",
+      "title": "A newer kit is offered once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The session-start hook checks the instance's kit manifest at most once a day and asks the agent to offer the update once when it is newer."
+        }
+      ],
+      "given": "Her instance was updated and serves a newer kit",
+      "when": "she starts a session in a project repository",
+      "then": "the agent offers the update once and reruns the instance's install steps on her yes",
+      "falsifier": "The check runs on every session, fails the session when the instance is unreachable, or the offer repeats"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "install-the-kit-at-user-level",
+        "title": "The kit built for the instance installs into a clean profile for Claude Code and Codex; doctor reports it ready",
+        "given": "A clean user profile on a Mac (a fresh HOME with only the login keychain linked), with Claude Code and Codex installed; the kit built from the branch for the instance, because the instance does not serve it yet",
+        "when": "the kit's install command runs for Claude Code, then for Codex",
+        "then": "Claude Code added the hamster-oss marketplace from the kit folder and installed hamster-oss@hamster-oss at user scope, enabled; Codex got the skill in the user skills folder and two kit hooks merged into its user hooks file; doctor answered ok for both, with 10 project repositories saved from the instance's read source and the test checkout switched on as a project repository",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "Claude Code",
+              "title": "Install the agent kit",
+              "elements": [
+                "build_kit.py --mcp-url https://tessera.tryhamster.dev/mcp → version live+3d75f08a, 20 files",
+                "install --client claude → Successfully added marketplace: hamster-oss; Successfully installed plugin: hamster-oss@hamster-oss (scope: user)",
+                "claude plugin list → hamster-oss@hamster-oss, Version live+3d75f08a, Status enabled",
+                "install --client codex → skill in the user skills folder; 2 hooks in the user hooks file",
+                "doctor → ok: true, instances: 1 with 10 repositories, here: on (project), MCP server tessera"
+              ],
+              "actions": [
+                "hooks.py install",
+                "hooks.py doctor"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "departs": "The kit was built locally and installed by its own command instead of fetched from the instance through read agent-kit, which is not built yet.",
+        "setup": "The instance's repository list was saved from an earlier read source result instead of by the installing agent.",
+        "who": "Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "hooks-speak-in-a-project-repository",
+        "title": "Claude Code and Codex sessions in a project repository get the hamster-oss context",
+        "given": "The clean profile with the kit installed and the instance's MCP server configured (not signed in); a test checkout whose origin is the project's Our Git repository tesseralabs/tessera-app",
+        "when": "a real non-interactive session starts in that checkout",
+        "then": "Claude Code's SessionStart hook answered with context starting \"Hamster instance 'tessera' is configured for this session (MCP server 'tessera'). Follow the hamster-oss skill\", and the session quoted that sentence back; Codex ran the same hook and put the same context in as a developer message, per its session transcript; with three changed files and no work file, the stop hook blocked once asking whether this is a larger feature",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "The session's answer",
+              "elements": [
+                "Asked: Do not call any tools. If a SessionStart hook added context to this session, reply with the first sentence of that context, quoted exactly. If none did, reply exactly: NO HOOK CONTEXT.",
+                "Answered: \"Hamster instance 'tessera' is configured for this session (MCP server 'tessera').\""
+              ],
+              "actions": [
+                "claude -p"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Hook events",
+              "elements": [
+                "SessionStart (hamster-oss plugin) → additionalContext: Hamster instance 'tessera' is configured … Follow the hamster-oss skill …",
+                "Stop → decision block: This branch changes 4 files but has no thread or work file. … record 'scale: small' in .hamster-oss/work.md",
+                "Codex session transcript: developer message \"Hamster instance 'tessera' is configured for this session …\""
+              ],
+              "actions": [
+                "claude -p",
+                "codex exec"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "departs": null,
+        "note": "Codex's model answered NO HOOK CONTEXT to the same question although its transcript shows the hook's context as a developer message; Codex hooks ran with --dangerously-bypass-hook-trust standing in for the person's approval in /hooks.",
+        "who": "Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "hooks-stay-silent-elsewhere",
+        "title": "An unrelated repository and a switched-off one get nothing",
+        "given": "The same clean profile; a test checkout whose origin is an unrelated GitHub repository, and the project checkout with .hamster-oss/off",
+        "when": "a real non-interactive session starts in each",
+        "then": "both hooks ran and returned no output; Claude Code answered NO HOOK CONTEXT in both; the Codex transcript for the unrelated checkout holds no Hamster context",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "The session's answer",
+              "elements": [
+                "Asked: Do not call any tools. If a SessionStart hook added context to this session, reply with the first sentence of that context, quoted exactly. If none did, reply exactly: NO HOOK CONTEXT.",
+                "Answered: NO HOOK CONTEXT."
+              ],
+              "actions": [
+                "claude -p"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "departs": null,
+        "who": "Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "hooks-stay-silent-in-delivery",
+        "title": "With delivery signals both hooks are silent in a project repository",
+        "given": "The project checkout in the clean profile, with IS_SANDBOX=1, then SYSTEM_AGENT_ROLE=delivery, in the session's environment",
+        "when": "a real non-interactive session starts",
+        "then": "both hooks ran and returned no output; Claude Code answered NO HOOK CONTEXT each time; the Codex transcript with IS_SANDBOX=1 holds no Hamster context",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Delivery signals",
+              "elements": [
+                "IS_SANDBOX=1 → SessionStart: no output, exit 0; Stop: no output",
+                "SYSTEM_AGENT_ROLE=delivery → SessionStart: no output, exit 0; Stop: no output",
+                "Reply: NO HOOK CONTEXT."
+              ],
+              "actions": [
+                "claude -p",
+                "codex exec"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "departs": null,
+        "setup": "The delivery sandbox was stood in for by its environment signals on this computer, not a real delivery sandbox.",
+        "who": "Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "one-voice-where-the-repository-ships-hooks",
+        "title": "In a checkout that ships the hooks, the plugin speaks and the repository's own hook stays quiet",
+        "given": "The clean profile with the kit installed for Claude Code; a checkout of the branch, whose project settings run the same hooks with --project-hook",
+        "when": "a real non-interactive session starts in that checkout",
+        "then": "two SessionStart hooks ran; one (the plugin's) returned the hamster-oss context, the other returned nothing; the session quoted the context's first sentence once",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Two hooks, one voice",
+              "elements": [
+                "SessionStart (hamster-oss plugin) → Hamster instance 'tessera' is configured …",
+                "SessionStart (project, --project-hook) → no output",
+                "Stop × 2 → no output"
+              ],
+              "actions": [
+                "claude -p"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "departs": null,
+        "who": "Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
+}

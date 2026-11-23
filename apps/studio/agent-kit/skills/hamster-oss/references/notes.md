@@ -137,6 +137,6 @@ What the record says, what the code does now (`path/to/file.rs:123`), what was
 verified and what is only suspected.
 ```
 
-A term cannot be changed from here; Supabuild learns terms from conversations and
-code, and people correct them in Supabuild. Tell the developer which term looks
+A term cannot be changed from here; the instance learns terms from conversations and
+code, and people correct them in their Hamster instance. Tell the developer which term looks
 wrong so they can correct it there.

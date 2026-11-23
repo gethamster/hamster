@@ -59,7 +59,9 @@ class CheckScopeTest(unittest.TestCase):
             self.assertEqual(selected, {'agent_runtime'}, path)
 
     def test_contributor_agent_files_run_no_job(self):
-        selected, flags = jobs(['.agents/skills/local-dev-workflow/scripts/hooks.py',
+        selected, flags = jobs(['.agents/skills/hamster-oss/SKILL.md',
+                                'apps/studio/agent-kit/scripts/hooks.py',
+                                'apps/studio/agent-kit/claude/plugin/hooks/hooks.json',
                                 '.claude/settings.json', '.codex/hooks.json'])
         self.assertEqual(selected, set())
         self.assertFalse(flags['application'])
