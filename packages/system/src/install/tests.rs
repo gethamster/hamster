@@ -58,7 +58,7 @@ fn docker_install_is_refused_and_an_existing_one_stays_on_its_release() {
     )
     .unwrap();
     let before = fs::read(state.path().join("installation.json")).unwrap();
-    let state_dir = state.path().display().to_string();
+    let state_dir = state.path().canonicalize().unwrap().display().to_string();
     let again = run(&["install".into(), "--state-dir".into(), state_dir.clone()]).unwrap_err();
     assert!(again.to_string().contains(DOCKER_RETIRED), "{again:#}");
     assert_eq!(

@@ -194,6 +194,7 @@ pub fn wait(what: &str, mut ready: impl FnMut() -> bool) -> Result<()> {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(90) {
         if ready() {
+            eprintln!("    {what} ready: {:.1}s", started.elapsed().as_secs_f64());
             return Ok(());
         }
         thread::sleep(Duration::from_millis(500));
