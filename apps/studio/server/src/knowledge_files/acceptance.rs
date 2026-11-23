@@ -736,13 +736,56 @@ pub(crate) async fn propose(
         .find(|f| f.0 == input.file_id)
         .ok_or(AppError::NotFound)?;
     let concept = okf::parse(&file.2).map_err(invalid)?;
-    if concept.status.is_some_and(|s| s != Status::Proposed) {
-        return Err(AppError::Conflict(
+    match concept.status {
+        Some(Status::Proposed) => {
+            insert_proposal(
+                conn,
+                thread,
+                input.file_id,
+                input.revision,
+                project,
+                &concept,
+            )
+            .await
+        }
+        // Reference knowledge (a lesson, a result, a note) has no decision to wait for: it goes
+        // on the thread as one of its artifacts, as a member's published lesson does.
+        None => {
+            let first = super::thread::first_publication(state, project, input.file_id).await?;
+            super::thread::put_on_thread(
+                conn,
+                &authority,
+                thread,
+                super::thread::Placed {
+                    file: input.file_id,
+                    path: &file.1,
+                    head: input.revision,
+                    concept: &concept,
+                    sha256: file.3.sha256(),
+                    first: first.as_ref(),
+                    announce: true,
+                },
+            )
+            .await
+            .map(|_| ())
+        }
+        Some(_) => Err(AppError::Conflict(
             "Only a proposed record can be brought for review.".into(),
-        ));
+        )),
     }
+}
+
+/// Brings proposed file `file` at `revision` to `thread` for its decision.
+pub(crate) async fn insert_proposal(
+    conn: &mut Transaction<'_, Postgres>,
+    thread: Uuid,
+    file: Uuid,
+    revision: Uuid,
+    project: Uuid,
+    concept: &okf::Concept,
+) -> AppResult<()> {
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
-        .bind(thread).bind(input.file_id).bind(input.revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
+        .bind(thread).bind(file).bind(revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
     Ok(())
 }
 
@@ -783,6 +826,11 @@ pub(crate) async fn proposals(
         else {
             continue;
         };
+        // Reference knowledge brought here has no decision to wait for: it is the thread's
+        // artifact (`thread::place_reference_proposals` moves an older one there).
+        if okf::parse(&content).is_ok_and(|concept| concept.status.is_none()) {
+            continue;
+        }
         // When it was published, and when and by whom it was accepted, for the thread page's timeline.
         let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND action='accept' AND (revision=$2 OR accepted_at>=(SELECT min(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2)) ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
             .bind(project)

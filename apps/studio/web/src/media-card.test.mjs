@@ -19,6 +19,14 @@ test('one person\'s uploads within two minutes share a card placed at the newest
   assert.deepEqual(names(placed[1]), [['Shot c']]);
 });
 
+test('a timeline line between two uploads splits the card, so each sits at its own time', () => {
+  const placed = mediaCards([{ at: at(0) }], [item('a', 1), item('b', 2)], new Set(), [at(1, 30), null]);
+  assert.deepEqual(placed.map(names), [[['Shot a']], [['Shot b']]]);
+  assert.deepEqual(placed.map(entry => entry.at), [at(1), at(2)]);
+  // A line before both, or at the first upload's own time, keeps them together.
+  assert.equal(mediaCards([{ at: at(0) }], [item('a', 1), item('b', 2)], new Set(), [at(0, 30), at(1)]).length, 1);
+});
+
 test('another person\'s upload starts its own card', () => {
   const placed = mediaCards([], [item('a', 1), item('b', 1, { byId: ana, by: 'Ana', at: at(1, 10) }), item('c', 1, { at: at(1, 20) })]);
   assert.deepEqual(placed.map(p => p.card.by), ['Max', 'Ana', 'Max']);

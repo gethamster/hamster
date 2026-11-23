@@ -10,7 +10,7 @@ import { liveToastWith, noToast, toastGone, toastWith } from './toasts.mjs';
 const fixture = await createActivityFixture();
 let version = 0;
 const errors = [];
-const proposal = { fileId: 'guide', revision: 2, file: { path: 'docs/guide.md', content: 'Use the shared toast helper.' }, applicability: null, current: true };
+const proposal = { fileId: 'guide', revision: 2, file: { path: 'docs/guide.md', content: '---\ntype: decision\ntitle: Guide\nsupabuild:\n  status: proposed\n---\nUse the shared toast helper.' }, applicability: null, current: true };
 const snapshot = (options = {}, extra = {}) => ({ ...threadSnapshot({ version: ++version, ...options }), knowledgeProposals: [proposal],
   members: [{ id: 'owner', name: 'Owner', role: 'owner' }], ...extra });
 const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
