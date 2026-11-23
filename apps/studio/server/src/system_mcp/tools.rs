@@ -538,7 +538,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_RAISE,
             object(
-                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha()}),
+                json!({"threadId":uuid(),"repositoryId":uuid(),"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200}}),
                 &[
                     "threadId",
                     "repositoryId",

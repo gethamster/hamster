@@ -853,6 +853,7 @@ pub(super) static ROUTES: [Route; 107] = [
             Query::Text("repository", "repositoryId"),
             Query::Text("branch", "branch"),
             HEAD,
+            Query::Text("title", "title"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],

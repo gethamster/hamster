@@ -108,11 +108,12 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["attachedBy"] = json!(story.get::<Option<String>, _>("attached_by"));
                 // A document put on the thread is dated by its own history: when and by whom it
                 // was first published, and separately when it was put here (`attachedAt`). The
-                // audit event keeps the first; one put here before it did reads the history.
+                // attach event keeps the first (`knowledge_files::thread::ATTACHED`); one put
+                // here before it did is filled once at start (`keep_first_publications`).
                 let attached_at =
                     story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("attached_at");
                 if let Some(attached_at) = attached_at {
-                    let kept = story
+                    let first = story
                         .get::<Option<String>, _>("published_at")
                         .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
                         .map(|at| {
@@ -123,16 +124,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                                     .unwrap_or_default(),
                             )
                         });
-                    let first = match (kept, row.get::<Option<Uuid>, _>("project_id")) {
-                        (Some(kept), _) => Some(kept),
-                        (None, Some(project)) => crate::knowledge_files::thread::first_publication(state, project, doc_id)
-                            .await
-                            .unwrap_or_else(|error| {
-                                tracing::warn!(%doc_id, %error, "A thread document's first publication could not be read");
-                                None
-                            }),
-                        (None, None) => None,
-                    };
                     doc["attachedAt"] = json!(attached_at);
                     if let Some((at, by)) = first {
                         doc["publishedAt"] = json!(at);

@@ -357,6 +357,13 @@ async fn serve() -> anyhow::Result<()> {
     let member_emails = tokio::spawn(crate::auth::email_verification::heal_at_startup(
         state.clone(),
     ));
+    // Changes and thread documents recorded before Studio kept what the thread page shows of
+    // them (counts and subject, first publication) get it once, so no thread read reads Git or
+    // published history for them.
+    let change_counts = tokio::spawn(crate::source::keep_change_counts(state.clone()));
+    let first_publications = tokio::spawn(crate::knowledge_files::thread::keep_first_publications(
+        state.clone(),
+    ));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
@@ -428,6 +435,8 @@ async fn serve() -> anyhow::Result<()> {
         child.abort();
     }
     member_emails.abort();
+    change_counts.abort();
+    first_publications.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

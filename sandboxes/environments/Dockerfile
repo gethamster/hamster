@@ -356,8 +356,12 @@ RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /usr/local/bin/
-COPY --from=tools /tools/cursor-agent /opt/cursor-agent
-RUN ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
+# Under /usr, not /opt: the thread policy's Landlock read list (/bin /usr /lib /etc ...)
+# does not include /opt, so a CLI there cannot be run inside a thread.
+COPY --from=tools /tools/cursor-agent /usr/local/lib/cursor-agent
+RUN ln -s /usr/local/lib/cursor-agent/cursor-agent /usr/local/bin/cursor-agent \
+ && for f in /usr/local/bin/*; do t=$(readlink -f "$f"); case "$t" in /usr/*|/bin/*|/lib/*|/etc/*) ;; \
+      *) echo "$f resolves to $t, outside the thread policy's read list" >&2; exit 1 ;; esac; done
 
 FROM thread-minion-base AS thread-minion
 COPY --from=thread-minion-system / /

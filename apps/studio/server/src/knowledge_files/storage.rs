@@ -23,6 +23,19 @@ struct Configuration {
 type Store = Mutex<Option<(Configuration, Storage)>>;
 static STORE: OnceLock<Store> = OnceLock::new();
 
+/// Objects already read and checked, by store, key, version and digest. A published version
+/// never changes, so a kept copy is the object: the thread page, polled every few seconds,
+/// reads the same manifests and documents from memory.
+#[derive(Default)]
+struct Read {
+    objects: std::collections::HashMap<(String, String, String, String), Arc<[u8]>>,
+    bytes: usize,
+}
+static READ: OnceLock<Mutex<Read>> = OnceLock::new();
+/// How many bytes `READ` keeps before it is cleared whole, and the largest object it keeps.
+const READ_LIMIT: usize = 64 * 1024 * 1024;
+const READ_OBJECT_LIMIT: usize = 2 * 1024 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectRef {
@@ -125,6 +138,36 @@ impl Storage {
                 "Published storage identity differs from configured store.".into(),
             ));
         }
+        let key = (
+            reference.store.clone(),
+            reference.key.clone(),
+            reference.version.clone(),
+            reference.sha256.clone(),
+        );
+        let read = READ.get_or_init(Default::default);
+        if let Some(bytes) = read
+            .lock()
+            .ok()
+            .and_then(|read| read.objects.get(&key).cloned())
+        {
+            return Ok(bytes.to_vec());
+        }
+        let bytes = self.read_stored(reference).await?;
+        if bytes.len() <= READ_OBJECT_LIMIT
+            && let Ok(mut read) = read.lock()
+        {
+            // ponytail: cleared whole when full, as the live branch keep is.
+            if read.bytes + bytes.len() > READ_LIMIT {
+                *read = Read::default();
+            }
+            read.bytes += bytes.len();
+            read.objects.insert(key, Arc::from(bytes.as_slice()));
+        }
+        Ok(bytes)
+    }
+
+    /// `read` from the store itself, checked against the reference's digest.
+    async fn read_stored(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         let result = self
             .store
             .get_opts(
