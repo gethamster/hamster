@@ -1016,7 +1016,9 @@ async fn record_revisions(
             .bind(file.id.to_string())
             .fetch_one(&mut **tx)
             .await?;
-        let title = okf::parse(&file.content).map(|c| c.title).unwrap_or_default();
+        let title = okf::parse(&file.content)
+            .map(|c| c.title)
+            .unwrap_or_default();
         let mut data = conversation::what_changed(&old.2, &file.content);
         data["from"] = json!(earlier + 1);
         data["to"] = json!(earlier + 2);

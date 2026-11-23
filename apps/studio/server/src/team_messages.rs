@@ -104,7 +104,11 @@ pub(crate) async fn execute(
 async fn with_media(state: &AppState, grant: &Grant, mut result: Value) -> Value {
     fn collect(value: &Value, ids: &mut Vec<Uuid>) {
         if let Some(media) = value.get("mediaIds").and_then(Value::as_array) {
-            ids.extend(media.iter().filter_map(|id| id.as_str()?.parse::<Uuid>().ok()));
+            ids.extend(
+                media
+                    .iter()
+                    .filter_map(|id| id.as_str()?.parse::<Uuid>().ok()),
+            );
         }
         for key in ["messages", "replies"] {
             for item in value[key].as_array().into_iter().flatten() {
@@ -140,7 +144,10 @@ async fn with_media(state: &AppState, grant: &Grant, mut result: Value) -> Value
         return result;
     }
     match crate::thread_conversation::media_links(state, grant, &ids).await {
-        Ok(shown) => apply(&mut result, shown.as_array().map(Vec::as_slice).unwrap_or(&[])),
+        Ok(shown) => apply(
+            &mut result,
+            shown.as_array().map(Vec::as_slice).unwrap_or(&[]),
+        ),
         Err(error) => tracing::warn!(?error, "teammate message media links not issued"),
     }
     result
@@ -364,22 +371,30 @@ impl Reach {
         Some(if origin == "client" {
             (
                 "client_events",
-                format!("{name}'s agent subscribed to messages itself, so it hears of the message while it is running; otherwise {name} sees it the next time they use it."),
+                format!(
+                    "{name}'s agent subscribed to messages itself, so it hears of the message while it is running; otherwise {name} sees it the next time they use it."
+                ),
             )
         } else if host == "api.anthropic.com" && url.contains("/routines/") {
             (
                 "claude_routine",
-                format!("{name}'s updates go to a Claude routine: the message opens as a run of that routine, which {name} sees in their routines, not in their chat. {name} answers it the next time they use their agent."),
+                format!(
+                    "{name}'s updates go to a Claude routine: the message opens as a run of that routine, which {name} sees in their routines, not in their chat. {name} answers it the next time they use their agent."
+                ),
             )
         } else if host.ends_with("x.ai") || host.contains("grok") {
             (
                 "grok_automation",
-                format!("{name}'s updates go to a Grok automation, which tells {name} as it is set up to. {name} answers it the next time they use their agent."),
+                format!(
+                    "{name}'s updates go to a Grok automation, which tells {name} as it is set up to. {name} answers it the next time they use their agent."
+                ),
             )
         } else {
             (
                 "webhook",
-                format!("{name}'s updates go to a webhook at {host}; it shows the message as that receiver does. {name} answers it the next time they use their agent."),
+                format!(
+                    "{name}'s updates go to a webhook at {host}; it shows the message as that receiver does. {name} answers it the next time they use their agent."
+                ),
             )
         })
     }
@@ -575,7 +590,15 @@ async fn send(
         media,
     };
     if let Some(thread) = draft.thread {
-        on_thread(state, conn, grant, draft.project_id, thread, &draft.recipients).await?;
+        on_thread(
+            state,
+            conn,
+            grant,
+            draft.project_id,
+            thread,
+            &draft.recipients,
+        )
+        .await?;
     }
     deliver(conn, grant, draft).await
 }
@@ -629,7 +652,8 @@ async fn on_thread(
         .await
         .map_err(|_| {
             AppError::Invalid(
-                "You cannot read that thread, so the message cannot name it. Nothing was sent.".into(),
+                "You cannot read that thread, so the message cannot name it. Nothing was sent."
+                    .into(),
             )
         })?;
     let readers = state
@@ -722,10 +746,22 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
             },
         )
         .await?;
-        conversation::subscribe(conn, grant.org_id, thread, &[grant.actor_id], Reason::Posted)
-            .await?;
-        conversation::subscribe(conn, grant.org_id, thread, &draft.recipients, Reason::Addressed)
-            .await?;
+        conversation::subscribe(
+            conn,
+            grant.org_id,
+            thread,
+            &[grant.actor_id],
+            Reason::Posted,
+        )
+        .await?;
+        conversation::subscribe(
+            conn,
+            grant.org_id,
+            thread,
+            &draft.recipients,
+            Reason::Addressed,
+        )
+        .await?;
     }
     receipt(conn, grant, id, &draft.recipients, false).await
 }
@@ -884,7 +920,10 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
             "note": "This exchange shows on the thread's conversation to everyone who can read the thread."});
     }
     // Each reader's own links are added once the read is done (`with_media`).
-    if let Some(media) = row.get::<Option<Vec<Uuid>>, _>("media_ids").filter(|m| !m.is_empty()) {
+    if let Some(media) = row
+        .get::<Option<Vec<Uuid>>, _>("media_ids")
+        .filter(|m| !m.is_empty())
+    {
         message["mediaIds"] = json!(media);
     }
     if let Some(yours) = yours {
@@ -1069,14 +1108,34 @@ mod tests {
         };
         let landing = |r: Reach| r.landing().map(|(kind, _)| kind);
         assert_eq!(
-            landing(at("studio", "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire")),
+            landing(at(
+                "studio",
+                "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire"
+            )),
             Some("claude_routine")
         );
-        assert_eq!(landing(at("studio", "https://api.x.ai/hooks/1")), Some("grok_automation"));
-        assert_eq!(landing(at("client", "https://chatgpt.com/hook")), Some("client_events"));
-        assert_eq!(landing(at("studio", "https://hooks.example/1")), Some("webhook"));
+        assert_eq!(
+            landing(at("studio", "https://api.x.ai/hooks/1")),
+            Some("grok_automation")
+        );
+        assert_eq!(
+            landing(at("client", "https://chatgpt.com/hook")),
+            Some("client_events")
+        );
+        assert_eq!(
+            landing(at("studio", "https://hooks.example/1")),
+            Some("webhook")
+        );
         assert_eq!(landing(reach(true, false, false)), None);
-        let routine = at("studio", "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire");
-        assert!(routine.json()["tellSender"].as_str().unwrap().contains("not in their chat"));
+        let routine = at(
+            "studio",
+            "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire",
+        );
+        assert!(
+            routine.json()["tellSender"]
+                .as_str()
+                .unwrap()
+                .contains("not in their chat")
+        );
     }
 }

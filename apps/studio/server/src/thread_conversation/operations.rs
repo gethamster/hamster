@@ -85,13 +85,19 @@ async fn conversation(state: &AppState, grant: &Grant, input: Conversation) -> A
 
 /// The images entries show, as this reader sees them: `media` with links issued to them, and
 /// each `[media:<id>]` in a body replaced by its preview or a note that they cannot open it.
-async fn with_reader_media(state: &AppState, grant: &Grant, entries: &mut [Value]) -> AppResult<()> {
+async fn with_reader_media(
+    state: &AppState,
+    grant: &Grant,
+    entries: &mut [Value],
+) -> AppResult<()> {
     let mut ids: Vec<Uuid> = Vec::new();
     for entry in entries.iter() {
         let listed: Vec<Uuid> =
             serde_json::from_value(entry["data"]["mediaIds"].clone()).unwrap_or_default();
         ids.extend(listed);
-        ids.extend(super::marked_media(entry["body"].as_str().unwrap_or_default()));
+        ids.extend(super::marked_media(
+            entry["body"].as_str().unwrap_or_default(),
+        ));
     }
     ids.sort_unstable();
     ids.dedup();
@@ -103,7 +109,9 @@ async fn with_reader_media(state: &AppState, grant: &Grant, entries: &mut [Value
     for entry in entries.iter_mut() {
         let mut mine: Vec<Uuid> =
             serde_json::from_value(entry["data"]["mediaIds"].clone()).unwrap_or_default();
-        mine.extend(super::marked_media(entry["body"].as_str().unwrap_or_default()));
+        mine.extend(super::marked_media(
+            entry["body"].as_str().unwrap_or_default(),
+        ));
         if mine.is_empty() {
             continue;
         }
@@ -153,12 +161,8 @@ async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<V
     let mut entry = entry;
     // Images and videos it shows, with links issued to this reader.
     with_reader_media(state, grant, std::slice::from_mut(&mut entry)).await?;
-    entry["you"] = super::subscription(
-        &mut conn,
-        thread.unwrap_or_default(),
-        grant.actor_id,
-    )
-    .await?;
+    entry["you"] =
+        super::subscription(&mut conn, thread.unwrap_or_default(), grant.actor_id).await?;
     Ok(entry)
 }
 
@@ -168,10 +172,23 @@ async fn follow(state: &AppState, grant: &Grant, args: &Value, on: bool) -> AppR
     let thread = external_agents::target(state, grant, args, "threadId").await?;
     let mut tx = state.pool.begin().await?;
     if on {
-        super::subscribe(&mut tx, grant.org_id, thread, &[grant.actor_id], Reason::Subscribed)
-            .await?;
+        super::subscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            &[grant.actor_id],
+            Reason::Subscribed,
+        )
+        .await?;
     } else {
-        super::unsubscribe(&mut tx, grant.org_id, thread, grant.actor_id, "unsubscribed").await?;
+        super::unsubscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            grant.actor_id,
+            "unsubscribed",
+        )
+        .await?;
     }
     let you = super::subscription(&mut tx, thread, grant.actor_id).await?;
     tx.commit().await?;
@@ -252,13 +269,9 @@ async fn comment_document(
     grant: &Grant,
     input: CommentDocument,
 ) -> AppResult<Value> {
-    let read = crate::knowledge_files::execute(
-        state,
-        grant,
-        "knowledge.get",
-        &json!({"id": input.id}),
-    )
-    .await?;
+    let read =
+        crate::knowledge_files::execute(state, grant, "knowledge.get", &json!({"id": input.id}))
+            .await?;
     state
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "comment")
@@ -295,10 +308,17 @@ async fn comment_document(
     )
     .await?;
     if let Some(thread) = thread {
-        super::subscribe(&mut tx, grant.org_id, thread, &[grant.actor_id], Reason::Commented)
-            .await?;
+        super::subscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            &[grant.actor_id],
+            Reason::Commented,
+        )
+        .await?;
     }
-    let discussion = super::subject_entries(&mut tx, grant.org_id, Subject::Document(input.id)).await?;
+    let discussion =
+        super::subject_entries(&mut tx, grant.org_id, Subject::Document(input.id)).await?;
     tx.commit().await?;
     Ok(json!({"entryId": id, "documentId": input.id, "threadId": thread, "discussion": discussion}))
 }
@@ -317,23 +337,28 @@ async fn readable_change(
     grant: &Grant,
     change: &str,
 ) -> AppResult<(Value, Option<Uuid>, Option<Uuid>)> {
-    let read = crate::source::change_as_member(state, grant, change).await?;
+    let mut read = crate::source::change_as_member(state, grant, change).await?;
     let thread = read["threadId"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
-    let raiser: Option<Uuid> = match change
+    // A raised change is named by its own subject, as the thread's timeline names it.
+    let submission: Option<(Uuid, Option<String>)> = match change
         .strip_prefix("submission:")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(id) => {
-            sqlx::query_scalar("SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2")
-                .bind(id)
-                .bind(grant.project_id)
-                .fetch_optional(&state.pool)
-                .await?
-        }
+        Some(id) => sqlx::query_as(
+            "SELECT requested_by,file_stats->>'subject' FROM source_submissions WHERE id=$1 AND project_id=$2",
+        )
+        .bind(id)
+        .bind(grant.project_id)
+        .fetch_optional(&state.pool)
+        .await?,
         None => None,
     };
+    let raiser = submission.as_ref().map(|(by, _)| *by);
+    if let Some(subject) = submission.and_then(|(_, subject)| subject) {
+        read["title"] = json!(subject);
+    }
     Ok((read, thread, raiser))
 }
 
@@ -367,11 +392,20 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         },
     )
     .await?;
-    super::subscribe(&mut tx, grant.org_id, thread, &[grant.actor_id], Reason::Commented).await?;
+    super::subscribe(
+        &mut tx,
+        grant.org_id,
+        thread,
+        &[grant.actor_id],
+        Reason::Commented,
+    )
+    .await?;
     let discussion =
         super::subject_entries(&mut tx, grant.org_id, Subject::Change(&input.change_id)).await?;
     tx.commit().await?;
-    Ok(json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion}))
+    Ok(
+        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -411,7 +445,11 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
             "That teammate cannot read this change's thread. Nothing was asked. Use a memberId from read teammates who can read the thread.".into(),
         ));
     }
-    let note = input.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
     let id = super::record(
         &mut tx,
         Entry {
@@ -428,12 +466,28 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
         },
     )
     .await?;
-    super::subscribe(&mut tx, grant.org_id, thread, &[input.member_id], Reason::Reviewer).await?;
-    super::subscribe(&mut tx, grant.org_id, thread, &[grant.actor_id], Reason::Posted).await?;
+    super::subscribe(
+        &mut tx,
+        grant.org_id,
+        thread,
+        &[input.member_id],
+        Reason::Reviewer,
+    )
+    .await?;
+    super::subscribe(
+        &mut tx,
+        grant.org_id,
+        thread,
+        &[grant.actor_id],
+        Reason::Posted,
+    )
+    .await?;
     let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
     tx.commit().await?;
-    Ok(json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "reviewers": reviewers,
-        "note": "Asking for a review grants nothing: approving still needs Merge Git."}))
+    Ok(
+        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "reviewers": reviewers,
+        "note": "Asking for a review grants nothing: approving still needs Merge Git."}),
+    )
 }
 
 /// Who was asked to review a change, by whom and when, newest request per reviewer.
@@ -444,13 +498,19 @@ pub(crate) async fn reviewers(
 ) -> AppResult<Vec<Value>> {
     let entries = super::subject_entries(conn, org, Subject::Change(change)).await?;
     let mut out: Vec<Value> = Vec::new();
-    for entry in entries.iter().rev().filter(|e| e["kind"] == "review_requested") {
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|e| e["kind"] == "review_requested")
+    {
         for reviewer in entry["to"].as_array().into_iter().flatten() {
             if out.iter().any(|r| r["memberId"] == reviewer["memberId"]) {
                 continue;
             }
-            out.push(json!({"memberId": reviewer["memberId"], "name": reviewer["name"],
-                "askedBy": entry["by"], "at": entry["at"], "note": entry["body"]}));
+            out.push(
+                json!({"memberId": reviewer["memberId"], "name": reviewer["name"],
+                "askedBy": entry["by"], "at": entry["at"], "note": entry["body"]}),
+            );
         }
     }
     Ok(out)

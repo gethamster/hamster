@@ -192,9 +192,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
     {
         let mut conn = state.pool.acquire().await?;
-        result["conversation"] = json!(
-            crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?
-        );
+        result["conversation"] =
+            json!(crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?);
         result["following"] =
             crate::thread_conversation::subscription(&mut conn, id, actor).await?;
     }

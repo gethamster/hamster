@@ -102,7 +102,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     // A thread resource made by hand, with no thread record.
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(bare).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
-    state.authz.grant_owner_in_tx(&mut tx, org, bare, owner).await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, bare, owner)
+        .await?;
     tx.commit().await?;
     let grant = |actor: Uuid| Grant {
         id: Uuid::new_v4(),

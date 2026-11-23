@@ -648,8 +648,7 @@ async fn admit_external(
                 crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?
             );
             status["following"] =
-                crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id)
-                    .await?;
+                crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id).await?;
         }
         // What this member may do on the thread, so a client can tell before it writes:
         // `comment` lets them message it, `execute` lets them steer, retry or stop its work.

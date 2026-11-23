@@ -177,11 +177,7 @@ pub async fn unsubscribe(
 }
 
 /// Whether `member` follows `thread`, and why.
-pub async fn subscription(
-    conn: &mut PgConnection,
-    thread: Uuid,
-    member: Uuid,
-) -> AppResult<Value> {
+pub async fn subscription(conn: &mut PgConnection, thread: Uuid, member: Uuid) -> AppResult<Value> {
     let row: Option<(bool, String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT subscribed,reason,updated_at FROM thread_subscriptions WHERE thread_id=$1 AND member_id=$2",
     )
@@ -303,8 +299,12 @@ pub fn what_changed(old: &str, new: &str) -> Value {
     fn sections(text: &str) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = vec![(String::new(), String::new())];
         for line in text.lines() {
-            if line.starts_with('#') {
-                out.push((line.trim_start_matches('#').trim().to_owned(), String::new()));
+            // A level-one heading is the document's title, not a section.
+            if line.starts_with("##") {
+                out.push((
+                    line.trim_start_matches('#').trim().to_owned(),
+                    String::new(),
+                ));
             } else if let Some(last) = out.last_mut() {
                 last.1.push_str(line.trim_end());
                 last.1.push('\n');
@@ -331,7 +331,10 @@ pub fn what_changed(old: &str, new: &str) -> Value {
     let (old_sections, new_sections) = (sections(old), sections(new));
     let mut changed: Vec<String> = Vec::new();
     for (heading, text) in &new_sections {
-        let was = old_sections.iter().find(|(h, _)| h == heading).map(|(_, t)| t);
+        let was = old_sections
+            .iter()
+            .find(|(h, _)| h == heading)
+            .map(|(_, t)| t);
         if heading.is_empty() || was == Some(text) {
             continue;
         }
@@ -343,6 +346,14 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
     }
     changed.truncate(12);
+    let title = |text: &str| {
+        text.lines()
+            .find(|l| l.starts_with("# "))
+            .map(|l| l[2..].trim().to_owned())
+    };
+    if title(old) != title(new) {
+        changed.insert(0, "title".to_owned());
+    }
     let mut said = format!("{added} lines added, {removed} removed");
     if !changed.is_empty() {
         said.push_str(&format!("; changed: {}", changed.join(", ")));
@@ -362,13 +373,17 @@ pub async fn exchange(
         .bind(reference).bind(org).bind(actor)
         .fetch_optional(&state.pool).await?;
     if let Some((by, at, thread)) = message {
-        return Ok(json!({"kind": "message", "id": reference, "by": by, "at": at, "threadId": thread}));
+        return Ok(
+            json!({"kind": "message", "id": reference, "by": by, "at": at, "threadId": thread}),
+        );
     }
     let mut conn = state.pool.acquire().await?;
     if let Some((entry, Some(thread), _)) = entry(&mut conn, org, reference).await?
         && state.authz.check(actor, org, thread, "read").await.is_ok()
     {
-        return Ok(json!({"kind": "entry", "id": reference, "by": entry["by"]["name"], "at": entry["at"], "threadId": thread}));
+        return Ok(
+            json!({"kind": "entry", "id": reference, "by": entry["by"]["name"], "at": entry["at"], "threadId": thread}),
+        );
     }
     Err(AppError::Invalid(
         "respondsTo is not a message or conversation entry you can read. Nothing changed. Use a messageId from read messages or an entryId from read threads/<threadId>/conversation.".into(),
@@ -399,18 +414,22 @@ const MEDIA_MARK: &str = "[media:";
 /// replaced by `[media:<mediaId>]`, and the ids it referred to, in order, once each.
 pub fn media_references(body: &str) -> (String, Vec<Uuid>) {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?:https?://[^\s<>()\[\]]+)?/m/([0-9a-fA-F-]{36})/[A-Za-z]+/\d+/[A-Za-z0-9_\-]+")
-            .expect("media link pattern")
+        regex::Regex::new(
+            r"(?:https?://[^\s<>()\[\]]+)?/m/([0-9a-fA-F-]{36})/[A-Za-z]+/\d+/[A-Za-z0-9_\-]+",
+        )
+        .expect("media link pattern")
     });
     let mut ids = Vec::new();
-    let rewritten = LINK.replace_all(body, |found: &regex::Captures<'_>| match Uuid::parse_str(&found[1]) {
-        Ok(id) => {
-            if !ids.contains(&id) {
-                ids.push(id);
+    let rewritten = LINK.replace_all(body, |found: &regex::Captures<'_>| {
+        match Uuid::parse_str(&found[1]) {
+            Ok(id) => {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                format!("{MEDIA_MARK}{id}]")
             }
-            format!("{MEDIA_MARK}{id}]")
+            Err(_) => found[0].to_owned(),
         }
-        Err(_) => found[0].to_owned(),
     });
     (rewritten.into_owned(), ids)
 }
@@ -420,7 +439,9 @@ pub fn media_references(body: &str) -> (String, Vec<Uuid>) {
 pub fn inline_media(body: &str, shown: &[Value]) -> String {
     let mut out = body.to_owned();
     for item in shown {
-        let Some(id) = item["id"].as_str() else { continue };
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
         let mark = format!("{MEDIA_MARK}{id}]");
         if !out.contains(&mark) {
             continue;
@@ -438,7 +459,9 @@ pub fn inline_media(body: &str, shown: &[Value]) -> String {
 /// The ids a stored body refers to with `[media:<id>]`.
 pub fn marked_media(body: &str) -> Vec<Uuid> {
     body.match_indices(MEDIA_MARK)
-        .filter_map(|(at, _)| Uuid::parse_str(body.get(at + MEDIA_MARK.len()..at + MEDIA_MARK.len() + 36)?).ok())
+        .filter_map(|(at, _)| {
+            Uuid::parse_str(body.get(at + MEDIA_MARK.len()..at + MEDIA_MARK.len() + 36)?).ok()
+        })
         .collect()
 }
 
@@ -551,7 +574,9 @@ pub async fn entry(
 }
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
-/// recorded since they started following it, or addressed to them; never their own. Oldest first, at most `limit`, as (project, entry,
+/// recorded since they started following it, or addressed to them; never their own. A teammate
+/// message reaches its recipients as `message.updated`, which names the thread, so they do not
+/// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
 pub async fn changed(
     pool: &sqlx::PgPool,
@@ -565,6 +590,7 @@ pub async fn changed(
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
         WHERE e.org_id=$1 AND e.created_at>$2 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
@@ -780,36 +806,45 @@ mod tests {
     #[test]
     fn a_body_stores_media_by_id_and_shows_each_reader_their_own() {
         let id = uuid::Uuid::new_v4();
-        let body = format!("Look: https://foundry.example/m/{id}/preview/1764000000/abc_DEF-123 and again /m/{id}/original/1764000000/x");
+        let body = format!(
+            "Look: https://foundry.example/m/{id}/preview/1764000000/abc_DEF-123 and again /m/{id}/original/1764000000/x"
+        );
         let (stored, ids) = super::media_references(&body);
         assert_eq!(ids, [id]);
         assert_eq!(stored, format!("Look: [media:{id}] and again [media:{id}]"));
         assert!(!stored.contains("/m/"), "no link is stored: {stored}");
         assert_eq!(super::marked_media(&stored), [id, id]);
-        let mine = json!([{"id": id.to_string(), "caption": "Panel", "previewUrl": "https://s/m/mine"}]);
+        let mine =
+            json!([{"id": id.to_string(), "caption": "Panel", "previewUrl": "https://s/m/mine"}]);
         assert_eq!(
             super::inline_media(&stored, mine.as_array().unwrap()),
             "Look: ![Panel](https://s/m/mine) and again ![Panel](https://s/m/mine)"
         );
         let none = json!([{"id": id.to_string(), "caption": "Panel", "access": false}]);
-        assert!(super::inline_media(&stored, none.as_array().unwrap())
-            .contains("[Panel: you don't have access to this image]"));
+        assert!(
+            super::inline_media(&stored, none.as_array().unwrap())
+                .contains("[Panel: you don't have access to this image]")
+        );
     }
 
     #[test]
     fn a_revision_says_what_changed() {
-        let old = "# T\n\n## Decision\n1. Retry twice.\n\n## Options\nA\n";
-        let new = "# T\n\n## Decision\n1. Retry three times.\n\n## Options\nA\n";
+        let old = "# Twice\n\n## Decision\n1. Retry twice.\n\n## Options\nA\n";
+        let new = "# Thrice\n\n## Decision\n1. Retry three times.\n\n## Options\nA\n";
         let changed = super::what_changed(old, new);
-        assert_eq!(changed["linesAdded"], 1);
-        assert_eq!(changed["linesRemoved"], 1);
-        assert_eq!(changed["sections"], serde_json::json!(["Decision"]));
+        assert_eq!(changed["linesAdded"], 2);
+        assert_eq!(changed["linesRemoved"], 2);
+        assert_eq!(changed["sections"], serde_json::json!(["title", "Decision"]));
+        assert_eq!(changed["changed"], "2 lines added, 2 removed; changed: title, Decision");
     }
 
     #[test]
     fn entries_read_as_plain_attributed_lines() {
         let by = json!({"memberId": "a", "name": "Edwin"});
-        let line = |kind: &str, about: serde_json::Value, to: serde_json::Value, data: serde_json::Value| {
+        let line = |kind: &str,
+                    about: serde_json::Value,
+                    to: serde_json::Value,
+                    data: serde_json::Value| {
             summary(&json!({"kind": kind, "by": by, "about": about, "to": to, "data": data}))
         };
         assert_eq!(
@@ -817,21 +852,39 @@ mod tests {
             "Edwin messaged Max"
         );
         assert_eq!(
-            line("revision", json!({"kind": "document", "title": "Retry policy"}), json!([]),
-                json!({"from": 1, "to": 2, "respondsTo": {"by": "Max"}})),
+            line(
+                "revision",
+                json!({"kind": "document", "title": "Retry policy"}),
+                json!([]),
+                json!({"from": 1, "to": 2, "respondsTo": {"by": "Max"}})
+            ),
             "Edwin revised the proposal “Retry policy”: v1 → v2, answering Max"
         );
         assert_eq!(
-            line("review_requested", json!({"kind": "change", "title": "Fix retries"}),
-                json!([{"name": "Ana"}, {"name": "Max"}]), json!({})),
+            line(
+                "review_requested",
+                json!({"kind": "change", "title": "Fix retries"}),
+                json!([{"name": "Ana"}, {"name": "Max"}]),
+                json!({})
+            ),
             "Edwin asked Ana and Max to review the change “Fix retries”"
         );
         assert_eq!(
-            line("change", json!({"kind": "change", "title": "Fix"}), json!([]), json!({"state": "rejected"})),
+            line(
+                "change",
+                json!({"kind": "change", "title": "Fix"}),
+                json!([]),
+                json!({"state": "rejected"})
+            ),
             "Edwin rejected the change “Fix”"
         );
         assert_eq!(
-            line("proposal", json!({"kind": "document", "title": "T"}), json!([{"name": "Ana"}]), json!({})),
+            line(
+                "proposal",
+                json!({"kind": "document", "title": "T"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
             "Edwin brought the proposal “T” to the thread, waiting on Ana"
         );
     }

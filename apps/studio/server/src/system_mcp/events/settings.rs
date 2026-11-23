@@ -5,8 +5,8 @@
 //! grok.com automation takes no key: the signing secret its panel shows signs every event.
 //! Also serves `read help`: what this connection's client needs to receive events.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED,
-    store, sweep,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED, store,
+    sweep,
 };
 use crate::{
     AppState,

@@ -1889,7 +1889,13 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "changes.reviewers.add" => &["reviewers"],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],
-        "knowledge.get" => &["document", "receipts", "proposedBy", "discussion", "waitingOn"],
+        "knowledge.get" => &[
+            "document",
+            "receipts",
+            "proposedBy",
+            "discussion",
+            "waitingOn",
+        ],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],

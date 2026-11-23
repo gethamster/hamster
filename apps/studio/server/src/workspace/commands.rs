@@ -662,7 +662,17 @@ async fn mutate(
             // A member and a reviewer both hold the Contributor role on the thread, which
             // includes review and approve; `role` records how the thread lists them.
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
-            participant_entry(tx, org, id, actor, target, "participant_added", &c.operation_id, json!({"role": role})).await?;
+            participant_entry(
+                tx,
+                org,
+                id,
+                actor,
+                target,
+                "participant_added",
+                &c.operation_id,
+                json!({"role": role}),
+            )
+            .await?;
             crate::thread_conversation::subscribe(
                 tx,
                 org,
@@ -695,7 +705,17 @@ async fn mutate(
                 .bind(target)
                 .execute(&mut **tx)
                 .await?;
-            participant_entry(tx, org, id, actor, target, "participant_removed", &c.operation_id, json!({})).await?;
+            participant_entry(
+                tx,
+                org,
+                id,
+                actor,
+                target,
+                "participant_removed",
+                &c.operation_id,
+                json!({}),
+            )
+            .await?;
             // Removal is a record, not access control: it ends their following the thread.
             crate::thread_conversation::unsubscribe(tx, org, id, target, "removed").await?;
         }

@@ -20,8 +20,7 @@ const SESSION_EVENT: &str = "local_session";
 const REPOSITORY_MAX: usize = 200;
 const BRANCH_MAX: usize = 255;
 const NOTE_MAX: usize = 4000;
-const NO_RECORD: &str =
-    "This thread has no thread record, so it can't be joined. Ask Chief to start the thread, then join it.";
+const NO_RECORD: &str = "This thread has no thread record, so it can't be joined. Ask Chief to start the thread, then join it.";
 
 /// The session's own words, checked: an optional repository, branch and note.
 pub(crate) fn session(payload: &Value) -> AppResult<Value> {

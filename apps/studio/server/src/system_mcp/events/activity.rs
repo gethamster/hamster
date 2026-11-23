@@ -94,7 +94,9 @@ pub fn facts(
     let thread = data["threadId"].as_str().unwrap_or_default();
     let entry = data["entryId"].as_str().unwrap_or_default();
     let read = format!("threads/{thread}/conversation/{entry}");
-    let line = data["line"].as_str().unwrap_or("Something happened on a thread you follow");
+    let line = data["line"]
+        .as_str()
+        .unwrap_or("Something happened on a thread you follow");
     let addressed = data["to"]
         .as_array()
         .into_iter()
@@ -218,6 +220,23 @@ mod postgres {
         heard(callback)
     }
 
+    /// The summaries of the `message.updated` events a callback received.
+    fn messages(callback: &tests::Callback) -> Vec<String> {
+        callback
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, body, _)| body["name"] == super::super::MESSAGE_UPDATED)
+            .map(|(_, body, _)| {
+                body["data"]["summary"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
     /// The `thread.activity` events a callback received, as (change, summary).
     fn heard(callback: &tests::Callback) -> Vec<(String, String)> {
         callback
@@ -228,8 +247,14 @@ mod postgres {
             .filter(|(_, body, _)| body["name"] == THREAD_ACTIVITY)
             .map(|(_, body, _)| {
                 (
-                    body["data"]["change"].as_str().unwrap_or_default().to_owned(),
-                    body["data"]["summary"].as_str().unwrap_or_default().to_owned(),
+                    body["data"]["change"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    body["data"]["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                 )
             })
             .collect()
@@ -271,14 +296,26 @@ mod postgres {
         );
 
         // Starting follows; Bob follows by joining from a local session.
-        let you = run(&state, &ana, "threads.conversation", json!({"threadId": thread})).await;
+        let you = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         assert_eq!(you["you"]["subscribed"], true, "{you}");
         assert_eq!(you["you"]["reason"], "started", "{you}");
         run(&state, &bob, "threads.join", json!({"threadId": thread, "operationId": "join", "repository": "oss-system", "branch": "bob/retries"})).await;
 
         // Bob asks Ana on the thread; her reply carries the thread.
         let asked = run(&state, &bob, "messages.send", json!({"operationId": "ask", "memberId": ana.actor_id, "threadId": thread, "body": "Why retry twice, not three times?"})).await;
-        let read = run(&state, &ana, "messages.get", json!({"messageId": asked["messageId"]})).await;
+        let read = run(
+            &state,
+            &ana,
+            "messages.get",
+            json!({"messageId": asked["messageId"]}),
+        )
+        .await;
         assert_eq!(read["thread"]["threadId"], thread.as_str(), "{read}");
         run(&state, &ana, "messages.respond", json!({"operationId": "answer", "messageId": asked["messageId"], "body": "Two keeps the budget; three if Edwin agrees."})).await;
 
@@ -288,7 +325,13 @@ mod postgres {
         assert!(refused.is_err(), "{refused:?}");
 
         // Every reader of the thread sees the exchange, attributed, with its words.
-        let seen = run(&state, &cara, "threads.conversation", json!({"threadId": thread})).await;
+        let seen = run(
+            &state,
+            &cara,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         let lines: Vec<&str> = seen["conversation"]
             .as_array()
             .unwrap()
@@ -308,49 +351,120 @@ mod postgres {
             seen["conversation"][1]["body"], "Why retry twice, not three times?",
             "{seen}"
         );
-        assert_eq!(seen["you"]["subscribed"], false, "Cara does not follow: {seen}");
+        assert_eq!(
+            seen["you"]["subscribed"], false,
+            "Cara does not follow: {seen}"
+        );
         let thread_read = run(&state, &cara, "team.get", json!({"threadId": thread})).await;
-        assert_eq!(thread_read["conversation"].as_array().unwrap().len(), 3, "{thread_read}");
+        assert_eq!(
+            thread_read["conversation"].as_array().unwrap().len(),
+            3,
+            "{thread_read}"
+        );
 
+        // Cara follows by subscribing; Bob is not on the thread's people list yet.
+        run(
+            &state,
+            &cara,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "cara-follows"}),
+        )
+        .await;
         tests::sweep_and_settle(&state).await?;
-        let ana_heard = wait(&ana_hears, 2).await;
+        // Ana hears Bob's join on the thread; his message to her comes as message.updated, which
+        // names the thread, not twice. She never hears of her own reply.
+        let ana_heard = wait(&ana_hears, 1).await;
         assert_eq!(
-            ana_heard.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
-            ["joined", "message"],
-            "Ana hears Bob's join and his message, not her own reply: {ana_heard:?}"
+            ana_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["joined"],
+            "{ana_heard:?}"
         );
-        assert!(ana_heard[1].1.contains("(on a thread, for you)"), "{ana_heard:?}");
-        assert!(ana_heard[1].1.contains("Why retry twice"), "{ana_heard:?}");
-        let bob_heard = wait(&bob_hears, 1).await;
-        assert_eq!(
-            bob_heard.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
-            ["message"],
-            "Bob hears only Ana's reply: {bob_heard:?}"
+        let ana_messages = messages(&ana_hears);
+        assert_eq!(ana_messages.len(), 1, "{ana_messages:?}");
+        assert!(
+            ana_messages[0].contains("on the thread “Retry flaky deliveries”"),
+            "{ana_messages:?}"
         );
-        assert!(heard(&cara_hears).is_empty(), "Cara follows nothing");
+        // Bob hears Ana's reply once, as a message on the thread.
+        assert!(
+            wait(&bob_hears, 0).await.is_empty(),
+            "{:?}",
+            heard(&bob_hears)
+        );
+        assert_eq!(messages(&bob_hears).len(), 1, "{:?}", messages(&bob_hears));
+        // Cara followed after the exchange, so it does not arrive as news to her.
+        assert!(heard(&cara_hears).is_empty(), "{:?}", heard(&cara_hears));
 
-        // Ana stops following: Bob's next message to Cara reaches Cara, not Ana.
-        run(&state, &ana, "threads.unsubscribe", json!({"threadId": thread})).await;
+        // Ana stops following: Bob's next message to Cara reaches Cara, and Ana hears nothing.
+        run(
+            &state,
+            &ana,
+            "threads.unsubscribe",
+            json!({"threadId": thread}),
+        )
+        .await;
         run(&state, &bob, "messages.send", json!({"operationId": "fyi", "memberId": cara.actor_id, "threadId": thread, "body": "FYI the retry count is open."})).await;
-        // Acting on it again does not follow it again; Cara follows now that she was addressed.
         tests::sweep_and_settle(&state).await?;
-        assert_eq!(wait(&cara_hears, 1).await.len(), 1, "{:?}", heard(&cara_hears));
-        assert_eq!(heard(&ana_hears).len(), 2, "{:?}", heard(&ana_hears));
-        let cara_follows = run(&state, &cara, "threads.conversation", json!({"threadId": thread})).await;
-        assert_eq!(cara_follows["you"]["reason"], "addressed", "{cara_follows}");
+        assert_eq!(heard(&ana_hears).len(), 1, "{:?}", heard(&ana_hears));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            messages(&cara_hears).len(),
+            1,
+            "{:?}",
+            messages(&cara_hears)
+        );
+        assert!(heard(&cara_hears).is_empty(), "{:?}", heard(&cara_hears));
 
         // Removing a participant is a record on the thread and ends their following it.
-        run(&state, &ana, "threads.participants.remove", json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "remove-bob"})).await;
-        let after = run(&state, &bob, "threads.conversation", json!({"threadId": thread})).await;
+        run(
+            &state,
+            &ana,
+            "threads.participants.remove",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "remove-bob"}),
+        )
+        .await;
+        let after = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         assert_eq!(after["you"]["subscribed"], false, "{after}");
         assert_eq!(
             after["conversation"].as_array().unwrap().last().unwrap()["summary"],
             "Ana removed Bob from the thread",
             "{after}"
         );
+        // A follower hears who was removed.
+        tests::sweep_and_settle(&state).await?;
+        let cara_heard = wait(&cara_hears, 1).await;
+        assert_eq!(
+            cara_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["participant_removed"],
+            "{cara_heard:?}"
+        );
         // Subscribing is the member's own choice and follows it again.
-        run(&state, &bob, "threads.subscribe", json!({"threadId": thread, "operationId": "follow"})).await;
-        let again = run(&state, &bob, "threads.conversation", json!({"threadId": thread})).await;
+        run(
+            &state,
+            &bob,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "follow"}),
+        )
+        .await;
+        let again = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         assert_eq!(again["you"]["subscribed"], true, "{again}");
         Ok(())
     }
