@@ -38,12 +38,12 @@ impl LanguageModel for TimingModel {
         mut request: ModelRequest,
     ) -> adam::BoxFuture<'_, ModelResult<u64>> {
         super::earlier_files_as_names(&mut request);
-        super::confine_signals_model(&mut request);
+        super::confine_signals_model(&mut request, self.inner.provider());
         self.inner.count_input_tokens(request)
     }
     fn stream(&self, mut request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
         super::earlier_files_as_names(&mut request);
-        let confined = super::confine_signals_model(&mut request);
+        let confined = super::confine_signals_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
@@ -59,7 +59,7 @@ impl LanguageModel for TimingModel {
         ceiling: u64,
     ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
         super::earlier_files_as_names(&mut request);
-        let confined = super::confine_signals_model(&mut request);
+        let confined = super::confine_signals_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");

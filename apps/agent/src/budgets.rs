@@ -78,7 +78,7 @@ pub(crate) fn signals_discovery(auth: &adam_protocol::SessionAuthContext) -> boo
 
 /// The signed job only receives one bounded analysis. Removing tools from the
 /// request and their events from the response keeps the native sandbox read-only.
-fn confine_signals_model(request: &mut ModelRequest) -> bool {
+fn confine_signals_model(request: &mut ModelRequest, provider: &str) -> bool {
     let active = adam::context::load_context().ok().is_some_and(|context| {
         let guard = context.lock();
         guard.get(&SESSION_KEY).is_some_and(|session| {
@@ -91,22 +91,25 @@ fn confine_signals_model(request: &mut ModelRequest) -> bool {
         })
     });
     if active {
-        bound_signals_request(request);
+        bound_signals_request(request, provider);
     }
     active
 }
 
 /// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
-/// fits the 1,800 tokens it may write.
-fn bound_signals_request(request: &mut ModelRequest) {
+/// fits the 1,800 tokens it may write. Anthropic's budget-based models think for 4,096
+/// tokens at Low and refuse a thinking budget at or above the output limit, so there the
+/// analysis reasons at most at Minimal, a 1,024-token budget.
+fn bound_signals_request(request: &mut ModelRequest, provider: &str) {
     request.tools.clear();
     request.tool_choice = None;
     request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
-    if !matches!(
-        request.reasoning,
-        Some(adam::Reasoning::None | adam::Reasoning::Minimal | adam::Reasoning::Low)
-    ) {
-        request.reasoning = Some(adam::Reasoning::Low);
+    let anthropic = provider == "anthropic.messages";
+    match request.reasoning {
+        Some(adam::Reasoning::None | adam::Reasoning::Minimal) => {}
+        Some(adam::Reasoning::Low) if !anthropic => {}
+        _ if anthropic => request.reasoning = Some(adam::Reasoning::Minimal),
+        _ => request.reasoning = Some(adam::Reasoning::Low),
     }
 }
 
@@ -523,7 +526,7 @@ impl LanguageModel for BudgetedModel {
         // Before anything validates, hashes or sends the request: the output its model
         // selection asks for is this agent's own option and not a provider's.
         crate::model_broker::apply_selected_output(&mut request);
-        let confined = confine_signals_model(&mut request);
+        let confined = confine_signals_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut timing = timing::Call::start(
                 self.inner.provider(),
@@ -863,19 +866,41 @@ mod tests {
     #[test]
     fn a_signals_analysis_reasons_at_most_at_low_within_its_output() {
         let mut unstated = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
-        bound_signals_request(&mut unstated);
+        bound_signals_request(&mut unstated, "openai.responses");
         assert_eq!(unstated.reasoning, Some(adam::Reasoning::Low));
         assert_eq!(unstated.max_output_tokens, Some(1_800));
         let mut high = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
         high.reasoning = Some(adam::Reasoning::High);
         high.max_output_tokens = Some(16_384);
-        bound_signals_request(&mut high);
+        bound_signals_request(&mut high, "openai.responses");
         assert_eq!(high.reasoning, Some(adam::Reasoning::Low));
         assert_eq!(high.max_output_tokens, Some(1_800));
         let mut minimal = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
         minimal.reasoning = Some(adam::Reasoning::Minimal);
-        bound_signals_request(&mut minimal);
+        bound_signals_request(&mut minimal, "openai.responses");
         assert_eq!(minimal.reasoning, Some(adam::Reasoning::Minimal));
+    }
+    #[test]
+    fn a_signals_analysis_on_a_budget_based_anthropic_model_thinks_within_its_output() {
+        use adam::model::{model_auth::transport::ModelAuth, providers::AnthropicModel};
+        let model = AnthropicModel::new("claude-haiku-4-5", ModelAuth::ApiKey("fixture".into()));
+        for stated in [
+            None,
+            Some(adam::Reasoning::Low),
+            Some(adam::Reasoning::High),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+            request.reasoning = stated;
+            bound_signals_request(&mut request, model.provider());
+            assert_eq!(request.reasoning, Some(adam::Reasoning::Minimal));
+            let body = model.build_body(&request).unwrap();
+            let budget = body["thinking"]["budget_tokens"].as_u64().unwrap();
+            assert_eq!(body["max_tokens"], json!(1_800));
+            assert!(
+                budget < 1_800,
+                "thinking budget {budget} must stay below max_tokens"
+            );
+        }
     }
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
