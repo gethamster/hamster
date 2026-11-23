@@ -165,7 +165,7 @@ export function Detail({
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} />);
+    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} />);
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -235,6 +235,9 @@ export function Detail({
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
   const toChief = messagesReachChief(thread.teamWork);
+  // Chief cannot answer a delivery question, so the composer points to the answer box.
+  const hasQuestionForViewer = thread.teamWork?.state !== "stopped" && thread.teamWork?.state !== "failed"
+    && (thread.teamWork?.questions ?? []).some(question => question.answer == null && question.respondentId === currentUserId);
   // The browser API stores the message before refusing files for the delivery agent,
   // so the composer offers no files
   // while the message would reach that agent: a message about the thread itself (the server reads
@@ -619,7 +622,7 @@ export function Detail({
               <FailedTurn message={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
-              {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} />}
+              {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               {/* The thread's own page: the idea and its conversation, then what it produced, then who is involved. */}
               {ownConversation && <>
@@ -661,7 +664,7 @@ export function Detail({
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
-              hint={toChief ? THREAD_WORDS.askHelp : undefined}
+              hint={toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
