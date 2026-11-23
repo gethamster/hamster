@@ -33,7 +33,7 @@ const components: Components = {
  * schemes are stripped by react-markdown's default URL transform; agents author the files.
  * `compact` renders a snippet (agent progress, questions) at UI body size instead of as a document.
  * `frontmatter={false}` is for chat text: a leading `---` block stays in the body instead of being parsed.
- * `omitTitle` drops a leading H1 that repeats the title the surrounding header already shows. */
+ * `omitTitle` drops what repeats the title the surrounding header already shows: a leading H1 or title line, and the frontmatter's title row. */
 export function MarkdownView({ content, frontmatter = true, compact = false, omitTitle }: { content: string; frontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
   const { meta, body } = markdownDocument(content, { frontmatter, omitTitle });
   const Root = compact ? "div" : "article";
