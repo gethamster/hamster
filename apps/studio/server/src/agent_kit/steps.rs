@@ -71,14 +71,14 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let mcp_url = &kit.instance.mcp_url;
     let server = format!("supabuild-{}", kit.instance.name);
     let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
+    // One standard-library command: no curl, shasum or deletes, which some clients' approval
+    // checks refuse (Codex refused `rm -rf`).
     let fetch = format!(
-        "mkdir -p {HOME} && cd {HOME} && curl -fsSL '{url}' -o agent-kit.tar.gz && \
-         python3 -c \"import hashlib,sys; d=hashlib.sha256(open('agent-kit.tar.gz','rb').read()).hexdigest(); sys.exit(0 if d=='{sha}' else 'The download does not match the kit this instance serves.')\" && \
-         rm -rf '{version}' && mkdir '{version}' && tar -xzf agent-kit.tar.gz -C '{version}' && rm agent-kit.tar.gz",
+        "python3 -c \"import hashlib,io,os,sys,tarfile,urllib.request as r; d=r.urlopen(sys.argv[1]).read(); sys.exit('The download does not match the kit this instance serves.') if hashlib.sha256(d).hexdigest()!=sys.argv[2] else 0; t=os.path.expanduser(sys.argv[3]); os.makedirs(t,exist_ok=True); k={{'filter':'data'}} if hasattr(tarfile,'data_filter') else {{}}; tarfile.open(fileobj=io.BytesIO(d)).extractall(t,**k)\" '{url}' {sha} '{folder}'",
         url = kit.bundle_url(),
         sha = kit.sha256,
     );
-    let install = format!("python3 '{folder}/scripts/hooks.py' install --client {flag}");
+    let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
     let writes = if flag == "codex" {
         format!(
             "{HOME}, ~/.agents/skills/hamster-oss and the two Hamster OSS hooks in ~/.codex/hooks.json"
@@ -98,7 +98,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let session = if flag == "codex" {
         "codex exec \"Read my Hamster instance root and tell me how many teammate messages wait.\""
     } else {
-        "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\""
+        "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\" --allowedTools 'mcp__<server name>__read'"
     };
     let restart = if flag == "codex" {
         "Ask the person to start a new Codex session and approve the two Hamster OSS hooks in /hooks once."
@@ -130,7 +130,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             )),
             step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on."),
             step("Try one session", Some(session), &format!(
-                "Run it in a checkout of one of the project's repositories. It passes when the answer gives the message count. {restart}"
+                "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
             step("Report", None, &format!(
                 "Tell the person in one message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall."

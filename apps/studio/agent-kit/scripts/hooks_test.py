@@ -203,6 +203,14 @@ class UpdateTest(Base):
         # Said once per version, and checked at most once a day.
         self.assertNotIn("newer agent kit", self.context(fetch=fetch))
         self.assertEqual(len(calls), 1)
+        # Each client hears it once: Codex has not been told yet.
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json",
+                          {"claude": "r1+aaaa", "codex": "r1+aaaa"})
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
+        self.assertIn("newer agent kit", self.context(client="codex", fetch=fetch))
+        self.assertNotIn("newer agent kit", self.context(client="codex", fetch=fetch))
 
     def test_a_new_release_with_the_same_kit_files_is_not_an_update(self):
         self.connect_claude()

@@ -534,8 +534,10 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
             kit["latest"] = manifest["version"]
     latest = kit.get("latest")
     line = None
-    if latest and kit_content(latest) != kit_content(version) and kit.get("offered") != latest:
-        kit["offered"] = latest
+    offered = kit.get("offered") if isinstance(kit.get("offered"), dict) else {}
+    who = client or "claude"
+    if latest and kit_content(latest) != kit_content(version) and offered.get(who) != latest:
+        kit["offered"] = {**offered, who: latest}
         line = (f"Your Hamster instance serves a newer agent kit ({latest}; this machine has "
                 f"{version}). Offer the update to the developer once, in one plain line, and "
                 f"follow the update steps of read agent-kit for {client_label(client)} only if "
