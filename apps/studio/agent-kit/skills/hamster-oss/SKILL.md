@@ -7,8 +7,9 @@ description: >-
   at session start and whenever a larger feature is built locally. Connects the
   team's Hamster instance over MCP, checks for overlapping work and joins the
   idea's thread before any code, pulls the guidance and terms it must follow,
-  saves lessons and design choices as they happen, and closes out by raising
-  the pushed branch as a change on that thread.
+  saves lessons, design choices and screenshots as they happen, and closes out
+  by raising the pushed branch as a change on that thread with evidence
+  attached.
 metadata:
   audience: "contributors"
 ---
@@ -68,14 +69,20 @@ folder to `.hamster-oss/`. Keep this shape:
 # <one-line idea>
 scale: feature
 thread: <thread link, or none>
+change: <change link once raised, or none>
+media: <yes or no, once the developer answered>
 started: <YYYY-MM-DD>
 
 ## Lessons
 - [ ] unsaved: <symptom> → <fix>
 - [x] saved: <document link>
 
+## Media
+- <mediaId> <caption> (thread, evidence, before)
+
 ## Close-out
 - [ ] Branch pushed and raised as a change on the thread
+- [ ] Evidence attached to the change
 - [ ] Lessons saved
 - [ ] Stale terms or decisions flagged
 ```
@@ -128,7 +135,8 @@ Then:
 - **A thread matches:** offer to join it. With the developer's yes,
   `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
   with one line on what this session works on as body. Record the thread's link in the
-  work file's `thread:` line.
+  work file's `thread:` line. Then see what teammates already showed on it
+  ([media](references/media.md#what-teammates-already-showed)).
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
@@ -182,6 +190,12 @@ lists documents in `published`, put each on the thread with
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)). Never bury them in a note or a commit
   message. Tell the developer it is waiting for a decision and who can make it.
+- **Media as you go.** After a screenshot or short recording that shows a working
+  state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
+  with a caption, then `curl --upload-file` to the link it returns, then record the item
+  in the work file's `## Media` ([media](references/media.md#as-you-go)). Ask the developer
+  once, "Share screenshots on the thread as we go?"; one yes covers the session. One item
+  per meaningful state, not every frame.
 - Write nothing to the instance without the developer's go-ahead for that kind of write
   in this session. One yes to "save lessons as we go" covers later lessons.
 
@@ -193,15 +207,22 @@ lists documents in `published`, put each on the thread with
    request on another host for a repository the project keeps in Our Git.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
-   with the repository's id from `read source` and the pushed commit as `head`. A
-   refusal's `recovery` names the next step (for example, merge the base and push
-   again). Raising the same branch again with a new head updates the same change.
-   Give the developer the change's link; a person with Merge Git approves it.
-3. **Save any lessons** still marked unsaved.
-4. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
+   with the repository's id from `read source` and the pushed commit as `head`. Add
+   `&title=<one line>` with the change's title (what it does, in a few words); an
+   instance that refuses `title` as unknown takes the raise without it. A refusal's
+   `recovery` names the next step (for example, merge the base and push again).
+   Raising the same branch again with a new head updates the same change.
+   Record the change's link in the work file's `change:` line and give it to the
+   developer; a person with Merge Git approves it.
+3. **Attach evidence to the change:** the final state, plus a before/after pair for a UI
+   change, with `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>`.
+   It reuses the items already on the thread and uploads nothing again
+   ([media](references/media.md#evidence-on-the-change-at-close-out)).
+4. **Save any lessons** still marked unsaved.
+5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
-5. A short result note is optional ([notes](references/notes.md#result)); the change
+6. A short result note is optional ([notes](references/notes.md#result)); the change
    on the thread already shows what came of the work. Publish it with the thread.
-6. With a claim instead of a thread, release or refresh it
+7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-7. Tick the close-out items. Give the developer the links.
+8. Tick the close-out items. Give the developer the links.
