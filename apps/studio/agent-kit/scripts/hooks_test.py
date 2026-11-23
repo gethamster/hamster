@@ -228,6 +228,33 @@ class UpdateTest(Base):
         self.assertIn("newer agent kit", self.context(client="codex", fetch=fetch))
         self.assertNotIn("newer agent kit", self.context(client="codex", fetch=fetch))
 
+    def test_the_manifest_check_names_its_client(self):
+        """Cloudflare in front of hosted instances refuses Python's default User-Agent."""
+        import http.server
+        import threading
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("User-Agent"))
+                body = json.dumps({"version": "r1+aaaa"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            got = hooks.fetch_manifest(f"http://127.0.0.1:{server.server_port}")
+        finally:
+            server.shutdown()
+        self.assertEqual(got, {"version": "r1+aaaa"})
+        self.assertEqual(seen, ["hamster-oss-agent-kit"])
+
     def test_a_new_release_with_the_same_kit_files_is_not_an_update(self):
         self.connect_claude()
         self.link_project()
