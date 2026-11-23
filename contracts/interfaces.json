@@ -15,6 +15,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-agent-kit": {
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json with version, instance, bundle url/sha256/bytes, clients and minimumClient; GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with that manifest plus install, update, uninstall and doctor steps, and the agent-kit MCP prompt. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-our-git-clone-url": {
       "summary": "Studio gives each Our Git repository a cloneUrl (<origin>/git/<owner>/<name>.git) in System MCP read source and read source/repositories, readable by a member with Read Git, and serves Git there with a member's Git connection. The agent kit and the account MCP read it instead of building the address from fullName.",
       "provider": "studio",

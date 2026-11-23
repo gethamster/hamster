@@ -1,0 +1,10 @@
+{
+  "name": "hamster-oss",
+  "version": "0.0.0-source",
+  "description": "Work with your team's Hamster instance from Claude Code: join the idea's thread, follow the team's guidance and raise your branch as a change.",
+  "author": {
+    "name": "Hamster OSS"
+  },
+  "homepage": "https://tryhamster.dev",
+  "keywords": ["hamster-oss", "agent-kit"]
+}
