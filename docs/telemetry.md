@@ -36,9 +36,11 @@ that entry belongs to the project's organization: its Signals project is the Stu
 project's UUID under the entry's tenant, so each project reads only its own telemetry.
 Once such a project issues its first application credential, Studio keeps that scope
 (`project_telemetry_scopes`), so a repository connected later does not move its
-telemetry away from the credentials already writing there. For such a project,
-Studio does not read the connected repository's own Signals project, and nothing
-moves the project off its kept scope.
+telemetry away from the credentials already writing there. Telemetry, Incidents and
+the incident hand-off stay on that kept scope, but a Delivery thread's findings and
+their resolutions still use the connected repository's own Signals project, so such
+a project's Signals data can sit in two Signals projects. Nothing moves the project
+off its kept scope.
 Trace, metric and error rows name no project, so isolation between projects that
 share this instance's tenant depends on Signals answering each read with the
 requested project's own reader.
@@ -78,7 +80,10 @@ name of the member who turned it on. An operator can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart.
+on every pass, so neither needs a restart. The card says **Stopped**, and why, when
+the hand-off's agent connection has ended or no longer reaches the project, or when
+Signals does not answer the project's event head within 3 seconds; its new incidents
+are then not analysed. An operator's hand-off reports the same.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
 thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
