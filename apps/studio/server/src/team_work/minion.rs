@@ -834,6 +834,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_knowledge" {
         return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
+    // The thread's media for /sandbox/media, placed when a generation boots.
+    if action == "thread_media" {
+        return super::delivery_media::owner_layout(state, id(input, "threadId")?).await;
+    }
+    if action == "thread_media_part" {
+        return super::delivery_media::owner_part(state, id(input, "threadId")?, input).await;
+    }
     if action == "thread_code_checkpoint" {
         return super::code_checkpoint::owner_part(state, input).await;
     }

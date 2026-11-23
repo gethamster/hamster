@@ -16,7 +16,7 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json with version, instance, bundle url/sha256/bytes, clients and minimumClient; GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with that manifest plus install, update, uninstall and doctor steps, and the agent-kit MCP prompt. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
@@ -116,9 +116,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/: tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding(native), team.get(answerOperation). L5 previewLink. L6 model.selection(reasoningEffort, maxOutputTokens). L7 guidance.put(roles?). L8 team.complete(title?, details?, repositories?). L9 team.delegate(startDelivery=false). L10 media.read for /workspace/media; older Studio refuses it",
+      "summary": "/internal/agent/: tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding(native), team.get(answerOperation). L5 previewLink. L6 model.selection(effort, maxOutputTokens). L7 guidance.put(roles?). L8 team.complete(title?, details?, repos?). L9 team.delegate(startDelivery=false). L10 media.read (/workspace/media). L11 team.media parts",
       "provider": "studio",
-      "serves": {"min": 1, "max": 10},
+      "serves": {"min": 1, "max": 11},
       "consumers": {
         "agent": {"speaks": 1}
       }
@@ -152,9 +152,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls. Level 2: resumeRequestedAt, 3: hostedCoding (desired environments); 4: hostedCoding (activation).",
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens, reads dependency preparations and relays the sandbox agent's Studio calls. L2 resumeRequestedAt; L3 hostedCoding (desired environments); L4 hostedCoding (activation); L5 lifecycle thread_media and thread_media_part (/sandbox/media at boot).",
       "provider": "studio",
-      "serves": {"min": 1, "max": 4},
+      "serves": {"min": 1, "max": 5},
       "consumers": {
         "agent": {"speaks": 1}
       }
