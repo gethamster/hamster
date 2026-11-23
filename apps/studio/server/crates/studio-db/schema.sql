@@ -1408,7 +1408,11 @@ CREATE TABLE public.intelligence_channel_threads (
     initiating_actor_id uuid NOT NULL,
     audience uuid[] NOT NULL,
     quiet_until timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_notice text,
+    open_question uuid,
+    origin_channel text,
+    origin_thread text
 );
 
 --
@@ -4244,6 +4248,13 @@ ALTER TABLE ONLY public.intelligence_channel_cursors
     ADD CONSTRAINT intelligence_channel_cursors_pkey PRIMARY KEY (org_id, connection_id);
 
 --
+-- Name: intelligence_channel_threads intelligence_channel_threads_last_notice_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_threads
+    ADD CONSTRAINT intelligence_channel_threads_last_notice_check CHECK ((char_length(last_notice) <= 128)) NOT VALID;
+
+--
 -- Name: intelligence_channel_threads intelligence_channel_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5755,6 +5766,12 @@ CREATE INDEX external_decision_challenges_respondent ON public.external_decision
 --
 
 CREATE INDEX federation_handoffs_expiry ON public.federation_handoffs USING btree (expires_at);
+
+--
+-- Name: intelligence_channel_threads_resource; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_channel_threads_resource ON public.intelligence_channel_threads USING btree (resource_id);
 
 --
 -- Name: intelligence_edge_target; Type: INDEX; Schema: public; Owner: -
