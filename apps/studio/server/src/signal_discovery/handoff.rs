@@ -44,33 +44,31 @@ fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
 }
 
 /// Whether the member is active and may still run the hand-off: read the project, create its
-/// threads and run its agents. A hand-off connection is only made or replaced then.
-async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> bool {
+/// threads and run its agents. A hand-off connection is only made or replaced then. A failed
+/// read is an error, never a refusal.
+async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> AppResult<bool> {
     let active: Option<bool> = sqlx::query_scalar("SELECT active FROM users WHERE id=$1")
         .bind(member)
         .fetch_optional(&state.pool)
-        .await
-        .unwrap_or(None);
+        .await?;
     if active != Some(true) {
-        return false;
+        return Ok(false);
     }
     for action in ["read", "create", "execute"] {
-        if state
-            .authz
-            .check(member, org, project, action)
-            .await
-            .is_err()
-        {
-            return false;
+        match state.authz.check(member, org, project, action).await {
+            Ok(()) => {}
+            Err(AppError::Forbidden) => return Ok(false),
+            Err(error) => return Err(error),
         }
     }
-    true
+    Ok(true)
 }
 
 /// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
 /// still reaches the project, and Signals answers the project's event head. A member's
-/// hand-off whose connection fails because the member lost the access it needs says so. A
-/// slow or failed read means it is not running; it never fails the page.
+/// hand-off whose connection fails because the member lost the access it needs says so; when
+/// that cannot be read, it is the connection. A slow or failed read means it is not running;
+/// it never fails the page.
 async fn stopped(
     state: &AppState,
     org: Uuid,
@@ -83,7 +81,9 @@ async fn stopped(
         .is_err()
     {
         return Some(match member {
-            Some(member) if !may_run(state, org, project, member).await => "access",
+            Some(member) if matches!(may_run(state, org, project, member).await, Ok(false)) => {
+                "access"
+            }
             _ => "connection",
         });
     }
@@ -290,7 +290,7 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
             || agent_access::active_grant(state, grant, project)
                 .await
                 .is_err()
-            || !may_run(state, org, project, member).await
+            || !matches!(may_run(state, org, project, member).await, Ok(true))
         {
             continue;
         }
