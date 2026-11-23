@@ -297,8 +297,15 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
         {
             continue;
         }
+        let next = match agent_access::create_internal(state, member, project, CLIENT, LABEL).await
+        {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!(%project, %error, "Signals Discovery could not replace a hand-off's connection");
+                continue;
+            }
+        };
         let renewed = async {
-            let next = agent_access::create_internal(state, member, project, CLIENT, LABEL).await?;
             let mut tx = state.pool.begin().await?;
             let kept = sqlx::query(
                 "UPDATE signals_discovery_settings SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
@@ -322,6 +329,13 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
         };
         if let Err(error) = renewed.await {
             tracing::warn!(%project, %error, "Signals Discovery could not replace a hand-off's connection");
+            // Not installed, so it ends rather than wait for a pass that makes another.
+            let ended = async {
+                agent_access::end_internal(&mut *state.pool.acquire().await?, next.id, CLIENT).await
+            };
+            if let Err(error) = ended.await {
+                tracing::warn!(%project, %error, "Signals Discovery could not end an unused hand-off connection");
+            }
         }
     }
     Ok(())

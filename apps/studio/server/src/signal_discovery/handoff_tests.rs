@@ -356,6 +356,24 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
                     .await
             }
         };
+        // A pass that cannot move the hand-off ends the connection it made for it, so failing
+        // passes do not pile up connections in the member's Settings > Agents.
+        let live_handoffs = || {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2 AND revoked_at IS NULL")
+                    .bind(actor).bind(handoff::CLIENT).fetch_one(&pool).await
+            }
+        };
+        sqlx::query("CREATE FUNCTION handoff_move_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'move fails'; END $$").execute(&state.pool).await?;
+        sqlx::query("CREATE TRIGGER handoff_move_fails BEFORE UPDATE ON signals_discovery_settings FOR EACH ROW EXECUTE FUNCTION handoff_move_fails()").execute(&state.pool).await?;
+        for _ in 0..2 {
+            handoff::renew(&state).await?;
+        }
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, old);
+        assert_eq!(live_handoffs().await?, 0, "no unused hand-off connection is left behind");
+        sqlx::query("DROP TRIGGER handoff_move_fails ON signals_discovery_settings").execute(&state.pool).await?;
+
         // A hand-off from before hand-offs ran as their member moves on the worker's next pass
         // to a connection Studio holds for the member, with its cursor and the incidents it has
         // not ended. The member's own connection stays theirs.
