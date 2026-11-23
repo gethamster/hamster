@@ -10622,6 +10622,22 @@
         "findings": [],
         "otherPaths": []
       },
+      "D37": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread's side panel shows its work as the timeline's end does: changes, artifacts with their decisions, releases apart, media, the guidance it follows and its people.",
+            "id": "move-1",
+            "references": [
+              {"kind": "journey", "file": "19-local-dev.json", "step": "the-side-panel-is-the-threads-work"}
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D15": {
         "moves": [
           {

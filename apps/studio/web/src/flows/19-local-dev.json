@@ -606,6 +606,199 @@
       "falsifier": "The page shows only the opening message, a change is named by its repository, or the sandbox entry shows repository ids or full commits outside Details"
     },
     {
+      "id": "the-side-panel-is-the-threads-work",
+      "label": "Thread work panel",
+      "title": "The thread's side panel is its work, in one presentation",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Save a cart for later",
+            "revision": 1,
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T22:22:30Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "p",
+                  "documentId": "p",
+                  "fileId": "p",
+                  "kind": "decision",
+                  "title": "A saved cart refreshes its prices when reopened",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                  "at": "2026-11-23T22:22:00Z"
+                },
+                {
+                  "id": "a",
+                  "documentId": "a",
+                  "fileId": "a",
+                  "kind": "decision",
+                  "title": "Saved carts last 30 days",
+                  "path": "decisions/saved-carts-last-30-days.md",
+                  "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                  "at": "2026-11-23T22:22:05Z"
+                },
+                {
+                  "id": "l",
+                  "documentId": "l",
+                  "fileId": "l",
+                  "kind": "note",
+                  "title": "Cart session cookies are cleared at sign-out",
+                  "path": "notes/lessons/cart-cookies.md",
+                  "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                  "at": "2026-11-23T22:22:10Z"
+                }
+              ],
+              "prototypes": [],
+              "approvals": [],
+              "releases": [
+                {
+                  "id": "r1",
+                  "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                  "title": "Version 1",
+                  "revision": 1,
+                  "prototypeId": "pr1",
+                  "artifactIds": [],
+                  "artifactVersions": null,
+                  "at": "2026-11-23T22:30:00Z"
+                }
+              ]
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "p",
+                "revision": "78e3fce9",
+                "current": true,
+                "headRevision": "78e3fce9",
+                "applicability": "checkout",
+                "file": {
+                  "id": "p",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                }
+              }
+            ],
+            "acceptedKnowledge": [
+              {
+                "id": "g",
+                "fileId": "g",
+                "path": "vocabulary/brief.md",
+                "revision": "78e3fce9",
+                "type": "term",
+                "title": "Brief",
+                "status": "accepted",
+                "appliesTo": []
+              }
+            ],
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b1",
+                "attachmentId": "b1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:40Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b2",
+                "attachmentId": "b2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:41Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b3",
+                "attachmentId": "b3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:42Z"
+              }
+            ],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/carts",
+                  "state": "held",
+                  "sourceBranch": "priya/cart-count",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): count items in a saved cart"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/carts",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): show a saved-cart badge"
+                },
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "approvedBy": "Lena",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "A thread with changes raised, merged and rejected, a proposed and an accepted decision and a lesson on it, three screenshots, accepted guidance it follows, a release and a local session joined",
+      "when": "a teammate opens the thread's side panel",
+      "then": "the panel shows the same groups as under the timeline: Changes with each state and a dot, who raised it and who merged it, Review while it waits and Open after; Artifacts with each kind's icon and standing, and Accept and Reject on a current proposal; Releases on their own card; then Media as tiles, Follows (accepted guidance the thread did not produce) and People with Add person; while it is open the timeline does not repeat it",
+      "falsifier": "The panel shows a separate file list, a group repeats what the timeline or another group already shows, a heading names the panel the toolbar already names, or a release sits among the artifacts"
+    },
+    {
       "id": "knowledge-goes-on-the-thread",
       "label": "Thread knowledge",
       "title": "What the session publishes shows on the idea's thread",
@@ -1426,6 +1619,204 @@
         }
       },
       {
+        "step": "the-side-panel-is-the-threads-work",
+        "title": "The side panel shows Changes, Artifacts, Releases, Media, Follows and People, and the timeline stops repeating them",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a thread seeded by the operator command; over the MCP the founder raised three pushed Our Git branches as changes, merged one and rejected one, published a proposed decision, a decision he accepted and a lesson on the thread, and shared a Before / After pair and one screenshot; the teammate joined from a local session",
+        "when": "the founder opens the thread in Studio, opens the work panel, accepts the proposal from its row and opens Add person, light and dark, at desktop and phone width",
+        "then": "the panel listed \"Count items in a saved cart\" as Needs attention with Review, \"Show a saved-cart badge\" as Rejected and \"Saved carts survive sign-out\" as Merged with \"Merged by Local founder\"; the two decisions and the lesson with their icons, Proposed with Accept, Reject and \"Applies to checkout\", Accepted and Reference; three media tiles; Follows without the thread's own decisions; People with the local session and Add person; with the panel open the timeline ended at its media card; Accept on the row recorded the decision (MCP search read it accepted, the timeline added \"accepted the decision\"); at 390 px the panel covered the chat with nothing scrolling sideways",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+              "projectId": "tessera",
+              "title": "Save a cart for later",
+              "revision": 1,
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "carts",
+                  "branch": "priya/cart-count",
+                  "at": "2026-11-23T22:22:30Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "p",
+                    "documentId": "p",
+                    "fileId": "p",
+                    "kind": "decision",
+                    "title": "A saved cart refreshes its prices when reopened",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                    "at": "2026-11-23T22:22:00Z"
+                  },
+                  {
+                    "id": "a",
+                    "documentId": "a",
+                    "fileId": "a",
+                    "kind": "decision",
+                    "title": "Saved carts last 30 days",
+                    "path": "decisions/saved-carts-last-30-days.md",
+                    "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                    "at": "2026-11-23T22:22:05Z"
+                  },
+                  {
+                    "id": "l",
+                    "documentId": "l",
+                    "fileId": "l",
+                    "kind": "note",
+                    "title": "Cart session cookies are cleared at sign-out",
+                    "path": "notes/lessons/cart-cookies.md",
+                    "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                    "at": "2026-11-23T22:22:10Z"
+                  }
+                ],
+                "prototypes": [],
+                "approvals": [],
+                "releases": [
+                  {
+                    "id": "r1",
+                    "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                    "title": "Version 1",
+                    "revision": 1,
+                    "prototypeId": "pr1",
+                    "artifactIds": [],
+                    "artifactVersions": null,
+                    "at": "2026-11-23T22:30:00Z"
+                  }
+                ]
+              },
+              "knowledgeProposals": [
+                {
+                  "fileId": "p",
+                  "revision": "78e3fce9",
+                  "current": true,
+                  "headRevision": "78e3fce9",
+                  "applicability": "checkout",
+                  "file": {
+                    "id": "p",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                  }
+                }
+              ],
+              "acceptedKnowledge": [
+                {
+                  "id": "g",
+                  "fileId": "g",
+                  "path": "vocabulary/brief.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Brief",
+                  "status": "accepted",
+                  "appliesTo": []
+                }
+              ],
+              "media": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b1",
+                  "attachmentId": "b1",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "The cart before saved carts",
+                  "side": "before",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:40Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b2",
+                  "attachmentId": "b2",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "Save this cart for later, with its Saved badge",
+                  "side": "after",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:41Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b3",
+                  "attachmentId": "b3",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "A saved cart counts its items",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:42Z"
+                }
+              ],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "workspace": null,
+                "previews": [],
+                "sourceChanges": [
+                  {
+                    "id": "submission:3",
+                    "repository": "tesseralabs/carts",
+                    "state": "held",
+                    "sourceBranch": "priya/cart-count",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): count items in a saved cart"
+                  },
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/carts",
+                    "state": "rejected",
+                    "sourceBranch": "priya/cart-badge",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): show a saved-cart badge"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/carts",
+                    "state": "merged",
+                    "sourceBranch": "priya/saved-carts",
+                    "raisedBy": "Priya",
+                    "approvedBy": "Lena",
+                    "subject": "feat(cart): saved carts survive sign-out"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack, with the data made over the live-eval MCP harness",
+        "departs": "The thread was seeded with the operator command, not opened by Chief, since a stack without sandboxes has no Chief; the repository's enrollment was marked active in the slot database, and branches were pushed with the slot's Source token. The release shown in the journey's data is drawn: a record thread has no release of its own on this stack.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 556abcea"
+        }
+      },
+      {
         "step": "knowledge-goes-on-the-thread",
         "title": "A joined session's lesson, result and proposals go on its thread; accepted and merged, the thread is done",
         "who": "Priya",
@@ -1497,7 +1888,7 @@
         "step": "a-thread-is-a-thread",
         "title": "Threads list, read and search with no type or parents; the threads page has only the Status filter and Status grouping",
         "who": "Priya",
-        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0182, with three threads seeded through Studio's own create path by the operator command",
+        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0183 (then numbered 0182), with three threads seeded through Studio's own create path by the operator command",
         "when": "the harness reads the threads over MCP and the founder opens Studio's threads page",
         "then": "read threads, read threads/<id> for each thread and read threads?q=checkout conversion returned no threadKind or parentThreadIds, and the search found only the matching thread; the page listed the three threads the same way with search, a Status filter and a Display menu of None and Status; grouping by Status and opening a thread worked. Before the change, the team instance's read threads still returned threadKind \"work\" and parentThreadIds [] on every row.",
         "screens": [
@@ -1521,7 +1912,7 @@
         ],
         "ranBy": "The seeded founder standing in for Priya, through the repository's live-eval MCP harness and agent-browser on a local cargo dev stack",
         "departs": null,
-        "setup": "The stack started fresh, so no thread on it was ever stored as a goal or initiative; that upgrade is covered by the database upgrade test, which migrates a retained thread through 0182 and reads it back.",
+        "setup": "The stack started fresh, so no thread on it was ever stored as a goal or initiative; that upgrade is covered by the database upgrade test, which migrates a retained thread through 0183 and reads it back.",
         "note": "Captures are media on the work's thread on the team instance: light media 12ce58fc-8233-8ad9-ae51-8e1bdc719f91, dark media 7a62de52-328b-8ecc-bf4b-d4c05b87f181, phone media 16026803-c7da-807d-9d38-5735ff3251ac, Display menu media d048807e-70ff-8e1f-956e-c8305b84aa14, grouped by Status media cd20391f-3ccc-8e1c-805d-c6402a8685c0.",
         "recorded": {
           "at": "2026-11-24",

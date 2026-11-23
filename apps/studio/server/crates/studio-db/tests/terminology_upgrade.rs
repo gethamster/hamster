@@ -122,7 +122,7 @@ const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[
 ];
 
 /// Columns the upgrade changes or removes on purpose, left out of the row JSON; a changed one
-/// is asserted separately. 0182 drops the thread type: a thread is a thread.
+/// is asserted separately. 0183 drops the thread type: a thread is a thread.
 const CHANGED_BY_UPGRADE: &[(&str, &str)] = &[
     ("organizations", "auth_revision"),
     ("workspace_threads", "thread_kind"),

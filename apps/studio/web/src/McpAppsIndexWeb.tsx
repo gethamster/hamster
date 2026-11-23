@@ -44,7 +44,7 @@ import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
-import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
+import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
@@ -107,13 +107,14 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
       </section>
     </ThreadInbox>;
   },
-  /** The thread page's Artifacts list and Who is involved, for a loaded thread; Open and Start delivery do nothing. */
+  /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its
+   * side panel, for a loaded thread; Open, Accept, Reject and Start delivery do nothing. */
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;
-    return <><ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} /><WhoIsInvolved thread={thread} /></>;
+    return <ThreadWork panel thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
+      drawMedia={tile => ({ ...tile, src: standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}) })} />;
   },
-  /** The thread page's timeline: its messages with what happened around them by time, then its Artifacts list and
-   * Who is involved, for a loaded thread. Nothing here opens or sends. */
+  /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
     const messages = shownMessages(thread, thread.messages ?? []);
@@ -134,8 +135,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
         <MessageBubble author={message.author} attachments={own(message)}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
-      <ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} />
-      <WhoIsInvolved thread={thread} />
+      <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
     </>;
   },
   /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`

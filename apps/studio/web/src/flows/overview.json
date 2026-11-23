@@ -298,6 +298,17 @@
           }
         },
         {
+          "id": "D37",
+          "label": "The side panel is the thread's work",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-side-panel-is-the-threads-work"
+          }
+        },
+        {
           "id": "D17",
           "label": "Your coding agent shares a screenshot on the thread",
           "actor": "bot",
