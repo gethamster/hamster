@@ -18,9 +18,13 @@ ALTER TABLE intelligence_channel_threads
     ADD COLUMN last_notice text,
     ADD COLUMN open_question uuid,
     ADD COLUMN origin_channel text,
-    ADD COLUMN origin_thread text,
+    ADD COLUMN origin_thread text;
+
+-- last_notice is added above, so every existing row is NULL and satisfies the
+-- check: NOT VALID skips a scan that cannot fail.
+ALTER TABLE intelligence_channel_threads
     ADD CONSTRAINT intelligence_channel_threads_last_notice_check
-        CHECK (char_length(last_notice) <= 128);
+        CHECK (char_length(last_notice) <= 128) NOT VALID;
 
 -- The bridge finds the origin from the delivery it is reporting.
 -- squawk-ignore require-concurrent-index-creation

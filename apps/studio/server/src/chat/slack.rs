@@ -311,32 +311,23 @@ pub(crate) fn verify(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> 
 }
 
 /// Ingress: what a verified Slack request carries. `None` for a request Studio cannot read.
-///
-/// Adam classifies the body (`parse_slack_webhook_body`). A mention or a direct message
-/// comes back without the envelope, so the provider event id — which lives only on the
-/// envelope — is still read here. A thread reply in a channel is `Unsupported` there and
-/// stays an event; [`message`] decides whether it is an ask.
 pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
-    use adam_channel_slack::chat_adapter_slack::webhook::{
-        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
-    };
-    let text = std::str::from_utf8(body).ok()?;
-    let parsed = parse_slack_webhook_body(text, &SlackWebhookParseOptions::default()).ok()?;
-    if let SlackWebhookPayload::UrlVerification { challenge } = parsed {
-        return (!challenge.is_empty()).then(|| Inbound::Handshake(json!({ "challenge": challenge })));
-    }
-    let envelope: Value = serde_json::from_str(text).ok()?;
-    match envelope["type"].as_str()? {
+    let envelope: Value = serde_json::from_slice(body).ok()?;
+    Some(match envelope["type"].as_str()? {
+        // Slack checks the Request URL when an admin saves it.
+        "url_verification" => Inbound::Handshake(json!({
+            "challenge": envelope["challenge"].as_str()?
+        })),
         "event_callback" => {
             let event_id = envelope["event_id"].as_str()?.to_owned();
             if event_id.is_empty() || event_id.len() > 128 {
                 return None;
             }
-            Some(Inbound::Event { event_id, envelope })
+            Inbound::Event { event_id, envelope }
         }
         // For example `app_rate_limited`: acknowledged, not queued.
-        _ => Some(Inbound::Other),
-    }
+        _ => Inbound::Other,
+    })
 }
 
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other

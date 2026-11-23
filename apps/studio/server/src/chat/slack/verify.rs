@@ -1,6 +1,9 @@
-//! Slack request signing, delegated to `adam-channel-slack`
-//! (`chat_adapter_slack/webhook.rs`). See
-//! <https://docs.slack.dev/authentication/verifying-requests-from-slack>.
+//! Slack request signing (`v0=` HMAC-SHA256 over `v0:<timestamp>:<body>`), ported from
+//! gethamster/oss-adam `adam-channel-slack` (`chat_adapter_slack/webhook.rs`, 40ca185) as source,
+//! not as a dependency. See <https://docs.slack.dev/authentication/verifying-requests-from-slack>.
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 /// Slack's own replay window: a request older or newer than this is refused.
 pub const MAX_SKEW_SECONDS: i64 = 60 * 5;
@@ -16,9 +19,12 @@ pub enum Refused {
 
 /// Slack's `v0=<hex>` signature of `body` sent at `timestamp`.
 pub fn sign(secret: &[u8], timestamp: &str, body: &[u8]) -> String {
-    let secret = std::str::from_utf8(secret).unwrap_or("");
-    let body = std::str::from_utf8(body).unwrap_or("");
-    adam_channel_slack::chat_adapter_slack::webhook::sign_slack_request(secret, timestamp, body)
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes a key of any length");
+    mac.update(b"v0:");
+    mac.update(timestamp.as_bytes());
+    mac.update(b":");
+    mac.update(body);
+    format!("v0={}", hex::encode(mac.finalize().into_bytes()))
 }
 
 /// Accepts a request only when its timestamp is within [`MAX_SKEW_SECONDS`] of `now` and its
@@ -45,8 +51,6 @@ pub fn check(
         Err(Refused::BadSignature)
     }
 }
-
-use subtle::ConstantTimeEq;
 
 #[cfg(test)]
 mod tests {
