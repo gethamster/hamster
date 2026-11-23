@@ -1,0 +1,371 @@
+{
+  "id": "our-git-kit-sign-in",
+  "title": "Git signs in through the agent kit",
+  "story": "Priya installs the agent kit; her first Git command opens the browser once, her agent pushes and raises a change as her, and a revoke or 30 days later Git simply asks again.",
+  "done": {
+    "given": "Priya is a Contributor on the Tessera storefront project, whose code is in Our Git, and her machine has the agent kit",
+    "when": "she clones, pushes and raises a change through her agent, and later revokes or outlives the credential",
+    "then": "Git asks her only through one browser approval per machine and month, keeps the token in her keychain, and doctor always says where it stands",
+    "falsifier": "she has to paste a token, a token lands in a file, address or chat, or a dead token makes Git fail instead of asking"
+  },
+  "steps": [
+    {
+      "id": "install-sets-up-git-for-the-instance",
+      "label": "Install for Git",
+      "title": "Installing the kit points Git at it for her instance only",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Install writes one credential section in the person's global Git config, for the instance's Git address only, with an empty helper first and the kit's helper second."
+        }
+      ],
+      "given": "Priya said yes to the agent kit, on a machine whose Git has never talked to her instance",
+      "when": "her agent runs the install step read agent-kit gives",
+      "then": "her global Git config has a credential helper for her instance's Git address only, after an empty value that keeps wider helpers out, and doctor says Git is not signed in yet",
+      "falsifier": "Git is configured for other hosts, a token or address with a token is written anywhere, or install signs in before she runs Git"
+    },
+    {
+      "id": "first-fetch-approves-in-the-browser",
+      "label": "Approve once",
+      "title": "Her first Git command opens the browser once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The kit's Git helper prints the approval address, opens the browser at the instance's OAuth page for client hamster-git and resource <origin>/git, and keeps the returned token in the system keychain."
+        },
+        {
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "Hamster agent kit",
+              "verified": true,
+              "redirectHost": "127.0.0.1"
+            },
+            "userName": "Priya Sharma",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera storefront"
+              }
+            ],
+            "request": {},
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "priya-mbp",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            }
+          }
+        }
+      ],
+      "given": "The kit is installed and the repository list holds the clone address",
+      "when": "she clones the repository and approves on the consent page",
+      "then": "Git finishes the clone with no prompt; the 30-day token is in her system keychain, and later Git commands do not ask again",
+      "falsifier": "Git asks for a user name or password, the token lands in a file or the remote address, or every command opens the browser"
+    },
+    {
+      "id": "push-and-raise-with-her-own-credential",
+      "label": "Push and raise",
+      "title": "The skill's close-out pushes as her and raises the change",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The skill's close-out pushes the branch to its cloneUrl with plain git push, Our Git records the member principal, and the agent raises the branch at its head on the thread."
+        }
+      ],
+      "given": "Priya is a Contributor and her agent follows the hamster-oss skill's close-out",
+      "when": "her agent pushes the branch with plain git push and raises it at its head",
+      "then": "Our Git records the push as the member principal, the change is pending on the thread with no blockers, and a push to main is refused with the reason",
+      "falsifier": "The push uses an installation credential, a token appears in the chat or a command, or main moves without a change"
+    },
+    {
+      "id": "revoke-and-the-next-push-asks-again",
+      "label": "Revoke",
+      "title": "After a revoke or 30 days, the next push asks once more",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Before it answers Git, the helper checks its token with one small request, and a 401 or a passed expiry makes the same Git command open the browser approval again."
+        }
+      ],
+      "given": "Priya's machine holds a Git token she then revokes in Settings, or that reaches its 30 days",
+      "when": "she pushes again",
+      "then": "the same push opens the browser approval, then goes through with the new token",
+      "falsifier": "The revoked or expired token still works, or the push fails with Authentication failed instead of asking"
+    },
+    {
+      "id": "doctor-reports-the-git-sign-in",
+      "label": "Doctor",
+      "title": "Doctor says where Git sign-in stands, without opening the browser",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Doctor's git entry names the helper setup, the token store and expiry, a dry git ls-remote of one clone address and whether Studio allows a push, with one next step, and never opens the browser."
+        }
+      ],
+      "given": "The kit is installed",
+      "when": "her agent runs doctor before sign-in, when signed in, after a revoke and after expiry",
+      "then": "each run names the state and the one next step, tests the clone address with git ls-remote, and never opens the browser or pushes",
+      "falsifier": "Doctor reports ok with a dead token, opens the browser, or prints the token"
+    },
+    {
+      "id": "uninstall-revokes-git-access",
+      "label": "Uninstall",
+      "title": "Uninstalling the kit ends this machine's Git access",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Uninstalling the last client revokes the token at the instance, deletes it from the keychain and removes the Git config section."
+        }
+      ],
+      "given": "The kit is installed for her last client and Git is signed in",
+      "when": "she uninstalls it",
+      "then": "Studio revokes the token, the keychain item is gone and her Git config has no helper for the instance",
+      "falsifier": "The token still works, or the helper stays in her Git config"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "install-sets-up-git-for-the-instance",
+        "title": "The served install step wrote one credential section for http://localhost:37765/git; doctor said not_signed_in",
+        "who": "Priya",
+        "given": "A fresh HOME; read agent-kit?client=codex as the teammate returned kit dev+8c669da6 with the new Sign Git in step",
+        "when": "the download-and-check and install commands from those steps ran as given, then repos saved read source",
+        "then": "install returned git.ok true and gitAddress http://localhost:37765/git; ~/.gitconfig held only that section (an empty helper, then the kit's); doctor: ok true, helper true, store macos-keychain, token false, state not_signed_in",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py install --client codex",
+              "elements": [
+                "git: ok true, gitAddress http://localhost:37765/git",
+                "[credential \"http://localhost:37765/git\"]",
+                "  helper =",
+                "  helper = !python3 \"<home>/.hamster-oss/agent-kit/current/scripts/hooks.py\" git-credential --origin http://localhost:37765"
+              ],
+              "actions": [
+                "hooks.py install"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": null,
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "first-fetch-approves-in-the-browser",
+        "title": "git clone opened the consent page once; Allow Git access returned to the loopback port and the clone finished",
+        "who": "Priya",
+        "given": "The kit installed and the repository's cloneUrl saved",
+        "when": "the teammate runs git clone <cloneUrl> with no Git config of its own",
+        "then": "the helper printed the approval address, the browser showed \"Allow Git access … Hamster agent kit on Maxs-MacBook-Pro wants Git access to your projects on http://localhost:37765, as you, for 30 days\", the callback carried iss, and the clone of main (Initialize Source repository) finished; the token was a macOS Keychain generic password (service hamster-oss-git http://localhost:37765), no credentials file; doctor: state ok, lsRemote ok, canPush true, expiresAt 2026-12-23",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git clone http://localhost:37765/git/system-6726…/storefront-d54a….git",
+              "elements": [
+                "Cloning into 'storefront'...",
+                "Hamster: Approve Git access for http://localhost:37765 in your browser. If it does not open, open:",
+                "http://localhost:37765/oauth/authorize?response_type=code&client_id=hamster-git&redirect_uri=http%3A%2F%2F127.0.0.1%3A51530%2Fcallback&…&resource=http%3A%2F%2Flocalhost%3A37765%2Fgit&scope=git%3Awrite&label=Maxs-MacBook-Pro"
+              ],
+              "actions": [
+                "git clone"
+              ]
+            }
+          },
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Hamster agent kit",
+                "verified": true,
+                "redirectHost": "127.0.0.1"
+              },
+              "userName": "Demo teammate",
+              "projects": [
+                {
+                  "id": "control",
+                  "name": "Control"
+                }
+              ],
+              "request": {},
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "Maxs-MacBook-Pro",
+                "instance": "http://localhost:37765",
+                "days": 30
+              }
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": "A headless browser signed in as the teammate pressed Allow Git access; on the first try the stand-in could not start (its socket path was too long) and was rerun on the same waiting address.",
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "push-and-raise-with-her-own-credential",
+        "title": "Branch pushed as member with no second approval, raised on the thread, re-raised at the new head; main refused",
+        "who": "Priya",
+        "given": "The teammate, Contributor on the project, signed in to Git; a thread record for the idea",
+        "when": "the skill's close-out: git push -u origin feature/delivery-dates, then create threads/<id>/changes with repository, branch, head and title",
+        "then": "Our Git logged \"push by member\"; the raise returned submission:92d7b457… pending with no blockers, and raising again at the later head d82f0f8 updated the same change; git push origin HEAD:main was rejected with Studio's reason",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push -u origin feature/delivery-dates",
+              "elements": [
+                "remote: * walgit: system-6726…/storefront-d54a… — push by member",
+                " * [new branch]      feature/delivery-dates -> feature/delivery-dates",
+                " ! [remote rejected] HEAD -> main (The base branch changes only through a change. Push another branch, then raise it as a change on its thread.)"
+              ],
+              "actions": [
+                "git push -u origin feature/delivery-dates"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": "The quick stack runs no Chief, so the thread was a resource row made by hand; joining it as a participant failed (500, no workspace thread record), which a Chief-opened thread has.",
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential. The teammate was granted Contributor on the project with create grants as the founder.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "revoke-and-the-next-push-asks-again",
+        "title": "Settings revoke, /oauth/revoke and a 30-day expiry each made the next Git command approve again and then succeed",
+        "who": "Priya",
+        "given": "A signed-in machine",
+        "when": "the teammate revokes Git on Maxs-MacBook-Pro in Settings > Agents and pushes; then the token is revoked with POST /oauth/revoke and the next push runs with no doctor in between; then the stored expiry is moved into the past and git fetch runs",
+        "then": "each time one approval opened and the command finished (7e8605f..2f89396, 2f89396..d82f0f8, fetch); after /oauth/revoke the old token answered 401 at /git/api/v1/me and the helper's own check caught it before Git used it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "Git connections",
+              "elements": [
+                "Git on Maxs-MacBook-Pro · Read and push · Created Nov 23, 2026 · Expires Dec 23, 2026 · Last used 11/23/2026, 9:23:53 PM",
+                "Revoke Git on Maxs-MacBook-Pro? Git stops accepting its token at the next clone, fetch or push. You cannot undo this."
+              ],
+              "actions": [
+                "Revoke",
+                "Cancel"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push",
+              "elements": [
+                "Hamster: Approve Git access for http://localhost:37765 in your browser. …",
+                "remote: * walgit: … — push by member",
+                "   2f89396..d82f0f8  feature/delivery-dates -> feature/delivery-dates"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": "The 30-day expiry was played by moving the expiry kept in the keychain into the past (Studio's own expiry was checked in step 1).",
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "doctor-reports-the-git-sign-in",
+        "title": "Doctor reported not_signed_in, ok, revoked and expired in turn, never opening the browser",
+        "who": "Priya",
+        "given": "The kit installed on the fresh HOME",
+        "when": "doctor --client codex runs before sign-in, after the clone, after the Settings revoke and after the expiry",
+        "then": "states not_signed_in, ok (lsRemote ok, canPush true), revoked (ls-remote refused, token forgotten) and expired, each with its next step; overall ok stayed true because the helper is configured",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py doctor --client codex",
+              "elements": [
+                "not_signed_in · helper true · store macos-keychain",
+                "ok · scope git:write · expiresAt 2026-12-23T08:23:52Z · lsRemote ok · canPush true",
+                "revoked · Studio no longer accepts this machine's Git token (revoked). The next git fetch, clone or push opens the browser to approve again.",
+                "expired · Git access expired. The next git fetch, clone or push opens the browser to approve again."
+              ],
+              "actions": [
+                "hooks.py doctor"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": null,
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "uninstall-revokes-git-access",
+        "title": "Uninstall revoked the token at Studio, deleted the keychain item and removed the Git config section",
+        "who": "Priya",
+        "given": "The kit installed for Codex only, Git signed in",
+        "when": "hooks.py uninstall --client codex",
+        "then": "git: hadToken true, revoked true, removed true; the old token answered 401; security found no item; ~/.gitconfig was empty",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py uninstall --client codex",
+              "elements": [
+                "git: origin http://localhost:37765, hadToken true, revoked true, store macos-keychain, removed true",
+                "curl -u hamster-oss:<old token> …/git/api/v1/me → 401"
+              ],
+              "actions": [
+                "hooks.py uninstall"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": null,
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      }
+    ]
+  }
+}

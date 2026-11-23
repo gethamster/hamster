@@ -37,7 +37,12 @@ fn embedded_files_are_the_kit_folder() {
         })
         .collect();
     names.extend(
-        ["scripts/git_credential.py", "scripts/hooks.py", "scripts/kit.py"].map(str::to_owned),
+        [
+            "scripts/git_credential.py",
+            "scripts/hooks.py",
+            "scripts/kit.py",
+        ]
+        .map(str::to_owned),
     );
     names.sort();
     let embedded: Vec<String> = SOURCE.iter().map(|(name, _)| (*name).to_owned()).collect();
@@ -143,12 +148,11 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         assert!(install.contains(&kit.bundle_url()), "{install}");
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
         // The install points Git at the kit's helper for the instance's Git address only.
-        assert!(install.contains("https://acme.tryhamster.dev/git only"), "{install}");
         assert!(
-            one["steps"]["doctor"]
-                .to_string()
-                .contains("git ls-remote")
+            install.contains("https://acme.tryhamster.dev/git only"),
+            "{install}"
         );
+        assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
     }
     let text = both.to_string();
     // Words a person or agent reads say Hamster OSS. The MCP server's name keeps its
