@@ -341,6 +341,28 @@
             "file": "21-media.json",
             "step": "a-link-stops-when-access-ends"
           }
+        },
+        {
+          "id": "D25",
+          "label": "Reviewers see evidence on the change",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "add-evidence-on-the-change-review"
+          }
+        },
+        {
+          "id": "D26",
+          "label": "Evidence goes on the release build",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "evidence-on-a-release-build"
+          }
         }
       ]
     },

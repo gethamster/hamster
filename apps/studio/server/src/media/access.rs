@@ -163,10 +163,10 @@ pub(crate) struct Attachment {
     pub(crate) attached_at: chrono::DateTime<chrono::Utc>,
 }
 
-const ATTACHMENT_COLUMNS: &str =
+pub(super) const ATTACHMENT_COLUMNS: &str =
     "id,media_id,target_kind,target_id,side,pair,source,head_sha,attached_by,attached_at";
 
-fn attachment(row: &sqlx::postgres::PgRow) -> Attachment {
+pub(super) fn attachment(row: &sqlx::postgres::PgRow) -> Attachment {
     Attachment {
         id: row.get("id"),
         media_id: row.get("media_id"),

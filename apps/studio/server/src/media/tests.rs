@@ -65,6 +65,27 @@ impl Session {
             .unwrap();
         (status, headers, body.to_vec())
     }
+
+    async fn send(&self, method: &str, uri: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Origin", "http://localhost")
+            .header("Cookie", &self.cookie)
+            .header("X-Studio-CSRF", "synthetic-csrf")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 64 << 20).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    async fn upload(&self, path: &str, bytes: Vec<u8>) -> StatusCode {
+        let request = Request::put(path).body(Body::from(bytes)).unwrap();
+        self.app.clone().oneshot(request).await.unwrap().status()
+    }
 }
 
 async fn session(pool: &sqlx::PgPool, app: &Router, user: Uuid, token: &str) -> Session {
@@ -333,6 +354,108 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         sqlx::query("WITH m AS (INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) SELECT gen_random_uuid(),$1,$2,$3,'image','image/png',1,repeat('a',64),'filler','{}','ready',now() FROM generate_series(1,500) RETURNING id) INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) SELECT gen_random_uuid(),id,'thread',$4,'upload',$3 FROM m")
             .bind(org).bind(project).bind(owner).bind(full.to_string()).execute(&pool).await?;
         assert!(refused(create(&state, new(org, project, owner, &shot, "image/png", vec![on(full)])).await).contains("500 media items"));
+        anyhow::Ok(())
+    })
+    .await
+}
+
+/// The Evidence sections: a target's media, listed and added through the signed-in routes,
+/// with each attachment's side, pair and head, and nothing for a member who cannot read it.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_evidence_lists_a_targets_media_for_its_readers() -> anyhow::Result<()> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: database tests run one per process, before any other thread reads it.
+        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "a-test-service-secret-of-32-chars-or-more") };
+    }
+    studio_db::test_util::isolated("media_evidence", |pool| async move {
+        let (owner, reader, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner'),($2,'Reader'),($3,'Commenter')")
+            .bind(owner).bind(reader).bind(commenter).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2),($1,$3)")
+            .bind(org).bind(reader).bind(commenter).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Media','media')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        let thread_id = thread(&pool, org, project, owner).await;
+        grant(&pool, org, thread_id, reader, &["read"]).await;
+        grant(&pool, org, thread_id, commenter, &["read", "comment"]).await;
+        let app = crate::router(state.clone());
+        let as_owner = session(&pool, &app, owner, &"o".repeat(43)).await;
+        let as_reader = session(&pool, &app, reader, &"r".repeat(43)).await;
+        let as_commenter = session(&pool, &app, commenter, &"c".repeat(43)).await;
+        let route = format!("/api/v1/admin/organizations/{org}/projects/{project}/media");
+        let build = "cd".repeat(32);
+        let release = format!("release:{build}");
+        let thread_target = format!("thread:{thread_id}");
+
+        // Add evidence to a build: create, then upload to the link it returns.
+        let before = png(400, 300);
+        let after = png(500, 300);
+        let add = |bytes: &[u8], target: &str, side: Option<&str>| json!({
+            "mediaType": "image/png", "size": bytes.len(), "sha256": digest(bytes),
+            "caption": format!("Plan picker {}", side.unwrap_or("alone")), "target": target,
+            "side": side, "pair": side.map(|_| "picker"),
+        });
+        let (status, made) = as_owner.send("POST", &route, add(&before, &release, Some("before"))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let link = made["uploadUrl"].as_str().unwrap().to_owned();
+        assert!(link.starts_with("/api/v1/media/uploads/"), "{link}");
+        assert_eq!(made["attachments"][0]["target"], release);
+        assert_eq!(as_owner.upload(&link, before.clone()).await, StatusCode::OK);
+        let (_, made) = as_owner.send("POST", &route, add(&after, &release, Some("after"))).await;
+        assert_eq!(as_owner.upload(made["uploadUrl"].as_str().unwrap(), after.clone()).await, StatusCode::OK);
+        // An item still uploading is not listed.
+        let (_, pending) = as_owner.send("POST", &route, add(&png(9, 9), &release, None)).await;
+        assert_eq!(pending["media"]["state"], "uploading");
+
+        let list = |target: &str| format!("{route}?target={target}");
+        let (status, _, value) = as_owner.get(&list(&release), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_slice(&value)?;
+        assert_eq!(value["canAdd"], true);
+        let shown = value["media"].as_array().unwrap();
+        assert_eq!(shown.len(), 2, "{value}");
+        assert_eq!((shown[0]["attachment"]["side"].as_str(), shown[0]["attachment"]["pair"].as_str()), (Some("before"), Some("picker")));
+        assert_eq!(shown[1]["attachment"]["side"], "after");
+        assert_eq!(shown[0]["media"]["caption"], "Plan picker before");
+        assert_eq!(shown[0]["media"]["state"], "ready");
+
+        // Releases are read under manage_org: a thread reader sees no build evidence and
+        // cannot add any.
+        assert_eq!(as_reader.get(&list(&release), None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(as_reader.send("POST", &route, add(&before, &release, None)).await.0, StatusCode::NOT_FOUND);
+
+        // A thread: its readers list it, only commenters may add.
+        let (status, made) = as_commenter.send("POST", &route, add(&before, &thread_target, None)).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(as_commenter.upload(made["uploadUrl"].as_str().unwrap(), before.clone()).await, StatusCode::OK);
+        let (status, _, value) = as_reader.get(&list(&thread_target), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_slice(&value)?;
+        assert_eq!((value["media"].as_array().unwrap().len(), &value["canAdd"]), (1, &json!(false)));
+        assert_eq!(as_reader.send("POST", &route, add(&before, &thread_target, None)).await.0, StatusCode::FORBIDDEN);
+
+        // Refusals: a side needs a pair, a bad target is named, another org's path is 404.
+        let (status, refused) = as_owner.send("POST", &route, json!({"mediaType":"image/png","size":4,"sha256":digest(b"abcd"),"caption":"x","target":release,"side":"before"})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(as_owner.get(&list("issue:1"), None).await.0, StatusCode::BAD_REQUEST);
+        let other = format!("/api/v1/admin/organizations/{}/projects/{project}/media?target={release}", Uuid::new_v4());
+        assert_eq!(as_owner.get(&other, None).await.0, StatusCode::NOT_FOUND);
+
+        // Detached evidence leaves the list.
+        let first = Uuid::parse_str(shown[0]["attachment"]["id"].as_str().unwrap())?;
+        detach(&state, owner, first).await?;
+        let (_, _, value) = as_owner.get(&list(&release), None).await;
+        let value: serde_json::Value = serde_json::from_slice(&value)?;
+        assert_eq!(value["media"].as_array().unwrap().len(), 1);
         anyhow::Ok(())
     })
     .await
