@@ -255,7 +255,26 @@ fn every_event_is_listed_for_webhook_delivery() {
         json!(["requested", "accepted", "rejected", "withdrawn"])
     );
     assert!(decision["payloadSchema"]["properties"]["proposedBy"].is_object());
-    let setup = &listed["events"][4];
+    let setup = listed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["name"] == SETUP_UPDATED)
+        .unwrap();
+    // What happens on a followed thread names its kinds, and is read back from the thread.
+    let activity = &listed["events"][4];
+    assert_eq!(activity["name"], super::THREAD_ACTIVITY);
+    assert_eq!(
+        activity["payloadSchema"]["properties"]["change"]["enum"],
+        json!(super::activity::KINDS)
+    );
+    assert!(
+        activity["description"]
+            .as_str()
+            .unwrap()
+            .contains("read threads/<threadId>/conversation"),
+        "{activity}"
+    );
     assert!(
         setup["payloadSchema"]["properties"]["step"]["enum"]
             .as_array()
