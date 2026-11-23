@@ -1,4 +1,4 @@
-//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyses each new
+//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyzes each new
 //! Signals incident of the project as that member, through a connection Studio holds for
 //! them (`CLIENT`), as the operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the
 //! projects it names. It records each incident on its issue's thread. With Start work on, an

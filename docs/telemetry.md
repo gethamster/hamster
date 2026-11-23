@@ -83,8 +83,9 @@ agents stops it when its connection lapses, at the latest. Turning it off drops
 the project's event cursor, ends incidents still waiting for analysis and ends
 the connection, unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
-that work's retries and previews keep working. Once it is on, any member who presses **Investigate** runs Chief as the
-member who turned it on. An operator can also set it with private
+that work's retries and previews keep working. Once it is on, any member who
+presses **Investigate** runs Chief as the member who turned it on. An operator
+can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
@@ -107,13 +108,13 @@ Releases and revisions are the application's own claims. The hand-off starts no
 work unless **Start work** is on.
 
 **Start work** is off by default. The member who turned the hand-off on turns it
-on or off on the same card, since work starts in their name. Turning the
+on or off on the same card, since work starts as them. Turning the
 hand-off off and on again, or another member taking it over, leaves it off. An
 operator's hand-off has no Start work. With it on, an incident starts work on its issue's thread when Chief's
 analysis recommends work, Signals still has the incident open, and the thread has
 no work yet: a thread holds one piece of work. The start uses the steps Chief's
-delegation uses: a scope drafted from the incident, accepted in the hand-off
-member's name with their approve permission and recorded as the system's
+delegation uses: a scope drafted from the incident, accepted as the hand-off
+member with their approve permission and recorded as the system's
 acceptance, the knowledge bound to it, then the work. The member also needs edit.
 An incident that reports Discovery's own failure starts nothing: Studio's
 platform telemetry under the `discovery` service on `analysis.complete` or
@@ -154,7 +155,7 @@ See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 Each report in that project, including one relayed from another installation, is also
 queued for the project's Discovery, like project feedback. When the project has Discovery
 on (a member's **Incident hand-off**, or an entry in
-`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`), Discovery analyses it and proposes a suggested
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`), Discovery analyzes it and proposes a suggested
 Thread; otherwise the queued report waits and **Feedback** still lists it. Neither starts
 work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`.

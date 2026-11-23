@@ -182,8 +182,8 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
     notify_in_organization(state, member, None, step, ok, detail, &summary, None).await;
 }
 
-/// The step that tells the member an incident hand-off runs as that an
-/// incident's work did not start, or that its fix's hold ran out. Its detail is the notice.
+/// The step that tells the member an incident hand-off runs as when an
+/// incident's work did not start, or when its fix's hold ran out. Its detail is the notice.
 pub(crate) const SIGNALS_HANDOFF: &str = "signalsHandoff";
 
 /// Posts a hand-off notice only to the member's agent connections in the hand-off's own
