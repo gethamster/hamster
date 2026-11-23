@@ -1,0 +1,378 @@
+//! `/hamster` commands (features/slack-and-teams-team-bots.md, section 7):
+//!
+//! - `/hamster ambient off|shadow|on`: the channel's ambient mode. An organization admin runs it:
+//!   a chat user linked to a member who may manage the organization. That includes the person
+//!   who connected the app.
+//! - `/hamster mute [thread <message link>|channel] [for 1d|forever]` and
+//!   `/hamster unmute [thread <message link>|channel]`: the bot stops unprompted posts in the
+//!   channel or one thread. Anyone in the channel may run them. A mute lasts one day unless it
+//!   says otherwise.
+//!
+//! Slack cannot run a slash command inside a thread and sends no thread id, so a thread is named
+//! by a link to any message in it.
+//!
+//! The reply goes back to the person who ran the command, and only to them.
+use super::{
+    Provider,
+    channels::{self, Mode},
+};
+use crate::{AppState, error::AppResult};
+use chrono::{Duration, Utc};
+use sqlx::Row;
+use uuid::Uuid;
+
+const DEFAULT_MUTE: Duration = Duration::days(1);
+const LONGEST_MUTE: Duration = Duration::days(365);
+
+pub(crate) const USAGE: &str = "Commands:\n\
+    • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
+    • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
+    • `/hamster unmute [channel|thread <message link>]` ends a mute.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Channel,
+    /// The thread's id: the `ts` of its first message.
+    Thread(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Ambient(Mode),
+    /// `None` is forever.
+    Mute(Scope, Option<Duration>),
+    Unmute(Scope),
+}
+
+/// Reads the text after `/hamster`. The error is the sentence to show the person.
+pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
+    let mut words = text.split_whitespace();
+    match words.next().map(str::to_lowercase).as_deref() {
+        Some("ambient") => match (
+            words.next().and_then(|w| Mode::parse(&w.to_lowercase())),
+            words.next(),
+        ) {
+            (Some(mode), None) => Ok(Command::Ambient(mode)),
+            _ => Err("Say `/hamster ambient off`, `shadow` or `on`.".into()),
+        },
+        Some(verb @ ("mute" | "unmute")) => {
+            let mute = verb == "mute";
+            let mut scope = Scope::Channel;
+            let mut length = Some(DEFAULT_MUTE);
+            while let Some(word) = words.next() {
+                match word.to_lowercase().as_str() {
+                    "channel" => scope = Scope::Channel,
+                    "thread" => {
+                        let link = words.next().ok_or(
+                            "Slack cannot run a command inside a thread. Add a link to a message in the thread: `/hamster mute thread <message link>`.",
+                        )?;
+                        scope = Scope::Thread(thread_of_link(link, channel)?);
+                    }
+                    "for" if mute => length = Some(duration(words.next().unwrap_or_default())?),
+                    "forever" if mute => length = None,
+                    _ => return Err(format!("I did not understand \"{word}\".\n{USAGE}")),
+                }
+            }
+            Ok(if mute {
+                Command::Mute(scope, length)
+            } else {
+                Command::Unmute(scope)
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// `30m`, `12h` or `7d`, at most a year.
+fn duration(word: &str) -> Result<Duration, String> {
+    let unit = word.chars().last();
+    let amount: Option<i64> = unit
+        .and_then(|u| word.strip_suffix(u))
+        .and_then(|n| n.parse().ok())
+        .filter(|n| *n > 0);
+    let length = match (amount, unit) {
+        (Some(n), Some('m')) => Duration::try_minutes(n),
+        (Some(n), Some('h')) => Duration::try_hours(n),
+        (Some(n), Some('d')) => Duration::try_days(n),
+        _ => None,
+    };
+    match length {
+        Some(length) if length <= LONGEST_MUTE => Ok(length),
+        Some(_) => Err("A mute can last at most 365d. Use `forever` for no end.".into()),
+        None => Err("Give the length as 30m, 12h or 7d, or say `forever`.".into()),
+    }
+}
+
+/// The thread a Slack message link names: the link's own `thread_ts` for a reply, else the
+/// message's own `ts` (`p1700000000123456` is `1700000000.123456`). The link must be in this channel.
+fn thread_of_link(link: &str, channel: &str) -> Result<String, String> {
+    let bad = || {
+        "That is not a link to a message in this channel. In Slack, choose Copy link on the message.".to_owned()
+    };
+    // Slack wraps a pasted link as <https://…|label>.
+    let link = link
+        .trim_matches(|c| c == '<' || c == '>')
+        .split('|')
+        .next()
+        .unwrap_or_default();
+    let (path, query) = link.split_once('?').unwrap_or((link, ""));
+    let mut parts = path.rsplit('/');
+    let (message, linked_channel) = (parts.next().ok_or_else(bad)?, parts.next().ok_or_else(bad)?);
+    if parts.next() != Some("archives") || linked_channel != channel {
+        return Err(bad());
+    }
+    let valid = |ts: &str| {
+        ts.split_once('.').is_some_and(|(s, f)| {
+            !s.is_empty() && !f.is_empty() && ts.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        })
+    };
+    if let Some(ts) = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("thread_ts="))
+        .filter(|ts| valid(ts))
+    {
+        return Ok(ts.to_owned());
+    }
+    let digits = message
+        .strip_prefix('p')
+        .filter(|d| d.len() > 6 && d.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(bad)?;
+    let (seconds, micros) = digits.split_at(digits.len() - 6);
+    Ok(format!("{seconds}.{micros}"))
+}
+
+/// Runs one command for `user` in `conversation` and returns the reply for that person.
+pub(crate) async fn run(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    org: Uuid,
+    conversation: &str,
+    user: &str,
+    text: &str,
+) -> AppResult<String> {
+    let command = match parse(text, conversation) {
+        Ok(command) => command,
+        Err(sentence) => return Ok(sentence),
+    };
+    if provider.private_conversation(conversation) {
+        return Ok("Commands work in channels. In a direct message I answer every message.".into());
+    }
+    match command {
+        Command::Ambient(mode) => {
+            if !is_admin(state, install, org, user).await? {
+                let linked = is_linked(state, install, user).await?;
+                return Ok(format!(
+                    "Only an organization admin can change this. Ask one to run `/hamster ambient {}`.{}",
+                    mode.as_str(),
+                    if linked {
+                        ""
+                    } else {
+                        " If you are one, message me directly to link your account, then run the command again."
+                    }
+                ));
+            }
+            channels::set_mode(&state.pool, install, conversation, mode).await?;
+            Ok(match mode {
+                Mode::On => "Ambient engagement is on in this channel. I may add a short note or a reaction when something relevant comes up.",
+                Mode::Shadow => "Ambient engagement is in shadow mode in this channel. I judge messages and record each decision, but I post nothing.",
+                Mode::Off => "Ambient engagement is off in this channel. I answer mentions and direct messages only.",
+            }
+            .into())
+        }
+        Command::Mute(scope, length) => {
+            let thread = thread_of(&scope);
+            let expires = length.map(|d| Utc::now() + d);
+            channels::mute(&state.pool, install, conversation, thread, expires, user).await?;
+            let what = if thread.is_some() {
+                "this thread"
+            } else {
+                "this channel"
+            };
+            let until = match length {
+                None => "until you run `/hamster unmute`".to_owned(),
+                Some(d) => format!("for {}", describe(d)),
+            };
+            Ok(format!(
+                "Muted {what} {until}. I will not post unasked there. I still answer mentions."
+            ))
+        }
+        Command::Unmute(scope) => {
+            let thread = thread_of(&scope);
+            let was = channels::unmute(&state.pool, install, conversation, thread).await?;
+            let what = if thread.is_some() {
+                "thread"
+            } else {
+                "channel"
+            };
+            Ok(if was {
+                format!("Unmuted this {what}.")
+            } else {
+                format!("This {what} had no mute.")
+            })
+        }
+    }
+}
+
+fn thread_of(scope: &Scope) -> Option<&str> {
+    match scope {
+        Scope::Channel => None,
+        Scope::Thread(ts) => Some(ts),
+    }
+}
+
+fn describe(length: Duration) -> String {
+    match (length.num_days(), length.num_hours(), length.num_minutes()) {
+        (d, _, _) if d > 0 && length == Duration::days(d) => format!("{d}d"),
+        (_, h, _) if h > 0 && length == Duration::hours(h) => format!("{h}h"),
+        (_, _, m) => format!("{m}m"),
+    }
+}
+
+/// The member a chat user is linked to, if any.
+async fn linked_member(state: &AppState, install: Uuid, user: &str) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query(
+        "SELECT actor_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&state.pool)
+    .await?
+    .map(|row| row.get("actor_id")))
+}
+
+async fn is_linked(state: &AppState, install: Uuid, user: &str) -> AppResult<bool> {
+    Ok(linked_member(state, install, user).await?.is_some())
+}
+
+/// Whether the chat user is linked to a member who may manage the organization.
+async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppResult<bool> {
+    let Some(actor) = linked_member(state, install, user).await? else {
+        return Ok(false);
+    };
+    Ok(state
+        .authz
+        .check(actor, org, org, "manage_org")
+        .await
+        .is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambient_takes_one_mode() {
+        for (word, mode) in [
+            ("off", Mode::Off),
+            ("shadow", Mode::Shadow),
+            ("on", Mode::On),
+        ] {
+            assert_eq!(
+                parse(&format!("ambient {word}"), "C1"),
+                Ok(Command::Ambient(mode))
+            );
+        }
+        assert_eq!(
+            parse(" AMBIENT  Off ", "C1"),
+            Ok(Command::Ambient(Mode::Off))
+        );
+        for bad in ["ambient", "ambient maybe", "ambient on now"] {
+            assert!(
+                parse(bad, "C1").unwrap_err().contains("/hamster ambient"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn mute_defaults_to_the_channel_for_a_day() {
+        let day = Some(Duration::days(1));
+        assert_eq!(parse("mute", "C1"), Ok(Command::Mute(Scope::Channel, day)));
+        assert_eq!(
+            parse("mute channel", "C1"),
+            Ok(Command::Mute(Scope::Channel, day))
+        );
+        assert_eq!(
+            parse("mute for 7d", "C1"),
+            Ok(Command::Mute(Scope::Channel, Some(Duration::days(7))))
+        );
+        assert_eq!(
+            parse("mute channel for 12h", "C1"),
+            Ok(Command::Mute(Scope::Channel, Some(Duration::hours(12))))
+        );
+        assert_eq!(
+            parse("mute for 30m", "C1"),
+            Ok(Command::Mute(Scope::Channel, Some(Duration::minutes(30))))
+        );
+        assert_eq!(
+            parse("mute forever", "C1"),
+            Ok(Command::Mute(Scope::Channel, None))
+        );
+        assert_eq!(parse("unmute", "C1"), Ok(Command::Unmute(Scope::Channel)));
+    }
+
+    #[test]
+    fn mute_refuses_bad_lengths_and_unknown_words() {
+        for bad in [
+            "mute for",
+            "mute for 0d",
+            "mute for -1d",
+            "mute for d",
+            "mute for 1w",
+            "mute for 400d",
+            "mute for 99999999999999999999d",
+        ] {
+            assert!(parse(bad, "C1").is_err(), "{bad}");
+        }
+        assert!(
+            parse("mute soon", "C1")
+                .unwrap_err()
+                .contains("did not understand")
+        );
+        // `for` and `forever` end nothing, so unmute does not take them.
+        assert!(parse("unmute forever", "C1").is_err());
+        assert!(parse("", "C1").unwrap_err().starts_with("Commands:"));
+        assert!(parse("dance", "C1").unwrap_err().starts_with("Commands:"));
+    }
+
+    #[test]
+    fn a_thread_is_named_by_a_message_link_in_this_channel() {
+        let link = "https://t.slack.com/archives/C1/p1700000000123456";
+        let thread = Scope::Thread("1700000000.123456".into());
+        assert_eq!(
+            parse(&format!("mute thread {link}"), "C1"),
+            Ok(Command::Mute(thread, Some(Duration::days(1))))
+        );
+        // A reply's link names its thread through thread_ts; Slack wraps pasted links.
+        let reply = "<https://t.slack.com/archives/C1/p1700000999000001?thread_ts=1700000000.123456&cid=C1|link>";
+        assert_eq!(
+            parse(&format!("unmute thread {reply}"), "C1"),
+            Ok(Command::Unmute(Scope::Thread("1700000000.123456".into())))
+        );
+        assert!(
+            parse("mute thread", "C1")
+                .unwrap_err()
+                .contains("inside a thread")
+        );
+        assert!(
+            parse(&format!("mute thread {link}"), "C2")
+                .unwrap_err()
+                .contains("this channel")
+        );
+        for bad in [
+            "nonsense",
+            "https://t.slack.com/archives/C1/x123",
+            "https://t.slack.com/archives/C1/p123",
+        ] {
+            assert!(parse(&format!("mute thread {bad}"), "C1").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_length_reads_back_as_it_was_given() {
+        for text in ["30m", "12h", "7d"] {
+            assert_eq!(describe(duration(text).unwrap()), text);
+        }
+    }
+}

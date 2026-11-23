@@ -1,6 +1,9 @@
 //! Ambient engagement (features/slack-and-teams-team-bots.md, Tier 2). No trial phase: every
 //! channel the bot is in takes part, and people remove the bot from a channel to stop it. An
-//! operator can leave a channel out with `chat_channels.ambient = 'off'`.
+//! operator sets a channel's mode (`channels`): `off` buffers and decides nothing, `shadow` runs
+//! every decision and records it but posts nothing, `on` (the default) posts. A mute (`channels`)
+//! ends unprompted posts in a channel or thread. Mode and mute are checked when a message is
+//! buffered, when a burst is claimed, before the decision, and again just before the post.
 //!
 //! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
 //! (`step`), drops it if it is too short, searches the project's knowledge, active threads and
@@ -21,7 +24,7 @@ pub(super) mod provider;
 mod retrieve;
 pub(super) mod settings;
 
-use super::Provider;
+use super::{Provider, channels};
 use crate::{AppState, error::AppResult};
 use axum::Router;
 use decide::{Candidate, Source};
@@ -46,8 +49,8 @@ const STATE_MAX_CHARS: usize = 24_000;
 /// item" (Slack emoji name, no colons).
 const REACTION: &str = "eyes";
 
-/// Ingress: keeps an unaddressed message when its channel is in trial mode. One statement, so
-/// the provider's acknowledgement does not wait.
+/// Ingress: keeps an unaddressed message unless its channel is off or it is muted. One
+/// statement, so the provider's acknowledgement does not wait.
 pub(crate) async fn buffer(
     state: &AppState,
     provider: Provider,
@@ -63,19 +66,32 @@ pub(crate) async fn buffer(
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
+    keep(&state.pool, install, event_id, &message, &ts, &text).await
+}
+
+/// Stores the message unless its channel is off or it is muted.
+async fn keep(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    event_id: &str,
+    message: &super::Message,
+    ts: &str,
+    text: &str,
+) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
+           AND NOT EXISTS (SELECT 1 FROM chat_mutes x WHERE x.install_id=$1 AND x.conversation_id=$3 AND (x.thread_id='' OR x.thread_id=$4) AND (x.expires_at IS NULL OR x.expires_at>now())) \
          ON CONFLICT DO NOTHING",
     )
     .bind(install)
     .bind(event_id)
     .bind(&message.conversation)
     .bind(&message.thread)
-    .bind(&ts)
+    .bind(ts)
     .bind(&message.user)
-    .bind(&text)
-    .execute(&state.pool)
+    .bind(text)
+    .execute(pool)
     .await?;
     Ok(())
 }
@@ -85,7 +101,24 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
     let Some(burst) = claim(&state.pool).await? else {
         return Ok(false);
     };
-    let decided = decide_burst(state, &burst).await;
+    // Off and a mute mean no decision at all; shadow decides and records but never posts.
+    let held = channels::suppression(
+        channels::mode(&state.pool, burst.install, &burst.conversation).await?,
+        channels::muted(
+            &state.pool,
+            burst.install,
+            &burst.conversation,
+            &burst.thread,
+        )
+        .await?,
+    );
+    if matches!(held, Some("channel_ambient_off" | "muted")) {
+        return Ok(true);
+    }
+    let mut decided = decide_burst(state, &burst).await;
+    if let Some(reason) = held {
+        decided.detail["suppressed_reason"] = json!(reason);
+    }
     let reply = decided
         .verdict
         .as_ref()
@@ -100,6 +133,29 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
     let Some(id) = record(&state.pool, &burst, decided).await? else {
         return Ok(true);
     };
+    if held.is_some() || !(reply || react) {
+        return Ok(true);
+    }
+    // Checked again just before the post: a person may have muted or switched the channel while
+    // the decision ran.
+    let now = channels::suppression(
+        channels::mode(&state.pool, burst.install, &burst.conversation).await?,
+        channels::muted(
+            &state.pool,
+            burst.install,
+            &burst.conversation,
+            &burst.thread,
+        )
+        .await?,
+    );
+    if let Some(reason) = now {
+        sqlx::query("UPDATE chat_decisions SET detail=detail||jsonb_build_object('suppressed_reason',$2::text) WHERE id=$1")
+            .bind(id)
+            .bind(reason)
+            .execute(&state.pool)
+            .await?;
+        return Ok(true);
+    }
     if let (true, Some(cite)) = (reply, cite.clone()) {
         post(state, &burst, id, &cite).await?;
     } else if let (true, Some(cite)) = (react, cite) {
@@ -113,7 +169,7 @@ pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
     sqlx::query("DELETE FROM chat_ambient_messages WHERE received_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
-    Ok(())
+    channels::prune(pool).await
 }
 
 struct Burst {
@@ -135,15 +191,17 @@ struct Burst {
 // the fail-closed outcome. Re-running it would need a claimed-at column; add if bursts go missing.
 async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
     let mut tx = pool.begin().await?;
-    let due = sqlx::query(
+    let due = sqlx::query(&format!(
         "SELECT m.install_id,m.conversation_id,m.thread_id FROM chat_ambient_messages m \
          WHERE m.decided_at IS NULL \
            AND NOT EXISTS (SELECT 1 FROM chat_channels c WHERE c.install_id=m.install_id AND c.conversation_id=m.conversation_id AND c.ambient='off') \
+           AND {not_muted} \
          GROUP BY m.install_id,m.conversation_id,m.thread_id \
          HAVING (max(m.received_at)<now()-make_interval(secs=>$1) OR count(*)>=$2) \
            AND NOT EXISTS (SELECT 1 FROM chat_decisions d WHERE d.install_id=m.install_id AND d.conversation_id=m.conversation_id AND d.thread_id=m.thread_id AND (d.posted OR d.created_at>now()-make_interval(secs=>$3))) \
          ORDER BY min(m.received_at) LIMIT 1",
-    )
+        not_muted = channels::NOT_MUTED
+    ))
     .bind(QUIET_SECS)
     .bind(BURST_MAX)
     .bind(THREAD_GAP_SECS)
@@ -607,6 +665,93 @@ mod tests {
             sqlx::query("UPDATE chat_decisions SET posted=false WHERE install_id=$1")
                 .bind(install).execute(&pool).await?;
             assert!(claim(&pool).await?.is_some());
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_off_and_muted_channels_keep_and_claim_nothing_and_shadow_decides()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_ambient_modes", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            let message = |channel: &str, thread: &str| super::super::Message {
+                user: "U1".into(),
+                conversation: channel.into(),
+                thread: thread.into(),
+                in_thread: false,
+                text: "hello".into(),
+                direct: false,
+                mention: false,
+                mentions_other: false,
+            };
+            let kept = |event: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_ambient_messages WHERE install_id=$1 AND event_id=$2)")
+                        .bind(install).bind(event).fetch_one(&pool).await
+                }
+            };
+            let channel = |name: &str, mode: &str| {
+                let (pool, name, mode) = (pool.clone(), name.to_owned(), mode.to_owned());
+                async move {
+                    channels::set_mode(&pool, install, &name, channels::Mode::parse(&mode).unwrap()).await
+                }
+            };
+            channel("Coff", "off").await?;
+            channel("Cshadow", "shadow").await?;
+            channel("Con", "on").await?;
+            channels::mute(&pool, install, "Cmuted", None, None, "U9").await?;
+            channels::mute(&pool, install, "Cthread", Some("1.1"), Some(chrono::Utc::now() + chrono::Duration::hours(1)), "U9").await?;
+            channels::mute(&pool, install, "Cexpired", None, Some(chrono::Utc::now() - chrono::Duration::hours(1)), "U9").await?;
+            for (event, channel_id, thread) in [
+                ("Eoff", "Coff", "1.1"), ("Eshadow", "Cshadow", "1.1"), ("Eon", "Con", "1.1"), ("Enone", "Cnone", "1.1"),
+                ("Emuted", "Cmuted", "1.1"), ("Ethread_muted", "Cthread", "1.1"), ("Ethread_other", "Cthread", "2.2"),
+                ("Eexpired", "Cexpired", "1.1"),
+            ] {
+                keep(&pool, install, event, &message(channel_id, thread), thread, "hello").await?;
+            }
+            // Off and a live mute keep nothing. Shadow, on, no row, another thread and an expired mute keep it.
+            for (event, expected) in [
+                ("Eoff", false), ("Emuted", false), ("Ethread_muted", false),
+                ("Eshadow", true), ("Eon", true), ("Enone", true), ("Ethread_other", true), ("Eexpired", true),
+            ] {
+                assert_eq!(kept(event).await?, expected, "{event}");
+            }
+            // A mute set after buffering also stops the burst from being claimed; shadow is claimed.
+            sqlx::query("UPDATE chat_ambient_messages SET received_at=now()-interval '2 minutes'").execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,received_at) VALUES($1,'Elate','Con','1.1','1.9','U1','x',now()-interval '2 minutes')")
+                .bind(install).execute(&pool).await?;
+            channels::mute(&pool, install, "Con", None, None, "U9").await?;
+            let mut claimed = Vec::new();
+            while let Some(burst) = claim(&pool).await? {
+                claimed.push((burst.conversation, burst.thread));
+                // Each claimed burst is recorded, as `step` does, so it is not due again.
+                sqlx::query("INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome) VALUES($1,$2,$3,$4,$5,'ambient_engagement','vetoed')")
+                    .bind(Uuid::new_v4()).bind(install).bind(&claimed.last().unwrap().0).bind(&claimed.last().unwrap().1).bind(format!("claimed{}", claimed.len())).execute(&pool).await?;
+            }
+            claimed.sort();
+            assert_eq!(
+                claimed,
+                vec![
+                    ("Cexpired".to_owned(), "1.1".to_owned()),
+                    ("Cnone".to_owned(), "1.1".to_owned()),
+                    ("Cshadow".to_owned(), "1.1".to_owned()),
+                    ("Cthread".to_owned(), "2.2".to_owned()),
+                ]
+            );
+            // The shadow marker is stored in the decision's detail, as the review page reads it.
+            let burst = Burst {
+                install, org: Uuid::nil(), project: None, conversation: "Cshadow".into(), thread: "1.1".into(),
+                last_event: "Eshadow2".into(), last_message: "1.1".into(), lines: vec![], burst_text: String::new(),
+            };
+            let mut decided = Decided::vetoed("no_candidate", json!({}));
+            decided.detail["suppressed_reason"] = json!("channel_ambient_shadow");
+            record(&pool, &burst, decided).await?;
+            let reason: String = sqlx::query_scalar("SELECT detail->>'suppressed_reason' FROM chat_decisions WHERE last_event_id='Eshadow2'")
+                .fetch_one(&pool).await?;
+            assert_eq!(reason, "channel_ambient_shadow");
             Ok(())
         })
         .await

@@ -872,9 +872,8 @@ CREATE TABLE public.chat_asks (
 CREATE TABLE public.chat_channels (
     install_id uuid NOT NULL,
     conversation_id text NOT NULL,
-    ambient text DEFAULT 'off'::text NOT NULL,
+    ambient text DEFAULT 'on'::text NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT chat_channels_ambient_check CHECK ((ambient = ANY (ARRAY['off'::text, 'shadow'::text]))),
     CONSTRAINT chat_channels_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
 );
 
@@ -1036,6 +1035,22 @@ CREATE TABLE public.chat_links (
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
+-- Name: chat_mutes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_mutes (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text DEFAULT ''::text NOT NULL,
+    expires_at timestamp with time zone,
+    muted_by text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_mutes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_mutes_muted_by_check CHECK (((char_length(muted_by) >= 1) AND (char_length(muted_by) <= 512))),
+    CONSTRAINT chat_mutes_thread_id_check CHECK ((char_length(thread_id) <= 512))
 );
 
 --
@@ -4192,6 +4207,13 @@ ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
+-- Name: chat_channels chat_channels_ambient_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_channels
+    ADD CONSTRAINT chat_channels_ambient_check CHECK ((ambient = ANY (ARRAY['off'::text, 'shadow'::text, 'on'::text]))) NOT VALID;
+
+--
 -- Name: chat_channels chat_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4253,6 +4275,13 @@ ALTER TABLE ONLY public.chat_link_offers
 
 ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_mutes chat_mutes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mutes
+    ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
 -- Name: chat_setups chat_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7162,6 +7191,13 @@ ALTER TABLE ONLY public.chat_links
 
 ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_mutes chat_mutes_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mutes
+    ADD CONSTRAINT chat_mutes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_setups chat_setups_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

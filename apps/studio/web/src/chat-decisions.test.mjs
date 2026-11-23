@@ -24,6 +24,9 @@ test("the page says what the bot did in one sentence", () => {
   assert.equal(botAction({ posted: false, outcome: 'vetoed', shouldEngage: false, reason: 'no_candidate' }), 'Nothing in the knowledge matched.');
   assert.equal(botAction({ posted: false, outcome: 'failed', shouldEngage: false }), 'The decision model failed, so the bot stayed silent.');
   assert.match(botAction({ posted: false, outcome: 'decided', shouldEngage: true, suppressedReason: 'react_not_available' }), /reaction/);
+  assert.match(botAction({ posted: false, outcome: 'decided', shouldEngage: true, suppressedReason: 'channel_ambient_shadow' }), /shadow/);
+  assert.match(botAction({ posted: false, outcome: 'decided', shouldEngage: false, suppressedReason: 'channel_ambient_shadow' }), /shadow/);
+  assert.match(botAction({ posted: false, outcome: 'decided', shouldEngage: true, suppressedReason: 'muted' }), /muted/);
 });
 
 test("precision needs a labelled note", () => {

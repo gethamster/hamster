@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 3;
+pub(crate) const MANIFEST_VERSION: i64 = 4;
 
-const BOT_SCOPES: [&str; 9] = [
+const BOT_SCOPES: [&str; 10] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -23,6 +23,7 @@ const BOT_SCOPES: [&str; 9] = [
     "groups:history",
     "users:read",
     "reactions:write",
+    "commands",
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
@@ -32,6 +33,7 @@ pub(crate) fn setup(app: &AppAddress) -> Value {
 
 fn manifest(app: &AppAddress) -> Value {
     let (request_url, redirect_url) = (app.request_url.as_str(), app.redirect_url.as_str());
+    let command_url = app.command_url.as_str();
     // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
     let redirects: Vec<&str> = redirect_url
         .starts_with("https://")
@@ -45,7 +47,14 @@ fn manifest(app: &AppAddress) -> Value {
         },
         "features": {
             "bot_user": {"display_name": app.name, "always_online": true},
-            "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
+            "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
+            "slash_commands": [{
+                "command": "/hamster",
+                "url": command_url,
+                "description": "Set how the team's agent joins this channel, or mute it",
+                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute",
+                "should_escape": false
+            }]
         },
         "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": BOT_SCOPES}},
         "settings": {
@@ -347,6 +356,29 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
     }
 }
 
+/// Command: a verified slash-command request (a form body). `None` for anything else.
+pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let options = SlackWebhookParseOptions {
+        content_type: Some("application/x-www-form-urlencoded".into()),
+    };
+    match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
+        SlackWebhookPayload::SlashCommand(call)
+            if !call.user_id.is_empty() && !call.channel_id.is_empty() =>
+        {
+            Some(super::CommandCall {
+                user: call.user_id,
+                conversation: call.channel_id,
+                text: call.text.trim().to_owned(),
+                workspace: call.team_id,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
 /// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
 /// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
@@ -526,6 +558,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_slash_command_request() {
+        let body = b"token=x&team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=mute+for+1d&response_url=https%3A%2F%2Fhooks";
+        assert_eq!(
+            command(body),
+            Some(super::super::CommandCall {
+                user: "U1".into(),
+                conversation: "C1".into(),
+                text: "mute for 1d".into(),
+                workspace: Some("T1".into()),
+            })
+        );
+        assert_eq!(command(br#"{"type":"event_callback"}"#), None);
+        assert_eq!(command(b"command=%2Fhamster&text=x"), None);
+    }
+
+    #[test]
     fn refuses_pasted_values_of_the_wrong_kind() {
         let ok =
             json!({"botToken":"xoxb-1-2-abc","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"});
@@ -545,6 +593,7 @@ mod tests {
         let address = |request: &str, redirect: &str| AppAddress {
             name: super::super::app_name("https://edwin-org.tryhamster.dev"),
             request_url: request.into(),
+            command_url: request.replace("/events/", "/commands/"),
             redirect_url: redirect.into(),
         };
         let m = setup(&address(
@@ -563,6 +612,18 @@ mod tests {
             "https://team.example.dev/api/v1/chat/slack/events/x"
         );
         assert_eq!(m["settings"]["socket_mode_enabled"], false);
+        // The `/hamster` command goes to its own route and needs the `commands` scope.
+        assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
+        assert_eq!(
+            m["features"]["slash_commands"][0]["url"],
+            "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commands"))
+        );
         assert_eq!(
             m["oauth_config"]["redirect_urls"],
             json!(["https://team.example.dev/api/v1/chat/slack/authorized"])

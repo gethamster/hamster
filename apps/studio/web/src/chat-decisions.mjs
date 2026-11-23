@@ -20,6 +20,9 @@ export function botAction(decision) {
   if (decision.post?.failure) return 'Tried to post a note, but Slack refused.';
   if (decision.outcome === 'failed') return 'The decision model failed, so the bot stayed silent.';
   if (decision.outcome === 'vetoed') return VETO_REASONS[decision.reason] ?? 'Nothing cleared the first check, so the bot stayed silent.';
+  if (decision.suppressedReason === 'channel_ambient_shadow') return decision.shouldEngage ? 'Would have posted, but this channel is in shadow mode. It stayed silent.' : 'Judged a note would not help. This channel is in shadow mode.';
+  if (decision.suppressedReason === 'muted') return 'Would have posted, but the channel or thread was muted while the decision ran.';
+  if (decision.suppressedReason === 'channel_ambient_off') return 'Would have posted, but ambient engagement was turned off while the decision ran.';
   if (decision.suppressedReason === 'react_not_available') return 'Chose a reaction, which this app cannot add yet. It stayed silent.';
   return decision.shouldEngage ? 'Stayed silent.' : 'Judged a note would not help, so it stayed silent.';
 }
