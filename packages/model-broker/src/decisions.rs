@@ -216,9 +216,7 @@ fn nanos(usage: &Value) -> Option<u64> {
     // $0.000000042 per input token, output free.
     const NANOS_PER_INPUT_TOKEN: u64 = 42;
     match usage["cost"].as_f64() {
-        Some(cost) if cost.is_finite() && cost >= 0.0 && cost < 1_000.0 => {
-            Some((cost * 1e9).round() as u64)
-        }
+        Some(cost) if (0.0..1_000.0).contains(&cost) => Some((cost * 1e9).round() as u64),
         _ => usage["input_tokens"]
             .as_u64()
             .and_then(|tokens| tokens.checked_mul(NANOS_PER_INPUT_TOKEN)),
