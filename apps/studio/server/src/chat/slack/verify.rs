@@ -20,9 +20,11 @@ pub enum Refused {
 pub fn sign(secret: &[u8], timestamp: &str, body: &[u8]) -> Option<String> {
     let secret = std::str::from_utf8(secret).ok().filter(|s| !s.is_empty())?;
     let body = std::str::from_utf8(body).ok()?;
-    Some(adam_channel_slack::chat_adapter_slack::webhook::sign_slack_request(
-        secret, timestamp, body,
-    ))
+    Some(
+        adam_channel_slack::chat_adapter_slack::webhook::sign_slack_request(
+            secret, timestamp, body,
+        ),
+    )
 }
 
 /// Accepts a request only when its timestamp is within [`MAX_SKEW_SECONDS`] of `now` and its

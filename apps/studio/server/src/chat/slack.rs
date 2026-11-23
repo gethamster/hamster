@@ -323,7 +323,8 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
     let text = std::str::from_utf8(body).ok()?;
     let parsed = parse_slack_webhook_body(text, &SlackWebhookParseOptions::default()).ok()?;
     if let SlackWebhookPayload::UrlVerification { challenge } = parsed {
-        return (!challenge.is_empty()).then(|| Inbound::Handshake(json!({ "challenge": challenge })));
+        return (!challenge.is_empty())
+            .then(|| Inbound::Handshake(json!({ "challenge": challenge })));
     }
     let envelope: Value = serde_json::from_str(text).ok()?;
     match envelope["type"].as_str()? {
