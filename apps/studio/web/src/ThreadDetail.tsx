@@ -235,6 +235,9 @@ export function Detail({
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
   const toChief = messagesReachChief(thread.teamWork);
+  // Chief cannot answer a delivery question, so the composer points to the answer box.
+  const hasQuestionForViewer = thread.teamWork?.state !== "stopped" && thread.teamWork?.state !== "failed"
+    && (thread.teamWork?.questions ?? []).some(question => question.answer == null && question.respondentId === currentUserId);
   // The browser API stores the message before refusing files for the delivery agent,
   // so the composer offers no files
   // while the message would reach that agent: a message about the thread itself (the server reads
@@ -661,7 +664,7 @@ export function Detail({
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
-              hint={toChief ? THREAD_WORDS.askHelp : undefined}
+              hint={toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
