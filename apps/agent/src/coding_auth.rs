@@ -98,10 +98,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         cursor_http1(home.path()).unwrap();
         let path = home.path().join(".cursor/cli-config.json");
-        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(read()["network"]["useHttp1ForAgent"], true);
         assert_eq!(read()["version"], 1);
-        std::fs::write(&path, br#"{"version":1,"authInfo":{"email":"a@b"},"network":{"useHttp1ForAgent":false}}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":1,"authInfo":{"email":"a@b"},"network":{"useHttp1ForAgent":false}}"#,
+        )
+        .unwrap();
         cursor_http1(home.path()).unwrap();
         assert_eq!(read()["authInfo"]["email"], "a@b");
         assert_eq!(read()["network"]["useHttp1ForAgent"], true);
