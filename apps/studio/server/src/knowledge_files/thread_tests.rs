@@ -154,8 +154,6 @@ async fn reference(pool: sqlx::PgPool) -> anyhow::Result<()> {
             org_id: org,
             project_id: Some(project),
             idea: "A thread with a lesson".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: "reference-proposal-thread".into(),
             attachment_ids: vec![],
         },
