@@ -405,3 +405,18 @@ pub async fn create_internal(
     tx.commit().await?;
     Ok(grant)
 }
+
+/// Ends a connection `create_internal` made for `client_id` once Studio no longer needs it,
+/// recorded as a revoke. A connection of another client, or one already ended, is left alone.
+pub async fn end_internal(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    client_id: &str,
+) -> AppResult<()> {
+    let ended = sqlx::query_as::<_, Grant>("UPDATE agent_connections SET revoked_at=now(),token_hash=NULL WHERE id=$1 AND client_id=$2 AND revoked_at IS NULL RETURNING id,actor_id,org_id,project_id,client_id")
+        .bind(id).bind(client_id).fetch_optional(&mut *conn).await?;
+    if let Some(grant) = ended {
+        audit(conn, &grant, "agent_connection.revoke").await?;
+    }
+    Ok(())
+}
