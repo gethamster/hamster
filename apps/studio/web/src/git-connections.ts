@@ -31,9 +31,8 @@ export const revokeMemberGitConnections = (memberId: string) =>
 
 /**
  * The lines a person runs to use a token they created by hand: Git asks for it as the password once and its own helper keeps it.
- * Git matches a credential setting with a path only against that exact path, so the setting names the host.
+ * The setting names `<origin>/git`, so it applies to this instance's Our Git only.
  */
 export function gitSetupLines(gitUrl: string) {
-  const host = gitUrl.replace(/\/git\/?$/, '');
-  return [`git config --global credential.${host}.username hamster-oss`, `git clone ${gitUrl}/<owner>/<repository>.git`];
+  return [`git config --global credential.${gitUrl}.username hamster-oss`, `git clone ${gitUrl}/<owner>/<repository>.git`];
 }

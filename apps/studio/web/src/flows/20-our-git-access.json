@@ -10,6 +10,21 @@
   },
   "steps": [
     {
+      "id": "see-the-clone-address",
+      "label": "Clone address",
+      "title": "Every Our Git repository shows where to clone it",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The Source page lists each selected Our Git repository's clone address with a copy button and points to Settings → Agents for a Git credential."
+        }
+      ],
+      "given": "Priya can read Git on a project whose source is Our Git",
+      "when": "her agent reads source, or she opens the project's Source page",
+      "then": "each Our Git repository has its cloneUrl, <origin>/git/<owner>/<name>.git, in read source and read source/repositories, with a copy button on the Source page and kept by the agent kit",
+      "falsifier": "A member who can read the repository sees no address, the address carries a credential, or a GitHub repository gets an Our Git address"
+    },
+    {
       "id": "sign-git-in-in-the-browser",
       "label": "Sign Git in",
       "title": "Git signs in once through the browser",
@@ -45,6 +60,21 @@
       "when": "her first git clone asks the kit's Git helper for a credential, and she approves Git access in Studio",
       "then": "the helper receives a personal hog_ Git credential for 30 days, as her, for every project where she has Git access; Studio stores only its hash and lists it in Settings",
       "falsifier": "Git gets a credential without her approval, the credential lasts longer than 30 days, works as an MCP token, or does not show in her list"
+    },
+    {
+      "id": "create-a-git-connection-by-hand",
+      "label": "Create by hand",
+      "title": "She creates a Git connection by hand and sees its token once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Settings → Agents lists the member's Git connections and creates one by hand, showing its token once with the Git lines to use it."
+        }
+      ],
+      "given": "Priya uses Git without the agent kit (a script, CI or another machine)",
+      "when": "she creates a Git connection in Settings > Agents",
+      "then": "Studio shows a hog_ token once with the Git lines to use it, and lists the connection with its access, creation, expiry and last use",
+      "falsifier": "The token can be shown again, is longer-lived than 30 days, or reaches any MCP route"
     },
     {
       "id": "clone-and-push-a-branch",
@@ -122,6 +152,21 @@
       "falsifier": "a revoked or expired credential still fetches or pushes"
     },
     {
+      "id": "an-admin-revokes-a-members-git",
+      "label": "Admin revokes",
+      "title": "An admin ends every Git connection of a member",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Settings → People offers Revoke Git on another member, confirmed inline, and says how many connections it ended."
+        }
+      ],
+      "given": "Marcus manages access and Jordan has Git connections",
+      "when": "Marcus chooses Revoke Git on Jordan in Settings > People",
+      "then": "every Git connection of Jordan is revoked and his list is empty",
+      "falsifier": "A connection of Jordan survives, or a member without manage access can do it"
+    },
+    {
       "id": "older-repositories-gain-the-threads-rule",
       "label": "Threads rule",
       "title": "Repositories Studio made earlier gain the threads/ host rule",
@@ -139,6 +184,37 @@
   ],
   "observed": {
     "browser": [
+      {
+        "step": "see-the-clone-address",
+        "title": "read source and the Source page give the clone address; the kit keeps it",
+        "who": "Priya",
+        "given": "A fresh Our Git repository app created with create source/our-git/repositories in the founder's project",
+        "when": "the founder (Admin) and the teammate (Contributor on the project) read source; the founder opens Settings > Source; the kit saves the read source result",
+        "then": "both reads gave cloneUrl http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git with repositoryId (the Contributor's read had no repositoryId before), read source/repositories too; the Source page showed it with a copy button in light, dark and at phone width without overflow; read agent-kit's Save the repository list step names cloneUrl, hooks.py repos kept cloneUrl and repositoryId in instances.json, and doctor listed it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Source",
+              "by": "Studio",
+              "title": "Clone address",
+              "elements": [
+                "Repositories: app: main",
+                "app  http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git  [copy]",
+                "Use your Hamster agent kit, or create a Git credential in Settings → Agents."
+              ],
+              "actions": [
+                "Copy clone address"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 8, Our Git on) on oss-system maxtuzz/ourgit-2-settings with step 1's maxtuzz/ourgit-1-connections merged, driven through the live-eval MCP harness, a real browser (light, dark and 390 px phone) and the git command line in a throwaway HOME; the stack's founder (Admin) and teammate (Contributor on the project) played Priya and Jordan",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
       {
         "step": "sign-git-in-in-the-browser",
         "title": "PKCE sign-in for resource <origin>/git returns a hog_ token for 30 days; the consent page reads Allow Git access",
@@ -181,6 +257,58 @@
           "on": "test instance",
           "build": "oss-system e82d9002"
         }
+      },
+      {
+        "step": "create-a-git-connection-by-hand",
+        "title": "Create one by hand: the token shown once, then clone, push and revoke with it",
+        "who": "Priya",
+        "given": "The founder signed in to Studio with no Git connections",
+        "when": "she chose Create one by hand, named it Max laptop, kept Read and push and 30 days, and chose Create token; then, in a throwaway HOME with the page's username line (scoped to <origin>/git) and the token in Git's credential store, she cloned the clone address and pushed max/clone-check, and finally revoked Max laptop in Settings",
+        "then": "a hog_ token (48 characters) showed masked with a copy button, the two Git lines for this instance and its expiry date (Dec 23, 2026); Copy put the token on the clipboard; the list showed Max laptop, Read and push, created and expiry dates, Not used yet. The clone succeeded, the push printed \"walgit: … — push by member\", and Settings showed \"Last used 11/23/2026, 9:06:32 PM\"; as an Admin the founder could also push main (\"push by source\"), as Max decided. After the revoke the list showed No Git connections; git fetch failed with \"Authentication failed\" and Git erased the stored token, the next push asked for a password, and a direct request with the token got 401",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "New Git token",
+              "elements": [
+                "Token ••••••••••••  [copy]",
+                "Copy the token now. Studio shows the token only one time.",
+                "git config --global credential.http://localhost:36765/git.username hamster-oss",
+                "git clone http://localhost:36765/git/<owner>/<repository>.git",
+                "Max laptop · Read and push · Created Nov 23, 2026 · Expires Dec 23, 2026 · Not used yet"
+              ],
+              "actions": [
+                "Done",
+                "Revoke"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "Clone, push and revoke",
+              "elements": [
+                "git clone http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git app",
+                "git push origin max/clone-check",
+                "remote: * walgit: … — push by member",
+                "Revoke Max laptop? Git stops accepting its token at the next clone, fetch or push. You cannot undo this.",
+                "No Git connections",
+                "git fetch → fatal: Authentication failed"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 8, Our Git on) on oss-system maxtuzz/ourgit-2-settings with step 1's maxtuzz/ourgit-1-connections merged, driven through the live-eval MCP harness, a real browser (light, dark and 390 px phone) and the git command line in a throwaway HOME; the stack's founder (Admin) and teammate (Contributor on the project) played Priya and Jordan",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
       },
       {
         "step": "clone-and-push-a-branch",
@@ -340,6 +468,38 @@
           "on": "test instance",
           "build": "oss-system e82d9002"
         }
+      },
+      {
+        "step": "an-admin-revokes-a-members-git",
+        "title": "Revoke Git in Settings > People",
+        "who": "Marcus",
+        "given": "The teammate signed in in a second browser and created Teammate desktop by hand",
+        "when": "the founder chose Revoke Git on Demo teammate in Settings > People and confirmed",
+        "then": "Studio said \"Revoked 1 Git connection of Demo teammate.\" and the teammate's Git connections list, reloaded, said No Git connections",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > People",
+              "by": "Studio",
+              "title": "Revoke Git",
+              "elements": [
+                "Demo teammate · Change role · Issue recovery link · Revoke Git · Suspend",
+                "Revoke every Git connection of Demo teammate? Git stops accepting their tokens at once. They can create new ones while they have access.",
+                "Revoked 1 Git connection of Demo teammate."
+              ],
+              "actions": [
+                "Revoke Git connections",
+                "Cancel"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 8, Our Git on) on oss-system maxtuzz/ourgit-2-settings with step 1's maxtuzz/ourgit-1-connections merged, driven through the live-eval MCP harness, a real browser (light, dark and 390 px phone) and the git command line in a throwaway HOME; the stack's founder (Admin) and teammate (Contributor on the project) played Priya and Jordan",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
       },
       {
         "step": "older-repositories-gain-the-threads-rule",
