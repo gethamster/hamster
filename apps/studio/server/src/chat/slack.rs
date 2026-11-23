@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 2;
+pub(crate) const MANIFEST_VERSION: i64 = 3;
 
-const BOT_SCOPES: [&str; 8] = [
+const BOT_SCOPES: [&str; 9] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -22,6 +22,7 @@ const BOT_SCOPES: [&str; 8] = [
     "channels:history",
     "groups:history",
     "users:read",
+    "reactions:write",
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
@@ -362,7 +363,7 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
         .as_str()
         .filter(|u| !u.is_empty() && *u != bot_user)?;
     let mention_tag = format!("<@{bot_user}>");
-    let raw = e["text"].as_str().unwrap_or_default();
+    let raw = strip_footer(e["text"].as_str().unwrap_or_default());
     let direct = kind == "message" && e["channel_type"] == "im";
     let mention = kind == "app_mention";
     let thread_ts = e["thread_ts"].as_str();
@@ -400,7 +401,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
     let user = e["user"]
         .as_str()
         .filter(|u| !u.is_empty() && *u != bot_user)?;
-    let raw = e["text"].as_str().unwrap_or_default();
+    let raw = strip_footer(e["text"].as_str().unwrap_or_default());
     if raw.contains(&format!("<@{bot_user}>")) {
         return None;
     }
@@ -421,6 +422,15 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
     ))
 }
 
+/// Drops the footer an app adds when it posts for a person ("*Sent using* <@app>", maybe
+/// with the person's name after it). Its mention names the app, not someone being handed off to.
+pub(crate) fn strip_footer(raw: &str) -> &str {
+    match raw.rfind("*Sent using* <@") {
+        Some(at) if !raw[at..].contains('\n') => raw[..at].trim_end(),
+        _ => raw,
+    }
+}
+
 /// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
 fn unescape(text: &str) -> String {
     adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
@@ -428,6 +438,19 @@ fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_apps_sent_using_footer_is_not_a_hand_off() {
+        assert_eq!(
+            super::strip_footer("is it merged? *Sent using* <@U0A7S53TLJV>"),
+            "is it merged?"
+        );
+        assert_eq!(
+            super::strip_footer("hi *Sent using* <@U0A|Claude> [Edwin <mailto:e@x|e@x>]"),
+            "hi"
+        );
+        assert_eq!(super::strip_footer("ask <@U9> please"), "ask <@U9> please");
+    }
+
     use super::*;
 
     fn read(event: Value) -> Option<Message> {

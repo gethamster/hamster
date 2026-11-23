@@ -3,22 +3,29 @@
 //! operator can leave a channel out with `chat_channels.ambient = 'off'`.
 //!
 //! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
-//! (`step`), drops it if it is too short, searches the project's knowledge for items every
-//! member of the organization may read, and, when something clears the retrieval floor, asks
+//! (`step`), drops it if it is too short, searches the project's knowledge, active threads and
+//! Signals issues for items every member of the organization may read (`retrieve`), and, when
+//! something clears the retrieval floor, asks
 //! the decision model whether a short note would help (`decide`). Every burst ends as one
 //! `chat_decisions` row: the candidates with scores, the full answer vector, the thresholds and
 //! the mode. When the decision is to reply, the bot posts one short note in the conversation's
-//! thread citing the item (`post`), and the row records what was posted. A thread the bot has
+//! thread citing the item (`post`), and the row records what was posted. When the decision is
+//! to react, the bot adds one emoji (`REACTION`) to the burst's last message instead
+//! (`react_to_last`), recorded the same way. A thread the bot has
 //! posted in is never decided again: one contribution per conversation.
 //!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
-mod jev;
+pub(super) mod provider;
+mod retrieve;
+pub(super) mod settings;
 
 use super::Provider;
 use crate::{AppState, error::AppResult};
-use decide::Candidate;
+use axum::Router;
+use decide::{Candidate, Source};
+use retrieve::retrieve;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Instant;
@@ -35,12 +42,9 @@ const MIN_WORDS: usize = 12;
 /// Prior thread messages given as context, and the cap on the state text.
 const CONTEXT_MESSAGES: i64 = 20;
 const STATE_MAX_CHARS: usize = 24_000;
-/// Candidates searched, and kept for the model.
-const SEARCH_LIMIT: usize = 12;
-const KEEP: usize = 3;
-// ponytail: floor 0 means any BM25 hit reaches the model. Scores scale with query length, so
-// the floor is set from trial-mode data, not guessed (feature note §14).
-const KNOWLEDGE_FLOOR: f64 = 0.0;
+/// The one reaction the bot adds when it has no note to post. It means: "there is a related
+/// item" (Slack emoji name, no colons).
+const REACTION: &str = "eyes";
 
 /// Ingress: keeps an unaddressed message when its channel is in trial mode. One statement, so
 /// the provider's acknowledgement does not wait.
@@ -86,14 +90,20 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         .verdict
         .as_ref()
         .is_some_and(|v| v.should_engage && v.mode == "reply");
+    let react = decided
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.should_engage && v.mode == "react");
     let cite = decided.cite.clone();
     // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
     // and a burst recorded twice posts once.
     let Some(id) = record(&state.pool, &burst, decided).await? else {
         return Ok(true);
     };
-    if let (true, Some(cite)) = (reply, cite) {
+    if let (true, Some(cite)) = (reply, cite.clone()) {
         post(state, &burst, id, &cite).await?;
+    } else if let (true, Some(cite)) = (react, cite) {
+        react_to_last(state, &burst, id, &cite).await?;
     }
     Ok(true)
 }
@@ -113,6 +123,8 @@ struct Burst {
     conversation: String,
     thread: String,
     last_event: String,
+    /// The provider's id of the burst's last message: what a reaction goes on.
+    last_message: String,
     /// Speaker-labelled lines, oldest first; the burst's own lines are marked.
     lines: Vec<String>,
     burst_text: String,
@@ -161,6 +173,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         return Ok(None);
     };
     let last_event: String = last.get("event_id");
+    let last_message: String = last.get("message_id");
     let mine: Vec<String> = claimed.iter().map(|r| r.get("event_id")).collect();
     let context = sqlx::query(
         "SELECT * FROM (SELECT m.event_id,m.message_id,m.external_user_id,m.text,u.name FROM chat_ambient_messages m \
@@ -222,6 +235,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         conversation,
         thread,
         last_event,
+        last_message,
         lines,
         burst_text,
     }))
@@ -237,6 +251,8 @@ struct Decided {
     input_tokens: Option<i64>,
     detail: Value,
     failure: Option<String>,
+    /// The decision provider and model asked, or that the burst's settings named.
+    provider: Option<(String, String)>,
 }
 
 impl Decided {
@@ -251,8 +267,14 @@ impl Decided {
             input_tokens: None,
             detail,
             failure: None,
+            provider: None,
         }
     }
+}
+
+/// Admin routes for the decision provider (`settings`).
+pub fn router() -> Router<AppState> {
+    settings::router()
 }
 
 async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
@@ -275,7 +297,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     let scope = json!({"audience":"every organization member"});
     let listed: Vec<Value> = candidates
         .iter()
-        .map(|c| json!({"ref":c.label,"source":"knowledge","id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
+        .map(|c| json!({"ref":c.label,"source":c.source.as_str(),"id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
         .collect();
     if candidates.is_empty() {
         return Decided::vetoed("no_candidate", json!({"scope":scope}));
@@ -288,29 +310,52 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             .unwrap_or(cut);
         conversation = conversation.split_off(cut);
     }
+    // The provider is the burst's own: its project's choice, else the organization's, else the
+    // default. A choice that cannot be built or read fails the burst. It never falls back to
+    // another provider, so no channel text goes to a provider the organization did not pick.
+    let resolved = match settings::resolve(&state.pool, burst.org, Some(project)).await {
+        Ok(r) => r,
+        Err(f) => {
+            tracing::warn!(install = %burst.install, error = %f.message, "ambient decision provider unavailable; staying silent");
+            return Decided {
+                outcome: "failed",
+                cite: None,
+                verdict: None,
+                latency_ms: None,
+                input_tokens: None,
+                detail: json!({"scope": scope, "candidates": listed}),
+                failure: Some(f.message.chars().take(500).collect()),
+                provider: f.provider.zip(f.model),
+            };
+        }
+    };
+    let thresholds = resolved.provider.thresholds();
+    let asked = decide::questions(&candidates);
     let started = Instant::now();
-    let result = jev::decide(
+    let result = provider::decide(
+        resolved.provider.as_ref(),
+        resolved.key.as_ref().map(|k| k.as_str()),
         &decide::state(&conversation, &candidates),
-        &decide::questions(&candidates),
+        &asked,
     )
     .await;
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let who = Some((
+        resolved.provider.kind().as_str().to_owned(),
+        resolved.provider.model().to_owned(),
+    ));
     let detail = json!({
         "scope": scope,
         "candidates": listed,
-        "thresholds": {"engage": decide::T_ENGAGE, "reply": decide::T_REPLY},
+        "thresholds": {"engage": thresholds.engage, "reply": thresholds.reply, "addressee": thresholds.addressee},
     });
     match result {
-        Ok(response) => {
-            let verdict = decide::combine(&response["answers"], &candidates);
+        Ok(decision) => {
+            let verdict = decide::combine(&decision.answers, &candidates, &thresholds);
             let mut detail = detail;
-            detail["answers"] = response["answers"].clone();
+            detail["answers"] = decide::answers_json(&decision.answers);
             detail["engage_p"] = json!(verdict.engage_p);
             detail["cite"] = json!(verdict.best);
-            if verdict.should_engage && verdict.mode == "react" {
-                // ponytail: the app has no reactions:write scope; add it with a manifest bump.
-                detail["suppressed_reason"] = json!("react_not_available");
-            }
             let cite = verdict
                 .best
                 .as_ref()
@@ -319,10 +364,11 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 outcome: "decided",
                 cite,
                 latency_ms: Some(latency),
-                input_tokens: response["usage"]["input_tokens"].as_i64(),
+                input_tokens: decision.input_tokens,
                 verdict: Some(verdict),
                 detail,
                 failure: None,
+                provider: who,
             }
         }
         Err(error) => {
@@ -335,67 +381,10 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 input_tokens: None,
                 detail,
                 failure: Some(error.chars().take(500).collect()),
+                provider: who,
             }
         }
     }
-}
-
-/// Knowledge items for the burst, kept only when every member of the organization may read
-/// them: the floor the feature note sets while the channel's real audience is unknown.
-// ponytail: members × candidates permission checks per burst, through the knowledge module's
-// own per-file rule; fine for internal workspaces (D12). Cache per revision if bursts get frequent.
-async fn retrieve(
-    state: &AppState,
-    org: Uuid,
-    project: Uuid,
-    text: &str,
-) -> AppResult<Vec<Candidate>> {
-    let graph = crate::knowledge_files::system_graph(state, project).await?;
-    let members: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM memberships WHERE org_id=$1 AND active AND authz_member_valid($1,user_id)",
-    )
-    .bind(org)
-    .fetch_all(&state.pool)
-    .await?;
-    if members.is_empty() {
-        return Ok(Vec::new());
-    }
-    let hits: Vec<(Uuid, f64)> = graph
-        .search(text, None, &[], SEARCH_LIMIT)
-        .into_iter()
-        .filter(|(id, score)| {
-            *score > KNOWLEDGE_FLOOR
-                && !graph.summary(*id)["type"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case("term")
-        })
-        .collect();
-    let readable = crate::knowledge_files::readable_by_all(
-        state,
-        org,
-        project,
-        &members,
-        hits.iter().map(|(id, _)| *id).collect(),
-    )
-    .await?;
-    let mut kept = Vec::new();
-    for (id, score) in hits.into_iter().filter(|(id, _)| readable.contains(id)) {
-        if kept.len() == KEEP {
-            break;
-        }
-        let summary = graph.summary(id);
-        kept.push(Candidate {
-            label: format!("K{}", kept.len() + 1),
-            id: id.to_string(),
-            title: summary["title"].as_str().unwrap_or_default().to_owned(),
-            kind: summary["type"].as_str().unwrap_or_default().to_owned(),
-            standing: graph.standing(id).to_owned(),
-            snippet: graph.snippet(id, text).chars().take(300).collect(),
-            score,
-        });
-    }
-    Ok(kept)
 }
 
 /// Stores the decision; `None` when this burst was already recorded.
@@ -418,8 +407,8 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
     .bind(d.outcome)
     .bind(engage)
     .bind(mode)
-    .bind((d.outcome != "vetoed").then_some(jev::PROVIDER))
-    .bind((d.outcome != "vetoed").then_some(jev::MODEL))
+    .bind(d.provider.as_ref().map(|p| p.0.as_str()))
+    .bind(d.provider.as_ref().map(|p| p.1.as_str()))
     .bind(d.latency_ms)
     .bind(d.input_tokens)
     .bind(&d.detail)
@@ -439,12 +428,7 @@ async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate)
     let Some(project) = burst.project else {
         return Ok(());
     };
-    let url = crate::system_mcp::links::document(
-        state.config.origin().trim_end_matches('/'),
-        project,
-        &cite.id,
-        None,
-    );
+    let url = link(cite, state.config.origin().trim_end_matches('/'), project);
     let text = note(cite, &url);
     let result = match super::install(state, burst.install).await? {
         Some(install) => {
@@ -475,11 +459,70 @@ async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate)
     Ok(())
 }
 
+/// The Studio page for the cited item, on the instance's own origin.
+fn link(cite: &Candidate, origin: &str, project: Uuid) -> String {
+    use crate::system_mcp::links;
+    match cite.source {
+        Source::Knowledge => links::document(origin, project, &cite.id, None),
+        Source::Thread => links::thread(origin, &cite.id),
+        Source::Signals => links::signals_issue(origin, project, &cite.id),
+    }
+}
+
+/// Adds `REACTION` to the burst's last message and records it on the decision, as `post` does.
+/// A failed reaction (for example an app without `reactions:write`) is recorded and not retried.
+async fn react_to_last(
+    state: &AppState,
+    burst: &Burst,
+    decision: Uuid,
+    cite: &Candidate,
+) -> AppResult<()> {
+    let result = match super::install(state, burst.install).await? {
+        Some(install) => {
+            install
+                .provider
+                .react(&install, &burst.conversation, &burst.last_message, REACTION)
+                .await
+        }
+        None => Err(crate::error::AppError::NotFound),
+    };
+    let (posted, outcome) = reaction_record(&result, cite);
+    if let Err(error) = &result {
+        tracing::warn!(install = %burst.install, %error, "ambient reaction failed");
+    }
+    sqlx::query("UPDATE chat_decisions SET posted=$2, detail=detail||jsonb_build_object('post',$3::jsonb) WHERE id=$1")
+        .bind(decision)
+        .bind(posted)
+        .bind(outcome)
+        .execute(&state.pool)
+        .await?;
+    tracing::info!(install = %burst.install, posted, "ambient reaction");
+    Ok(())
+}
+
+/// What the decision row keeps of a reaction attempt: `posted` and the `post` detail.
+fn reaction_record(result: &AppResult<()>, cite: &Candidate) -> (bool, Value) {
+    match result {
+        Ok(()) => (true, json!({"reaction": REACTION, "cite": cite.id})),
+        Err(error) => (
+            false,
+            json!({"failure": error.to_string().chars().take(500).collect::<String>()}),
+        ),
+    }
+}
+
 /// The note: at most three short sentences, tied to the cited item, no greeting or recap
 /// (feature note §8). Written from the item itself.
 // ponytail: a fixed shape from the item's own words; Chief writes it once the identity an
 // unprompted post runs as is decided (feature note, open points).
 fn note(cite: &Candidate, url: &str) -> String {
+    if cite.source == Source::Signals {
+        // Metadata only: what the issue is and when it was last seen, never its telemetry.
+        return format!(
+            "This may be related to the Signals issue \"{}\" ({}). {url}",
+            cite.title, cite.snippet
+        );
+    }
     let kind = if cite.kind.is_empty() {
         "note"
     } else {
@@ -544,6 +587,7 @@ mod tests {
             let burst = claim(&pool).await?.expect("a due burst");
             assert_eq!((burst.conversation.as_str(), burst.thread.as_str(), burst.last_event.as_str()), ("C1", "1.1", "Ev2"));
             assert_eq!(burst.lines.len(), 2);
+            assert_eq!(burst.last_message, "1.2");
             assert!(burst.lines[0].starts_with("(new) Person 1 (not linked): › Name:"), "{:?}", burst.lines);
             assert!(claim(&pool).await?.is_none());
             for _ in 0..2 {
@@ -569,8 +613,38 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_is_recorded_as_posted_and_a_refusal_as_a_failure() {
+        let cite = Candidate {
+            label: "K1".into(),
+            id: "doc-1".into(),
+            source: Source::Knowledge,
+            title: "t".into(),
+            kind: String::new(),
+            standing: String::new(),
+            snippet: String::new(),
+            score: 1.0,
+        };
+        let (posted, detail) = reaction_record(&Ok(()), &cite);
+        assert!(posted);
+        assert_eq!(detail, json!({"reaction": "eyes", "cite": "doc-1"}));
+        let refused = crate::error::AppError::Unavailable(
+            "Slack refused reactions.add (missing_scope).".into(),
+        );
+        let (posted, detail) = reaction_record(&Err(refused), &cite);
+        assert!(!posted);
+        assert!(
+            detail["failure"]
+                .as_str()
+                .unwrap()
+                .contains("missing_scope")
+        );
+        assert!(detail.get("reaction").is_none());
+    }
+
+    #[test]
     fn a_note_cites_the_item_in_a_few_words_and_links_it() {
         let cite = Candidate {
+            source: Source::Knowledge,
             label: "K1".into(),
             id: "doc-1".into(),
             title: "Every chat app goes through one Studio flow".into(),
@@ -608,6 +682,48 @@ mod tests {
         assert_eq!(
             note(&bare, "u"),
             "This looks related to the note \"Every chat app goes through one Studio flow\". u"
+        );
+    }
+
+    #[test]
+    fn each_source_links_its_own_studio_page() {
+        let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let item = |source, id: &str| Candidate {
+            source,
+            label: "K1".into(),
+            id: id.into(),
+            title: "Billing webhook retries".into(),
+            kind: "thread".into(),
+            standing: "building".into(),
+            snippet: "Stripe retries fail after the deploy.".into(),
+            score: 4.0,
+        };
+        let o = "https://studio.test";
+        assert_eq!(
+            link(&item(Source::Knowledge, "d1"), o, project),
+            format!("{o}/#knowledge&project={project}&doc=d1")
+        );
+        assert_eq!(
+            link(&item(Source::Thread, "t1"), o, project),
+            format!("{o}/#thread=t1")
+        );
+        assert_eq!(
+            link(&item(Source::Signals, "i1"), o, project),
+            format!("{o}/#signals&view=issues&signal=i1&project={project}")
+        );
+        let thread = note(&item(Source::Thread, "t1"), "U");
+        assert_eq!(
+            thread,
+            "This looks related to the building thread \"Billing webhook retries\". Stripe retries fail after the deploy. U"
+        );
+        let issue = Candidate {
+            kind: "http_errors".into(),
+            snippet: "http_errors issue (checkout-api, production), last seen 2026-11-22".into(),
+            ..item(Source::Signals, "i1")
+        };
+        assert_eq!(
+            note(&issue, "U"),
+            "This may be related to the Signals issue \"Billing webhook retries\" (http_errors issue (checkout-api, production), last seen 2026-11-22). U"
         );
     }
 }

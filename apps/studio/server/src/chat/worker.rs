@@ -189,7 +189,7 @@ async fn act(
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(false);
     };
-    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,l.external_user_id=$4 AS own FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,l.external_user_id=$4 AS own,l.external_user_id AS starter FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install.id)
         .bind(&message.conversation)
         .bind(&message.thread)
@@ -199,6 +199,14 @@ async fn act(
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
     // A plain reply in a shared thread is only for the person whose ask the thread holds.
     if !message.direct && !message.mention && (ask.is_none() || !own) {
+        // Tier 1 judges and records a non-starter's reply in an ask thread. Whatever the
+        // answer, today's rule stands: the ask runs only as its starter, so no turn runs.
+        if let Some(row) = &ask
+            && !message.runs_no_turn()
+        {
+            let starter: String = row.get("starter");
+            super::addressee::engages_reply(state, &install, &message, event_id, &starter).await?;
+        }
         return Ok(false);
     }
     // Checked before linking, so nobody gets a link offer for a thread they cannot continue.
@@ -283,6 +291,17 @@ async fn act(
     {
         return Ok(false);
     }
+    // Tier 1: the starter's unmentioned reply in a thread with other people is run only when the
+    // decision model judges it addressed to the app. The starter alone makes no model call.
+    if let Some(row) = &ask
+        && !message.direct
+        && !message.mention
+    {
+        let starter: String = row.get("starter");
+        if !super::addressee::engages_reply(state, &install, &message, event_id, &starter).await? {
+            return Ok(false);
+        }
+    }
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
     match ask {
@@ -294,7 +313,7 @@ async fn act(
                 state,
                 &grant,
                 "chief.start",
-                json!({"idempotencyKey": key, "message": message.text}),
+                json!({"idempotencyKey": key, "message": super::addressee::ask_text(&install, &message).await}),
             )
             .await?;
             let invocation = started["invocationId"]
