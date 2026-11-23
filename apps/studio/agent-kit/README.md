@@ -18,7 +18,7 @@ that adds the repository's own rules) and runs these hooks from its own
 | `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims) and `agents/openai.yaml`. No repository, instance or oss-system path. |
 | `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`, `git-credential`, `git-logout`. Standard-library Python 3.9+. |
 | `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
-| `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser sign-in, keychain storage, doctor's Git checks. |
+| `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser or device sign-in, keychain storage, doctor's Git checks. |
 | `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
 | `scripts/hooks_test.py` | Tests for all of the above. |
 | `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
@@ -81,8 +81,15 @@ answer with an old token for this address. Git then runs the helper:
   the browser does not open, waits up to 5 minutes (`HAMSTER_OSS_GIT_APPROVAL_SECONDS`), and
   checks `state` and `iss`. One approval runs at a time on the machine. So the next Git
   command after 30 days or a revocation opens the browser again, rather than failing once.
+  On a machine with no browser it uses the device sign-in (RFC 8628) instead: in an SSH
+  session (`SSH_CONNECTION` or `SSH_TTY`), on Linux with no `DISPLAY` or `WAYLAND_DISPLAY`,
+  when no loopback port opens or no browser starts, or with `HAMSTER_OSS_GIT_SIGN_IN=device`
+  (`=browser` forces the browser). It asks `POST <origin>/oauth/device_authorization`,
+  prints the code and `<origin>/device` on stderr, and polls `/oauth/token` with the device
+  grant at the interval Studio gives (5 seconds more on `slow_down`) for up to 10 minutes.
 - `erase`: forgets the token when it is the one Git says failed. `store`: nothing.
-- `HAMSTER_OSS_GIT_NO_BROWSER=1`: never opens the browser (doctor sets it).
+- `HAMSTER_OSS_GIT_NO_BROWSER=1`: never starts a sign-in, in the browser or by device code
+  (doctor sets it).
 
 The token is kept in the macOS Keychain (`security`, generic password, service
 `hamster-oss-git <origin>`; the value goes on stdin, never on a command line), else the

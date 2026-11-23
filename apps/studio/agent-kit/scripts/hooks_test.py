@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -550,7 +551,26 @@ class FakeStudio(BaseHTTPRequestHandler):
         studio = self.server.studio
         form = dict(urllib.parse.parse_qsl(self.rfile.read(
             int(self.headers["Content-Length"])).decode()))
-        if self.path == "/oauth/token":
+        if self.path == "/oauth/device_authorization":
+            studio["deviceRequests"].append(form)
+            body = {"device_code": "d" * 43, "user_code": "BCDF-GHJK",
+                    "verification_uri": f"{studio['origin']}/device",
+                    "verification_uri_complete": f"{studio['origin']}/device?user_code=BCDF-GHJK",
+                    "expires_in": 600, "interval": 5}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token" and form.get("grant_type", "").endswith("device_code"):
+            studio["devicePolls"].append(form)
+            answer = studio["deviceAnswers"].pop(0) if studio["deviceAnswers"] else None
+            if answer:
+                self._send(400, json.dumps({"error": answer}).encode())
+                return
+            studio["tokenRequests"].append(form)
+            issued = f"hog_t{len(studio['tokenRequests'])}"
+            studio["live"].add(issued)
+            body = {"access_token": issued, "token_type": "Bearer", "expires_in": 2592000,
+                    "scope": "git:write"}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token":
             studio["tokenRequests"].append(form)
             issued = f"hog_t{len(studio['tokenRequests'])}"
             studio["live"].add(issued)
@@ -570,10 +590,12 @@ class GitCredentialTest(Base):
         os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
         self.server = HTTPServer(("127.0.0.1", 0), FakeStudio)
         self.studio = {"live": set(), "tokenRequests": [], "probes": [], "readOnly": False,
-                       "approvals": []}
+                       "approvals": [], "deviceRequests": [], "devicePolls": [],
+                       "deviceAnswers": []}
         self.server.studio = self.studio
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.studio["origin"] = self.origin
         self.host = self.origin.split("://")[1]
         self.store = git_credential.FileStore()
         self.quiet = git_credential._say
@@ -643,6 +665,52 @@ class GitCredentialTest(Base):
         git_credential.credential("erase", self.origin, io.StringIO(
             f"protocol=http\nhost={self.host}\npassword={token}\n\n"), io.StringIO(), self.store)
         self.assertIsNone(self.store.get(self.origin))
+
+    def device_get(self, open_browser=lambda url: False, environ=None):
+        """A `get` through the real sign-in choice, with no waiting between polls."""
+        out = io.StringIO()
+        waits = []
+        approve = lambda origin: git_credential.sign_in(  # noqa: E731
+            origin, open_browser=open_browser, sleep=waits.append)
+        with mock.patch.dict(os.environ, environ or {}):
+            git_credential.credential("get", self.origin, io.StringIO(
+                f"protocol=http\nhost={self.host}\n\n"), out, self.store, approve=approve)
+        return dict(line.split("=", 1) for line in out.getvalue().splitlines()), waits
+
+    def test_a_headless_machine_signs_in_with_a_device_code(self):
+        self.studio["deviceAnswers"] = ["authorization_pending", "slow_down"]
+        opened = []
+        answer, waits = self.device_get(open_browser=opened.append,
+                                        environ={"SSH_CONNECTION": "10.0.0.1 22 10.0.0.2 22"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(opened, [])  # never opened a browser over SSH
+        asked = self.studio["deviceRequests"][0]
+        self.assertEqual((asked["client_id"], asked["scope"], asked["resource"]),
+                         ("hamster-git", "git:write", self.origin + "/git"))
+        self.assertTrue(asked["label"])
+        self.assertEqual(waits, [5, 5, 10])  # slow_down adds five seconds
+        self.assertEqual({p["device_code"] for p in self.studio["devicePolls"]}, {"d" * 43})
+        self.assertEqual(self.store.get(self.origin)["token"], "hog_t1")
+
+    def test_no_browser_falls_back_to_the_device_sign_in(self):
+        answer, _ = self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "browser"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(len(self.studio["deviceRequests"]), 1)
+
+    def test_a_denied_device_code_answers_nothing(self):
+        self.studio["deviceAnswers"] = ["access_denied"]
+        with self.assertRaises(git_credential.HelperError):
+            self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "device"})
+        self.assertIsNone(self.store.get(self.origin))
+
+    def test_headless_detection(self):
+        headless = git_credential.headless
+        self.assertTrue(headless({"SSH_TTY": "/dev/pts/0"}, "Darwin"))
+        self.assertTrue(headless({}, "Linux"))
+        self.assertFalse(headless({"DISPLAY": ":0"}, "Linux"))
+        self.assertFalse(headless({}, "Darwin"))
+        self.assertTrue(headless({"HAMSTER_OSS_GIT_SIGN_IN": "device"}, "Darwin"))
+        self.assertFalse(headless({"HAMSTER_OSS_GIT_SIGN_IN": "browser", "SSH_TTY": "x"}, "Linux"))
 
     def test_git_runs_the_configured_helper_and_logout_revokes(self):
         self.get()

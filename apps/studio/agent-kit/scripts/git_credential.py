@@ -7,6 +7,10 @@ instance's Git address only (`credential.<origin>/git.helper`, which `configure`
   has expired, or Studio no longer accepts it (revoked), it signs Git in once in the browser:
   OAuth 2.0 with PKCE (client `hamster-git`, resource `<origin>/git`, scope `git:write`), with
   a redirect to a loopback port it listens on. The member approves on Studio's consent page.
+  A machine with no browser (an SSH session, Linux with no display, a loopback port it cannot
+  open, or `HAMSTER_OSS_GIT_SIGN_IN=device`) uses the device sign-in instead (RFC 8628): the
+  helper prints a short code and Studio's `/device` address, and the member approves in a
+  browser on any other device while the helper waits.
 - `store` does nothing: the helper keeps the token when it is issued.
 - `erase` forgets the token Git says failed.
 
@@ -35,6 +39,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,6 +50,7 @@ CLIENT_ID = "hamster-git"
 SERVICE = "hamster-oss-git"
 USERNAME = "hamster-oss"
 SCOPE = "git:write"
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 # Sign in again this long before the token expires, so a push does not race the expiry.
 EXPIRY_MARGIN = dt.timedelta(minutes=5)
 WARN_DAYS = 3
@@ -54,6 +60,10 @@ PROBE_SECONDS = 10
 
 class HelperError(Exception):
     """A failure Git shows the person on stderr."""
+
+
+class NoBrowser(HelperError):
+    """This machine cannot finish a browser sign-in: the device sign-in takes over."""
 
 
 def normal_origin(origin):
@@ -312,11 +322,26 @@ def _say(text):
     print(f"Hamster: {text}", file=sys.stderr, flush=True)
 
 
+def _issued(status, body):
+    """The token record from Studio's `/oauth/token` answer, or a HelperError."""
+    token = body.get("access_token") if status == 200 else None
+    if not isinstance(token, str) or not token.startswith("hog_"):
+        raise HelperError(f"Studio did not issue a Git token ({body.get('error', status)}). "
+                          "Run the Git command again.")
+    expires_in = int(body.get("expires_in") or 0)
+    return {"token": token, "expiresAt": int(_now().timestamp()) + expires_in,
+            "scope": str(body.get("scope") or SCOPE)}
+
+
 def browser_approval(origin, opener=urllib.request.urlopen, open_browser=webbrowser.open,
                      seconds=None):
-    """Signs Git in once in the browser and returns the token record."""
+    """Signs Git in once in the browser and returns the token record. Raises NoBrowser when
+    the loopback port cannot be opened or no browser starts."""
     seconds = seconds or int(os.environ.get("HAMSTER_OSS_GIT_APPROVAL_SECONDS") or APPROVAL_SECONDS)
-    server = http.server.HTTPServer(("127.0.0.1", 0), _Callback)
+    try:
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Callback)
+    except OSError as error:
+        raise NoBrowser(f"no loopback port: {error}") from error
     server.expected_state = secrets.token_urlsafe(24)
     server.origin = origin
     server.answer = None
@@ -327,9 +352,12 @@ def browser_approval(origin, opener=urllib.request.urlopen, open_browser=webbrow
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        _say(f"Approve Git access for {origin} in your browser. If it does not open, open:\n{url}")
+        opened = False
         with contextlib.suppress(Exception):
-            open_browser(url)
+            opened = open_browser(url)
+        if not opened:
+            raise NoBrowser("no browser started")
+        _say(f"Approve Git access for {origin} in your browser. If it does not open, open:\n{url}")
         if not server.done.wait(seconds):
             raise HelperError("Git was not approved in the browser in time. Run the Git command again.")
     finally:
@@ -339,17 +367,71 @@ def browser_approval(origin, opener=urllib.request.urlopen, open_browser=webbrow
     if "code" not in answer:
         raise HelperError(f"Git was not approved ({answer.get('error', 'no answer')}). "
                           "Run the Git command again to start a new approval.")
-    status, body = _post_form(f"{origin}/oauth/token", {
+    return _issued(*_post_form(f"{origin}/oauth/token", {
         "grant_type": "authorization_code", "client_id": CLIENT_ID, "redirect_uri": redirect_uri,
         "code": answer["code"], "code_verifier": verifier, "resource": git_base(origin),
-    }, opener)
-    token = body.get("access_token") if status == 200 else None
-    if not isinstance(token, str) or not token.startswith("hog_"):
-        raise HelperError(f"Studio did not issue a Git token ({body.get('error', status)}). "
+    }, opener))
+
+
+def headless(environ=None, system=None):
+    """True when a browser on this machine cannot finish the sign-in: an SSH session, or Linux
+    with no display. `HAMSTER_OSS_GIT_SIGN_IN=device|browser` decides instead."""
+    environ = os.environ if environ is None else environ
+    choice = environ.get("HAMSTER_OSS_GIT_SIGN_IN", "").strip().lower()
+    if choice in ("device", "browser"):
+        return choice == "device"
+    if environ.get("SSH_CONNECTION") or environ.get("SSH_TTY"):
+        return True
+    no_display = not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"))
+    return (system or platform.system()) == "Linux" and no_display
+
+
+def device_approval(origin, opener=urllib.request.urlopen, sleep=time.sleep,
+                    clock=time.monotonic):
+    """Signs Git in with the device sign-in: prints a code and an address, then waits while
+    the member approves in a browser elsewhere. Returns the token record."""
+    status, body = _post_form(f"{origin}/oauth/device_authorization", {
+        "client_id": CLIENT_ID, "scope": SCOPE, "resource": git_base(origin),
+        "label": machine_label()}, opener)
+    device_code = body.get("device_code") if status == 200 else None
+    if not isinstance(device_code, str) or not body.get("user_code"):
+        raise HelperError(f"Studio did not start a device sign-in ({body.get('error', status)}). "
                           "Run the Git command again.")
-    expires_in = int(body.get("expires_in") or 0)
-    return {"token": token, "expiresAt": int(_now().timestamp()) + expires_in,
-            "scope": str(body.get("scope") or SCOPE)}
+    interval = max(int(body.get("interval") or 5), 1)
+    deadline = clock() + int(body.get("expires_in") or 600)
+    address = body.get("verification_uri") or f"{origin}/device"
+    _say(f"Approve Git access for {origin} from any browser: open {address} and enter the "
+         f"code {body['user_code']}. Or open:\n{body.get('verification_uri_complete') or address}")
+    while clock() < deadline:
+        sleep(interval)
+        status, answer = _post_form(f"{origin}/oauth/token", {
+            "grant_type": DEVICE_GRANT, "client_id": CLIENT_ID, "device_code": device_code},
+            opener)
+        error = answer.get("error") if status != 200 else None
+        if error == "authorization_pending":
+            continue
+        if error == "slow_down":
+            interval += 5
+            continue
+        if error == "access_denied":
+            raise HelperError("Git access was denied on the approval page. "
+                              "Run the Git command again to ask again.")
+        if error == "expired_token":
+            break
+        return _issued(status, answer)
+    raise HelperError("The code expired before it was approved. "
+                      "Run the Git command again for a new code.")
+
+
+def sign_in(origin, opener=urllib.request.urlopen, open_browser=webbrowser.open,
+            sleep=time.sleep):
+    """The browser sign-in, or the device sign-in on a machine with no browser."""
+    if not headless():
+        try:
+            return browser_approval(origin, opener, open_browser)
+        except NoBrowser:
+            pass
+    return device_approval(origin, opener, sleep)
 
 
 # ------------------------------------------------------------------ helper verbs
@@ -398,7 +480,7 @@ def usable(origin, store, now=None, check=probe):
     return record
 
 
-def get(origin, fields, store, approve=browser_approval, check=probe, now=None):
+def get(origin, fields, store, approve=sign_in, check=probe, now=None):
     if not _matches(origin, fields):
         return None
     record = usable(origin, store, now, check)
