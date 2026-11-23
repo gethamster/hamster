@@ -391,6 +391,38 @@ pub(crate) async fn system_graph(
     retrieval::published_graph(state, project, Some(revision), &Storage::configured()?).await
 }
 
+/// The documents among `ids` that every one of `members` may read in `project`, by the same
+/// project and per-file checks a member's own read gets. For posting to an audience (a chat
+/// channel) rather than to one person.
+pub(crate) async fn readable_by_all(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    members: &[Uuid],
+    ids: Vec<Uuid>,
+) -> AppResult<BTreeSet<Uuid>> {
+    let mut visible: BTreeSet<Uuid> = ids.into_iter().collect();
+    for member in members {
+        if visible.is_empty() {
+            break;
+        }
+        let authority = Authority {
+            actor_id: *member,
+            org_id: org,
+            project_id: project,
+            grant: None,
+            native: None,
+        };
+        match authorize(state, &authority, "read").await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        }
+        visible = readable_files(state, &authority, visible.into_iter().collect()).await?;
+    }
+    Ok(visible)
+}
+
 /// Trusted identity supplied by either the existing grant boundary or native context.
 struct Authority<'a> {
     actor_id: Uuid,

@@ -315,8 +315,8 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
 
 /// Knowledge items for the burst, kept only when every member of the organization may read
 /// them: the floor the feature note sets while the channel's real audience is unknown.
-// ponytail: members × candidates permission checks per burst; fine for internal workspaces
-// (D12). Cache per revision if bursts get frequent.
+// ponytail: members × candidates permission checks per burst, through the knowledge module's
+// own per-file rule; fine for internal workspaces (D12). Cache per revision if bursts get frequent.
 async fn retrieve(
     state: &AppState,
     org: Uuid,
@@ -333,31 +333,36 @@ async fn retrieve(
     if members.is_empty() {
         return Ok(Vec::new());
     }
+    let hits: Vec<(Uuid, f64)> = graph
+        .search(text, None, &[], SEARCH_LIMIT)
+        .into_iter()
+        .filter(|(id, score)| {
+            *score > KNOWLEDGE_FLOOR
+                && !graph.summary(*id)["type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case("term")
+        })
+        .collect();
+    let readable = crate::knowledge_files::readable_by_all(
+        state,
+        org,
+        project,
+        &members,
+        hits.iter().map(|(id, _)| *id).collect(),
+    )
+    .await?;
     let mut kept = Vec::new();
-    for (id, score) in graph.search(text, None, &[], SEARCH_LIMIT) {
-        if kept.len() == KEEP || score <= KNOWLEDGE_FLOOR {
+    for (id, score) in hits.into_iter().filter(|(id, _)| readable.contains(id)) {
+        if kept.len() == KEEP {
             break;
         }
         let summary = graph.summary(id);
-        let kind = summary["type"].as_str().unwrap_or_default().to_owned();
-        if kind.eq_ignore_ascii_case("term") {
-            continue;
-        }
-        let mut readable = true;
-        for member in &members {
-            if state.authz.check(*member, org, id, "read").await.is_err() {
-                readable = false;
-                break;
-            }
-        }
-        if !readable {
-            continue;
-        }
         kept.push(Candidate {
             label: format!("K{}", kept.len() + 1),
             id: id.to_string(),
             title: summary["title"].as_str().unwrap_or_default().to_owned(),
-            kind,
+            kind: summary["type"].as_str().unwrap_or_default().to_owned(),
             standing: graph.standing(id).to_owned(),
             snippet: graph.snippet(id, text).chars().take(300).collect(),
             score,
