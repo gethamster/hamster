@@ -113,6 +113,51 @@
       "when": "his access to the thread is removed, his bot's connection is revoked, the screenshot is removed from its last place, or the link expires; or whoever holds the link changes the item, rendition or expiry in it",
       "then": "every fetch after that answers 404 with an empty body, and each refusal of his link is logged under Marcus and the connection with its reason; restored access brings the link back until it expires; the forwarded link opens only that one file, never another item, the thread or a Studio page",
       "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
+    },
+    {
+      "id": "a-delivery-walkthrough-is-media",
+      "label": "Walkthrough media",
+      "title": "A delivery's walkthrough screenshots are media on the thread and on its change",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-walkthrough",
+          "data": {
+            "items": [
+              {
+                "caption": "The plan heading before the color change",
+                "side": "before"
+              },
+              {
+                "caption": "The plan heading in green",
+                "side": "after"
+              },
+              {
+                "caption": "The full page at 390 pixels wide, including the Save plan button"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya asked Chief for a page change with walkthrough screenshots, and a delivery sandbox works on the thread",
+      "when": "the delivery sandbox sends a before and after pair and a phone-width screenshot, retakes them when Priya steers it, and the thread's change is raised",
+      "then": "the thread shows the retaken screenshots as before, the pair side by side, and its read lists them in the same shape; each is a media item on the thread with its sandbox generation, index, side and pair, and on the thread's change with the change's head; the items the retake replaced are removed at once",
+      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough"
+    },
+    {
+      "id": "older-walkthroughs-move-into-media",
+      "label": "Older walkthroughs",
+      "title": "Walkthrough screenshots from before media move into media unchanged",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Nothing on the thread changes: the thread page and the thread read show the same walkthrough, with the same ids, before and after its screenshots move into media."
+        }
+      ],
+      "given": "A thread delivered before media has walkthrough screenshots that Studio recorded the old way",
+      "when": "Studio runs its media pass",
+      "then": "each screenshot the thread still shows becomes a media item on the thread with its old id, time, caption, side and stored file, the thread read is the same field for field, and a screenshot a retake replaced stays as it was",
+      "falsifier": "A screenshot changes id, time, order or shape on the thread, is moved twice, or a replaced screenshot comes back"
     }
   ],
   "observed": {
@@ -416,6 +461,114 @@
           "build": "oss-system 48052b41"
         },
         "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
+      },
+      {
+        "step": "a-delivery-walkthrough-is-media",
+        "title": "A real delivery's walkthrough, retaken after a steer, is media on the thread and on its change",
+        "who": "Priya",
+        "given": "A local cargo dev stack with delivery sandboxes and Codex connected, a small test repository standing in for Tessera's app (a plan picker page), and Chief's delivery thread for making the page heading green, asked for a before and after pair of the heading and the whole page at 390 px",
+        "when": "as the first three screenshots reached the thread, the harness messaged the thread to have the coding session take all three again",
+        "then": "delivery round 1 sent operations delivery-round-1:screenshot:1:0 to 1:2 and Studio stored three ready media items on the thread with generation 1, indexes 0 to 2, sides before and after and pair walkthrough-1-0; the steer ran delivery round 2 in the same sandbox generation, whose three items replaced them: the round-1 items were detached and deleted at once and their thread route answered 404; the thread page's Walkthrough card showed Before · The plan heading before the color change and After · The plan heading in green side by side and the 390 px page under them, each served from media; read threads/<id> listed screenshots with the same fields as before (id, index, kind, caption, operationId, size, sha256, sandboxId, generation, side, at). On a second thread, submitting its change for review attached its three walkthrough items to change submission:<id> with head 3ba1dc47; on a third, whose open change existed before its screenshots, each item was attached to the thread and the change as it arrived",
+        "screens": [
+          {
+            "web": "thread-walkthrough",
+            "data": {
+              "items": [
+                {
+                  "caption": "The plan heading before the color change",
+                  "side": "before"
+                },
+                {
+                  "caption": "The plan heading in green",
+                  "side": "after"
+                },
+                {
+                  "caption": "The full page at 390 pixels wide, including the Save plan button"
+                }
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio database",
+              "by": "psql on the slot's Postgres",
+              "title": "media and media_attachments for the thread",
+              "elements": [
+                "round 1 (3 items): state deleted · thread attachment removed",
+                "round 2 (3 items): state ready · thread · walkthrough · generation 1 · index 0, 1, 2 · before/after pair walkthrough-1-0",
+                "second thread after submit: each item also on change:submission:<id> · head 3ba1dc47",
+                "third thread: each item on thread and change:submission:<id> as it arrived"
+              ],
+              "actions": [
+                "SELECT … FROM media JOIN media_attachments"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness; the delivery ran in a real delivery sandbox with the founder's Codex sign-in",
+        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions.",
+        "departs": null,
+        "setup": "The third thread's open change was written into the slot database before its screenshots arrived, because a delivery's change is raised only after it finishes, and the steer was sent by the harness, not typed by a person.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 131dc681"
+        }
+      },
+      {
+        "step": "older-walkthroughs-move-into-media",
+        "title": "Pre-media walkthrough items moved into media on the next pass, with the thread read unchanged",
+        "who": "Priya",
+        "given": "The same stack; four thread.screenshot records in the pre-media shape, each pinning its own stored PNG under threads/<threadId>/screenshots/0-<index>, as an earlier generation 0 of a delivered thread that also had generation 1 media items: a before and after pair and a phone layout taken twice",
+        "when": "Studio's media loop ran its next pass, ten minutes after Studio started",
+        "then": "before the pass, read threads/<id> listed generation 0's three current items beside generation 1's media items; the pass logged Walkthrough items moved into media moved=3 failed=0; the three became ready media items under their old ids, on the thread at their original times with generation 0, their indexes, sides and pair walkthrough-0-0, pinning their original stored PNGs; the replaced first take stayed a record and still opened; the thread read's screenshots field was byte for byte the same before and after; a moved item opened through the thread route and /api/v1/media/<id>, and its preview was a JPEG",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "read threads/<threadId> before and after the pass",
+              "elements": [
+                "0 0 before · Plan picker before the redesign",
+                "0 1 after · Plan picker after the redesign",
+                "0 2 · Phone layout, retaken",
+                "1 0 before · Save plan button before the change",
+                "1 1 after · Save plan button after the change",
+                "1 2 after · Whole page at 390 pixels wide",
+                "diff before after: identical"
+              ],
+              "actions": [
+                "read threads/<threadId>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio log",
+              "by": "cargo dev",
+              "title": "studio::media::sweep",
+              "elements": [
+                "Walkthrough items moved into media moved=3 failed=0",
+                "media 923a4deb… ready 800×600 · key threads/<threadId>/screenshots/0-0 · before · walkthrough-0-0 · generation 0 · index 0",
+                "GET /api/v1/threads/<threadId>/screenshots/<moved id> → 200 image/png",
+                "GET /api/v1/media/<moved id>/preview → 200 image/jpeg",
+                "GET …/screenshots/<replaced first take> → 200 image/png"
+              ],
+              "actions": [
+                "GET /api/v1/threads/<threadId>/screenshots/<id>",
+                "GET /api/v1/media/<id>/preview"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness and a Studio session in agent-browser",
+        "departs": null,
+        "setup": "The pre-media records were written into the slot's database and object store by a scratch script in the old shape, because this stack never ran a Studio from before media.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 131dc681"
+        }
       }
     ]
   }

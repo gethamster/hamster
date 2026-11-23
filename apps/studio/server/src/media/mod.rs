@@ -11,7 +11,8 @@
 //!
 //! Bytes live in the knowledge object store at `media/<org>/<project>/<id>` and
 //! `…/<id>-preview`; the record pins each exact `ObjectRef` version, and no key or version
-//! ever leaves Studio. Records live in `media` and `media_attachments` (migration 0174).
+//! ever leaves Studio. A walkthrough item moved in from before media keeps its original at
+//! its old key (`threads/<thread>/screenshots/…`). Records live in `media` and `media_attachments` (migration 0174).
 //!
 //! # Retention
 //!
@@ -46,6 +47,9 @@
 //! 6. [`issue_member_links`] with a connection grant id and item ids: a member-scoped
 //!    `url` and `previewUrl` ([`MemberLinks`]) for each item the connection's member can read now, for
 //!    MCP read results (build step 6). Items they cannot read are left out.
+//! 7. [`import`] keeps an image stored before media (a delivery walkthrough item) as a
+//!    ready item with its old id, time and stored version, for moving such records into
+//!    media. It checks no member's access.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -70,7 +74,7 @@ mod read;
 mod store;
 mod sweep;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod upload;
 
 pub(crate) use access::{
@@ -83,7 +87,7 @@ pub(crate) use member_link::{
     issue_for as issue_member_links_for,
 };
 pub(crate) use read::{Rendition, Served, read, readable};
-pub(crate) use store::{NewMedia, create, create_with_id, finish};
+pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
 pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};

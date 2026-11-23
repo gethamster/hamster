@@ -23,13 +23,29 @@ pub(crate) struct Swept {
     pub(crate) links: u64,
 }
 
-/// Runs [`sweep`] every [`INTERVAL`] for as long as Studio serves. Any Studio may run it:
-/// each step is safe to run twice.
+/// Runs [`sweep`] every [`INTERVAL`] for as long as Studio serves, after moving the delivery
+/// walkthrough items recorded before media into media (`screenshot::backfill`: every one on
+/// the first pass, then those added since). Any Studio may run it: each step is safe to run
+/// twice.
 pub async fn run(state: AppState) {
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut backfilled = 0;
     loop {
         interval.tick().await;
+        match crate::team_work::screenshot::backfill(&state, backfilled).await {
+            Ok(done) => {
+                backfilled = done.through;
+                if done.moved > 0 || done.failed > 0 {
+                    tracing::info!(
+                        moved = done.moved,
+                        failed = done.failed,
+                        "Walkthrough items moved into media"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Moving walkthrough items into media pending"),
+        }
         match sweep(&state).await {
             Ok(swept) if swept != Swept::default() => {
                 tracing::info!(

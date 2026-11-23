@@ -341,6 +341,28 @@
             "file": "21-media.json",
             "step": "a-link-stops-when-access-ends"
           }
+        },
+        {
+          "id": "D21",
+          "label": "Your delivery's walkthrough screenshots are media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-delivery-walkthrough-is-media"
+          }
+        },
+        {
+          "id": "D22",
+          "label": "Older walkthroughs move into media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "older-walkthroughs-move-into-media"
+          }
         }
       ]
     },
