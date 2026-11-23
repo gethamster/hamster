@@ -1886,11 +1886,11 @@
       },
       {
         "step": "a-thread-is-a-thread",
-        "title": "Threads list, read and search with no type or parents; the threads page has only the Status filter and Status grouping",
+        "title": "Threads list, read and search show threads only, with no type or parents; a goal record stays out of Threads",
         "who": "Priya",
-        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0183 (then numbered 0182), with three threads seeded through Studio's own create path by the operator command",
+        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0183, with three threads seeded through Studio's own create path by the operator command and one legacy goal record (a goal resource with its knowledge record) inserted in the database, as older instances hold",
         "when": "the harness reads the threads over MCP and the founder opens Studio's threads page",
-        "then": "read threads, read threads/<id> for each thread and read threads?q=checkout conversion returned no threadKind or parentThreadIds, and the search found only the matching thread; the page listed the three threads the same way with search, a Status filter and a Display menu of None and Status; grouping by Status and opening a thread worked. Before the change, the team instance's read threads still returned threadKind \"work\" and parentThreadIds [] on every row.",
+        "then": "read threads returned the three threads only, read threads/<id> for each and read threads?q=checkout conversion carried no threadKind or parentThreadIds, read threads?q=Legacy goal found nothing and the goal's id was not readable as a thread; Studio's records read still returned the goal, and the threads page listed only the three threads with search, a Status filter and a Display menu of None and Status, grouped by Status as well. Before the change the team instance's read threads returned threadKind \"work\" and parentThreadIds [] on every row, and Studio's threads page listed goal, initiative and measure records among the threads.",
         "screens": [
           {
             "wireframe": {
@@ -1898,9 +1898,9 @@
               "by": "live-eval harness",
               "title": "Threads without a type",
               "elements": [
-                "read threads → 3 rows, no threadKind, no parentThreadIds",
+                "read threads → 3 threads, no threadKind, no parentThreadIds, no goal record",
                 "read threads/<id> ×3 → no threadKind, no parentThreadIds",
-                "read threads?q=checkout conversion → only that thread"
+                "read threads?q=Legacy goal → nothing; read threads/<goal id> → refused"
               ],
               "actions": [
                 "read threads",
@@ -1917,7 +1917,7 @@
         "recorded": {
           "at": "2026-11-24",
           "on": "test instance",
-          "build": "oss-system ca1e3214"
+          "build": "oss-system 53882ea7"
         }
       }
     ]
