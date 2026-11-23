@@ -154,6 +154,9 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     let before = revision(pool.clone()).await?;
 
     let prepare = |respondent: Uuid| json!({"operationId":Uuid::new_v4().to_string(),"respondentId":respondent});
+    // The incident hand-off's connection Studio holds for Bob is not his bot.
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off','fixture-hash-handoff',now()+interval '30 days')")
+        .bind(Uuid::new_v4()).bind(bob).bind(org).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&pool).await?;
     let unconnected = execute(&state, &context, "outreach.prepare", prepare(bob)).await;
     let refusal = unconnected.as_ref().map_err(|e| e.to_string()).err();
     assert!(
