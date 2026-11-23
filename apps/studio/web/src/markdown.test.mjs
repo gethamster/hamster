@@ -33,6 +33,15 @@ test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
   assert.equal(body("# Use Postgres", { omitTitle: "  " }), "# Use Postgres");
 });
 
+test("omitTitle also drops a leading title line and the frontmatter title row that repeat the title", () => {
+  const view = content => markdownDocument(content, { omitTitle: "Use Postgres" });
+  assert.equal(view("Use Postgres\n\nBody").body, "\nBody");
+  assert.equal(view("Use Postgres is the default\n\nBody").body, "Use Postgres is the default\n\nBody");
+  assert.equal(view("Use Postgres\nfor every service\n\nBody").body, "Use Postgres\nfor every service\n\nBody");
+  assert.deepEqual(view("---\ntype: decision\ntitle: Use Postgres\n---\nBody").meta, [["type", "decision"]]);
+  assert.deepEqual(view("---\ntitle: Something else\n---\nBody").meta, [["title", "Something else"]]);
+});
+
 test("GFM and CommonMark constructs the old hand-rolled parser dropped", () => {
   const cases = [
     ["| A | B |\n| --- | :-: |\n| `x` | a \\| b |", ["<table>", "<th style=\"text-align:center\">B</th>", "<code>x</code>", "a | b"]],
