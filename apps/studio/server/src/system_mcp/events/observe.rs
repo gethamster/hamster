@@ -1312,11 +1312,7 @@ fn base_branch(data: &Value) -> String {
 }
 
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
-    let mut rest = delivered_change(data);
-    // A thread can hold screenshots with or without a pull request; this event never carries them.
-    if !data["pullRequest"].is_string() {
-        rest.push_str(" readWith returns its screenshots, when it has any.");
-    }
+    let rest = delivered_change(data);
     let titles = result_titles(data);
     let published = if titles.is_empty() {
         String::new()
@@ -1337,10 +1333,10 @@ fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
 /// or its Our Git change while no one has submitted it. A submitted change has its own event.
 fn delivered_change(data: &Value) -> String {
     if data["pullRequest"].is_string() {
-        return " readWith returns its pull request and, when it has any, its screenshots.".into();
+        return " It has a pull request.".into();
     }
     if data[crate::team_work::CHANGE_UNAVAILABLE] == true {
-        return " Studio could not read its change just now. readWith returns it.".into();
+        return " Studio could not read its change just now.".into();
     }
     let change = &data["sourceChange"];
     let live = change["id"]
@@ -1366,7 +1362,7 @@ fn delivered_change(data: &Value) -> String {
         Some("held") if live && conflicted(data) => {
             " Its change conflicts with its base branch.".into()
         }
-        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands.".into(),
+        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch.".into(),
         _ => String::new(),
     }
 }
@@ -2376,26 +2372,31 @@ mod tests {
         let said = |change: &str, status: &Value| {
             let mut data = thread_payload(change, status);
             describe(super::super::THREAD_UPDATED, change, &mut data, me);
-            data["summary"].as_str().unwrap().to_owned()
+            let summary = data["summary"].as_str().unwrap().to_owned();
+            assert!(
+                !summary.contains("readWith"),
+                "the person reads no call: {summary}"
+            );
+            summary
         };
         assert_eq!(
             said("completed", &live("available", true, None)),
-            "“Saved carts” finished, including “Delivery result”. Its change is ready to submit for review: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”. Its change is ready to submit for review: 3 files, +30 -1."
         );
         assert_eq!(
             said("completed", &live("available", false, None)),
-            "“Saved carts” finished, including “Delivery result”. Its change waits for someone with write access to Git to submit it: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”. Its change waits for someone with write access to Git to submit it: 3 files, +30 -1."
         );
         let mut plain = delivered(None);
         plain["title"] = json!("Saved carts");
         assert_eq!(
             said("completed", &plain),
-            "“Saved carts” finished, including “Delivery result”. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”."
         );
         plain["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
         assert_eq!(
             said("completed", &plain),
-            "“Saved carts” finished, including “Delivery result”. readWith returns its pull request and, when it has any, its screenshots."
+            "“Saved carts” finished, including “Delivery result”. It has a pull request."
         );
         assert_eq!(
             said("available", &live("available", true, None)),
@@ -2424,7 +2425,7 @@ mod tests {
         );
         assert_eq!(
             said("completed", &conflict),
-            "“Saved carts” finished, including “Delivery result”. Its change conflicts with its base branch. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”. Its change conflicts with its base branch."
         );
         conflict["state"] = json!("ready");
         assert_eq!(
@@ -2437,14 +2438,14 @@ mod tests {
         // A change Studio has yet to bring up to date, or could not read, is said so.
         assert_eq!(
             said("completed", &live("held", false, Some("unavailable"))),
-            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch."
         );
         let mut unread = delivered(None);
         unread["title"] = json!("Saved carts");
         unread[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
         assert_eq!(
             said("completed", &unread),
-            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now. readWith returns it. readWith returns its screenshots, when it has any."
+            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now."
         );
     }
 

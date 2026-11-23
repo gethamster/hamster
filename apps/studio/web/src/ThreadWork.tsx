@@ -1,0 +1,140 @@
+import { useState } from "react";
+import { BookMarked, Play, Rocket, UserMinus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { TeamWorkActions } from "./TeamWorkActions";
+import { ThreadArtifactList } from "./ThreadArtifactList";
+import { AddPersonAction } from "./components/AddPersonAction";
+import { DetailRow } from "./components/DetailRow";
+import { ListRow } from "./components/ListRow";
+import { DividedList } from "./components/DividedList";
+import { ImageLightbox } from "./components/ImageLightbox";
+import { PeopleList } from "./components/PeopleList";
+import { WorkGroup } from "./components/WorkGroup";
+import { displayTitle } from "./display-title.mjs";
+import { formatHistoryDate } from "./history-timeline.mjs";
+import { mediaTile, type MediaTileImage } from "./media-card.mjs";
+import { involvedPeople } from "./thread-artifacts.mjs";
+import type { ThreadDetail } from "./thread-shapes";
+import "./thread-work.css";
+
+type WorkThread = Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title" | "members"
+  | "localSessions" | "media" | "acceptedKnowledge">;
+
+/**
+ * Add person on the People group, for a viewer who may add people to the thread, and Remove beside each participant
+ * but the owner. Removing is a record, not access control: a project member can still read the thread.
+ */
+export type PeopleAdding = {
+  orgId: string; onAdd: (userId: string) => boolean | Promise<boolean>; initiallyOpen?: boolean;
+  onRemove?: (userId: string) => boolean | Promise<boolean>;
+};
+
+/**
+ * Everything the thread has, as one presentation: what it produced (Changes, then Artifacts), what shipped from it
+ * (Releases, on their own card), its media, the accepted guidance it follows, and the people on it. The thread page
+ * shows it as its side panel, and under the timeline without Media and Follows: the timeline already shows its
+ * media where they were shared. A group with nothing in it is left out.
+ */
+export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia }: {
+  thread: WorkThread;
+  actions: TeamWorkActions;
+  onOpenArtifact: (id: string) => void;
+  /** Reads an accepted document in the side panel; without it the guidance it follows is not listed. */
+  onOpenGuidance?: (id: string) => void;
+  onOpenRelease?: () => void;
+  onStartDelivery?: () => void;
+  adding?: PeopleAdding;
+  /** The side panel: with Media and Follows. */
+  panel?: boolean;
+  /** A journey's artboard draws each tile, since its media have no stored file. */
+  drawMedia?: (tile: MediaTileImage) => MediaTileImage;
+}) {
+  return <div className="thread-work">
+    <ThreadArtifactList thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery} />
+    <ThreadReleases thread={thread} onOpen={onOpenRelease} />
+    {panel && <ThreadMedia thread={thread} draw={drawMedia} />}
+    {panel && onOpenGuidance && <ThreadGuidance thread={thread} onOpen={onOpenGuidance} />}
+    <ThreadPeople thread={thread} adding={adding} />
+  </div>;
+}
+
+/** The versions released from the thread, newest first: shipped work, not something it produced. */
+function ThreadReleases({ thread, onOpen }: { thread: WorkThread; onOpen?: () => void }) {
+  const releases = [...(thread.records?.releases ?? [])].sort((a, b) => b.revision - a.revision);
+  if (!releases.length) return null;
+  return <WorkGroup label="Releases" tone="release">
+    <DividedList aria-label="Releases">
+      {releases.map(release => <DetailRow key={release.id}
+        icon={<Rocket size={18} aria-hidden="true" />}
+        title={`Version ${release.revision}`}
+        meta={release.at ? <time dateTime={release.at}>{formatHistoryDate(release.at)}</time> : undefined}
+        actions={onOpen && <Button variant="outline" size="sm" onClick={onOpen}>Open</Button>}
+      />)}
+    </DividedList>
+  </WorkGroup>;
+}
+
+/** The thread's images and videos as a grid of tiles, oldest first; an image opens full size, a video plays there. */
+function ThreadMedia({ thread, draw = tile => tile }: { thread: WorkThread; draw?: (tile: MediaTileImage) => MediaTileImage }) {
+  const [open, setOpen] = useState<MediaTileImage | null>(null);
+  const tiles = (thread.media ?? []).map(item => mediaTile(item)?.image).filter((tile): tile is MediaTileImage => !!tile).map(draw);
+  if (!tiles.length) return null;
+  return <WorkGroup label="Media">
+    <ul className="thread-media-grid" aria-label="Media">
+      {tiles.map(tile => <li key={tile.key}>
+        {tile.kind === "video"
+          ? <a className="thread-media-tile" href={tile.src} target="_blank" rel="noopener noreferrer" aria-label={`Play ${tile.name}`}>
+            {tile.poster ? <img src={tile.poster} alt="" loading="lazy" /> : <span className="thread-media-blank" />}
+            <span className="thread-media-play"><Play size={16} aria-hidden="true" /></span>
+          </a>
+          : <button type="button" className="thread-media-tile" aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
+            <img src={tile.src} alt="" loading="lazy" />
+          </button>}
+        <span className="thread-media-caption" dir="auto" title={tile.name}>{tile.name}</span>
+      </li>)}
+    </ul>
+    <ImageLightbox image={open} onClose={() => setOpen(null)} />
+  </WorkGroup>;
+}
+
+/** The accepted knowledge the thread follows and did not produce, read in the side panel at the revision it follows. */
+function ThreadGuidance({ thread, onOpen }: { thread: WorkThread; onOpen: (id: string) => void }) {
+  // What the thread produced itself is under Artifacts already.
+  const own = new Set([...(thread.records?.artifacts ?? []).map(artifact => artifact.fileId), ...(thread.knowledgeProposals ?? []).map(proposal => proposal.fileId)]);
+  const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).filter(record => !own.has(record.fileId)) : [];
+  if (!guidance.length) return null;
+  return <WorkGroup label="Follows">
+    <DividedList as="div" aria-label="Follows">
+      {guidance.map(record => <ListRow key={record.fileId} singleLine
+        icon={<BookMarked size={16} aria-hidden="true" />}
+        title={displayTitle(record, "Document")}
+        subtitle={record.path}
+        onClick={() => onOpen(`guidance:${record.fileId}`)}
+      />)}
+    </DividedList>
+  </WorkGroup>;
+}
+
+/** The members on the thread and the local sessions working on it, with Add person for a viewer who may add one. */
+function ThreadPeople({ thread, adding }: { thread: WorkThread; adding?: PeopleAdding }) {
+  const [removing, setRemoving] = useState<string | null>(null);
+  const listed = new Map((thread.members ?? []).map(member => [member.id, member]));
+  async function remove(userId: string) {
+    if (removing || !adding?.onRemove) return;
+    setRemoving(userId);
+    try { await adding.onRemove(userId); } finally { setRemoving(null); }
+  }
+  const people = involvedPeople(thread).map(person => {
+    const member = listed.get(person.id);
+    if (!adding?.onRemove || !member || member.role === "owner") return person;
+    return { ...person, action: <Button type="button" size="sm" variant="ghost" disabled={!!removing}
+      aria-label={`Remove ${member.name} from this thread`} title="Takes them off this list. A project member can still read the thread."
+      onClick={() => void remove(member.id)}>
+      <UserMinus size={14} aria-hidden="true" />{removing === member.id ? "Removing…" : "Remove"}
+    </Button> };
+  });
+  return <WorkGroup label="People" action={adding && <AddPersonAction members={thread.members} orgId={adding.orgId}
+    onAdd={adding.onAdd} initiallyOpen={adding.initiallyOpen} />}>
+    <PeopleList people={people} />
+  </WorkGroup>;
+}

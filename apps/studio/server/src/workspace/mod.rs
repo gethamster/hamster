@@ -178,17 +178,10 @@ pub struct CreateThread {
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
     pub idea: String,
-    #[serde(default = "work_kind")]
-    pub thread_kind: String,
-    #[serde(default)]
-    pub parent_thread_ids: Vec<Uuid>,
     pub operation_id: String,
     /// Files uploaded on the new-thread page, linked to the opening message.
     #[serde(default)]
     pub attachment_ids: Vec<Uuid>,
-}
-fn work_kind() -> String {
-    "work".into()
 }
 
 /// Creates a thread record as `actor`, with `actor`'s own create permission. Threads start
@@ -231,11 +224,6 @@ pub(crate) async fn create_thread_in_tx(
         )?;
     }
     attachments::check_ids(&input.attachment_ids)?;
-    if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
-        return Err(AppError::Invalid(
-            "Studio does not support this thread type. Choose another type.".into(),
-        ));
-    }
     if let Some(parent) = parent {
         let project: Option<Uuid> = sqlx::query_scalar(
             "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind IN ('organization','business_unit','project','thread','conversation')",
@@ -244,25 +232,17 @@ pub(crate) async fn create_thread_in_tx(
             return Err(AppError::Forbidden);
         }
     }
-    // Delivery belongs to its team even when initiated from private Discovery.
-    // Goals and initiatives retain their explicit parent scope.
-    let parent = if input.thread_kind == "work" {
-        Some(input.project_id.unwrap_or(input.org_id))
-    } else {
-        parent
-    };
-    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
+    // A thread belongs to its team even when started from private Discovery.
+    let scope = input.project_id.unwrap_or(input.org_id);
     state
         .authz
         .check_in_tx(tx, actor, input.org_id, scope, "create")
         .await?;
-    let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea,"threadKind":input.thread_kind,"parentThreadIds":input.parent_thread_ids});
+    let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea});
     if let Some(title) = title {
         request["title"] = json!(title);
     }
-    if let Some(parent) = parent {
-        request["scopeParentId"] = json!(parent);
-    }
+    request["scopeParentId"] = json!(scope);
     if !input.attachment_ids.is_empty() {
         request["attachmentIds"] = json!(input.attachment_ids);
     }
@@ -279,10 +259,9 @@ pub(crate) async fn create_thread_in_tx(
         return payload_id(&result, "id");
     }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',$6,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).bind(parent.is_none()).execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,$2,$3,$4)")
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',false,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
         .bind(id)
-        .bind(&input.thread_kind)
         .bind(title.map_or_else(
             || input.idea.trim().chars().take(85).collect::<String>(),
             str::to_owned,
@@ -290,12 +269,6 @@ pub(crate) async fn create_thread_in_tx(
         .bind(input.idea.trim())
         .execute(&mut **tx)
         .await?;
-    if parent.is_none() {
-        state
-            .authz
-            .grant_owner_in_tx(tx, input.org_id, id, actor)
-            .await?;
-    }
     sqlx::query(
         "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
     )
@@ -312,16 +285,6 @@ pub(crate) async fn create_thread_in_tx(
         crate::thread_conversation::Reason::Started,
     )
     .await?;
-    commands::set_parents(
-        state,
-        tx,
-        actor,
-        input.org_id,
-        id,
-        &input.thread_kind,
-        &input.parent_thread_ids,
-    )
-    .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     let opening = Uuid::new_v4();
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut **tx).await?;
@@ -335,15 +298,7 @@ pub(crate) async fn create_thread_in_tx(
         false,
     )
     .await?;
-    audit(
-        tx,
-        input.org_id,
-        actor,
-        id,
-        "thread_create",
-        json!({"threadKind":input.thread_kind}),
-    )
-    .await?;
+    audit(tx, input.org_id, actor, id, "thread_create", json!({})).await?;
     finish_operation(
         tx,
         input.org_id,

@@ -10582,6 +10582,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D38": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio lists every thread the same way: no type, no type filter or grouping, and thread reads carry no type or parent threads.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-thread-is-a-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {
@@ -10596,6 +10616,22 @@
                 "file": "19-local-dev.json",
                 "step": "the-thread-tells-its-story"
               }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D37": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread's side panel shows its work as the timeline's end does: changes, artifacts with their decisions, releases apart, media, the guidance it follows and its people.",
+            "id": "move-1",
+            "references": [
+              {"kind": "journey", "file": "19-local-dev.json", "step": "the-side-panel-is-the-threads-work"}
             ]
           }
         ],

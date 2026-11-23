@@ -236,6 +236,14 @@ fn every_event_is_listed_for_webhook_delivery() {
             );
         }
     }
+    let read_thread = listed["events"][1]["payloadSchema"]["properties"]["readWith"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        read_thread.contains("its pull request, its change and its screenshots")
+            && read_thread.contains("show the screenshots to the person"),
+        "a finished thread's screenshots reach the person: {read_thread}"
+    );
     let decision = &listed["events"][2];
     assert_eq!(
         decision["payloadSchema"]["required"],
@@ -515,8 +523,10 @@ pub(in crate::system_mcp) async fn work(
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$3,'conversation',$4)")
         .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(grant.actor_id).bind(conversation).bind(invocation).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Events','Contract')")
-        .bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Events','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6),($7,$2,NULL,$4,$5,'mcp-invocation-0123456789abcdef0123456789abcdef')")
         .bind(conversation).bind(grant.org_id).bind(thread).bind(grant.project_id).bind(grant.actor_id).bind(thread.to_string()).bind(invocation).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
@@ -2049,13 +2059,11 @@ pub(in crate::system_mcp) async fn thread_in(
     let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(owner.org_id).bind(project).bind(owner.actor_id).bind(conversation).execute(pool).await?;
-    sqlx::query(
-        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,'Brief')",
-    )
-    .bind(thread)
-    .bind(title)
-    .execute(pool)
-    .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'Brief')")
+        .bind(thread)
+        .bind(title)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(owner.org_id).bind(thread).bind(project).bind(owner.actor_id).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")

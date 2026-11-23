@@ -235,8 +235,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // While the thread still works, a repository with nothing submitted is mid-turn and
     // Git isn't read for it; the repository with a submission is still listed.
     let (grant, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Fix login','Fix login')")
-        .bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Fix login','Fix login')")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Gate',now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
@@ -679,7 +681,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // While the thread's turn still runs its branch is its own: the change stays held and
     // says when Studio brings it up to date.
     let (grant, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Clarify the README','Clarify the README')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Clarify the README','Clarify the README')")
         .bind(thread).execute(&pool).await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Reader',now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
@@ -1021,7 +1023,7 @@ async fn finished_thread_resolves_its_conflict(
             .await
     };
     let (grant, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Rename the owner','Rename the owner')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Rename the owner','Rename the owner')")
         .bind(thread).execute(pool).await?;
     // The member who started the thread can still read the project and run its threads.
     sqlx::query("UPDATE resources SET parent_id=$2 WHERE id=$1")

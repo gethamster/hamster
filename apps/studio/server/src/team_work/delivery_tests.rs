@@ -60,7 +60,12 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         let conversation = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')",
+        )
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
@@ -737,7 +742,7 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id)
             .bind(conversation).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Permissions','Permission boundary')")
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Permissions','Permission boundary')")
             .bind(thread).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(conversation).bind(owner.org_id).bind(thread).bind(owner.project_id)
@@ -748,7 +753,7 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
             .bind(start_thread).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id)
             .execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Start permissions','Permission boundary')")
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Start permissions','Permission boundary')")
             .bind(start_thread).execute(&mut *tx).await?;
         if can_execute {
             let isolated = Uuid::new_v4();

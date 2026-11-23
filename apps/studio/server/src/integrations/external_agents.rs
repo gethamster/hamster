@@ -295,7 +295,7 @@ pub(crate) async fn target(
 }
 
 /// Check every resource reference the workspace command accepts, including secondary
-/// contexts and parents. Human IDs and backend version IDs are checked by their owners.
+/// contexts. Human IDs and backend version IDs are checked by their owners.
 async fn command_scope(state: &AppState, grant: &Grant, payload: &Value) -> AppResult<()> {
     if !payload.is_object() {
         return Err(AppError::Invalid(
@@ -308,18 +308,10 @@ async fn command_scope(state: &AppState, grant: &Grant, payload: &Value) -> AppR
         "sourceId",
         "destinationId",
         "parentId",
-        "childId",
         "projectId",
     ] {
         if payload.get(key).is_some_and(|v| !v.is_null()) {
             target(state, grant, payload, key).await?;
-        }
-    }
-    if let Some(parents) = payload.get("parentThreadIds") {
-        for parent in serde_json::from_value::<Vec<Uuid>>(parents.clone())
-            .map_err(|_| AppError::Invalid("Provide parent thread IDs.".into()))?
-        {
-            scoped(state, grant, parent).await?;
         }
     }
     Ok(())

@@ -392,10 +392,8 @@ fn permission(action: &str) -> AppResult<&'static str> {
         "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
         // Joining adds no authority: it lists the reader and records their local session.
         "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
-        "metadata" | "membership_add" | "membership_remove" | "membership_move"
-        | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
-            "edit"
-        }
+        "metadata" | "create_artifact" | "create_discussion" | "assign_question"
+        | "propose_knowledge" => "edit",
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
         "accept" | "accept_knowledge" => "approve",
         "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
@@ -745,48 +743,6 @@ async fn mutate(
                 .execute(&mut **tx)
                 .await?;
         }
-        "membership_add" | "membership_remove" | "membership_move" => {
-            let child = payload_id(p, "childId")?;
-            state
-                .authz
-                .check_in_tx(tx, actor, org, child, "edit")
-                .await?;
-            let kind: String =
-                sqlx::query_scalar("SELECT thread_kind FROM workspace_threads WHERE id=$1")
-                    .bind(child)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .ok_or(AppError::NotFound)?;
-            let mut parents = sqlx::query_scalar::<_, Uuid>(
-                "SELECT parent_id FROM workspace_thread_parents WHERE child_id=$1",
-            )
-            .bind(child)
-            .fetch_all(&mut **tx)
-            .await?;
-            match c.action.as_str() {
-                "membership_add" => {
-                    if !parents.contains(&id) {
-                        parents.push(id)
-                    }
-                }
-                "membership_remove" => parents.retain(|p| *p != id),
-                _ => {
-                    let target = payload_id(p, "parentId")?;
-                    parents.retain(|p| *p != id);
-                    if !parents.contains(&target) {
-                        parents.push(target)
-                    }
-                }
-            }
-            set_parents(state, tx, actor, org, child, &kind, &parents).await?;
-            sqlx::query(
-                "UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1 AND id<>$2",
-            )
-            .bind(child)
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        }
         "create_artifact" | "link_artifact" => {
             // Artifacts are agent-authored OKF files; Studio only binds an exact file.
             if p.get("body").is_some() || p.get("document").is_some() {
@@ -1058,57 +1014,6 @@ async fn validate_answer(
     }
     Ok(())
 }
-pub(super) async fn set_parents(
-    state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
-    actor: Uuid,
-    org: Uuid,
-    id: Uuid,
-    kind: &str,
-    parents: &[Uuid],
-) -> AppResult<()> {
-    if parents.len() > 100
-        || kind == "goal" && !parents.is_empty()
-        || kind == "initiative" && parents.len() > 1
-        || parents
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            != parents.len()
-    {
-        return Err(AppError::Invalid(
-            "Group initiatives under one goal and briefs under initiatives.".into(),
-        ));
-    }
-    let required = match kind {
-        "initiative" => "goal",
-        "work" => "initiative",
-        _ => "",
-    };
-    for parent in parents {
-        state
-            .authz
-            .check_in_tx(tx, actor, org, *parent, "edit")
-            .await?;
-        let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
-        if parent_kind.as_deref() != Some(required) || *parent == id {
-            return Err(AppError::Invalid("That move is not allowed. Put initiatives under goals, and briefs under initiatives.".into()));
-        }
-    }
-    sqlx::query("DELETE FROM workspace_thread_parents WHERE child_id=$1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-    for parent in parents {
-        sqlx::query("INSERT INTO workspace_thread_parents(child_id,parent_id) VALUES($1,$2)")
-            .bind(id)
-            .bind(parent)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(())
-}
-
 fn protected_human_action(action: &str) -> bool {
     matches!(
         action,

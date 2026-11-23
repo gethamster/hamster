@@ -1,4 +1,5 @@
-import { ThreadArtifactList, ThreadQuestions, WhoIsInvolved } from "./ThreadArtifactList";
+import { ThreadQuestions } from "./ThreadArtifactList";
+import { ThreadWork } from "./ThreadWork";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
 import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
@@ -30,11 +31,9 @@ import {
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
-import { PeoplePanel } from "./components/PeoplePanel";
 import {
   Link,
   UserPlus,
-  Users,
   X,
   Files,
   AppWindow,
@@ -65,7 +64,7 @@ import {
   ReleaseReview,
 } from "./ThreadJobs";
 import { conversationResource } from "./conversations.mjs";
-import { jobsFor, handoffContext } from "./jobs.mjs";
+import { handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
@@ -469,6 +468,15 @@ export function Detail({
     if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
     return true;
   }
+  // The side panel's Artifacts and People pages are the thread's work itself, not a document opened from it.
+  const workInPanel = (view === "artifacts" && !panelRecordId) || view === "people";
+  /** The thread's work, the one presentation under the timeline and in the side panel. */
+  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel}
+    onOpenArtifact={id => onOpenRecord("artifact", id)}
+    onOpenGuidance={id => { setArtifactBrowsing(false); setRecordId(id); setView("artifacts"); }}
+    onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
+    onStartDelivery={thread.permissions?.comment === false ? undefined : startDelivery}
+    adding={{ orgId: thread.orgId, onAdd: invite, onRemove: removeParticipant, initiallyOpen: adding?.initiallyOpen ?? false }} />;
   const pageTitle =
     view === "prototype"
         ? "Prototype"
@@ -648,13 +656,9 @@ export function Detail({
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
-              {/* The thread's own page: the idea and its conversation, then what it produced, then who is involved. */}
-              {ownConversation && <>
-                <ThreadArtifactList thread={thread} actions={workActions}
-                  onOpenArtifact={id => onOpenRecord("artifact", id)}
-                  onStartDelivery={thread.permissions?.comment === false ? undefined : startDelivery} />
-                <WhoIsInvolved thread={thread} />
-              </>}
+              {/* The thread's own page: the idea and its conversation, then its work. While the side panel shows the
+                  same work beside it, the panel is its one copy. */}
+              {ownConversation && !(workInPanel && !stacked) && threadWork(false)}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
@@ -800,7 +804,7 @@ export function Detail({
                 {
                   label: "Artifacts",
                   icon: Files,
-                  active: view === "artifacts",
+                  active: view === "artifacts" || view === "people",
                   onClick: () => navigate("artifacts"),
                 },
                 ...(thread.revision > 0 ? [{
@@ -820,7 +824,6 @@ export function Detail({
             <div className="panel-toolbar-actions">
               <PanelActions ariaLabel="Thread context" items={[
                 { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
-                { label: "People", icon: Users, active: view === "people", onClick: () => navigate("people") },
               ]} />
               <Button
                 ref={closePage}
@@ -848,6 +851,7 @@ export function Detail({
           )}
           {view === "artifacts" && (
             <ThreadArtifacts
+              list={<PageContent spacing="responsive">{threadWork(true)}</PageContent>}
               onAddReviewer={() => navigate("people")}
               toolbar={artifactToolbar}
               thread={thread}
@@ -857,10 +861,6 @@ export function Detail({
                 setArtifactBrowsing(false);
                 setRecordId(id);
                 onOpenRecord("artifact", id);
-              }}
-              onOpenGuidance={(id) => {
-                setArtifactBrowsing(false);
-                setRecordId(id);
               }}
               command={command} currentUserId={currentUserId}
             />
@@ -896,17 +896,7 @@ export function Detail({
             </PageContent>
           )}
           {view === "people" && (
-            <PageContent spacing="responsive">
-            <PeoplePanel
-              orgId={thread.orgId}
-              members={thread.members}
-              secondApprover={jobsFor(thread).secondApprover}
-              onAdd={invite}
-              onRemove={removeParticipant}
-              key={peopleAddRequest}
-              initiallyAdding={!!pendingMention.current}
-            />
-            </PageContent>
+            <PageContent spacing="responsive" key={peopleAddRequest}>{threadWork(true, { initiallyOpen: true })}</PageContent>
           )}
           {view === "handoff" && (
             <PageContent spacing="responsive">

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
+import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
 import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
@@ -37,13 +37,14 @@ import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
+import { ThreadInbox } from "./ThreadInbox";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
-import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
+import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
@@ -96,13 +97,24 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** A headless machine's Git sign-in, loaded by its code; Allow and Deny go to the loader, which isn't here. */
   "git-device": data => <GitDeviceForm view={data as GitDeviceView} busy={false} error="" onDecide={nothing} />,
   "git-device-done": data => <GitDeviceDone outcome={data as Parameters<typeof GitDeviceDone>[0]["outcome"]} />,
-  /** The thread page's Artifacts list and Who is involved, for a loaded thread; Open and Start delivery do nothing. */
+  /** Studio's threads page with the rows `data.rows` lists: its search, Status filter and grouping, every thread the
+   * same way. Nothing here filters, groups or opens. */
+  "thread-list": data => {
+    const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
+      <section className="thread-list-group">
+        {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
+      </section>
+    </ThreadInbox>;
+  },
+  /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its
+   * side panel, for a loaded thread; Open, Accept, Reject and Start delivery do nothing. */
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;
-    return <><ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} /><WhoIsInvolved thread={thread} /></>;
+    return <ThreadWork panel thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
+      drawMedia={tile => ({ ...tile, src: standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}) })} />;
   },
-  /** The thread page's timeline: its messages with what happened around them by time, then its Artifacts list and
-   * Who is involved, for a loaded thread. Nothing here opens or sends. */
+  /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
     // People's words read as bubbles: thread messages and teammate messages that name the thread,
@@ -128,8 +140,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
           metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
-      <ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} />
-      <WhoIsInvolved thread={thread} />
+      <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
     </>;
   },
   /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`

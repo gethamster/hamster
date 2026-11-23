@@ -279,8 +279,6 @@ mod postgres {
                 org_id: ana.org_id,
                 project_id: Some(ana.project_id),
                 idea: "Retry flaky deliveries".into(),
-                thread_kind: "work".into(),
-                parent_thread_ids: Vec::new(),
                 operation_id: "start".into(),
                 attachment_ids: Vec::new(),
             },

@@ -1,4 +1,4 @@
-import { Box, FileText, GitPullRequest } from "lucide-react";
+import { BookOpen, Box, FileText, Flag, GitPullRequest, Lightbulb, Scale, Sparkles, Target, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
@@ -7,11 +7,12 @@ import { DividedList } from "./components/DividedList";
 import { EmptyList } from "./components/EmptyList";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { PeopleList } from "./components/PeopleList";
 import { StatusPill } from "./components/StatusPill";
+import { WorkGroup } from "./components/WorkGroup";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
-import { involvedPeople, threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
+import { threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
+import type { KnowledgeKind } from "./knowledge-kind.mjs";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
@@ -48,10 +49,10 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
 }
 
 /**
- * What the thread produced, in two sections. **Changes** (as Releases → Changes names them) lists
+ * What the thread produced, in two groups. **Changes** (as Releases → Changes names them) lists
  * the changes raised on the thread with their review state, those still waiting first, so what
  * waits for a merge is plain. **Artifacts** lists its knowledge and delivery sandboxes. With
- * nothing at all, Artifacts says so and offers its one action; a section with nothing in it is
+ * nothing at all, Artifacts says so and offers its one action; a group with nothing in it is
  * left out otherwise. The work's status line lives above the composer and its stop on the
  * composer or in the thread header menu.
  */
@@ -65,35 +66,39 @@ export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDel
   const changes = threadChanges(thread);
   const artifacts = threadArtifacts(thread);
   return <>
-    {changes.length > 0 && <section className="lifecycle-section" aria-label="Changes">
-      <PanelContentHeader title="Changes" />
+    {changes.length > 0 && <WorkGroup label="Changes">
       <DividedList aria-label="Changes">
         {changes.map(change => <ChangeRow key={change.key} change={change} />)}
       </DividedList>
-    </section>}
-    {(artifacts.length > 0 || changes.length === 0) && <section className="lifecycle-section" aria-label="Artifacts">
-      <PanelContentHeader title="Artifacts" />
+    </WorkGroup>}
+    {(artifacts.length > 0 || changes.length === 0) && <WorkGroup label="Artifacts">
       {artifacts.length === 0
         ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
         : <DividedList aria-label="Artifacts">
           {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
         </DividedList>}
-    </section>}
+    </WorkGroup>}
   </>;
 }
 
-/** A change raised on the thread: its own title, its repository and origin, its review state and a link to Releases. */
+/** A change raised on the thread: its own title, its repository, who raised it and who merged it, its review state,
+ * and Review (while it waits) or Open on Releases. */
 function ChangeRow({ change }: { change: ChangeArtifact }) {
   return <DetailRow
     icon={<GitPullRequest size={18} aria-hidden="true" />}
     title={change.title}
     meta={change.meta}
     actions={<>
-      <StatusPill>{change.label}</StatusPill>
-      <Button variant="outline" size="sm" nativeButton={false} render={<a href={change.href} />}>Open</Button>
+      <StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>
+      <Button variant={change.open ? "secondary" : "outline"} size="sm" nativeButton={false} render={<a href={change.href} />}>{change.open ? "Review" : "Open"}</Button>
     </>}
   />;
 }
+
+/** Each kind of knowledge its own mark, so a list of them reads at a glance. */
+const KIND_ICONS: Partial<Record<KnowledgeKind, LucideIcon>> = {
+  decision: Scale, scope: Target, lesson: Lightbulb, result: Flag, concern: TriangleAlert, feature: Sparkles, term: BookOpen,
+};
 
 function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
   artifact: ThreadArtifact;
@@ -101,17 +106,20 @@ function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
   actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
 }) {
-  if (artifact.kind === "knowledge") return <DetailRow
-    icon={<FileText size={18} aria-hidden="true" />}
+  if (artifact.kind === "knowledge") {
+    const Icon = KIND_ICONS[artifact.type] ?? FileText;
+    return <DetailRow
+    icon={<Icon size={18} aria-hidden="true" />}
     title={artifact.title}
     meta={artifact.meta}
     actions={<>
-      <StatusPill>{artifact.label}</StatusPill>
+      <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>
       {artifact.artifactId
         ? <Button variant="outline" size="sm" onClick={() => onOpenArtifact(artifact.artifactId!)}>Open</Button>
         : artifact.href && <Button variant="outline" size="sm" nativeButton={false} render={<a href={artifact.href} />}>Open</Button>}
     </>}
   >{artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />}</DetailRow>;
+  }
   return <DetailRow
     icon={<Box size={18} aria-hidden="true" />}
     title={artifact.title}
@@ -159,26 +167,15 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
   </>;
 }
 
-/** A proposal's exact revision, with its accept and reject while it is still the head. */
+/** A proposal's decision on its row: Accept and Reject for its exact revision while it is still the head. Open reads it
+ * first; deciding here records the same decision the Knowledge page does. */
 function ProposalDecision({ proposal, actions }: { proposal: KnowledgeProposal; actions: TeamWorkActions }) {
   const { pending, decide } = actions;
-  return <EvidenceDisclosure label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
-    <p>Path: {proposal.file.path}</p>
-    <p>Revision {proposal.revision}.{proposal.applicability ? ` Applies to ${proposal.applicability}.` : ""}</p>
-    <MarkdownView compact content={proposal.file.content} />
-    <p>Publishing this proposal has not changed accepted guidance.</p>
-    {proposal.current
-      ? <p><Button disabled={pending} onClick={() => void decide(proposal, "accept")}>Accept this exact revision</Button>{" "}
-        <Button variant="outline" disabled={pending} onClick={() => void decide(proposal, "reject")}>Reject</Button></p>
-      : <p>Knowledge changed since this proposal was published; review the current revision in Knowledge.</p>}
-  </EvidenceDisclosure>;
+  if (!proposal.current) return <p className="proposal-decision-note">Knowledge changed since this was proposed. Open it to review the current revision.</p>;
+  const revision = String(proposal.revision);
+  return <div className="proposal-decision" role="group" aria-label={`Decide on ${proposal.file.path.split("/").pop()}`}>
+    <Button size="sm" disabled={pending} title={`Accept revision ${revision}`} onClick={() => void decide(proposal, "accept")}>Accept</Button>
+    <Button size="sm" variant="outline" disabled={pending} title={`Reject revision ${revision}`} onClick={() => void decide(proposal, "reject")}>Reject</Button>
+    <span className="proposal-decision-note">{proposal.applicability ? `Applies to ${proposal.applicability}` : `Revision ${revision.slice(0, 8)}`}</span>
+  </div>;
 }
-
-/** The members on the thread and the local sessions working on it. */
-export function WhoIsInvolved({ thread }: { thread: Pick<ThreadDetail, "members" | "localSessions"> }) {
-  return <section className="lifecycle-section" aria-label="Who is involved">
-    <PanelContentHeader title="Who is involved" />
-    <PeopleList people={involvedPeople(thread)} />
-  </section>;
-}
-

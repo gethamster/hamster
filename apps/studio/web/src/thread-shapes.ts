@@ -11,7 +11,6 @@ import type { ThreadPreview } from "./preview-line.mjs";
 import type { ThreadScreenshot } from "./walkthrough-line.mjs";
 import type { ThreadMedia } from "./media-card.mjs";
 
-export type ThreadKind = "goal" | "initiative" | "work";
 export type ThreadPhase = "discovery" | "building" | "prototype" | "review" | "released";
 /** The attention state a status maps to, as the filter tabs read it. */
 export type AttentionState = "Needs you" | "Working" | "Done";
@@ -102,8 +101,6 @@ interface ThreadFields {
   project: string;
   version: number;
   runId: string | null;
-  threadKind: ThreadKind;
-  parentThreadIds: string[];
   title: string;
   summary: string;
   brief: string;

@@ -84,14 +84,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .authz
             .grant_owner_in_tx(&mut tx, org, thread, owner)
             .await?;
-        sqlx::query(
-            "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,$3)",
-        )
-        .bind(thread)
-        .bind(title)
-        .bind(brief)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
+            .bind(thread)
+            .bind(title)
+            .bind(brief)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
         )

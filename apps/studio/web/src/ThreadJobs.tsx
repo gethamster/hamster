@@ -13,7 +13,6 @@ import { memberName } from "./member-name.mjs";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
-import { FileBrowser } from "./components/FileBrowser";
 import { request, type ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
@@ -235,17 +234,18 @@ export function ThreadArtifacts({
   currentUserId,
   selectedRecordId,
   onOpenRecord,
-  onOpenGuidance,
   browsing = false,
   toolbar,
   onAddReviewer,
+  list,
 }: Props & {
   toolbar: HTMLElement | null;
   onAddReviewer: () => void;
+  /** The thread's work, shown while no document is open. */
+  list: ReactNode;
   browsing?: boolean;
   selectedRecordId?: string;
   onOpenRecord: (id: string) => void;
-  onOpenGuidance: (id: string) => void;
 }) {
   const jobArtifacts = jobsFor(thread).artifacts;
   const documents: DocumentRecord[] = [
@@ -276,12 +276,7 @@ export function ThreadArtifacts({
       ) : selectedGuidance && thread.projectId ? (
         <GuidanceArtifact key={`${thread.projectId}:${selectedGuidance.id}:${selectedGuidance.record.revision}`}
           projectId={thread.projectId} guidance={selectedGuidance.record} />
-      ) : (
-        <FileBrowser key={thread.id}
-          files={[...documents, ...guidance]}
-          onOpen={id => guidance.some(document => document.id === id) ? onOpenGuidance(id) : onOpenRecord(id)}
-        />
-      )}
+      ) : list}
     </section>
   );
 }
