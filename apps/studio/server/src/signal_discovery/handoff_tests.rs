@@ -305,6 +305,15 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         turn_on(manager).await?;
         assert_eq!(body(read(owner).await?).await?["stopped"], Value::Null);
 
+        // A member who can still read the project but no longer run its agents stops it as
+        // well: each pass would be refused, so the card says why.
+        let reads = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Reads',ARRAY['read','create','manage_access'])")
+            .bind(reads).bind(org).execute(&state.pool).await?;
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(reads).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"), "read alone does not run it");
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
+
         // A member who loses the access it needs stops it: the card says why, and no pass
         // replaces its connection, so nothing runs it again.
         let next = held().await?;

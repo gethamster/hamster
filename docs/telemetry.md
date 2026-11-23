@@ -77,9 +77,8 @@ lists in Settings > Agents as **Incident hand-off**, as it does for a member who
 asks from Slack. A connection lasts 30 days and never renews, so Studio makes the
 next one once the current one has less than 15 days left, and only while the
 member is active and may still read the project, create its Threads and run its
-agents. A member who is deactivated or can no longer read the project stops the
-hand-off on the next pass; one who can no longer create its Threads or run its
-agents stops it when its connection lapses, at the latest. Turning it off drops
+agents. A member who is deactivated or can no longer read the project, create its
+Threads or run its agents stops the hand-off on the next pass. Turning it off drops
 the project's event cursor, ends incidents still waiting for analysis and ends
 the connection, unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
