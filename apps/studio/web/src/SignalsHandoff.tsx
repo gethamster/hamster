@@ -63,7 +63,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
       <SettingsRow label="State" description={!handoff.on ? 'Off. Incidents wait on the Signals page until a member starts work.'
-        : handoff.stopped === 'signals' ? 'Stopped: Signals is not answering for this project, so new incidents are not read. It starts again on its own once Signals answers.'
+        : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project, so its new incidents are not analysed.'
         : handoff.operator ? (handoff.active ? "On. This installation's operator set it, so it cannot be changed here."
           : "Stopped: the agent connection this installation's operator set has ended or no longer reaches this project. Only the operator can set another.")
         : handoff.active ? 'On.' : 'Stopped: its agent connection has ended or no longer reaches this project. Choose another to turn it on again.'} />

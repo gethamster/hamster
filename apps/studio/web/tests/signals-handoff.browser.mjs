@@ -76,8 +76,8 @@ try {
 
   // A hand-off that cannot run says so, and why, instead of On.
   for (const [handoff, why] of [
-    [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals is not answering for this project/],
-    [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals is not answering for this project/],
+    [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
+    [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
     [{ on: true, operator: true, canManage: false, active: false, stopped: 'connection' }, /^Stopped: the agent connection this installation's operator set has ended/],
     [{ ...on, active: false, stopped: 'connection' }, /^Stopped: its agent connection has ended/],
   ]) {
