@@ -226,6 +226,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_asks",
         "chat_link_offers",
         "chat_channels",
+        "chat_mutes",
         "chat_ambient_messages",
         "chat_decisions",
     ] {

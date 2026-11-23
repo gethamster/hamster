@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 pub struct Thresholds {
     pub engage: f64,
     pub reply: f64,
-    /// Tier 1's addressee check. Stored and selected with the others; Tier 1 is not built yet.
+    /// Tier 1's addressee check. Stored and selected with the others; `chat::addressee` applies it.
     pub addressee: f64,
 }
 /// `welcome` must put at least this much probability on "somewhat helpful" or better.

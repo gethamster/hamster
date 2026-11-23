@@ -28,10 +28,85 @@ const BODY_LIMIT: usize = 256 * 1024;
 const SECRET_TTL: Duration = Duration::from_secs(300);
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/chat/{provider}/events/{org}",
-        post(receive).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+    Router::new()
+        .route(
+            "/api/v1/chat/{provider}/events/{org}",
+            post(receive).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/chat/{provider}/commands/{org}",
+            post(receive_command).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+}
+
+/// The URL a provider posts the app's commands to for this organization.
+pub(crate) fn command_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/commands/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
     )
+}
+
+/// A command (`/hamster …`): proved like an event, run at once, and answered to the person who
+/// ran it alone (the provider allows three seconds). It reads and returns no Studio data.
+async fn receive_command(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match run_command(&state, provider, org, &headers, &body).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat command not run");
+            // Shown to the person: a failure still answers, so the provider shows no error page.
+            Json(provider.private_reply("I could not run that command. Try again in a moment."))
+                .into_response()
+        }
+    }
+}
+
+async fn run_command(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, reference, workspace)) = active else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !proven(provider, install, reference.as_deref(), headers, body).await? {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let Some(call) = provider.command(body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    if call.workspace.as_deref().is_some_and(|w| w != workspace) {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let reply = super::command::run(
+        state,
+        provider,
+        install,
+        org,
+        &call.conversation,
+        &call.user,
+        &call.text,
+    )
+    .await?;
+    Ok(Json(provider.private_reply(&reply)).into_response())
 }
 
 /// The URL a provider posts events to for this organization. It stays the same when an admin

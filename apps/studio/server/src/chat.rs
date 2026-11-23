@@ -39,12 +39,15 @@
 //! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
 //!
-//! Ambient (`ambient`): in a channel an admin opted into trial mode, unaddressed messages are
-//! buffered and a decision model judges whether a short note would help. Only the decision is
-//! logged; nothing is posted.
+//! Ambient (`ambient`): in a channel that is not off or muted, unaddressed messages are buffered
+//! and a decision model judges whether a short note would help. Every decision is logged; in an
+//! `on` channel the bot posts or reacts, in a `shadow` channel it does not. `channels` holds the
+//! per-channel mode and mutes, and `command` the `/hamster` commands that set them.
 pub mod addressee;
 pub mod ambient;
 pub mod app;
+pub mod channels;
+pub mod command;
 pub mod decisions;
 pub mod ingress;
 pub mod link;
@@ -101,6 +104,19 @@ pub enum Inbound {
     Event { event_id: String, envelope: Value },
     /// Anything else; acknowledged, not saved.
     Other,
+}
+
+/// Command: one `/hamster` command a chat user ran.
+#[derive(Debug, PartialEq)]
+pub struct CommandCall {
+    /// The provider's id of the person who ran it.
+    pub user: String,
+    /// The provider's id of the conversation it ran in.
+    pub conversation: String,
+    /// What follows the command's name.
+    pub text: String,
+    /// The provider's id of the workspace it ran in, when the request says.
+    pub workspace: Option<String>,
 }
 
 /// Ask: one message a chat user sent the app.
@@ -277,6 +293,13 @@ impl Provider {
         }
     }
 
+    /// Command: the command in a verified request, or `None` when it is not one.
+    fn command(self, body: &[u8]) -> Option<CommandCall> {
+        match self {
+            Provider::Slack => slack::command(body),
+        }
+    }
+
     fn message(self, envelope: &Value, app_user: &str) -> Option<Message> {
         match self {
             Provider::Slack => slack::message(envelope, app_user),
@@ -287,6 +310,13 @@ impl Provider {
     fn ambient_message(self, envelope: &Value, app_user: &str) -> Option<(Message, String)> {
         match self {
             Provider::Slack => slack::ambient_message(envelope, app_user),
+        }
+    }
+
+    /// The answer to a command, as the provider reads it: shown only to the person who ran it.
+    fn private_reply(self, text: &str) -> Value {
+        match self {
+            Provider::Slack => serde_json::json!({"response_type": "ephemeral", "text": text}),
         }
     }
 
@@ -452,6 +482,8 @@ pub(crate) struct AppAddress {
     /// "Supabuild <instance>", so a workspace with apps from several instances tells them apart.
     pub name: String,
     pub request_url: String,
+    /// Where the provider sends the app's slash commands.
+    pub command_url: String,
     pub redirect_url: String,
 }
 
@@ -461,6 +493,7 @@ impl AppAddress {
         Self {
             name: app_name(state.config.origin()),
             request_url: ingress::request_url(&origin, provider, org),
+            command_url: ingress::command_url(&origin, provider, org),
             redirect_url: app::redirect_url(&origin, provider),
         }
     }
@@ -492,6 +525,7 @@ pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
         .merge(decisions::router())
+        .merge(channels::router())
         .merge(ambient::router())
         .merge(app::router())
         .merge(update::router())
