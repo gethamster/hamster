@@ -22,23 +22,17 @@ fn bounded(text: &str) -> String {
     )
 }
 
-/// One Web API call, as Slack answered it. Slack answers 200 with `ok:false` for refusals.
+/// One Web API call through adam, as Slack answered it. Slack answers 200 with `ok:false`
+/// for refusals; adam form-encodes the body, which every Slack method accepts.
 pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult<Value> {
-    reqwest::Client::new()
-        .post(format!("{}/{method}", base()))
-        .bearer_auth(token)
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
+    use adam_channel_slack::chat_adapter_slack::api::call_slack_api;
+    let response = call_slack_api(method, &body, &adam_api(token))
         .await
-        .map_err(|_| {
+        .map_err(|error| {
+            tracing::warn!(%error, method, "slack call failed");
             AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
-        })?
-        .json()
-        .await
-        .map_err(|_| {
-            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
-        })
+        })?;
+    Ok(Value::Object(response.0))
 }
 
 /// `oauth.v2.access`: the app's client credentials (HTTP Basic, as Slack recommends) and the
@@ -53,25 +47,6 @@ pub(crate) async fn oauth_access(
         .post(format!("{}/oauth.v2.access", base()))
         .basic_auth(client_id, Some(client_secret))
         .form(&[("code", code), ("redirect_uri", redirect_url)])
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
-        })?
-        .json()
-        .await
-        .map_err(|_| {
-            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
-        })
-}
-
-/// A read method that takes form arguments (Slack reads JSON bodies only for some methods).
-pub(crate) async fn read(token: &str, method: &str, args: &[(&str, &str)]) -> AppResult<Value> {
-    reqwest::Client::new()
-        .post(format!("{}/{method}", base()))
-        .bearer_auth(token)
-        .form(args)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -108,7 +83,10 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
             Box::pin(async move { Ok(token) })
         }),
         base_url: base(),
-        client: reqwest::Client::new(),
+        client: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_default(),
         retry: SlackRetryPolicy {
             max_attempts: 1,
             ..SlackRetryPolicy::default()
