@@ -58,7 +58,7 @@ holds the gateway's operator certificate; sandboxes are still local Docker conta
 its team workspace sandbox, and each started thread gets its own delivery
 sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
 in that project's workspace, so model access stays in the sandboxes. When ready it opens Studio and prints the local
-founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
+founder's sign-in. Ctrl-C stops the processes and the slot's containers. Data, sandboxes and grants persist
 across runs.
 
 Sandbox images are keyed by their inputs: the build recipe, the System files it
@@ -224,6 +224,13 @@ running, is reset like `cargo dev reset --yes` and its state directory is
 removed. It prints `Removed slot N: …` for each one. Slots with no recorded
 checkout are never touched, and nothing is cleaned up when
 `SUPABUILD_DEV_HOME` is set.
+
+The same start also stops the containers of every other idle slot: one whose
+Studio and gateway are not listening and whose last `cargo dev` process has
+exited, such as a stack that was killed. Their data volumes stay, and that
+slot's next start restarts them. Running and starting slots are never touched.
+Slots share one copy of each sandbox base image archive under
+`~/.local/share/supabuild/shared/base-images`, hard-linked into each slot.
 
 ### Reaching the stack from hosted MCP clients
 
