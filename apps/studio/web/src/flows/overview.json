@@ -296,6 +296,29 @@
             "file": "19-local-dev.json",
             "step": "the-thread-tells-its-story"
           }
+        },
+        {
+          "id": "D17",
+          "label": "Your coding agent shares a screenshot on the thread",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-a-screenshot-on-the-thread"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D18",
+          "label": "The screenshot goes on your change as evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "evidence-goes-on-the-change"
+          }
         }
       ]
     },

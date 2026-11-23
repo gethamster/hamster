@@ -65,9 +65,9 @@ mod kind;
 mod read;
 mod store;
 mod sweep;
-mod upload;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 pub(crate) use access::{
     Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
@@ -76,9 +76,9 @@ pub(crate) use access::{
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use read::{Rendition, Served, read, readable};
 pub(crate) use store::{NewMedia, create, create_with_id, finish};
-pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
+pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
 
 use crate::{
     AppState,

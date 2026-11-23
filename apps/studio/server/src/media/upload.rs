@@ -242,7 +242,10 @@ mod tests {
         let claims = claims(Utc::now().timestamp() + 900);
         let token = sign(SECRET, &claims);
         assert_eq!(verify(SECRET, &token), Some(claims.clone()));
-        assert_eq!(verify("another-secret-of-thirty-two-characters", &token), None);
+        assert_eq!(
+            verify("another-secret-of-thirty-two-characters", &token),
+            None
+        );
         let mut bytes = URL_SAFE_NO_PAD.decode(&token).unwrap();
         bytes[40] ^= 1; // the size
         assert_eq!(verify(SECRET, &URL_SAFE_NO_PAD.encode(&bytes)), None);
@@ -257,7 +260,10 @@ mod tests {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png)
         );
-        assert_eq!(inline_image(&url).unwrap(), ("image/png".into(), png.to_vec()));
+        assert_eq!(
+            inline_image(&url).unwrap(),
+            ("image/png".into(), png.to_vec())
+        );
         for bad in [
             "image/png;base64,AAAA",
             "data:image/svg+xml;base64,PHN2Zz4=",

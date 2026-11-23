@@ -160,9 +160,11 @@ async fn create(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Valu
         ));
     }
     let poster = match declared("poster") {
-        Some(poster) => Some(poster.parse::<Uuid>().map_err(|_| {
-            AppError::Invalid("Name the poster by its media id.".into())
-        })?),
+        Some(poster) => Some(
+            poster
+                .parse::<Uuid>()
+                .map_err(|_| AppError::Invalid("Name the poster by its media id.".into()))?,
+        ),
         None => None,
     };
     let new = media::NewMedia {
@@ -229,7 +231,11 @@ async fn created(state: &AppState, item: Item) -> AppResult<Value> {
     let mut result = json!({ "media": item, "attachments": attachments });
     if item.state == State::Uploading {
         let link = media::link(&item)?;
-        let url = format!("{}{}", state.config.origin().trim_end_matches('/'), link.path);
+        let url = format!(
+            "{}{}",
+            state.config.origin().trim_end_matches('/'),
+            link.path
+        );
         result["uploadUrl"] = json!(url);
         result["expiresAt"] = json!(link.expires_at);
         result["uploadWith"] = json!(format!("curl --fail --upload-file <file> '{url}'"));
