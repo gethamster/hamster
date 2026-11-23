@@ -158,9 +158,10 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   function rowActions(connection: AgentConnection) {
     const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant={open?.id === connection.id && open.mode === mode ? 'default' : 'secondary'} size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
+    const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
     return <>
-      {connection.status !== 'expired' && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
-      {connection.status !== 'expired' && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
+      {editable && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
+      {editable && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
       {connection.clientId === 'other' && data?.mcpUrl && button('reconnect', 'Reconnect')}
       {button('revoke', 'Revoke')}
     </>;

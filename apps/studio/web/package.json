@@ -18,6 +18,7 @@
     "test:knowledge": "node tests/knowledge.browser.mjs",
     "test:knowledge-organization": "node tests/knowledge-organization.browser.mjs",
     "test:signals": "node tests/signals.browser.mjs",
+    "test:signals-handoff": "node tests/signals-handoff.browser.mjs",
     "test:signal-incidents": "node tests/signal-incidents.browser.mjs",
     "test:project-variables": "node tests/project-variables.browser.mjs",
     "test:model-settings": "node tests/model-settings.browser.mjs",

@@ -276,6 +276,17 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(held().await?, another, "nothing is replaced while it has time left");
         sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '10 days' WHERE id=$1")
             .bind(another).execute(&state.pool).await?;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id": project, "grant_id": theirs}]).to_string(),
+            );
+        }
+        handoff::renew(&state).await?;
+        assert_eq!(held().await?, another, "a project the operator's setting names is not replaced");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
         handoff::renew(&state).await?;
         let next = held().await?;
         assert_ne!(next, another);
@@ -293,6 +304,15 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(body(read(owner).await?).await?["stopped"], json!("connection"));
         turn_on(manager).await?;
         assert_eq!(body(read(owner).await?).await?["stopped"], Value::Null);
+
+        // A member who can still read the project but no longer run its agents stops it as
+        // well: each pass would be refused, so the card says why.
+        let reads = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Reads',ARRAY['read','create','manage_access'])")
+            .bind(reads).bind(org).execute(&state.pool).await?;
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(reads).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"), "read alone does not run it");
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
 
         // A member who loses the access it needs stops it: the card says why, and no pass
         // replaces its connection, so nothing runs it again.
@@ -319,7 +339,6 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert!(matches!(turn_on(owner).await, Err(AppError::Conflict(_))));
         assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
-        handoff::renew(&state).await?;
         // The operator's hand-off is not running once its connection has ended.
         sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1")
             .bind(theirs).execute(&state.pool).await?;
@@ -333,7 +352,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Result<()> {
     use crate::agent_access_capacity_smoke::{sign_in, state};
-    studio_db::test_util::isolated("signals_handoff_reconnect", |pool| async move {
+    studio_db::test_util::isolated("signals_handoff_move", |pool| async move {
         let state = state(pool).await?;
         let member = sign_in(&state).await?;
         let (old, _) = member.connect().await?;
@@ -392,6 +411,17 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
         // A hand-off from before hand-offs ran as their member moves on the worker's next pass
         // to a connection Studio holds for the member, with its cursor and the incidents it has
         // not ended. The member's own connection stays theirs.
+        let enabled_at = |project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT enabled_at::text FROM signals_discovery_cursors WHERE project_id=$1")
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        let operator_enabled = enabled_at(operator_set).await?;
+        let before: String = sqlx::query_scalar("SELECT now()::text").fetch_one(&state.pool).await?;
         handoff::renew(&state).await?;
         let held = grant_of("signals_discovery_settings", member_set).await?;
         let client: String = sqlx::query_scalar("SELECT client_id FROM agent_connections WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL")
@@ -401,6 +431,11 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
             assert_eq!(grant_of(table, member_set).await?, held, "{table} follows the member's hand-off");
             assert_eq!(grant_of(table, operator_set).await?, old, "{table} of a project the operator set keeps the connection its configuration names");
         }
+        // A worker pass that read the settings before the move yields to the moved cursor.
+        let enabled_again: bool = sqlx::query_scalar("SELECT enabled_at >= $2::timestamptz FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(member_set).bind(&before).fetch_one(&state.pool).await?;
+        assert!(enabled_again, "the moved cursor is enabled again");
+        assert_eq!(enabled_at(operator_set).await?, operator_enabled);
         handoff::renew(&state).await?;
         assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held, "once is enough");
 

@@ -1,4 +1,4 @@
-//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyses each new
+//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyzes each new
 //! Signals incident of the project as that member, through a connection Studio holds for
 //! them (`CLIENT`), as the operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the
 //! projects it names. It records each incident on its issue's thread. With Start work on, an
@@ -66,9 +66,9 @@ async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> Ap
 
 /// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
 /// still reaches the project, and Signals answers the project's event head. A member's
-/// hand-off whose connection fails because the member lost the access it needs says so; when
-/// that cannot be read, it is the connection. A slow or failed read means it is not running;
-/// it never fails the page.
+/// hand-off whose member lost the access it needs says so, even while its connection still
+/// works; when that cannot be read, the connection is checked as before. A slow or failed read
+/// means it is not running; it never fails the page.
 async fn stopped(
     state: &AppState,
     org: Uuid,
@@ -76,16 +76,16 @@ async fn stopped(
     grant: Uuid,
     member: Option<Uuid>,
 ) -> Option<&'static str> {
+    if let Some(member) = member
+        && matches!(may_run(state, org, project, member).await, Ok(false))
+    {
+        return Some("access");
+    }
     if agent_access::active_grant(state, grant, project)
         .await
         .is_err()
     {
-        return Some(match member {
-            Some(member) if matches!(may_run(state, org, project, member).await, Ok(false)) => {
-                "access"
-            }
-            _ => "connection",
-        });
+        return Some("connection");
     }
     let head = async {
         let (tenant, backend) = worker::project_binding(state, org, project).await?;
@@ -147,7 +147,7 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
 /// again through the new one, which cannot read the old connection's conversation.
 async fn carry(tx: &mut PgConnection, project: Uuid, from: Uuid, to: Uuid) -> AppResult<()> {
     sqlx::query(
-        "UPDATE signals_discovery_cursors SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
+        "UPDATE signals_discovery_cursors SET grant_id=$3,enabled_at=now() WHERE project_id=$1 AND grant_id=$2",
     )
     .bind(project)
     .bind(from)
@@ -289,8 +289,8 @@ pub(super) async fn turn_on(
 /// may still run the hand-off: `active_grant` re-reads their role, then `may_run`. The new
 /// connection takes the hand-off, its cursor and the incidents it has not ended, and Start
 /// work stays. Without that access nothing is replaced: a member who is deactivated or can
-/// no longer read the project stops the hand-off on the next pass, and one who can no longer
-/// create its threads or run its agents stops it when its connection lapses, at the latest.
+/// no longer read the project, create its threads or run its agents stops the hand-off on the
+/// next pass, and the card says it stopped for access.
 /// A hand-off whose member had one made in the last 5 minutes waits, so a replacement whose
 /// move keeps failing tries once per 5 minutes and stays clear of the member's connection
 /// limit. One that cannot be made at all, because the member is at that limit, is tried each
