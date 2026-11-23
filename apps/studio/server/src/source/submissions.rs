@@ -293,6 +293,8 @@ pub(super) async fn submit_as(
         }
     }
     tx.commit().await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, input.operation_id).await;
     Ok(json!({"id":input.operation_id}))
 }
 

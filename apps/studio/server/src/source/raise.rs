@@ -144,7 +144,7 @@ pub(super) async fn raise_as(
         super::changes::our_git::others(state, raise.thread_id, raise.repository_id, &raise.branch)
             .await?;
     let frozen = freeze(&binding, &raise, &others, title.as_deref()).await?;
-    record(
+    let id = record(
         state,
         actor,
         org,
@@ -154,7 +154,10 @@ pub(super) async fn raise_as(
         title.is_some(),
         frozen,
     )
-    .await
+    .await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, id).await;
+    Ok(id)
 }
 
 /// The change this raise already made, when its operation was recorded before.

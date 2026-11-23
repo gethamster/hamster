@@ -86,7 +86,17 @@ async fn ask(
     key: &str,
     wait: Duration,
 ) -> anyhow::Result<(Value, Duration, Vec<Option<String>>)> {
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    ask_reporting(state, grant, key, wait, Arc::default()).await
+}
+
+/// `ask`, with its progress reports visible to the caller while the ask runs.
+async fn ask_reporting(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    wait: Duration,
+    reports: Arc<Mutex<Vec<Option<String>>>>,
+) -> anyhow::Result<(Value, Duration, Vec<Option<String>>)> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
     let started = Instant::now();
     let seen = reports.clone();
@@ -160,8 +170,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let agent = harness.clone();
     let ready_pool = pool.clone();
     let route = format!("{runtime}/sandboxes/test/");
+    let progress: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let starting = progress.clone();
     let turn = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Ready only after the ask saw the cold workspace, however slow its first try was.
+        while !starting
+            .lock()
+            .unwrap()
+            .contains(&Some("Chief is starting.".into()))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
             .bind(grant.project_id)
             .execute(&ready_pool)
@@ -195,12 +214,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let bounded_before = harness
         .bounded_reads
         .load(std::sync::atomic::Ordering::SeqCst);
-    let (result, elapsed, reports) =
-        ask(&state, &grant, "held-answer", Duration::from_secs(10)).await?;
+    let (result, elapsed, reports) = ask_reporting(
+        &state,
+        &grant,
+        "held-answer",
+        Duration::from_secs(10),
+        progress,
+    )
+    .await?;
     turn.await?;
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["result"], json!({"text":"Ship on Friday."}));
-    assert!(reports.contains(&Some("Chief is starting.".into())));
+    assert!(
+        reports.contains(&Some("Chief is starting.".into())),
+        "{reports:?}"
+    );
     assert!(
         elapsed < Duration::from_secs(3),
         "answered as the turn settled: {elapsed:?}"
@@ -495,7 +523,10 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
                         (&result, expected),
                         (Err(AppError::Forbidden), "forbidden")
                             | (Err(AppError::NotFound), "not_found")
-                            | (Err(AppError::Conflict(_)), "conflict")
+                            | (
+                                Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. }),
+                                "conflict"
+                            )
                     ),
                     "{label}: {result:?}"
                 );

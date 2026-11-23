@@ -1,0 +1,380 @@
+{
+  "id": "our-git-access",
+  "title": "Push to Our Git with your own Git credential",
+  "story": "Priya signs Git in through the browser, pushes a branch with her own credential, and only a change moves main.",
+  "done": {
+    "given": "Priya, Lena and Sam are members of the Tessera storefront project with different roles",
+    "when": "each uses Git against the project's Our Git repository with a personal Git credential",
+    "then": "each can do exactly what their current role allows, every push is attributable to a member and a credential, and main moves only through a change or an Admin",
+    "falsifier": "someone needs the installation's token, pushes past their role, or a revoked or expired credential still works"
+  },
+  "steps": [
+    {
+      "id": "sign-git-in-in-the-browser",
+      "label": "Sign Git in",
+      "title": "Git signs in once through the browser",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "Hamster agent kit",
+              "verified": true,
+              "redirectHost": "127.0.0.1"
+            },
+            "userName": "Priya Sharma",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera storefront"
+              }
+            ],
+            "request": {},
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "priya-mbp",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            }
+          }
+        }
+      ],
+      "given": "Priya is a Contributor on the Tessera storefront project and her machine has no Git credential for the instance",
+      "when": "her first git clone asks the kit's Git helper for a credential, and she approves Git access in Studio",
+      "then": "the helper receives a personal hog_ Git credential for 30 days, as her, for every project where she has Git access; Studio stores only its hash and lists it in Settings",
+      "falsifier": "Git gets a credential without her approval, the credential lasts longer than 30 days, works as an MCP token, or does not show in her list"
+    },
+    {
+      "id": "clone-and-push-a-branch",
+      "label": "Push a branch",
+      "title": "She clones and pushes a branch with her own credential",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Git clones and pushes a feature branch with the member's own Git credential, and Our Git records the push as the member principal."
+        }
+      ],
+      "given": "Priya holds a Git credential with write access",
+      "when": "she clones the repository and pushes a feature branch",
+      "then": "the branch reaches Our Git, pushed as the member principal, and the push is audited with her and the credential's id",
+      "falsifier": "the push needs an installation token, reaches Our Git with her token, or is not attributable to her credential"
+    },
+    {
+      "id": "main-threads-and-tags-are-refused",
+      "label": "Main refused",
+      "title": "Main, threads/ and tags are refused with the reason",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Git shows remote rejected with Studio's reason for main, a threads/ branch and a tag, and none of them reaches Our Git."
+        }
+      ],
+      "given": "Priya is a Contributor, with Merge Git, but not an Admin",
+      "when": "she pushes main, a threads/ branch or a tag",
+      "then": "Git shows Studio's reason for each and nothing is forwarded: main moves only by approving a change, threads/ is kept for delivery sandboxes, tags belong to releases",
+      "falsifier": "any of those refs reaches Our Git, or Git shows only a bare HTTP error"
+    },
+    {
+      "id": "an-admin-pushes-main",
+      "label": "Admin pushes main",
+      "title": "An Admin may still push main directly",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "An Admin's fast-forward push to main succeeds, forwarded with the merger credential and recorded with the Admin as actor."
+        }
+      ],
+      "given": "Lena is an Admin of the project and holds a Git credential made in Settings",
+      "when": "she pushes a fast-forward to main",
+      "then": "Studio checks Merge Git and Manage access, forwards the push with the merger credential, and records her as the actor",
+      "falsifier": "an Admin is refused, or a non-Admin's push to main is forwarded"
+    },
+    {
+      "id": "read-only-clones-but-cannot-push",
+      "label": "Read only",
+      "title": "A Read only member clones but cannot push",
+      "who": "Sam",
+      "screens": [
+        {
+          "missing": "A Read only member's clone succeeds and the push is refused with 403."
+        }
+      ],
+      "given": "Sam has the Read only role on the project and a Git credential",
+      "when": "he clones the repository, then pushes a branch",
+      "then": "the clone succeeds and the push is refused with 403, because each request uses his current rights",
+      "falsifier": "the push is forwarded, or the clone is refused"
+    },
+    {
+      "id": "revoke-or-expiry-ends-access",
+      "label": "Revoke",
+      "title": "Revoking or expiry ends the credential at once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "After a revoke or the expiry, Git answers Authentication failed and asks the helper to sign in again."
+        }
+      ],
+      "given": "Priya's credential has been used",
+      "when": "she revokes it in Settings, or it reaches its expiry",
+      "then": "the next Git request answers 401, so Git asks the helper to sign in again; the list shows it revoked or expired",
+      "falsifier": "a revoked or expired credential still fetches or pushes"
+    },
+    {
+      "id": "older-repositories-gain-the-threads-rule",
+      "label": "Threads rule",
+      "title": "Repositories Studio made earlier gain the threads/ host rule",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "After Studio starts, the repository's policy lists system-source-threads with only source and delivery let through."
+        }
+      ],
+      "given": "a repository Studio created before system-source-threads existed",
+      "when": "Studio starts",
+      "then": "its policy gains system-source-threads, so Our Git itself refuses a member's push to threads/ even if a Studio check were wrong",
+      "falsifier": "the rule is missing after a start, or an operator's changed policy is overwritten"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "sign-git-in-in-the-browser",
+        "title": "PKCE sign-in for resource <origin>/git returns a hog_ token for 30 days; the consent page reads Allow Git access",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Our Git; the teammate signed in to Studio and holds Contributor on the project",
+        "when": "the script sends an authorization request for client hamster-git, resource <origin>/git, scope git:write, label eval-mac, approves it and exchanges the code",
+        "then": "Studio redirected to the consent page, whose data named ceiling write and the machine; /oauth/token returned a hog_ token with scope git:write and expires_in 2592000, and the same code was refused the second time with invalid_grant",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Hamster agent kit",
+                "verified": true,
+                "redirectHost": "127.0.0.1"
+              },
+              "userName": "Demo teammate",
+              "projects": [
+                {
+                  "id": "control",
+                  "name": "control"
+                }
+              ],
+              "request": {},
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "priya-mbp",
+                "instance": "http://localhost:37765",
+                "days": 30
+              }
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": "The kit's Git helper (build step 3) does not exist yet; a script played it.",
+        "setup": "No kit helper; the script made the same OAuth requests.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "clone-and-push-a-branch",
+        "title": "Clone and branch push with the Git connection, forwarded as member and audited",
+        "who": "Priya",
+        "given": "The teammate's hog_ token from the browser sign-in, and Git's credential helper answering with it",
+        "when": "the script runs git clone and git push origin HEAD:refs/heads/feature/access through the stack's edge",
+        "then": "both succeeded; Our Git logged the push as principal member, and audit git.push.authorized carried gitConnectionId of that connection, with git.credential.used recording the client address",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/feature/access",
+              "elements": [
+                "To http://192.168.1.4:37691/git/system-7d0a…/access-24d636-….git",
+                " * [new branch]      HEAD -> feature/access"
+              ],
+              "actions": [
+                "git clone",
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "main-threads-and-tags-are-refused",
+        "title": "main, threads/x and a tag refused in Git's report with Studio's reason; only the branch reached the repository",
+        "who": "Priya",
+        "given": "The teammate, a Contributor with Merge Git but not Manage access, and a clone with one new commit",
+        "when": "the script pushes HEAD to main, to threads/x and the tag v0.0.1",
+        "then": "each push failed with remote rejected and Studio's reason (base branch only through a change; threads/ kept for delivery sandboxes; branches only), and git ls-remote showed none of those refs",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/main",
+              "elements": [
+                "remote: The base branch changes only through a change. Push another branch, then raise it as a change on its thread.",
+                "To http://192.168.1.4:37691/git/system-7d0a…/access-24d636-….git",
+                " ! [remote rejected] HEAD -> main (The base branch changes only through a change. Push another branch, then raise it as a change on its thread.)"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "an-admin-pushes-main",
+        "title": "The founder, an Admin, pushed main directly with a Settings credential",
+        "who": "Lena",
+        "given": "The founder holds the Admin role; a Git credential made with POST /api/v1/git-connections (7 days), its token shown once",
+        "when": "the script pushes the clone's HEAD to main with that credential",
+        "then": "the push succeeded, forwarded with the merger credential",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/main",
+              "elements": [
+                "To http://192.168.1.4:37691/git/system-7d0a…/access-24d636-….git",
+                "   …  HEAD -> main"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "read-only-clones-but-cannot-push",
+        "title": "With the Read only role the same credential cloned and was refused the push with 403",
+        "who": "Sam",
+        "given": "The teammate's project role changed to Read only in the slot database, with the same write-ceiling credential",
+        "when": "the script clones, then pushes feature/readonly",
+        "then": "the clone succeeded and the push failed with HTTP 403 at info/refs for receive-pack; restoring Contributor restored pushes",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/feature/readonly",
+              "elements": [
+                "fatal: unable to access …: The requested URL returned error: 403"
+              ],
+              "actions": [
+                "git clone",
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "setup": "The role was changed with SQL in the slot database rather than in Settings > Access, and the teammate stood in for Sam.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "revoke-or-expiry-ends-access",
+        "title": "Revoke, an 8-second test life, /oauth/revoke and an admin's revoke-all each ended access at the next request",
+        "who": "Priya",
+        "given": "The teammate's credential listed as connected with its last use; a second credential whose expiry was set 8 seconds ahead in the slot database",
+        "when": "the teammate revokes the first in DELETE /api/v1/git-connections/<id> and the script pushes again",
+        "then": "the push failed with Authentication failed (401); the short credential worked, then failed after 10 seconds; the list showed revoked and expired; POST /oauth/revoke ended the founder's token; DELETE /api/v1/git-connections?memberId= by the founder revoked the teammate's third, and the teammate was refused the same call with 403",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/feature/after-revoke",
+              "elements": [
+                "fatal: Authentication failed for …"
+              ],
+              "actions": [
+                "Revoke",
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "setup": "The short life was set in the slot database; the API offers only 7 or 30 days.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "older-repositories-gain-the-threads-rule",
+        "title": "A restart added system-source-threads to a repository on the earlier three rules; Our Git then refused member at threads/",
+        "who": "Lena",
+        "given": "A repository Studio created, its policy put back to the three earlier rules and marked unchecked",
+        "when": "the stack restarts",
+        "then": "the first pass ran before the Git service was up and stayed pending; the retry a minute later wrote system-source-threads (create, update, delete; bypass source, delivery), and a direct push as member to threads/probe2 was rejected by rule 'system-source-threads'",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Our Git",
+              "by": "Studio",
+              "title": "Repository policy",
+              "elements": [
+                "system-source-main · create, update · source",
+                "system-source-no-delete · delete",
+                "system-source-no-force · force-push",
+                "system-source-threads · create, update, delete · source, delivery"
+              ],
+              "actions": [
+                "Studio starts"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The operator, restarting the cargo dev slot and reading the policy with the slot's Source token",
+        "departs": "cargo dev's Studio (examples/local_team) did not run this reconcile until this change added it.",
+        "setup": "The repository was created by Studio's creation path; enrollment's credential step needs sandbox access, which the quick stack skips, so its connection was marked active by hand.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      }
+    ]
+  }
+}

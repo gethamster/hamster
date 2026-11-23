@@ -97,7 +97,7 @@
       "kind": "thread",
       "title": "Thread"
     },
-    "supabuild/walkthrough": "{walkthrough}",
+    "supabuild/media": "{media}",
     "supabuild/approval": {
       "submit_change": "fixture-available-approval"
     }

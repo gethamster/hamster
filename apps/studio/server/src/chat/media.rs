@@ -1,0 +1,253 @@
+//! Media in chat posts (decision 622a0587, section 6.6, build step 9).
+//!
+//! People in a chat conversation are not all members who can view a thread, so a post never
+//! carries media bytes, and nothing in it opens without Studio:
+//!
+//! - Each item shows as its caption and a Studio link that needs sign-in
+//!   (`/api/v1/media/<id>`, served under the thread's read rule). The provider does not
+//!   unfurl the post's links, so its unfurler fetches nothing.
+//! - In a private conversation between the app and the linked member, each item also gets a
+//!   member-scoped link ([`crate::media::issue_member_links`]) issued to that member's
+//!   connection. It opens without a Studio session, for at most 24 hours, and only while
+//!   the member can still view the thread.
+//!
+//! Only threads the linked member can read in the install's project are shown.
+use crate::{AppState, agent_access::Grant, error::AppResult, media, system_mcp::links};
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// The most threads one post shows media for.
+const MAX_THREADS: usize = 3;
+/// The newest items shown per thread; the rest are counted, with the thread's link.
+const ITEMS_PER_THREAD: i64 = 4;
+
+/// The threads an answer names: the threads it started, then threads its text links to on
+/// this Studio (`<origin>/#thread=<id>`), each once, in that order.
+pub(crate) fn threads_named(result: &Value, origin: &str) -> Vec<Uuid> {
+    let started = result["startedThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread["threadId"].as_str()?.parse().ok());
+    let marker = format!("{}/#thread=", origin.trim_end_matches('/'));
+    let text = result["result"]["text"].as_str().unwrap_or_default();
+    let linked = text.match_indices(&marker).filter_map(|(at, _)| {
+        let rest = &text[at + marker.len()..];
+        rest.get(..36)?.parse().ok()
+    });
+    let mut threads: Vec<Uuid> = Vec::new();
+    for thread in started.chain(linked) {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    threads
+}
+
+/// One thread's media, as a post shows it.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    thread: Uuid,
+    title: String,
+    items: Vec<Item>,
+    /// Ready items on the thread beyond those shown.
+    more: i64,
+}
+
+#[derive(Debug, PartialEq)]
+struct Item {
+    id: Uuid,
+    caption: String,
+    video: bool,
+    /// The member-scoped link, in a private conversation.
+    member_link: Option<String>,
+}
+
+/// The media section to add to a post about `threads`, or `None` when the member can see
+/// no media there. `private` is a conversation only the app and the member are in.
+pub(crate) async fn section(
+    state: &AppState,
+    grant: &Grant,
+    threads: &[Uuid],
+    private: bool,
+) -> AppResult<Option<String>> {
+    let mut shown = Vec::new();
+    for &thread in threads.iter().take(MAX_THREADS) {
+        if let Some(found) = thread_media(state, grant, thread).await? {
+            shown.push(found);
+        }
+    }
+    if shown.is_empty() {
+        return Ok(None);
+    }
+    if private {
+        let ids: Vec<Uuid> = shown
+            .iter()
+            .flat_map(|s| s.items.iter().map(|i| i.id))
+            .collect();
+        let links = media::issue_member_links(state, grant.id, &ids).await?;
+        for item in shown.iter_mut().flat_map(|s| s.items.iter_mut()) {
+            item.member_link = links
+                .iter()
+                .find(|link| link.media_id == item.id)
+                .map(|link| link.url.clone());
+        }
+    }
+    Ok(Some(render(state.config.origin(), &shown)))
+}
+
+/// The newest ready items on `thread`, when the member behind `grant` can read it in the
+/// grant's project.
+async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<Option<Shown>> {
+    let target = media::TargetRef::Thread(thread);
+    if !media::allows(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        &target,
+        media::Access::Read,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
+        .bind(thread.to_string())
+        .bind(grant.project_id)
+        .bind(ITEMS_PER_THREAD)
+        .fetch_all(&state.pool)
+        .await?;
+    let Some(total) = rows.first().map(|row| row.get::<i64, _>("total")) else {
+        return Ok(None);
+    };
+    let title: Option<String> = sqlx::query_scalar("SELECT COALESCE(w.title,r.data->>'title') FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=$1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?
+        .flatten();
+    Ok(Some(Shown {
+        thread,
+        title: title.unwrap_or_else(|| "the thread".to_owned()),
+        more: total - rows.len() as i64,
+        items: rows
+            .iter()
+            .map(|row| Item {
+                id: row.get("id"),
+                caption: row.get("caption"),
+                video: row.get::<&str, _>("kind") == "video",
+                member_link: None,
+            })
+            .collect(),
+    }))
+}
+
+/// The section as Markdown. Captions and titles are content, so they are escaped.
+fn render(origin: &str, shown: &[Shown]) -> String {
+    let origin = origin.trim_end_matches('/');
+    let mut text = String::new();
+    for thread in shown {
+        text.push_str(&format!(
+            "\n\n**Media on {}** (sign in to Studio to open):",
+            escape(&thread.title)
+        ));
+        for item in &thread.items {
+            let kind = if item.video { " (video)" } else { "" };
+            text.push_str(&format!(
+                "\n• [{}]({origin}/api/v1/media/{}){kind}",
+                escape(&item.caption),
+                item.id
+            ));
+            if let Some(link) = &item.member_link {
+                text.push_str(&format!(
+                    " · [your link]({link}), for you only, for 24 hours"
+                ));
+            }
+        }
+        let page = links::thread(origin, &thread.thread.to_string());
+        match thread.more {
+            0 => text.push_str(&format!("\n• All of it on the thread: {page}")),
+            more => text.push_str(&format!("\n• {more} more on the thread: {page}")),
+        }
+    }
+    text
+}
+
+/// Escapes the characters Markdown reads as formatting or links.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            escaped.push(' ');
+            continue;
+        }
+        if "\\`*_[]()<>|~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Item, Shown, escape, render, threads_named};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn an_answer_names_the_threads_it_started_and_links_once() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let result = json!({
+            "result": {"text": format!("See https://s.example/#thread={b} and https://s.example/#thread={a}, not https://other.example/#thread={}.", Uuid::new_v4())},
+            "startedThreads": [{"threadId": a.to_string()}, {"threadId": "not-a-thread"}],
+        });
+        assert_eq!(threads_named(&result, "https://s.example/"), vec![a, b]);
+        assert!(threads_named(&json!({}), "https://s.example").is_empty());
+    }
+
+    #[test]
+    fn a_post_carries_captions_and_sign_in_links_and_a_member_link_only_when_given() {
+        let (thread, image, video) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let shown = vec![Shown {
+            thread,
+            title: "Login [page]".into(),
+            items: vec![
+                Item {
+                    id: image,
+                    caption: "Sign-in form *after* the fix".into(),
+                    video: false,
+                    member_link: Some("https://s.example/m/x/original/1/sig".into()),
+                },
+                Item {
+                    id: video,
+                    caption: "Walkthrough".into(),
+                    video: true,
+                    member_link: None,
+                },
+            ],
+            more: 2,
+        }];
+        let text = render("https://s.example/", &shown);
+        assert!(text.contains("**Media on Login \\[page\\]** (sign in to Studio to open):"));
+        assert!(text.contains(&format!(
+            "• [Sign-in form \\*after\\* the fix](https://s.example/api/v1/media/{image}) · [your link](https://s.example/m/x/original/1/sig)"
+        )));
+        assert!(text.contains(&format!(
+            "• [Walkthrough](https://s.example/api/v1/media/{video}) (video)\n"
+        )));
+        assert!(text.ends_with(&format!(
+            "• 2 more on the thread: https://s.example/#thread={thread}"
+        )));
+        assert!(!text.contains("data:"), "no bytes go to chat");
+    }
+
+    #[test]
+    fn captions_cannot_make_links_or_lines() {
+        assert_eq!(
+            escape("[x](https://evil)\nok"),
+            "\\[x\\]\\(https://evil\\) ok"
+        );
+    }
+}

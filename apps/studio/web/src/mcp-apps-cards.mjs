@@ -4,7 +4,7 @@ import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./kno
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { changeLabels } from "./change-labels.mjs";
-import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
+import { walkthroughImage } from "./walkthrough-line.mjs";
 
 export const INLINE_ROWS = 3;
 export const MORE_ROWS = 8;
@@ -458,18 +458,75 @@ export function distinctStage(state, stage) {
 // A pull request link as Studio writes it.
 const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-/** The widget-only walkthrough Studio puts beside a delivered thread's card (`_meta["supabuild/walkthrough"]`): rows
- * of images in order, a Before / After pair side by side, each named by its caption. Only inline image data is drawn,
- * never a URL. */
-export function walkthroughFromMeta(meta) {
-  const items = list(object(meta)["supabuild/walkthrough"]).map(object)
-    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the images.
+const SIDE_LABELS = { before: "Before", after: "After" };
+const IMAGE_DATA = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** A video's member-scoped link (`/m/<mediaId>/original/<expires>/<signature>`), only on Studio's own origin. */
+export function memberVideoUrl(value, studioOrigin) {
+  const url = text(value);
+  if (!studioOrigin || !isStudioUrl(url, studioOrigin)) return "";
+  try {
+    return /^\/m\/[0-9a-f-]{36}\/original\/\d+\/[A-Za-z0-9_-]+$/.test(new URL(url).pathname) ? url : "";
+  } catch {
+    return "";
+  }
+}
+
+/** In order, a Before and an After with the same pair key are one row, Before first (a walkthrough's Before directly
+ * followed by its After pairs without a key); every other item is a row of its own. */
+export function mediaRows(items) {
+  const rows = [];
+  const used = new Set();
+  items.forEach((item, at) => {
+    if (used.has(at)) return;
+    const next = items[at + 1];
+    const partner = item.pair && item.side
+      ? items.findIndex((other, index) => !used.has(index) && index !== at && other.pair === item.pair && other.side && other.side !== item.side)
+      : item.side === "Before" && next?.side === "After" && !next.pair ? at + 1 : -1;
+    used.add(at);
+    if (partner < 0) {
+      rows.push([item.image]);
+      return;
+    }
+    used.add(partner);
+    const pair = [item, items[partner]].sort((a, b) => (a.side === "Before" ? 0 : 1) - (b.side === "Before" ? 0 : 1));
+    rows.push(pair.map(entry => entry.image));
+  });
+  return rows;
+}
+
+/** The widget-only media Studio puts beside a thread's card (`_meta["supabuild/media"]`): rows in Studio's order, a
+ * Before / After pair side by side, each named by its caption. An image is drawn only from inline data, never a URL; a
+ * video plays from its member-scoped link on Studio's origin, with its poster when it has one. `changes` names the
+ * changes an item is evidence on, each with the head it was taken at. */
+export function mediaFromMeta(meta, studioOrigin = "") {
+  const items = list(object(meta)["supabuild/media"]).map(object)
+    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the items.
     .map((item, index) => {
-      const shown = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(text(item.src)) && walkthroughImage(index, item.caption, undefined, text(item.src));
-      return shown ? { ...shown, side: { before: "Before", after: "After" }[text(item.side)] } : null;
+      const src = IMAGE_DATA.test(text(item.src)) ? text(item.src) : "";
+      const video = text(item.kind) === "video" ? memberVideoUrl(item.video, studioOrigin) : "";
+      if (!src && !video) return null;
+      const shown = walkthroughImage(index, item.caption, undefined, src);
+      if (!shown) return null;
+      const changes = list(item.changes).map(object).map(change => ({ changeId: text(change.changeId), headSha: text(change.headSha) }))
+        .filter(change => change.changeId);
+      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, video, changes } };
     })
     .filter(Boolean);
-  return { rows: walkthroughRows(items), images: items.map(item => item.image) };
+  return { rows: mediaRows(items), images: items.map(item => item.image) };
+}
+
+/** The media that is evidence on `change`, as rows, each image with `takenAt`, the head it was taken at when that is
+ * not the change's head now. */
+export function changeEvidence(media, change) {
+  if (!change) return [];
+  const taken = image => image.changes.find(entry => entry.changeId === change.id);
+  return media.rows
+    .filter(row => row.some(taken))
+    .map(row => row.map(image => {
+      const head = taken(image)?.headSha ?? "";
+      return { ...image, takenAt: head && change.headSha && head !== change.headSha ? head : "" };
+    }));
 }
 
 const CHANGE_STATES = new Set(Object.keys(changeLabels));
@@ -554,14 +611,19 @@ export function threadCard(data, meta) {
     change,
     changes,
     approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change), ask: text(approval.ask_for_changes) },
-    walkthrough: walkthroughFromMeta(meta),
+    media: mediaFromMeta(meta, studioOrigin),
+    // Every item the thread holds, which the card shows only some of (Studio sends at most eight in `_meta`).
+    mediaCount: {
+      images: list(source.media).filter(item => object(item).kind === "image").length,
+      videos: list(source.media).filter(item => object(item).kind === "video").length,
+    },
   };
 }
 
 /** The thread card's words for the change review and the composer, in one place. */
 export const THREAD_WORDS = {
   delivered: "Delivered",
-  screenshots: count => `${count} ${count === 1 ? "screenshot" : "screenshots"}`,
+  media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
   files: (count, additions, deletions) => `${count} ${count === 1 ? "file" : "files"} +${additions} \u2212${deletions}`,
   mergingInto: base => base ? `Merging into ${base}` : "Merging",
   mergedInto: base => base ? `Merged into ${base}` : "Merged",
@@ -582,7 +644,10 @@ export const THREAD_WORDS = {
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
   needsAdmin: "Approving a pull request here needs organization admin access in Studio.",
   held: "This change needs attention in Studio.",
-  walkthrough: "Walkthrough",
+  mediaSection: "Media",
+  evidence: "Evidence",
+  takenAt: sha => `Taken at ${sha.slice(0, 7)}`,
+  showMedia: "Show the media",
   changes: "Changes",
   moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Studio`,
   message: "Message the thread",
@@ -667,23 +732,25 @@ export function threadProgress(card) {
   return card.progressBeforeMerge && card.progress ? `Last progress: ${card.progress}` : card.progress;
 }
 
-/** The muted line under the title: what the pill doesn't say. With a change: Delivered, the screenshots, then the
+/** The muted line under the title: what the pill doesn't say. With a change: Delivered, the media, then the
  * files (or where it merged); otherwise the stage when it says more than the pill, open questions and a delivery that
  * hasn't landed. */
 export function threadMeta(card) {
-  const shots = card.walkthrough.images.length;
+  const listed = card.mediaCount.images + card.mediaCount.videos > 0;
+  const videos = listed ? card.mediaCount.videos : card.media.images.filter(image => image.video).length;
+  const shown = THREAD_WORDS.media(listed ? card.mediaCount.images : card.media.images.length - videos, videos);
   const change = card.change;
   if (change) {
     const where = change.state === "merged" ? THREAD_WORDS.mergedInto(change.baseBranch)
       : change.state === "approved" || change.state === "merging" ? THREAD_WORDS.mergingInto(change.baseBranch)
       : change.fileCount ? THREAD_WORDS.files(change.fileCount, change.additions, change.deletions) : "";
-    return [card.work === "completed" && THREAD_WORDS.delivered, shots > 0 && THREAD_WORDS.screenshots(shots), where].filter(Boolean).join(" · ");
+    return [card.work === "completed" && THREAD_WORDS.delivered, shown, where].filter(Boolean).join(" · ");
   }
   const questions = card.openQuestions.length;
   const delivery = card.latestDelivery && card.latestDelivery.state !== "delivered" ? card.latestDelivery : null;
   return [
     card.stage,
-    shots > 0 && THREAD_WORDS.screenshots(shots),
+    shown,
     questions > 0 && `${questions} open ${questions === 1 ? "question" : "questions"}`,
     delivery && `${delivery.sequence === null ? "Delivery" : `Delivery ${delivery.sequence}`}: ${(DELIVERY_LABELS[delivery.state] ?? "Pending").toLowerCase()}`,
   ].filter(Boolean).join(" · ");

@@ -23,6 +23,15 @@ export type ConsentView = {
   createProjectIn?: { id: string; name: string }[];
   request: Record<string, string | null>;
   csrfToken: string;
+  /** Set when Git asks for a member's Git credential instead of an agent connection. */
+  git?: GitConsent | null;
+};
+export type GitConsent = {
+  ceiling: 'read' | 'write';
+  /** The machine the Git helper runs on, when it said. */
+  label?: string | null;
+  instance: string;
+  days: number;
 };
 const loadFailure = 'Studio couldn’t load this connection request. Reload the page.';
 const signInAttemptKey = 'studio.agentConsent.signInRequest';
@@ -224,6 +233,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
     if (id) { setProject(id); onDecide(true, id, []); }
   }
 
+  if (view.git) return <GitConsentForm view={view} git={view.git} busy={busy} error={error} onDecide={approve => onDecide(approve, '', [])} onSwitchAccount={onSwitchAccount} />;
   return <>
     <PageHeader title={`Connect ${view.client.name}`} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -253,5 +263,29 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
         <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false, project, [])}>Cancel</Button>
       </div>
     </form>}
+  </>;
+}
+
+/** A Git sign-in from the agent kit's Git helper: one approval gives this machine a Git credential, as the person, for
+ * every project where they have Git access. It holds no rights of its own; each Git request uses their current rights. */
+export function GitConsentForm({ view, git, busy, error, onDecide, onSwitchAccount }: {
+  view: ConsentView; git: GitConsent; busy: boolean; error: string;
+  onDecide: (approve: boolean) => void;
+  onSwitchAccount?: () => void;
+}) {
+  const machine = git.label ? <> on <strong>{git.label}</strong></> : null;
+  return <>
+    <PageHeader title="Allow Git access" />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
+    <p><strong>{view.client.name}</strong>{machine} wants Git access to your projects on <strong>{git.instance}</strong>, as you, for {git.days} days.</p>
+    <p>{git.ceiling === 'write'
+      ? 'Git can clone and push branches in every project where you have Git access. Only a change moves the base branch, and branches under threads/ stay with delivery.'
+      : 'Git can clone every project where you have Git access. It cannot push.'}</p>
+    <p>Continue only if you just ran Git on that machine. You can revoke this credential at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" disabled={busy} onClick={() => onDecide(true)}>{busy ? 'Allowing…' : 'Allow Git access'}</Button>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false)}>Cancel</Button>
+    </div>
   </>;
 }

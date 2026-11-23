@@ -454,7 +454,13 @@ fn a_refused_push_is_reported_per_ref_in_the_bands_git_asked_for() {
     let plain = report(&prelude(&["report-status"]), "no").unwrap();
     assert_eq!(
         plain,
-        b"000eunpack ok\n001bng refs/heads/main no\n001eng refs/heads/feature no\n0000"
+        [
+            packet("unpack ok\n"),
+            packet("ng refs/heads/main no\n"),
+            packet("ng refs/heads/feature no\n"),
+            b"0000".to_vec(),
+        ]
+        .concat()
     );
     let banded = report(&prelude(&["report-status", "side-band-64k"]), "no").unwrap();
     let mut expected = b"0008\x02no\n".to_vec();

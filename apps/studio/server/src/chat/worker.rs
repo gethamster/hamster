@@ -483,21 +483,20 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
     .await?;
     let read = match connection {
         Some(connection) => match agent_access::home_grant(state, connection).await {
-            Ok(grant) => {
-                run(
-                    state,
-                    &grant,
-                    "chief.get",
-                    json!({"invocationId": invocation}),
-                )
-                .await
-            }
+            Ok(grant) => run(
+                state,
+                &grant,
+                "chief.get",
+                json!({"invocationId": invocation}),
+            )
+            .await
+            .map(|result| (grant, result)),
             Err(error) => Err(error),
         },
         None => Err(AppError::Unauthorized),
     };
-    let result = match read {
-        Ok(result) => result,
+    let (grant, result) = match read {
+        Ok(read) => read,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             ask.post_once(state, &install, ask.state, "failed",
                 "I can no longer read this ask as you, because your link to Studio ended. Send me a message to link again.").await?;
@@ -508,14 +507,20 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
     match result["status"].as_str() {
         Some("completed") => {
             remember_deliveries(state, &ask, link, &result).await?;
-            ask.post_once(state, &install, ask.state, "answered", &answer(&result))
+            let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
+            let text = format!("{}{media}", answer(&result));
+            ask.post_once(state, &install, ask.state, "answered", &text)
                 .await?
         }
         Some("failed") => {
             remember_deliveries(state, &ask, link, &result).await?;
             let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
-            ask.post_once(state, &install, ask.state, "failed",
-                &format!("The agent could not finish this ask. {reason} Reply in this thread to continue it.")).await?;
+            let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
+            let text = format!(
+                "The agent could not finish this ask. {reason} Reply in this thread to continue it.{media}"
+            );
+            ask.post_once(state, &install, ask.state, "failed", &text)
+                .await?;
         }
         // Questions are answered in Studio; the thread gets them once.
         Some("input_required") if ask.state == "working" => {
@@ -543,6 +548,29 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         _ => {}
     }
     Ok(true)
+}
+
+/// The media on the threads an answer names, for the member behind `grant`, or nothing.
+/// Media never holds up the answer: when it cannot be listed, the answer is posted without it.
+async fn media_section(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    result: &Value,
+) -> String {
+    let threads = super::media::threads_named(result, state.config.origin());
+    if threads.is_empty() {
+        return String::new();
+    }
+    let private = install.provider.private_conversation(conversation);
+    match super::media::section(state, grant, &threads, private).await {
+        Ok(section) => section.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, install = %install.id, "chat answer posted without its media");
+            String::new()
+        }
+    }
 }
 
 /// Shows that the agent is working on the ask in `thread`. Where the provider cannot show a

@@ -639,8 +639,9 @@ mod tests {
         policy["rules"][0]["match"]["principals"] = json!(["delivery"]);
         assert!(!protected(&policy, &required));
         // The Source principal may not delete the base branch: the only rule that
-        // restricts deleting it has no bypass.
-        for rule in &required {
+        // restricts deleting it has no bypass. (`threads/*` lets delivery delete its own.)
+        let base = json!(["refs/heads/release/main"]);
+        for rule in required.iter().filter(|rule| rule["match"]["refs"] == base) {
             let deletes = rule["effect"]["protect"]["restricts"]
                 .as_array()
                 .unwrap()
@@ -651,8 +652,14 @@ mod tests {
             );
         }
         assert!(required.iter().any(|rule| {
-            rule["match"]["refs"] == json!(["refs/heads/release/main"])
+            rule["match"]["refs"] == base
                 && rule["effect"]["protect"]["restricts"] == json!(["delete"])
+        }));
+        // Only delivery and Source write `threads/*`; a member's push is refused there.
+        assert!(required.iter().any(|rule| {
+            rule["name"] == "system-source-threads"
+                && rule["match"]["refs"] == json!(["refs/heads/threads/**"])
+                && rule["effect"]["protect"]["bypass"] == json!(["source-owner", "delivery"])
         }));
     }
 

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct Storage {
     store: Arc<dyn ObjectStore>,
     identity: String,
+    configuration: Arc<Configuration>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -132,6 +133,39 @@ impl Storage {
                 )
             })
     }
+    /// Deletes the exact version `reference` pins, so nothing of it stays readable. A version
+    /// already gone counts as deleted. `delete` only hides the current version behind a delete
+    /// marker; media retention needs the bytes gone, which object_store cannot ask for, so
+    /// this signs the S3 `DeleteObject` request with its `versionId` itself.
+    pub async fn purge(&self, reference: &ObjectRef) -> AppResult<()> {
+        if reference.store != self.identity {
+            return Err(AppError::Unavailable(
+                "Studio could not delete a stored file: it belongs to another store.".into(),
+            ));
+        }
+        let request = self.configuration.signed_version_delete(
+            &reference.key,
+            &reference.version,
+            chrono::Utc::now(),
+        )?;
+        let failed =
+            || AppError::Unavailable("Studio could not delete a stored file. Try again.".into());
+        let response = purge_client()
+            .delete(request.url)
+            .header("x-amz-date", request.amz_date)
+            .header("x-amz-content-sha256", EMPTY_SHA256)
+            .header(reqwest::header::AUTHORIZATION, request.authorization)
+            .send()
+            .await
+            .map_err(|_| failed())?;
+        match response.status().as_u16() {
+            200 | 204 | 404 => Ok(()),
+            status => {
+                tracing::warn!(status, "The object store refused a version delete");
+                Err(failed())
+            }
+        }
+    }
     pub async fn read(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         if reference.store != self.identity {
             return Err(AppError::Unavailable(
@@ -193,7 +227,96 @@ impl Storage {
     }
 }
 
+/// The SHA-256 of an empty request body.
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+fn purge_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// A path-style `DELETE /<bucket>/<key>?versionId=<version>` signed with AWS Signature V4.
+struct VersionDelete {
+    url: url::Url,
+    amz_date: String,
+    authorization: String,
+}
+
+/// AWS URI encoding: every byte but the unreserved ones, and `/` when `slash` keeps it.
+fn aws_encode(value: &str, slash: bool) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || (slash && byte == b'/') {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+fn hmac_sha256(key: &[u8], data: &str) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    mac.update(data.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
 impl Configuration {
+    fn signed_version_delete(
+        &self,
+        key: &str,
+        version: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> AppResult<VersionDelete> {
+        use sha2::{Digest, Sha256};
+        let invalid = || AppError::Invalid("Invalid storage endpoint.".into());
+        let mut url = url::Url::parse(&self.endpoint).map_err(|_| invalid())?;
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => return Err(invalid()),
+        };
+        let path = format!(
+            "{}/{}/{}",
+            url.path().trim_end_matches('/'),
+            aws_encode(&self.bucket, false),
+            aws_encode(key, true)
+        );
+        let query = format!("versionId={}", aws_encode(version, false));
+        url.set_path(&path);
+        url.set_query(Some(&query));
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date = &amz_date[..8];
+        let canonical = format!(
+            "DELETE\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{amz_date}\n\nhost;x-amz-content-sha256;x-amz-date\n{EMPTY_SHA256}"
+        );
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+            hex::encode(Sha256::digest(canonical.as_bytes()))
+        );
+        let mut signing = hmac_sha256(format!("AWS4{}", self.secret_key).as_bytes(), date);
+        for part in [self.region.as_str(), "s3", "aws4_request"] {
+            signing = hmac_sha256(&signing, part);
+        }
+        let signature = hex::encode(hmac_sha256(&signing, &to_sign));
+        Ok(VersionDelete {
+            url,
+            amz_date,
+            authorization: format!(
+                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}",
+                self.access_key
+            ),
+        })
+    }
+
     fn build(&self) -> AppResult<Storage> {
         let url = url::Url::parse(&self.endpoint)
             .map_err(|_| AppError::Invalid("Invalid storage endpoint.".into()))?;
@@ -222,6 +345,7 @@ impl Configuration {
         Ok(Storage {
             store: Arc::new(store),
             identity: format!("{}/{}", self.endpoint.trim_end_matches('/'), self.bucket),
+            configuration: Arc::new(self.clone()),
         })
     }
 }

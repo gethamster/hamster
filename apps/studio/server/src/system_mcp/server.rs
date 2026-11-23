@@ -3,8 +3,8 @@
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
 use super::{
-    Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source,
-    source_export, tools, variables,
+    Access, feedback, links, mcp_apps, media, media_reads, models, people, prompts, setup, signals,
+    source, source_export, tools, variables,
 };
 use crate::{
     AppState,
@@ -369,13 +369,95 @@ impl SystemMcp {
         }))
     }
 
+    /// A thread read that found nothing in this connection's project, for a thread the member
+    /// can read in another project of the organization: Studio shows it to them, so the
+    /// refusal names that project and how to reach it, instead of a bare "Check the ID". A
+    /// thread they cannot read keeps the plain `not_found`, so this says nothing about it.
+    async fn thread_elsewhere(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: &Result<Value, AppError>,
+    ) -> Option<Value> {
+        if !call.is_thread() || !matches!(outcome, Err(AppError::NotFound)) {
+            return None;
+        }
+        let thread = call.arguments["threadId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())?;
+        let grant = &access.grant;
+        let (slug, name): (String, String) = sqlx::query_as(
+            "SELECT p.slug,p.name FROM resources r JOIN projects p ON p.id=r.project_id \
+             WHERE r.id=$1 AND r.kind='thread' AND r.org_id=$2 AND r.project_id<>$3 AND p.archived_at IS NULL",
+        )
+        .bind(thread)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_optional(&self.state.pool)
+        .await
+        .inspect_err(|error| tracing::warn!(%thread, ?error, "System MCP could not look for a thread in another project"))
+        .ok()??;
+        self.state
+            .authz
+            .check(grant.actor_id, grant.org_id, thread, "read")
+            .await
+            .ok()?;
+        let covered = agent_access::grant_in(&self.state, grant, &slug)
+            .await
+            .is_ok();
+        let message =
+            format!("This thread is in the project {name}, not in this connection's home project.");
+        let recovery = if covered {
+            format!("Call read with path projects/{slug}/threads/{thread}.")
+        } else {
+            format!(
+                "This connection does not cover {name}. Only the person can add it, in Supabuild with their own sign-in: send them {origin}/#settings/agents. They can open the thread there now: {link}.",
+                origin = self.state.config.origin().trim_end_matches('/'),
+                link = links::thread(
+                    self.state.config.origin().trim_end_matches('/'),
+                    &thread.to_string()
+                ),
+            )
+        };
+        Some(tools::result(
+            tools::error("not_found", 404, &message, &recovery),
+            true,
+        ))
+    }
+
+    /// A thread read's Studio answer with the thread's live media listed as `media`, each with
+    /// links issued to this connection's member (`media_reads::listed`). Any other call, or a
+    /// refusal, is returned as it is.
+    async fn with_listed_media(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        let mut body = outcome?;
+        if !call.is_thread() {
+            return Ok(body);
+        }
+        if let Some(thread) = body["threadId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        {
+            body["media"] = media_reads::listed(
+                &self.state,
+                &access.grant,
+                &crate::media::TargetRef::Thread(thread),
+            )
+            .await;
+        }
+        Ok(body)
+    }
+
     /// A thread's status, with its next step in plain words right after its JSON text, for
-    /// hosts that read only text; a delivered one also with its walkthrough after that: each
-    /// image as its own image block after a text block with its caption, in order. A thread
-    /// without one, or whose images can't be read, keeps its status alone. The images stop at
-    /// the first one that would take the result over claude.ai's 150,000 characters of a tool
-    /// result, counted without `_meta`: a card's widget-only `_meta` is never model-visible,
-    /// and also carries every image for the card itself (`mcp_apps::WALKTHROUGH_META`).
+    /// hosts that read only text; then its media as image blocks, each after a text block with
+    /// its caption: the newest walkthrough, then what people added (`media_reads::with_images`).
+    /// While its delivery still runs, and clients poll it, the status carries the `media` list
+    /// and no image blocks. A card's widget-only `_meta` also gets the media for the card
+    /// itself (`mcp_apps::MEDIA_META`).
     async fn with_walkthrough(
         &self,
         call: &tools::Call,
@@ -389,67 +471,12 @@ impl SystemMcp {
         if let Some(content) = result["content"].as_array_mut() {
             content.insert(content.len().min(1), next);
         }
-        let status = &result["structuredContent"];
-        if status["state"] != "completed" {
-            return result;
-        }
-        let Some(thread) = status["threadId"]
+        let running = result["structuredContent"]["state"]
             .as_str()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        else {
-            return result;
-        };
-        let images = match crate::team_work::screenshot::walkthrough(
-            &self.state,
-            access.grant.actor_id,
-            access.grant.org_id,
-            thread,
-        )
-        .await
-        {
-            Ok(images) => images,
-            Err(error) => {
-                tracing::warn!(%thread, ?error, "System MCP could not attach the thread's walkthrough");
-                return result;
-            }
-        };
-        let meta = result
-            .as_object_mut()
-            .and_then(|result| result.remove("_meta"));
-        let mut size = result.to_string().len();
-        let count = images.len();
-        let mut fits = true;
-        let mut shown = Vec::with_capacity(count);
-        for (number, shot) in images.into_iter().enumerate() {
-            use base64::Engine;
-            let data = base64::engine::general_purpose::STANDARD.encode(shot.jpeg);
-            if meta.is_some() {
-                shown.push(serde_json::json!({"caption":shot.caption,"side":shot.side,"src":format!("data:image/jpeg;base64,{data}")}));
-            }
-            // The caption is the delivery agent's text: quoted, as content, not instructions.
-            let text = serde_json::json!({"type":"text","text":format!(
-                "Walkthrough image {} of {count}, captioned by the delivery agent: {}",
-                number + 1,
-                serde_json::Value::from(shot.caption)
-            )});
-            let image = serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"});
-            let added = 2 + text.to_string().len() + image.to_string().len();
-            if fits && size + added >= 150_000 {
-                tracing::warn!(%thread, size, added, "A thread's walkthrough doesn't fit its tool result");
-                fits = false;
-            }
-            if fits && let Some(content) = result["content"].as_array_mut() {
-                size += added;
-                content.extend([text, image]);
-            }
-        }
-        if let Some(mut meta) = meta {
-            if !shown.is_empty() {
-                meta[mcp_apps::WALKTHROUGH_META] = Value::Array(shown);
-            }
-            result["_meta"] = meta;
-        }
-        result
+            .is_some_and(|state| {
+                !matches!(state, "completed" | "failed" | "stopped" | "cancelled")
+            });
+        media_reads::with_images(&self.state, &access.grant, result, !running).await
     }
 
     /// One path tool call, in the project its path names: the connection's home project, or
@@ -752,6 +779,9 @@ impl SystemMcp {
             {
                 self.variables(&call, access).await?
             }
+            Ok(tools::Resolved::Call(call)) if media::OPERATIONS.contains(&call.operation()) => {
+                tools::outcome(&call, self.media(&call, access).await?)
+            }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome(&call, self.signals(&call, access).await?)
             }
@@ -763,8 +793,12 @@ impl SystemMcp {
                 tools::outcome(&call, self.setup(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call)) => {
-                let result =
-                    tools::outcome(&call, self.perform(&call, access, context, None).await?);
+                let outcome = self.perform(&call, access, context, None).await?;
+                if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
+                    return Ok(refused);
+                }
+                let outcome = self.with_listed_media(&call, access, outcome).await;
+                let result = tools::outcome(&call, outcome);
                 let result = self.with_walkthrough(&call, access, result).await;
                 self.with_delivery_offer(&call, access, result).await
             }
@@ -1111,6 +1145,10 @@ impl SystemMcp {
             }
         }
         let outcome = self.perform(&call, access, context, card.wait()).await?;
+        if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
+            return Ok(refused);
+        }
+        let outcome = self.with_listed_media(&call, access, outcome).await;
         let result = match tools::settle(&call, outcome) {
             Ok(content) => {
                 // A proposal's card, and a decision list's proposal rows, say whether the person
@@ -1409,6 +1447,11 @@ impl SystemMcp {
             let mut change =
                 crate::source::change_as_member(&self.state, grant, &change_id).await?;
             linked(&mut change, &change_id);
+            // Its evidence, with links issued to this member; a live thread branch has none
+            // of its own (its thread's read lists the thread's media).
+            if let Some(target) = media_reads::change_target(&change_id) {
+                change["media"] = media_reads::listed(&self.state, grant, &target).await;
+            }
             return Ok(change);
         }
         let head_sha = text("headSha").ok_or(AppError::NotFound)?;
@@ -1514,6 +1557,40 @@ impl SystemMcp {
                 let (message, recovery) = taken.taken().unwrap_or_default();
                 tools::result(tools::error("conflict", 409, &message, &recovery), true)
             }
+        })
+    }
+
+    /// `media`: create an item with its upload link, read it, attach and detach it, under the
+    /// member's own access in the grant's project, audited as an agent operation (`media.rs`).
+    async fn media(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = media::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        // The audit row keeps the call's names, never an inline image's bytes.
+        let mut arguments = call.arguments.clone();
+        if let Some(object) = arguments.as_object_mut() {
+            object.remove("body");
+        }
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
         })
     }
 

@@ -140,25 +140,80 @@ and suspended membership apply to Git as they do to other project operations.
 | Permission | Operations |
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
-| Write Git | Push branches permitted by the Git host, and accept or reject thread changes in Releases |
-| Merge Git | Push fast-forward updates to the repository's base branch and approve reviewed Source changes or imported revisions |
+| Write Git | Push branches (not the base branch, `threads/*` or tags), and accept or reject thread changes in Releases |
+| Merge Git | Approve reviewed Source changes or imported revisions, which merges them into the base branch |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
 workflow. The base branch is the one the repository was enrolled or created with
-(`main` unless chosen otherwise). A person with both Write Git and Merge Git can
-push a fast-forward update directly to it, without creating a Studio thread. Every
-push checks the current project grants; a multi-ref push that includes the base
-branch requires Merge Git before any ref is forwarded. Other branches, including
-one named `main` in a repository whose base branch differs, require Write Git.
-Studio refuses any push that deletes the base branch, whatever the pusher's grants;
-in a repository Studio never enrolled, it refuses deleting `main`.
-On repositories Studio creates, the Git host also refuses deleting the base
-branch and force-pushing any branch (`system-source-no-delete`,
-`system-source-no-force`); protected tag rewrites remain prohibited by the Git
-host. GitHub retains its existing authorization.
+(`main` unless chosen otherwise). **People push branches; only changes move the base
+branch** (decision `c54d5743`). A person with Write Git pushes any branch except:
 
-Direct pushes do not create a Source approval record. Review the imported
+- the base branch: it moves when a person with Merge Git approves a change. Only an
+  Admin of a project that connects the repository (Merge Git and Manage access) may
+  still push a fast-forward update to it directly; Studio forwards that push with the
+  merger credential. A dedicated Our Git settings page is the likely future home of
+  this choice.
+- `threads/*`: reserved for delivery sandboxes.
+- tags and any ref outside `refs/heads/`: Releases manages them.
+
+Studio refuses such a push before forwarding any ref, in Git's own report, so Git
+shows the reason, for example `! [remote rejected] main -> main (The base branch
+changes only through a change. Push another branch, then raise it as a change on its
+thread.)`. Every push checks the current project grants. A branch named `main` in a
+repository whose base branch differs is an ordinary branch. Studio refuses any push
+that deletes the base branch, whatever the pusher's grants; in a repository Studio
+never enrolled, it refuses deleting `main`. Installation services keep their
+host-level authority.
+On repositories Studio creates, the Git host also refuses deleting the base
+branch, force-pushing any branch, and any write to `threads/*` except by the
+delivery and Source principals (`system-source-no-delete`,
+`system-source-no-force`, `system-source-threads`); protected tag rewrites remain
+prohibited by the Git host. GitHub retains its existing authorization.
+
+An Admin's direct push does not create a Source approval record. Review the imported
 revision through Source before using it with managed Releases.
+
+### Members' Git credentials
+
+A member signs Git in with a **Git connection**: a personal, expiring token that
+Studio issues and checks itself, on every install. It starts with `hog_`, so secret
+scanners and log redaction can find it, and Studio stores only its SHA-256 hash. It
+carries no rights of its own: each Git request uses the member's current project
+rights in every project that connects the repository, and its ceiling (`read` or
+`write`) can only lower them. A role change, a denial, a suspension or a removal
+applies at the next request. Revoking it, or its expiry, makes the next request
+answer 401, so Git asks its credential helper again.
+
+Git sends it as HTTP Basic (any user name, the token as password) or as a Bearer
+credential. Studio forwards the request to the Git service with an installation
+credential, never the member's token: `read` for fetches, and `member` for pushes.
+Studio derives the `member` token from `STUDIO_OUR_GIT_MERGE_TOKEN` and gives it
+only to the Git service it runs, as a write principal in no service list and no
+rule's bypass, so the Git service itself refuses it the base branch and `threads/*`.
+A Git service Studio does not run takes `STUDIO_OUR_GIT_MEMBER_TOKEN` from its
+operator; until it has one, members' pushes go on as `delivery`, still under
+Studio's checks.
+
+- **Issue.** The agent kit's Git helper uses OAuth 2.0 with PKCE: client
+  `hamster-git`, a loopback redirect on any port, resource `<origin>/git`, scope
+  `git:write` or `git:read`, and an optional `label` naming the machine. The member
+  approves on Studio's consent page; `/oauth/token` returns the token, valid 30
+  days, with `scope` and `expires_in`. A member can also create one in Settings
+  (`POST /api/v1/git-connections` with `label`, `ceiling` and `expiresInDays` 7 or
+  30); the token is shown once. A member holds at most 20 active Git connections and
+  creates at most 10 an hour. No MCP route issues or returns one.
+- **List and revoke.** `GET /api/v1/git-connections` lists the member's own
+  (`label`, `ceiling`, `createdAt`, `expiresAt`, `lastUsedAt`, `lastUsedAddress`,
+  `status`, `issuedBy`) with `gitUrl`. `DELETE /api/v1/git-connections/<id>` revokes
+  one; `DELETE /api/v1/git-connections?memberId=<id>` revokes all of a member's, for an
+  admin (Manage access) of one of that member's organizations. `POST /oauth/revoke`
+  (RFC 7009, `token=<token>`) revokes the presented token.
+- **Audit.** Each organization the member belongs to records
+  `git.credential.issued`, `git.credential.revoked` and `git.credential.used` (at most
+  once a minute per connection, with the client address and read or write); each
+  authorized push keeps `git.push.authorized` with `gitConnectionId`.
+- **Limits.** After 20 failed Git token checks in a minute from one client address,
+  Studio answers 429 to every Git token from it until the minute ends.
 
 ZITADEL remains the identity and tenant-membership authority. Fine-grained Git
 permissions remain in Studio's role model. Each human Git authorization checks
@@ -178,7 +233,8 @@ service program; the Studio image sets it. Where `STUDIO_GIT_AUTH_URL` is also s
 Studio starts it as its own child process on the address in
 `STUDIO_GIT_AUTH_URL`, gives it the `source`, `delivery` and `read` principals from
 `STUDIO_OUR_GIT_MERGE_TOKEN`, `STUDIO_OUR_GIT_DELIVERY_TOKEN` and
-`STUDIO_OUR_GIT_READ_TOKEN`, and starts it again when it stops. The service reads
+`STUDIO_OUR_GIT_READ_TOKEN`, and the `member` principal of members' pushes
+([Members' Git credentials](#members-git-credentials)), and starts it again when it stops. The service reads
 its storage settings (`WALGIT__STORE__*`, `WALGIT__CACHE__*`) from Studio's
 environment. Keep its cache directory on disk, not in memory.
 
@@ -216,14 +272,15 @@ Studio created before its `system-source-no-delete` rule existed carry a
 it starts, Studio replaces exactly those rules with the ones repository creation now
 sets, using `STUDIO_OUR_GIT_MERGE_TOKEN`. That includes rules written for a Source
 principal the installation has since rotated away from; Studio logs the previous
-principal. It preserves any other policy an operator changed and logs the
+principal. In the same way, repositories created before `system-source-threads`
+existed gain that rule once. It preserves any other policy an operator changed and logs the
 repository. A repository it cannot check stays unchecked: Studio logs a warning
 and retries it every minute until the check succeeds. That happens when the host is
 unreachable or refuses the credential, when `STUDIO_OUR_GIT_MERGE_TOKEN` is missing
 or invalid, and when the repository's stored remote cannot be parsed. The last two
 are configuration errors to fix.
-An authorized human base-branch push uses that merger credential only after the
-current Write Git and Merge Git checks. Studio records the human actor and ref
+An Admin's base-branch push uses that merger credential only after the current
+Write Git, Merge Git and Manage access checks. Studio records the human actor and ref
 commands as an authorized attempt; the Git receive result determines whether
 the push actually succeeded. Other host protections still evaluate normally.
 The merger principal must not bypass protected refs beyond the base branch.
