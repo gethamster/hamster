@@ -81,7 +81,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `## Connections for coding work` and its `nextStep`, or the Access section if only their own GitHub link is missing. `ready` is true even before
   setup: a thread can start. It changes code with the hosted model (`hostedCoding`) or the starter's coding subscription.
   Without the hosted model it waits until they connect one: do that with GitHub. Otherwise connect one only when the person asks. A thread checks
-  out project repositories only when its work needs them. When the person asks for a code change and no repository is selected, read source and follow it. Do not start the delivery. No repository has been set up, and that is a blocker until an admin, or a member who can merge Git, creates the Our Git repository. Read `teammates?grantors=git_merge`, offer to send that person the request, and after the person agrees to the words send it with `message teammates/<memberId>`. Show the send guidance. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. They create it on the project's Source page, or with `create source/our-git/repositories?key=<key>`: a name is required, and the base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of this delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository can start without one. A README edit needs a repository, so it is not that case. When the person
+  out project repositories only when its work needs them. When a code change (even a README edit) needs a repository and none is selected, do not start the delivery or send the person to connect GitHub: read source and follow it. When the person
   asks for work that has to wait, save it with `create memory` as
   `Waiting for setup: <their request in their words>` so it survives a disconnect, finish
   what it needs, then `create discovery` with it. Forget that fact only after `create discovery`
@@ -89,14 +89,12 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
   Coding subscriptions are per member.
-  Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
-  when unclear, and only when the person asked to use a host other than Our Git. Do not ask which repository: on GitHub, the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
-  `provider: github` is a default, not a request to connect GitHub. Read `ontology/source` before describing support.
+  when unclear, and only when the person asked to use a host other than Our Git.
+  Read `ontology/source` before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
-  Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
   When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once that they can connect their own, and sign in only when they ask. Follow `providers`
@@ -326,9 +324,10 @@ the change again for `merged` and its `mergeSha`.
 The project's connected repositories and their base branches. Chief can research them
 with the conversation's permissions, and threads can check them out as needed. An
 admin of this instance connects the requested source (GitHub installations, exports). A member who can merge Git changes in the project (a Contributor or an Admin) chooses and creates its repositories. Reuse selected
-repositories. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is Supabuild's own Git server: a
+repositories. Accept a host the person names without listing every provider; an empty project's
+`provider: github` is a default, not a request to connect GitHub. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is Supabuild's own Git server: a
 project needs no GitHub connection or account to use it, and a person can deliver on it without connecting GitHub or any other git provider. When no repository is selected, do not start a delivery that needs one, including a README edit. Creating the Our Git repository is an admin's step, already expected to be done: read `teammates?grantors=git_merge`, offer to message an admin or a member who can merge Git changes in the project (a Contributor or an Admin), and send it with `message teammates/<memberId>` only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. They create it on the project's Source page (`studioUrl`), or, when `ourGitCreationAvailable` is
-true, with `create source/our-git/repositories?key=<key>`. A name is required. The base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of the delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository starts without one; a README edit needs a repository. GitHub can be connected through the paths below when the person asks for GitHub. Importing a repository from GitLab, Bitbucket, Gitea
+true, with `create source/our-git/repositories?key=<key>`. A name is required. The base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of the delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository starts without one; a README edit needs a repository. GitHub can be connected through the paths below when the person asks for GitHub. Do not ask which repository: on GitHub, the person picks it on GitHub's install page. Importing a repository from GitLab, Bitbucket, Gitea
 or another Git host stays in the project's Source settings at the returned `studioUrl`,
 with its HTTPS address and an access token. An Our Git repository can also have an export:
 a copy of its base branch on GitHub, GitLab, Bitbucket or Gitea, where each submitted
@@ -756,6 +755,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
+| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
 Keep knowledge and planning moving while a required connection waits. Account signup and
@@ -932,6 +932,22 @@ attempt.
 | update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
+## agent-kit
+
+Sets up local coding agents. The agent kit is the skill and session
+hooks that connect a person's own coding agent to this instance, served by this instance.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `agent-kit[?client=claude-code\|codex]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+
+When the person asks to set up the Hamster agent kit, or for their coding agent to work with
+this instance, read it with their client and follow its `steps` one at a time, from a client
+with a shell on their computer. In a chat app without one, say they can ask for it later from
+Claude Code or Codex. Ask the person once before anything is written. The kit holds no
+secret: only this instance's public MCP address. The same manifest is served without sign-in
+at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
 
 ## models
 

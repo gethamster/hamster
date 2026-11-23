@@ -1,0 +1,16 @@
+{
+  "name": "hamster-oss",
+  "owner": {
+    "name": "Hamster OSS"
+  },
+  "metadata": {
+    "description": "The agent kit your Hamster instance serves."
+  },
+  "plugins": [
+    {
+      "name": "hamster-oss",
+      "source": "./plugin",
+      "description": "Work with your team's Hamster instance from Claude Code: join the idea's thread, follow the team's guidance and raise your branch as a change."
+    }
+  ]
+}

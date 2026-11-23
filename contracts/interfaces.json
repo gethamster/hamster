@@ -15,6 +15,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-agent-kit": {
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json with version, instance, bundle url/sha256/bytes, clients and minimumClient; GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with that manifest plus install, update, uninstall and doctor steps, and the agent-kit MCP prompt. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "build-connection": {
       "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection.",
       "provider": "studio",

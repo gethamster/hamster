@@ -1,0 +1,5 @@
+interface:
+  display_name: "Hamster OSS"
+  short_description: "Work with your team's Hamster instance from a local session"
+policy:
+  allow_implicit_invocation: true

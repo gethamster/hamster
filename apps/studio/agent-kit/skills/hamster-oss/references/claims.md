@@ -8,7 +8,7 @@ elsewhere the session joins the idea's thread ([skill step 1](../SKILL.md)). A c
 decides nothing, needs no approval and goes stale on its own.
 
 Publish, refresh or release a claim only after the developer agrees. Tell them in
-plain words ("I'll note in Supabuild that you're on this, so nobody starts the same
+plain words ("I'll note in your Hamster instance that you're on this, so nobody starts the same
 thing"), never the paths or keys below.
 
 ## Shape
@@ -18,7 +18,7 @@ example `decisions/<name>.md`).
 
 - **Type:** `note`, with no `supabuild.status` (reference standing).
 - **Path:** `notes/claims/<repo>--<branch>--<YYYYMMDD>.md`, where `<repo>` is the
-  repository name (`oss-system`), `<branch>` is the branch with `/` replaced by `-`,
+  repository name (for example `web` for `acme/web`), `<branch>` is the branch with `/` replaced by `-`,
   and the date is the day the claim was first published.
 - **Create key:** `claim-<repo>-<branch>-<YYYYMMDD>`, so a retry returns the same note.
 - **Stale after:** 7 days without a touch. "Last touched" is the claim's
