@@ -655,8 +655,11 @@ subject a change raised earlier on the Thread already holds
 on). A series of branches built on each other is so named step by step.
 `file_stats.subjectFrom` says which (`raiser` or `commits`). Raising the same head
 again with a title renames the change. Changes recorded before Studio kept these,
-rejected raised changes included, are counted and named once at start, oldest
-first (`source/changes/our_git_backfill.rs`).
+rejected raised changes included, are counted and named once at start: the most
+recently active Threads first, each Thread's changes in the order they were raised
+(`source/changes/our_git_backfill.rs`). A change whose repository is no longer
+connected to its project as recorded is marked (`file_stats.skipped`) and left out
+of later starts; a read that finds its repository again counts it.
 
 Approval and rejection use the same paths and permissions as any submission. The
 differences come from the branch belonging to the member:
