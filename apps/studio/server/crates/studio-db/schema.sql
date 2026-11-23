@@ -890,6 +890,7 @@ CREATE TABLE public.chat_decision_labels (
     labelled_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_decision_labels_label_check CHECK ((label = ANY (ARRAY['helpful'::text, 'not_helpful'::text, 'should_have_posted'::text, 'correct_silence'::text]))),
     CONSTRAINT chat_decision_labels_note_check CHECK ((char_length(note) <= 1000))
+);
 
 --
 -- Name: chat_decision_providers; Type: TABLE; Schema: public; Owner: -
@@ -4140,13 +4141,6 @@ ALTER TABLE ONLY public.chat_channels
     ADD CONSTRAINT chat_channels_pkey PRIMARY KEY (install_id, conversation_id);
 
 --
--- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE public.chat_decisions
-    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
-
---
 -- Name: chat_decision_labels chat_decision_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4159,6 +4153,13 @@ ALTER TABLE ONLY public.chat_decision_labels
 
 ALTER TABLE ONLY public.chat_decision_providers
     ADD CONSTRAINT chat_decision_providers_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
 
 --
 -- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -

@@ -1,3 +1,28 @@
+-- The Slack bot's engagement review and provider choice (features/slack-and-teams-team-bots.md).
+-- Three parts: the Tier 1 addressee kind, admin labels on decisions, and the decision provider.
+
+-- Tier 1 "addressee check" (features/slack-and-teams-team-bots.md, section 4): one chat_decisions
+-- row per unmentioned reply in an ask thread that the decision model judged. It joins the
+-- existing ambient_engagement kind. Every existing row has that kind, so the new check is added
+-- NOT VALID and needs no table scan.
+ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_kind_check;
+ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_kind_check
+    CHECK (kind IN ('ambient_engagement', 'addressee')) NOT VALID;
+
+-- Admin review of the bot's ambient engagement decisions (features/slack-and-teams-team-bots.md,
+-- "Feedback loop and evals"). One current label per decision, so relabelling replaces it; the
+-- team reads precision at the thresholds from these rows.
+--
+-- helpful / not_helpful judge a note the bot posted. should_have_posted / correct_silence judge
+-- a decision that stayed silent. The server checks that a label fits the decision (posted or not).
+CREATE TABLE chat_decision_labels (
+    decision_id uuid PRIMARY KEY REFERENCES chat_decisions(id) ON DELETE CASCADE,
+    label text NOT NULL CHECK (label IN ('helpful', 'not_helpful', 'should_have_posted', 'correct_silence')),
+    note text CHECK (char_length(note) <= 1000),
+    labelled_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    labelled_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Which decision model judges ambient engagement (features/slack-and-teams-team-bots.md, §12).
 -- One row per organization, optionally one more per project that overrides it. No row means the
 -- default: Jev through the instance's own key or the model broker. A bring-your-own key lives in
