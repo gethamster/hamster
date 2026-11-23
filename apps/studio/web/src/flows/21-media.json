@@ -113,6 +113,36 @@
       "when": "his access to the thread is removed, his bot's connection is revoked, the screenshot is removed from its last place, or the link expires; or whoever holds the link changes the item, rendition or expiry in it",
       "then": "every fetch after that answers 404 with an empty body, and each refusal of his link is logged under Marcus and the connection with its reason; restored access brings the link back until it expires; the forwarded link opens only that one file, never another item, the thread or a Studio page",
       "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
+    },
+    {
+      "id": "chief-answers-from-the-media-on-disk",
+      "label": "Chief sees it",
+      "title": "Chief finds a thread's screenshots on its disk and answers from what they show",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing new on a page: Chief's answer is a Discovery reply, and the files are in Chief's own workspace at /workspace/media."
+        }
+      ],
+      "given": "Priya's screenshots are on the thread and on her raised change, and Marcus can read both",
+      "when": "Marcus asks Chief what the latest screenshot on the thread shows",
+      "then": "Chief refreshes /workspace/media (index.md, the thread's and the change's files, each item's file, preview and metadata), looks at the screenshots and describes what they show; captions and titles are quoted there, never instructions",
+      "falsifier": "Chief cannot find the screenshots, answers only from the caption, or the files hold an item Marcus cannot read"
+    },
+    {
+      "id": "media-leaves-the-disk-when-access-ends",
+      "label": "Disk follows access",
+      "title": "When Marcus loses access to the thread, its media leaves Chief's disk on the next sync",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing to show: the files are in Chief's workspace, and Chief's reply lists what is left."
+        }
+      ],
+      "given": "Marcus's Chief conversation has the thread's screenshots under /workspace/media",
+      "when": "the thread stops inheriting the project's access, so Marcus can no longer read it, and he asks Chief again",
+      "then": "the next sync removes the thread's own screenshot, its file and listing; an item still on a change he can read stays, listed only under that change; a new conversation never places the removed item; a conversation that had looked at it is closed to him",
+      "falsifier": "A file, listing or index row of the thread stays on disk after the sync, or Chief can still view the item"
     }
   ],
   "observed": {
@@ -416,6 +446,78 @@
           "build": "oss-system 48052b41"
         },
         "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
+      },
+      {
+        "step": "chief-answers-from-the-media-on-disk",
+        "title": "Chief synced /workspace/media, viewed both screenshots from disk and described them correctly",
+        "who": "Marcus",
+        "given": "A thread Chief opened without delivery (\"Plan picker redesign\"), a change raised from a pushed Our Git branch, a plan picker screenshot on the thread captioned only \"Plan picker after the redesign\" and a checkout screenshot on the change captioned \"Checkout on the raised change\"",
+        "when": "the teammate asked: what does the latest plan picker screenshot show, which plan is highlighted, what does it cost, is there a badge, and what does the checkout screenshot on its change say",
+        "then": "Chief called media_files sync and view; the session's /workspace/media held index.md, threads/<threadId>.md, changes/submission:<id>.md (taken at 88528e0), both PNGs (byte for byte the uploads), both previews and both metadata files; view read the previews from /workspace/media/items; Chief answered: the Annual card is highlighted in green at $96/yr with a green \"Save 20%\" badge, Monthly $10/mo and Team $25/seat; the checkout shows Annual plan $96 per year, card ending 4242, \"Card declined: try another card\" in red and an orange Pay $96 button",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "Chief's media on disk",
+              "elements": [
+                "create discovery → completed",
+                "/workspace/media/index.md · threads/089c5370….md · changes/submission:40e39217….md",
+                "items/0dfd01e2….png (sha256 fe0e9e68…, as uploaded) · .preview.jpg · .json",
+                "readFrom: /workspace/media/items/0dfd01e2….preview.jpg",
+                "Annual · $96/yr · \"Save 20%\" · Card declined · Pay $96"
+              ],
+              "actions": [
+                "create discovery",
+                "media_files sync",
+                "media_files view"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": null,
+        "setup": "The first ask on this stack failed after two views with \"Bounded model calls require text-only input\": the model call bound refused an image in a tool result. The fix (55745146) admits a tool result's inline image; the recorded run is after it.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 55745146"
+        }
+      },
+      {
+        "step": "media-leaves-the-disk-when-access-ends",
+        "title": "Restricting the thread removed its screenshot from the teammate's disk at the next sync; the change's screenshot stayed",
+        "who": "Marcus",
+        "given": "The same stack; the teammate's conversation listed six item files after a sync (both screenshots' file, preview and metadata)",
+        "when": "the founder stopped the thread inheriting project access (POST …/resources/<threadId>/access {private: true}, the request Settings → Access sends) and the teammate asked the same conversation to refresh and list the files",
+        "then": "Chief listed three files, the checkout's; on disk the plan picker's file, preview, metadata and threads/<threadId>.md were gone, index.md no longer named it, and the checkout row named only the change; a new conversation of the teammate held only the checkout; the conversation that had viewed the plan picker answered forbidden to a follow-up, because Studio had recorded the thread as its source",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "/workspace/media/items before and after",
+              "elements": [
+                "before: 0dfd01e2….json · .png · .preview.jpg · 8788a916….json · .png · .preview.jpg",
+                "access: private true → 200",
+                "after: 8788a916….json · .png · .preview.jpg",
+                "index.md: checkout row, change only · threads/ empty"
+              ],
+              "actions": [
+                "create discovery",
+                "message discovery/<invocationId>",
+                "media_files sync"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": "Studio has no thread-level access page, so the founder's signed-in browser sent the Access page's inheritance request for the thread resource. Once private, the founder's organization role no longer reached the thread, so the restore before the second run was a database edit.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 55745146"
+        }
       }
     ]
   }
