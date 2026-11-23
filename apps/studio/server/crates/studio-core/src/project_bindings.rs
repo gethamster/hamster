@@ -173,26 +173,27 @@ pub async fn telemetry_scope(
     )
 }
 
-/// The scope an application credential is issued under. A project with no binding keeps the
-/// scope it has from the instance, so connecting a repository later does not move it away
-/// from the credentials already writing there (`project_telemetry_scopes`).
-pub async fn issue_telemetry_scope(
+/// Keeps the scope an application credential was just issued under. A project with no
+/// binding keeps the scope it has from the instance, so connecting a repository later does
+/// not move it away from the credentials already writing there (`project_telemetry_scopes`).
+/// Call it only once Signals has issued the credential: a failed attempt keeps nothing.
+pub async fn keep_telemetry_scope(
     pool: &sqlx::PgPool,
-    organization: Uuid,
     project: Uuid,
-) -> AppResult<(String, String)> {
-    let (tenant, backend) = telemetry_scope(pool, organization, project).await?;
+    tenant: &str,
+    backend: &str,
+) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO project_telemetry_scopes(project_id,backend_tenant_id,backend_project_id)
          SELECT id,$2,$3 FROM projects WHERE id=$1 AND backend_project_id IS NULL
          ON CONFLICT DO NOTHING",
     )
     .bind(project)
-    .bind(&tenant)
-    .bind(&backend)
+    .bind(tenant)
+    .bind(backend)
     .execute(pool)
     .await?;
-    Ok((tenant, backend))
+    Ok(())
 }
 
 #[cfg(test)]

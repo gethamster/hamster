@@ -42,7 +42,7 @@ pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 fn check_ports() -> Result<()> {
     let ports = ports();
-    // The stack's own containers keep their ports while it is stopped.
+    // A killed stack's own containers can still hold their ports.
     let containers = [
         (ports.postgres, services::postgres()),
         (ports.rustfs, services::rustfs()),
@@ -621,6 +621,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     }
     let outcome = supervisor.wait()?;
     supervisor.shutdown();
+    stop_containers(slot());
     match outcome {
         Some((name, status)) => bail!(
             "{name} exited ({status}); stopped the stack. Its log is in {}",
@@ -671,10 +672,44 @@ pub fn reset(layout: &Layout) -> Result<()> {
 }
 
 /// Whether a slot's stack is up: its Studio or OpenShell gateway is listening.
-/// Its Postgres and RustFS containers keep running after the stack stops.
+/// Its containers stop with it, but a killed stack can leave them running.
 pub(super) fn running(slot: Slot) -> bool {
     let ports = slot.ports();
     [ports.studio, ports.gateway].into_iter().any(listening)
+}
+
+/// Stops the slot's supporting containers (Postgres, RustFS, identity, Our Git) so an
+/// idle slot holds no memory. Their data volumes stay; the next start restarts them.
+pub(super) fn stop_containers(slot: Slot) {
+    let filter = format!("label={}", slot.label());
+    let mut names: Vec<String> = services::docker(&["ps", "-q", "--filter", &filter])
+        .map(|ids| {
+            ids.lines()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    // The identity container carries its own label, not the slot's.
+    let identity = slot.container("identity");
+    if services::running(&identity) {
+        names.push(identity);
+    }
+    if names.is_empty() {
+        return;
+    }
+    eprintln!(
+        "[dev] stopping slot {}'s containers (their data is kept)",
+        slot.number()
+    );
+    let mut args = vec!["stop"];
+    args.extend(names.iter().map(String::as_str));
+    if let Err(error) = services::docker(&args) {
+        eprintln!(
+            "[dev] warning: could not stop slot {}'s containers: {error:#}",
+            slot.number()
+        );
+    }
 }
 
 /// Removes one slot's containers, volumes, sandboxes and private state (but `bin/`).

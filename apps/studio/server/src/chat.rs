@@ -109,6 +109,53 @@ pub struct Message {
     pub direct: bool,
     /// A message that mentions the app.
     pub mention: bool,
+    /// A message that mentions another person.
+    pub mentions_other: bool,
+}
+
+/// Words that only thank. A reply that is one of them, or only emoji, runs no turn. Agreement
+/// words such as "ok" or "yes" are left out: they can answer the agent's last question.
+const ACKS: [&str; 7] = [
+    "thanks",
+    "thank you",
+    "thx",
+    "ty",
+    "ta",
+    "cheers",
+    "thanks so much",
+];
+
+impl Message {
+    /// Tier 0: a reply that only acknowledges (rule 0.6), or that hands off to another person
+    /// without the app (rule 0.7), is kept out of the ask. A mention of the app always runs.
+    // ponytail: "no turn" only; the feature's shared history for these replies has no store yet.
+    pub(crate) fn runs_no_turn(&self) -> bool {
+        // A mention (rule 0.4) and a direct message (rule 0.3) always run.
+        if self.mention || self.direct {
+            return false;
+        }
+        if self.mentions_other {
+            return true;
+        }
+        // Slack writes emoji as `:name:`; a token with no letters or digits is emoji, unless it
+        // asks something ("?").
+        let emoji = |t: &str| {
+            (t.len() > 2 && t.starts_with(':') && t.ends_with(':'))
+                || !(t.chars().any(char::is_alphanumeric) || t.contains('?'))
+        };
+        let words: Vec<String> = self
+            .text
+            .split_whitespace()
+            .filter(|t| !emoji(t))
+            .map(|t| {
+                t.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .collect();
+        !self.text.trim().is_empty()
+            && words.len() <= 3
+            && (words.is_empty() || ACKS.contains(&words.join(" ").as_str()))
+    }
 }
 
 impl Provider {
@@ -377,7 +424,53 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::Provider;
+    use super::{Message, Provider};
+
+    #[test]
+    fn acks_and_handoffs_run_no_turn() {
+        let message = |text: &str, mention: bool, mentions_other: bool, direct: bool| Message {
+            user: "U1".into(),
+            conversation: "C1".into(),
+            thread: "1.1".into(),
+            in_thread: true,
+            text: text.into(),
+            direct,
+            mention,
+            mentions_other,
+        };
+        let reply = |text: &str, mention: bool, mentions_other: bool| {
+            message(text, mention, mentions_other, false)
+        };
+        for ack in [
+            "thanks!",
+            "Thank you",
+            "thanks so much",
+            ":+1:",
+            "👍",
+            "🙏 🙏",
+            "thx :pray:",
+        ] {
+            assert!(reply(ack, false, false).runs_no_turn(), "{ack}");
+        }
+        for ask in [
+            "ok",
+            "yes",
+            "sounds good",
+            "?",
+            "thanks, but why?",
+            "what is X?",
+            "",
+        ] {
+            assert!(!reply(ask, false, false).runs_no_turn(), "{ask}");
+        }
+        // A hand-off to another person runs no turn; a mention of the app always runs.
+        assert!(reply("<@U2> can you check this?", false, true).runs_no_turn());
+        assert!(!reply("thanks", true, false).runs_no_turn());
+        assert!(!reply("ask <@U2> too", true, true).runs_no_turn());
+        // In a direct message every reply runs, including a thank-you or another person's name.
+        assert!(!message("thanks", false, false, true).runs_no_turn());
+        assert!(!message("and what about <@U2>?", false, true, true).runs_no_turn());
+    }
 
     #[test]
     fn provider_names_round_trip() {

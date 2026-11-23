@@ -41,18 +41,36 @@ async function open(handoff, canManageAccess = true) {
   return { page, errors, sent, section: page.getByRole('region', { name: 'Incident hand-off', exact: true }) };
 }
 try {
+  // The hand-off is one row named for itself: its state, who turned it on and its controls, with the picker opened from it.
   const off = await open({ on: false, canManage: true });
   await off.section.getByText(/^Off\./).waitFor();
+  assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
+  assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker opens from the row');
+  await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
   await off.section.getByRole('combobox', { name: 'Agent connection' }).click();
   assert.equal(await off.page.getByRole('option', { name: 'Elsewhere' }).count(), 0, 'Only connections that reach this project are offered');
   await off.page.getByRole('option', { name: 'Incidents' }).click();
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
-  await off.section.getByText(/^Member, with the agent connection Incidents/).waitFor();
+  await off.section.getByText(/^On\. .*Turned on by Member with the agent connection Incidents, which ends on/).waitFor();
+  assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker closes once the hand-off is on');
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
-  await off.section.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
   await off.section.getByText(/^Off\./).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
+
+  const changing = await open(on);
+  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).click();
+  await changing.section.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await changing.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'Cancel closes the picker');
+  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).click();
+  await changing.section.getByRole('combobox', { name: 'Agent connection' }).click();
+  await changing.page.getByRole('option', { name: 'Incidents' }).click();
+  await changing.section.getByRole('button', { name: 'Use this connection', exact: true }).click();
+  await changing.section.getByRole('button', { name: 'Change connection', exact: true }).waitFor();
+  assert.deepEqual(changing.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
+  assert.deepEqual(changing.errors, []);
+  await changing.page.close();
 
   const starting = await open({ ...on, startWork: false });
   await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
