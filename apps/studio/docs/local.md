@@ -84,8 +84,10 @@ Configure optional Google or Hamster sign-in through the dedicated identity serv
 Current service URLs include `STUDIO_HARNESS_URL`, `STUDIO_RELEASES_URL`, and `STUDIO_SIGNALS_URL`. The retained Run adapter uses `STUDIO_HORDE_URL` and `hordeToken`; configure these only for an installation that still uses that integration. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
 Signals for a project with no backend connection uses the entry keyed
-`system-operations`, the installation's own Signals connection on standalone and
-hosted installs, when its `organizationId` is the project's organization: the Signals
+`system-operations`, the installation's own Signals connection, which the SRE
+standalone runtime and the hosted tenant manager write (an installation set up any
+other way has none unless an operator adds it), when its `organizationId` is the
+project's organization: the Signals
 project is the Studio project UUID under that entry's `tenantId`. Entries keyed by a
 project stay authoritative unless the project already issued a credential under the
 instance's scope, which Studio keeps (`project_telemetry_scopes`). Delivery, Releases
