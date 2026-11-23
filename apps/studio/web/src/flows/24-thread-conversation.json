@@ -997,5 +997,266 @@
       "then": "Marcus's read and his event show both images with links issued to him, and the body stores no link of Lena's",
       "falsifier": "The message carries Lena's own links, a recipient sees only a thread link, or someone without access gets a working link"
     }
-  ]
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "ask-on-the-thread",
+        "title": "message teammates with thread= stores the thread; the founder's read names it and the thread's conversation shows the message",
+        "who": "Marcus",
+        "given": "A thread seeded with the studio operator command, the teammate joined from a local session, and a proposal on it naming the teammate as decider",
+        "when": "the harness, as the teammate, sends message teammates/<founder>?key=<key>&thread=<threadId> with the question as body",
+        "then": "the receipt named the founder as notified with receiver webhook and a tellSender saying where it lands; the founder's read carried thread {threadId, title} and the note that the exchange shows on the thread; read threads/<threadId>/conversation listed \"Demo teammate messaged Local founder\" with the words; a send naming the thread to a member who cannot read it was refused with nothing sent",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "message teammates/<memberId>?thread=",
+              "elements": [
+                "recipients[0].receiver: webhook",
+                "thread: Retry flaky deliveries three times before failing",
+                "conversation: Demo teammate messaged Local founder"
+              ],
+              "actions": [
+                "message teammates/<memberId>?key=<key>&thread=<threadId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "setup": "The thread was seeded with the studio operator command, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "the-reply-stays-on-the-thread",
+        "title": "update messages/<messageId> sends the reply on the same thread; Studio shows it as a bubble on each person's own side",
+        "who": "Lena",
+        "given": "The teammate's question waits for the founder and names the thread",
+        "when": "the harness, as the founder, sends update messages/<messageId>?key=<key> with the reply",
+        "then": "the conversation listed \"Local founder replied to Demo teammate\"; in Studio the founder saw her reply on the right and the question on the left, and the teammate, signed in separately, saw the opposite; the teammate's receiver got one message.updated naming the thread and no second thread.activity for it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update messages/<messageId>",
+              "elements": [
+                "conversation: Local founder replied to Demo teammate",
+                "teammate receiver: message.updated received, on the thread “Retry flaky deliveries three times before failing”"
+              ],
+              "actions": [
+                "update messages/<messageId>?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "Screenshots of both sides, light, dark and phone width, are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "the-revision-answers-the-exchange",
+        "title": "update knowledge/<documentId> with respondsTo revises the founder's own proposal; the thread shows v1 → v2 answering the teammate",
+        "who": "Lena",
+        "given": "The founder wrote the proposal's current text and the teammate's question is on the thread",
+        "when": "the harness, as the founder, sends update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId> with the new text",
+        "then": "the proposal stayed proposed with a new revision; the receipt carried respondsTo {kind message, by Demo teammate} and onThread true; the conversation listed \"Local founder revised the proposal “Retry a delivery three times”: v1 → v2, answering Demo teammate\" with \"4 lines added, 3 removed; changed: title, Decision\"; the teammate's accept at the first revision was refused with conflict",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update knowledge/<documentId>?respondsTo=",
+              "elements": [
+                "respondsTo: message by Demo teammate",
+                "changed: title, Decision",
+                "accept at v1: conflict"
+              ],
+              "actions": [
+                "update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "followers-hear-of-it",
+        "title": "Each local webhook receiver got thread.activity for the other person's actions and none for its own",
+        "who": "Marcus",
+        "given": "Both members had a Studio webhook to a local receiver; thread.activity was added to both by the backfill for webhooks saved before it existed",
+        "when": "the founder replied, revised, added an image, raised a change and asked for a review, and the teammate joined, asked and commented",
+        "then": "the teammate's receiver got proposal, revision, change, review_requested, media and comment events, each with its summary and the thread's link, and message.updated for the two messages to it; the founder's got joined and two comment events and message.updated for the question; neither got an event for its own action",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "thread.activity",
+              "elements": [
+                "teammate: revision · proposal · change · review_requested · media · comment",
+                "founder: joined · comment · comment",
+                "own actions: none"
+              ],
+              "actions": [
+                "update webhook?url=<receiver>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "Arrival order at a receiver can differ from the order things happened: each event carries its own time.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "comment-on-the-proposal",
+        "title": "create knowledge/<documentId>/comments shows on the document and the thread; the proposal still waits on its named decider",
+        "who": "Marcus",
+        "given": "The revised proposal names the teammate as its decider",
+        "when": "the harness, as the teammate, sends create knowledge/<documentId>/comments?key=<key> with the comment",
+        "then": "read knowledge/<documentId> carried the comment in discussion and waitingOn {everyApprover false, members [Demo teammate]}; the thread showed the comment and the founder's receiver got it as for them",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create knowledge/<documentId>/comments",
+              "elements": [
+                "discussion: Demo teammate commented on the proposal",
+                "waitingOn: Demo teammate"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/comments?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "ask-for-a-review",
+        "title": "create changes/<changeId>/reviewers names the teammate; the change lists the reviewer and its discussion",
+        "who": "Lena",
+        "given": "The founder pushed a branch to the stack's Our Git and raised it on the thread",
+        "when": "the harness, as the founder, sends create changes/<changeId>/reviewers?key=<key>&member=<teammate> with a note",
+        "then": "the teammate's receiver got review_requested with the note and a reviewWith call; read changes/<changeId> as the teammate listed reviewers [Demo teammate, asked by Local founder] and the discussion; the receipt said asking grants nothing",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create changes/<changeId>/reviewers",
+              "elements": [
+                "reviewers: Demo teammate, asked by Local founder",
+                "note: Asking for a review grants nothing: approving still needs Merge Git."
+              ],
+              "actions": [
+                "create changes/<changeId>/reviewers?key=<key>&member=<memberId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "setup": "The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "take-someone-off-the-thread",
+        "title": "Remove in Studio's People group records the removal and ends the teammate's following",
+        "who": "Lena",
+        "given": "The teammate was on the thread's people list from joining",
+        "when": "the founder, signed in to Studio in a real browser, pressed Remove beside the teammate in People",
+        "then": "the timeline showed \"Local founder removed Demo teammate from the thread\"; People listed the teammate only by their local session; the owner had no Remove; the teammate still read the thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Studio People",
+              "elements": [
+                "Remove beside Demo teammate, none beside the owner",
+                "Local founder removed Demo teammate from the thread"
+              ],
+              "actions": [
+                "Remove"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in a real browser on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "images-go-with-the-message",
+        "title": "A message with media= and the sender's own link in its words stores the image by id; the teammate's read shows it with links issued to them",
+        "who": "Lena",
+        "given": "The founder added a screenshot to the thread as media",
+        "when": "the harness, as the founder, sends message teammates/<teammate>?key=<key>&thread=<threadId>&media=<mediaId> with the founder's own preview link in the words",
+        "then": "the stored message held the media id and no link; the teammate's read carried media [{caption, access true, url, previewUrl}] with links different from the founder's, and the words with the image inline as the teammate's own preview, which loaded as image/jpeg; the teammate's message.updated summary ended with the preview link",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "message teammates/<memberId>?media=",
+              "elements": [
+                "media[0].access: true",
+                "previewUrl issued to the teammate",
+                "stored body: [media:<id>]"
+              ],
+              "actions": [
+                "message teammates/<memberId>?key=<key>&thread=<threadId>&media=<mediaId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "How claude.ai, Grok and the Slack bridge render the links was not exercised: they cannot reach a local stack, so that waits for the change on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      }
+    ]
+  }
 }
