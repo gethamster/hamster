@@ -353,7 +353,7 @@
     {
       "id": "a-thread-is-a-thread",
       "label": "No thread types",
-      "title": "A thread is a thread: no types, no type filter",
+      "title": "A thread is a thread: no types, no type filter, threads only",
       "who": "Priya",
       "screens": [
         {
@@ -375,17 +375,17 @@
               {
                 "id": "t3",
                 "title": "Grow checkout conversion this quarter",
-                "description": "Stored as a goal before thread types were removed",
+                "description": "Stored as a goal thread before thread types were removed",
                 "status": "No action needed"
               }
             ]
           }
         }
       ],
-      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed",
+      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, and goal, initiative and measure records in Knowledge",
       "when": "Priya opens Studio's threads page and her bot reads the threads",
-      "then": "every thread is listed the same way, with no type label, Type filter or Type grouping; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
-      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a read still carries a type or parents, or a thread stored with a type fails to open"
+      "then": "every thread is listed the same way, with no type label, Type filter or Type grouping, and no goal, initiative or measure record appears among them; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
+      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
     },
     {
       "id": "the-thread-shows-what-it-produced",
