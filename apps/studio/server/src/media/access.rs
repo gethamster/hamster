@@ -328,7 +328,22 @@ pub(super) async fn with_change_thread(
     )
     .await?
     {
-        return Err(AppError::Forbidden);
+        // A target the actor cannot see is not found; one they read but may not comment on
+        // is forbidden.
+        let readable = allows(
+            state,
+            actor,
+            item.org,
+            item.project,
+            &target.target,
+            Access::Read,
+        )
+        .await?;
+        return Err(if readable {
+            AppError::Forbidden
+        } else {
+            AppError::NotFound
+        });
     }
     if let Some(pair) = &target.pair {
         kind::pair(pair)?;
