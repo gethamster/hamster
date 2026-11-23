@@ -246,6 +246,14 @@ fn every_event_is_listed_for_webhook_delivery() {
         json!(["requested", "accepted", "rejected", "withdrawn"])
     );
     assert!(decision["payloadSchema"]["properties"]["proposedBy"].is_object());
+    let setup = &listed["events"][4];
+    assert!(
+        setup["payloadSchema"]["properties"]["step"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(crate::system_mcp::setup::SIGNALS_HANDOFF)),
+        "{setup}"
+    );
     // The public argument is the path's documentId; the read takes it as id.
     let offer = offer(DECISION_REQUESTED).unwrap();
     assert_eq!((offer.argument, offer.args_key), ("documentId", "id"));
