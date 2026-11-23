@@ -2025,6 +2025,76 @@ CREATE TABLE public.mcp_feedback (
 );
 
 --
+-- Name: media; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    uploader_id uuid NOT NULL,
+    kind text NOT NULL,
+    media_type text NOT NULL,
+    size bigint NOT NULL,
+    sha256 text NOT NULL,
+    width bigint,
+    height bigint,
+    caption text NOT NULL,
+    object jsonb,
+    preview_object jsonb,
+    poster_id uuid,
+    state text DEFAULT 'uploading'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    ready_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    deleted_at timestamp with time zone,
+    swept_at timestamp with time zone,
+    CONSTRAINT media_caption_check CHECK (((char_length(caption) >= 1) AND (char_length(caption) <= 200))),
+    CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)))),
+    CONSTRAINT media_check1 CHECK (((state <> 'ready'::text) OR ((object IS NOT NULL) AND (ready_at IS NOT NULL)))),
+    CONSTRAINT media_check2 CHECK (((state = 'deleted'::text) = (deleted_at IS NOT NULL))),
+    CONSTRAINT media_check3 CHECK (((swept_at IS NULL) OR (state = 'deleted'::text))),
+    CONSTRAINT media_check4 CHECK (((poster_id IS NULL) OR (poster_id <> id))),
+    CONSTRAINT media_height_check CHECK (((height >= 1) AND (height <= 8000))),
+    CONSTRAINT media_kind_check CHECK ((kind = ANY (ARRAY['image'::text, 'video'::text]))),
+    CONSTRAINT media_media_type_check CHECK ((media_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text, 'video/mp4'::text, 'video/webm'::text]))),
+    CONSTRAINT media_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT media_size_check CHECK ((size >= 1)),
+    CONSTRAINT media_state_check CHECK ((state = ANY (ARRAY['uploading'::text, 'ready'::text, 'deleted'::text]))),
+    CONSTRAINT media_width_check CHECK (((width >= 1) AND (width <= 8000)))
+);
+
+--
+-- Name: media_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_attachments (
+    id uuid NOT NULL,
+    media_id uuid NOT NULL,
+    target_kind text NOT NULL,
+    target_id text NOT NULL,
+    side text,
+    pair text,
+    source text NOT NULL,
+    generation bigint,
+    walkthrough_index bigint,
+    head_sha text,
+    attached_by uuid NOT NULL,
+    attached_at timestamp with time zone DEFAULT now() NOT NULL,
+    removed_by uuid,
+    removed_at timestamp with time zone,
+    CONSTRAINT media_attachments_check CHECK (((removed_at IS NULL) = (removed_by IS NULL))),
+    CONSTRAINT media_attachments_check1 CHECK (((head_sha IS NULL) OR (target_kind = 'change'::text))),
+    CONSTRAINT media_attachments_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)),
+    CONSTRAINT media_attachments_pair_check CHECK ((pair ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)),
+    CONSTRAINT media_attachments_side_check CHECK ((side = ANY (ARRAY['before'::text, 'after'::text]))),
+    CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text]))),
+    CONSTRAINT media_attachments_target_id_check CHECK (((octet_length(target_id) >= 1) AND (octet_length(target_id) <= 128))),
+    CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text]))),
+    CONSTRAINT media_attachments_walkthrough_index_check CHECK (((walkthrough_index >= 0) AND (walkthrough_index <= 7)))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4622,6 +4692,20 @@ ALTER TABLE ONLY public.mcp_feedback
     ADD CONSTRAINT mcp_feedback_pkey PRIMARY KEY (id);
 
 --
+-- Name: media_attachments media_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_pkey PRIMARY KEY (id);
+
+--
+-- Name: media media_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5851,6 +5935,30 @@ CREATE INDEX mcp_event_subscriptions_grant ON public.mcp_event_subscriptions USI
 --
 
 CREATE INDEX mcp_feedback_actor_recent ON public.mcp_feedback USING btree (actor_id, created_at);
+
+--
+-- Name: media_attachments_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX media_attachments_live ON public.media_attachments USING btree (media_id, target_kind, target_id) WHERE (removed_at IS NULL);
+
+--
+-- Name: media_attachments_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_attachments_target ON public.media_attachments USING btree (target_kind, target_id, attached_at, id) WHERE (removed_at IS NULL);
+
+--
+-- Name: media_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_expiry ON public.media USING btree (expires_at) WHERE ((expires_at IS NOT NULL) AND (state <> 'deleted'::text));
+
+--
+-- Name: media_unswept; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_unswept ON public.media USING btree (deleted_at) WHERE ((state = 'deleted'::text) AND (swept_at IS NULL));
 
 --
 -- Name: memory_dream_runs_one_active; Type: INDEX; Schema: public; Owner: -
@@ -7544,6 +7652,55 @@ ALTER TABLE ONLY public.mcp_feedback
 
 ALTER TABLE ONLY public.mcp_feedback
     ADD CONSTRAINT mcp_feedback_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: media_attachments media_attachments_attached_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_attached_by_fkey FOREIGN KEY (attached_by) REFERENCES public.users(id);
+
+--
+-- Name: media_attachments media_attachments_media_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_media_id_fkey FOREIGN KEY (media_id) REFERENCES public.media(id);
+
+--
+-- Name: media_attachments media_attachments_removed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_removed_by_fkey FOREIGN KEY (removed_by) REFERENCES public.users(id);
+
+--
+-- Name: media media_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: media media_poster_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_poster_id_fkey FOREIGN KEY (poster_id) REFERENCES public.media(id);
+
+--
+-- Name: media media_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: media media_uploader_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_uploader_id_fkey FOREIGN KEY (uploader_id) REFERENCES public.users(id);
 
 --
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

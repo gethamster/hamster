@@ -329,6 +329,8 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    // Media nobody attached, and the stored files of deleted media.
+    let media_sweep = tokio::spawn(crate::media::run(state.clone()));
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Every legacy coding sign-in becomes a provider connection before readers rely on it.
@@ -413,6 +415,7 @@ async fn serve() -> anyhow::Result<()> {
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();
+    media_sweep.abort();
     github_rotation.abort();
     github_devices.abort();
     source_merges.abort();

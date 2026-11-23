@@ -16,7 +16,7 @@ mod git;
 mod imports;
 mod merge;
 pub use merge::run;
-mod changes;
+pub(crate) mod changes;
 pub(crate) mod github;
 mod github_observer;
 mod our_git;

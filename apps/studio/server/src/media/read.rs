@@ -1,0 +1,222 @@
+//! Reading an item: the access rule, its bytes, and the signed-in session routes.
+use super::{Item, Kind, State, access, item};
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    error::{AppError, AppResult},
+    knowledge_files::Storage,
+};
+use axum::{
+    Router,
+    body::Body,
+    extract::{Path, State as Extract},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use uuid::Uuid;
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/media/{id}", get(original))
+        .route("/api/v1/media/{id}/preview", get(preview))
+}
+
+/// Which bytes of an item to serve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rendition {
+    /// The uploaded file.
+    Original,
+    /// An image's JPEG preview, or a video's poster's preview.
+    Preview,
+}
+
+/// Bytes to serve, with their type.
+pub(crate) struct Served {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) media_type: &'static str,
+}
+
+/// The `ready` item, when `actor` may see it: anyone who can read at least one target it is
+/// attached to, or its uploader while it has no attachment. Otherwise `NotFound`.
+pub(crate) async fn readable(state: &AppState, actor: Uuid, media: Uuid) -> AppResult<Item> {
+    let item = item(state, media).await?;
+    if item.state != State::Ready || !access::can_read(state, actor, &item).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(item)
+}
+
+/// The bytes of `rendition` of `media`, for a member who may see it (see [`readable`]).
+pub(crate) async fn read(
+    state: &AppState,
+    actor: Uuid,
+    media: Uuid,
+    rendition: Rendition,
+) -> AppResult<Served> {
+    let item = readable(state, actor, media).await?;
+    let (object, media_type) = match (rendition, item.kind) {
+        (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),
+        (Rendition::Preview, Kind::Image) => (item.preview_object.clone(), "image/jpeg"),
+        (Rendition::Preview, Kind::Video) => {
+            // The poster is the video's own still: it is shown under the video's access.
+            let poster = match item.poster {
+                Some(poster) => Some(super::item(state, poster).await?),
+                None => None,
+            };
+            let object = poster
+                .filter(|poster| poster.state == State::Ready)
+                .and_then(|poster| poster.preview_object);
+            (object, "image/jpeg")
+        }
+    };
+    let object = object.ok_or(AppError::NotFound)?;
+    let bytes = Storage::configured()?
+        .read(&object)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%media, %error, "A media file can't be read");
+            match error {
+                AppError::Unavailable(_) => {
+                    AppError::Unavailable("Studio could not read the media item. Try again.".into())
+                }
+                other => other,
+            }
+        })?;
+    Ok(Served { bytes, media_type })
+}
+
+async fn original(
+    Extract(state): Extract<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve(&state, user.user_id, id, Rendition::Original, &headers).await
+}
+
+async fn preview(
+    Extract(state): Extract<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve(&state, user.user_id, id, Rendition::Preview, &headers).await
+}
+
+async fn serve(
+    state: &AppState,
+    actor: Uuid,
+    media: Uuid,
+    rendition: Rendition,
+    request: &HeaderMap,
+) -> AppResult<Response> {
+    let served = read(state, actor, media, rendition).await?;
+    let total = served.bytes.len();
+    let range = request
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| byte_range(value, total));
+    let mut response = match range {
+        Some(Some(Ok((start, end)))) => {
+            let mut response = (
+                StatusCode::PARTIAL_CONTENT,
+                Body::from(served.bytes[start..=end].to_vec()),
+            )
+                .into_response();
+            response.headers_mut().insert(
+                header::CONTENT_RANGE,
+                header_value(&format!("bytes {start}-{end}/{total}"))?,
+            );
+            response
+        }
+        Some(Some(Err(()))) => {
+            let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            response.headers_mut().insert(
+                header::CONTENT_RANGE,
+                header_value(&format!("bytes */{total}"))?,
+            );
+            return Ok(response);
+        }
+        // No range, or one this route does not serve (several ranges): the whole file.
+        _ => served.bytes.into_response(),
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(served.media_type),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("inline"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    Ok(response)
+}
+
+fn header_value(value: &str) -> AppResult<HeaderValue> {
+    HeaderValue::from_str(value).map_err(|error| anyhow::Error::from(error).into())
+}
+
+/// One `bytes=` range of a `total`-byte file, as inclusive offsets. None for a header this
+/// route does not serve (another unit, several ranges, or malformed), which gets the whole
+/// file; `Err` for a range that starts past the end.
+fn byte_range(header: &str, total: usize) -> Option<Result<(usize, usize), ()>> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    let (start, end) = (start.trim(), end.trim());
+    let range = match (start.is_empty(), end.is_empty()) {
+        (true, true) => return None,
+        // The last `end` bytes.
+        (true, false) => {
+            let suffix: usize = end.parse().ok()?;
+            if suffix == 0 || total == 0 {
+                return Some(Err(()));
+            }
+            (total.saturating_sub(suffix), total - 1)
+        }
+        (false, _) => {
+            let start: usize = start.parse().ok()?;
+            let end = if end.is_empty() {
+                total.saturating_sub(1)
+            } else {
+                end.parse::<usize>().ok()?.min(total.saturating_sub(1))
+            };
+            if start >= total || end < start {
+                return Some(Err(()));
+            }
+            (start, end)
+        }
+    };
+    Some(Ok(range))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_range;
+
+    #[test]
+    fn single_byte_ranges_are_served_and_others_get_the_whole_file() {
+        assert_eq!(byte_range("bytes=0-99", 1000), Some(Ok((0, 99))));
+        assert_eq!(byte_range("bytes=900-", 1000), Some(Ok((900, 999))));
+        assert_eq!(byte_range("bytes=-100", 1000), Some(Ok((900, 999))));
+        assert_eq!(byte_range("bytes=990-5000", 1000), Some(Ok((990, 999))));
+        assert_eq!(byte_range("bytes=-5000", 1000), Some(Ok((0, 999))));
+        assert_eq!(byte_range("bytes=1000-", 1000), Some(Err(())));
+        assert_eq!(byte_range("bytes=5-4", 1000), Some(Err(())));
+        assert_eq!(byte_range("bytes=0-1,5-6", 1000), None);
+        assert_eq!(byte_range("items=0-1", 1000), None);
+        assert_eq!(byte_range("bytes=x-1", 1000), None);
+    }
+}

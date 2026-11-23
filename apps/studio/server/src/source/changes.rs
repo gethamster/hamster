@@ -379,6 +379,25 @@ async fn detail_as(
     Ok(access.apply(value))
 }
 
+/// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
+/// to a change is served on this answer. An unknown or malformed id is not readable.
+pub(crate) async fn readable(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: &str,
+) -> AppResult<bool> {
+    let Ok(id) = ChangeId::parse(id) else {
+        return Ok(false);
+    };
+    match require_change(state, actor, org, project, &id).await {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 async fn require_change(
     state: &AppState,
     actor: Uuid,

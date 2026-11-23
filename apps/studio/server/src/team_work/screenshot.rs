@@ -32,7 +32,7 @@ const ITEMS: u64 = 8;
 const CAPTION: usize = 200;
 const SIDES: [&str; 2] = ["before", "after"];
 
-mod jpeg;
+pub(crate) mod jpeg;
 mod pull_request;
 pub(super) use pull_request::publish;
 
