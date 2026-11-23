@@ -23,7 +23,7 @@ Services retain separate authority, credentials, and state. A thread connects th
 
 Run the affected component's existing checks. `./scripts/check.sh` exposes the aggregate repository checks; Studio and the native agent also have checks under their application directories. The root Cargo workspace contains `packages/system` and shared identity code, while application manifests keep their own dependency locks.
 
-Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To also share compiled dependencies across checkouts within a fixed disk budget, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md).
+Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To cap the compile cache and speed up rebuilds of one checkout, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md); it does not share dependencies between checkouts.
 
 For application development, follow [Studio's local guide](apps/studio/docs/local.md)
 and the [native agent guide](apps/agent/README.md). Foundry push setup is in

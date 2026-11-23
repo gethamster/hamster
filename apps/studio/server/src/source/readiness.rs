@@ -527,9 +527,11 @@ pub(crate) const NOT_LINKED: &str = "This member has no GitHub account linked. \
 const DONE_STEP: &str = "Setup is finished. If the person asked for work, start it with create discovery; otherwise tell them they can deliver now and ask what to build, and never start a practice delivery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and forget that fact with update memory/<factId>/removal only after create discovery accepted it; if it failed, keep the fact and tell the person.";
 /// A thread can start before setup, so `ready` stays true. Every thread needs the member's
 /// coding subscription to do work, and a thread checks out project repositories only when
-/// its work needs them, so repositories hold back only work that needs one.
+/// its work needs them. A code change with no repository selected waits. Notify an admin,
+/// or a member who can merge Git, to create the Our Git repository. Only work that needs
+/// no repository starts with none.
 const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding subscription cannot run yet. It tells the person what is missing, then continues on its own once the subscription connects.";
-const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
+const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository, including a README edit, needs one selected. Work that needs no repository can start without one.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// The project has code connected. Explain the member's coding-session setup separately.
 const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is connected. Connecting their coding subscription lets Supabuild run coding sessions for them. Reuse a subscription they already connected or named.";
@@ -622,7 +624,12 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
         if super::create::available() {
             next.push_str(&without_github(url, admin, manages));
         }
-        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
+        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. ");
+        if super::create::available() {
+            next.push_str("An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
+        } else {
+            next.push_str("If the person chooses to connect the configured repository source, ");
+        }
         next.push_str(&source_next(readiness, admin, manages, url, hosted));
     }
     if optional_mention {
@@ -643,9 +650,9 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
-/// GitHub is one way to connect code, not a requirement: what a team without it does. An
-/// organization admin's agent can create the repository itself; importing one stays in
-/// Settings, where the person enters the access token.
+/// GitHub is one way to connect code, not a requirement. A missing Our Git repository
+/// blocks delivery that needs one. Notify an admin, or a member who can merge Git, to
+/// create it. Do not create it as part of the delivery.
 fn without_github(url: &str, admin: bool, manages: bool) -> String {
     if manages {
         // Exports stay with an organization admin, so only an admin's agent offers one.
@@ -655,11 +662,11 @@ fn without_github(url: &str, admin: bool, manages: bool) -> String {
             ""
         };
         return format!(
-            " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account. Offer to create a repository in Our Git: ask for a name, then call create source/our-git/repositories?key=<key> with the name as body. It adds a first commit and selects the repository, then read source.{export} To import an existing repository from GitLab, Bitbucket, Gitea or another Git host instead, the person uses Supabuild at {url} with its HTTPS address and an access token. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+            " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account, and can deliver without connecting a git provider. When no repository is selected, do not start a delivery that needs one. Read teammates?grantors=git_merge, offer to message an admin or a member who can merge Git changes in this project, and send it with message teammates/<memberId> only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. The request is that they create the Our Git repository. A name is required and the base branch is main unless they name another. They can create it on the project's Source page, or with create source/our-git/repositories?key=<key> (the name as body, and &branch=<branch> only when they named one). Do not invent a name, do not create it as part of this delivery, and do not send the person to connect GitHub.{export} Importing a repository from another Git host stays on the project's Source page at {url}. Never ask for an access token in chat, and never tell a person to create a GitHub account for this."
         );
     }
     format!(
-        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account: an admin of this instance can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token, in Supabuild at {url}. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account, and can deliver without connecting a git provider. This member cannot create the repository. Do not start a delivery that needs one. Read teammates?grantors=git_merge, offer to message an admin or a member who can merge Git changes in the project (a Contributor or an Admin), and send it with message teammates/<memberId> only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook. They create the Our Git repository on the project's Source page at {url}. A name is required and the base branch is main unless they name another. Do not describe that as connecting an external git provider, and do not tell the person to connect GitHub or create a GitHub account."
     )
 }
 
@@ -984,6 +991,20 @@ mod tests {
                 && !next.contains("ask which ones"),
             "{next}"
         );
+        if super::super::create::available() {
+            assert!(
+                next.contains("message teammates/<memberId>")
+                    && next.contains("Do not ask them to set up a webhook")
+                    && next.contains("do not start a delivery that needs one")
+                    && !next.contains("gh repo create"),
+                "{next}"
+            );
+        } else {
+            assert!(
+                !next.contains("Our Git") && !next.contains("message teammates"),
+                "{next}"
+            );
+        }
         assert!(!next.contains(OWN_SUBSCRIPTION_ONLY), "{next}");
         // An unopened or expired connect link gets its own step, not the install-first one.
         for link in ["unopened", "expired"] {

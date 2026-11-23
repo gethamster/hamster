@@ -644,7 +644,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::source_export::OUR_GIT_CREATE,
             object(
-                json!({"operationId":key(),"body":text()}),
+                json!({"operationId":key(),"body":text(),"branch":{"type":"string","minLength":1,"maxLength":255}}),
                 &["operationId", "body"],
             ),
         ),

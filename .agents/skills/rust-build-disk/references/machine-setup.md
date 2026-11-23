@@ -1,8 +1,8 @@
 # Machine setup
 
 One-time configuration for a contributor machine that runs parallel Rust
-checkouts. Paths below use macOS defaults; adjust the pool location, slot count,
-and cache size to the machine's disk budget and record the chosen values.
+checkouts. Paths below use macOS defaults; adjust the cache size to the machine's
+disk budget and record the chosen value.
 
 ## Cargo
 
@@ -20,39 +20,22 @@ settings. To apply them to other projects too, copy its `[build]` and
 
 ## sccache
 
-Write the size cap and slot pool to the sccache config file
+Write the size cap to the sccache config file
 (`~/Library/Application Support/Mozilla.sccache/config` on macOS,
-`~/.config/sccache/config` on Linux). Each slot root needs a trailing slash.
+`~/.config/sccache/config` on Linux):
 
 ```toml
-basedirs = [
-  "/Users/<you>/dev/slots/1/",
-  "/Users/<you>/dev/slots/2/",
-  # one entry per slot
-]
-
 [cache.disk]
 size = 32212254720  # 30 GiB
 ```
 
-Create the pool directory, then restart the server so it reads the config:
+Restart the server so it reads the config, and check the cap:
 
 ```sh
-mkdir -p ~/dev/slots
 sccache --stop-server; sccache --start-server
-sccache --show-stats | grep -E 'Base directories|Max cache size'
+sccache --show-stats | grep 'Max cache size'
 ```
 
-## Verify sharing
-
-Build the same project in two slots and compare:
-
-```sh
-sccache --zero-stats
-(cd ~/dev/slots/2 && cargo build)
-sccache --show-stats | grep -E '^Cache (hits|misses) '
-```
-
-Most dependency compilations of the second build should be cache hits. A build
-whose checkout or `CARGO_TARGET_DIR` lies outside the listed slots misses every
-dependency, which is the expected sign of a checkout placed outside the pool.
+The cache does not share Rust dependencies between checkouts: it keys on
+absolute paths, and `basedirs` gave no cross-checkout Rust hits on sccache 0.19.
+It saves rebuilds of one checkout at the same path.
