@@ -19,6 +19,13 @@ const attachmentsOf = (value) => {
     throw Error("Invalid attachments");
   return value.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size }));
 };
+/** The media items a sent message refers to (`media/composer.rs`), as ids.
+ * @param {any} value */
+const mediaIdsOf = (value) => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 8 || !value.every(identifier)) throw Error("Invalid media");
+  return [...value];
+};
 
 /** The original command of a message Chief did not receive; resending it unchanged
  * (same operation ID) retries the delivery.
@@ -67,11 +74,12 @@ export function decodeConversations(raw) {
         throw Error("Invalid object");
       const messages = node.messages.map((/** @type {any} */ message) => {
         const attachments = message ? attachmentsOf(message.attachments) : undefined;
+        const mediaIds = message ? mediaIdsOf(message.mediaIds) : undefined;
         if (
           !message ||
           !identifier(message.author) ||
           !text(message.text) ||
-          (!message.text.trim() && !attachments?.length)
+          (!message.text.trim() && !attachments?.length && !mediaIds?.length)
         )
           throw Error("Invalid message");
         /** @type {ConversationMessage} */
@@ -83,6 +91,7 @@ export function decodeConversations(raw) {
           }
         }
         if (attachments?.length) result.attachments = attachments;
+        if (mediaIds?.length) result.mediaIds = mediaIds;
         const undelivered = undeliveredOf(message.undelivered);
         if (undelivered) result.undelivered = undelivered;
         return result;
@@ -181,10 +190,10 @@ function resourceSpecs(item) {
 }
 /** A server thread message keeps its identity, author id and time (for keys,
  * alignment and order), the operation ID that stored it (for its sender's pending copy),
- * its forwarding address (for the "From …" link) and its files.
+ * its forwarding address (for the "From …" link), its files and the media it refers to.
  * @param {ConversationMessage} message
  * @returns {ConversationMessage} */
-function workflowMessage({ id, authorId, author, text, at, operationId, sourceId, destinationId, deliveryId, attachments, undelivered }) {
+function workflowMessage({ id, authorId, author, text, at, operationId, sourceId, destinationId, deliveryId, attachments, mediaIds, undelivered }) {
   return {
     ...(id ? { id } : {}),
     ...(authorId ? { authorId } : {}),
@@ -194,6 +203,7 @@ function workflowMessage({ id, authorId, author, text, at, operationId, sourceId
     ...(operationId ? { operationId } : {}),
     ...(sourceId && destinationId && deliveryId ? { sourceId, destinationId, deliveryId } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(mediaIds?.length ? { mediaIds } : {}),
     ...(undelivered ? { undelivered } : {}),
   };
 }

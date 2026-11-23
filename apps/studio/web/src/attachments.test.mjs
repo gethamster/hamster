@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, keptFiles, readyFiles } from "./attachments.mjs";
+import { MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isMediaUpload, keptFiles, mediaLimitError, readyFiles } from "./attachments.mjs";
 import { decodeConversations, reconcileConversations } from "./conversations.mjs";
 
 const MB = 1024 * 1024;
@@ -72,4 +72,36 @@ test("kept files that are not well-formed references are ignored", () => {
   assert.deepEqual(keptFiles([file, { id: "up-2", name: "x" }]), []);
   assert.deepEqual(keptFiles([{ ...file, size: "5" }]), []);
   assert.deepEqual(keptFiles(Array.from({ length: 9 }, (_, index) => ({ ...file, id: `up-${index}` }))), []);
+});
+
+test("images and MP4 or WebM videos go up as thread media, within the media limits", () => {
+  assert.ok(isMediaUpload("image/png") && isMediaUpload("video/mp4") && isMediaUpload("video/webm"));
+  assert.ok(!isMediaUpload("application/pdf") && !isMediaUpload("video/quicktime") && !isMediaUpload("image/svg+xml"));
+  assert.equal(mediaLimitError("a.png", "image/png", 10 * 1024 * 1024), null);
+  assert.match(mediaLimitError("a.png", "image/png", 10 * 1024 * 1024 + 1), /at most 10 MB/);
+  assert.equal(mediaLimitError("v.mp4", "video/mp4", 50 * 1024 * 1024), null);
+  assert.match(mediaLimitError("v.mp4", "video/mp4", 50 * 1024 * 1024 + 1), /at most 50 MB/);
+});
+
+test("a media chip stays marked as media when it is sent or kept with a draft", () => {
+  const chips = [{ status: "ready", id: "m", name: "shot.png", mediaType: "image/png", size: 5_000_000, media: true }];
+  assert.deepEqual(readyFiles(chips), [{ id: "m", name: "shot.png", mediaType: "image/png", size: 5_000_000, media: true }]);
+  assert.deepEqual(keptFiles(readyFiles(chips)), readyFiles(chips));
+  assert.deepEqual(keptFiles([{ id: "m", name: "x", mediaType: "image/png", size: 1, media: "yes" }]), []);
+});
+
+test("thread messages keep the media they refer to, and a message of media alone may be empty", () => {
+  const item = {
+    id: "work", title: "Calculator", brief: "Maths",
+    records: { artifacts: [], prototypes: [], approvals: [], releases: [] }, jobs: { artifacts: [] },
+    messages: [{ id: "m1", author: "Ada", text: "", mediaIds: ["md-1", "md-2"] }, { id: "m2", author: "Ada", text: "Hi" }],
+  };
+  const graph = reconcileConversations([], [item]);
+  const root = graph.find(node => node.id === "work");
+  assert.deepEqual(root.messages[0].mediaIds, ["md-1", "md-2"]);
+  assert.equal(root.messages[1].mediaIds, undefined);
+  assert.deepEqual(decodeConversations(JSON.stringify(graph)).find(node => node.id === "work").messages[0].mediaIds, ["md-1", "md-2"]);
+  const malformed = structuredClone(graph);
+  malformed.find(node => node.id === "work").messages[0].mediaIds = [7];
+  assert.equal(decodeConversations(malformed), null);
 });

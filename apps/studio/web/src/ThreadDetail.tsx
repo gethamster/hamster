@@ -11,7 +11,8 @@ import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
 import { walkthroughs } from "./walkthrough-line.mjs";
-import { WalkthroughLine } from "./WalkthroughLine";
+import { MediaCard } from "./MediaCard";
+import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard } from "./media-card.mjs";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { pendingBubbles, reservationName } from "./message-outbox.mjs";
@@ -172,12 +173,20 @@ export function Detail({
     : [];
   const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
     .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
-  // Each sandbox's walkthrough sits at its newest item's time, like the start images.
-  const screenshots = conversation.id === thread.id
-    ? walkthroughs(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.screenshots)
-    : [];
-  const screenshotsAt = (index: number) => screenshots.filter(placed => placed.index === index)
-    .map(placed => <WalkthroughLine key={placed.walkthrough.key} walkthrough={placed.walkthrough} />);
+  // The thread's media sit at their attach time, one card per person's burst or walkthrough generation; items a
+  // message refers to show under that message. Walkthroughs from the older record show the same way.
+  const timedMessages = timed ? displayedConversation.messages : [];
+  const media = conversation.id === thread.id ? [
+    ...walkthroughs(thread.id, timedMessages, thread.teamWork?.screenshots)
+      .map(placed => ({ index: placed.index, card: walkthroughCard(placed.walkthrough) })),
+    ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages)),
+  ] : [];
+  const screenshotsAt = (index: number) => media.filter(placed => placed.index === index)
+    .map(placed => <MediaCard key={placed.card.key} card={placed.card} />);
+  const messageMedia = (message: { id?: string; mediaIds?: string[] }) => {
+    const card = messageMediaCard(message, thread.media);
+    return card ? <MediaCard card={card} bare /> : null;
+  };
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -550,7 +559,10 @@ export function Detail({
                         onSend={onSend}
                       /> : undefined
                     }
-                    attachments={m.attachments?.length ? <MessageAttachments files={m.attachments} /> : undefined}
+                    attachments={m.attachments?.length || m.mediaIds?.length ? <>
+                      {m.attachments?.length ? <MessageAttachments files={m.attachments} /> : null}
+                      {messageMedia(m)}
+                    </> : undefined}
                   >
                     {m.text.trim() || m.sourceId || m.files?.length ? <>
                     {m.sourceId && (

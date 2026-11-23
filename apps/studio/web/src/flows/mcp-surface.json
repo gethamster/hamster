@@ -10302,6 +10302,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D23": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread page shows the thread's images and videos as cards at the time they were added: one card per person's burst, pairs side by side, video playing in place.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "media-shows-on-the-timeline"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D24": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The composer's + uploads photos and clips as the thread's media; they show under the message and the agent gets each preview.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "share-images-from-the-composer"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {

@@ -16,7 +16,164 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The media card on the thread timeline (build step 5). The agent gets a one-time upload link and the item is ready on the thread once the file arrives."
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
         }
       ],
       "given": "Priya's coding agent joined the idea's thread and took a screenshot of a working state",
@@ -31,7 +188,164 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The media card on the thread timeline (build step 5). Studio stores the item and serves it to the thread's readers."
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
         }
       ],
       "given": "Priya's coding agent took a screenshot of a working state and stored it as a media item attached to the idea's thread",
@@ -46,7 +360,164 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The media card on the thread timeline (build step 5). A chat-only bot gets the item ready at once, with no link."
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
         }
       ],
       "given": "Priya works from a chat bot that cannot run a command to upload a file",
@@ -158,6 +629,350 @@
       "when": "Studio runs its media pass",
       "then": "each screenshot the thread still shows becomes a media item on the thread with its old id, time, caption, side and stored file, the thread read is the same field for field, and a screenshot a retake replaced stays as it was",
       "falsifier": "A screenshot changes id, time, order or shape on the thread, is moved twice, or a replaced screenshot comes back"
+    },
+    {
+      "id": "media-shows-on-the-timeline",
+      "label": "See the timeline",
+      "title": "The thread timeline shows its images and videos where they were added",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's coding agent shared screenshots, a Before / After pair and a screen recording on the thread over a few minutes; Lena can read the thread",
+      "when": "Lena opens the thread",
+      "then": "each item sits on the timeline at the time it was added; Priya's uploads within two minutes of each other share one card that says who shared how many; the pair sits side by side; an image opens full size; a video plays in place, showing its poster or a play tile; a delivery's walkthrough is a card labelled Walkthrough; someone who cannot read the thread sees none of it",
+      "falsifier": "An item shows at the wrong time or twice, a pair is split, a video needs a download to play, or someone who cannot read the thread can load an item"
+    },
+    {
+      "id": "share-images-from-the-composer",
+      "label": "Add from composer",
+      "title": "A teammate adds a photo and a clip to the thread with the composer's +",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena reads Priya's thread on her phone and sees a layout bug",
+      "when": "she adds a photo and a short clip with the composer's + and sends a message about them",
+      "then": "both go up whole as the thread's media (images up to 10 MB, video up to 50 MB), show under her message, and the agent gets the photo's preview with the message; a PDF or text file still goes as a message file",
+      "falsifier": "The photo is shrunk to fit 1 MB, the items show only to Lena, show twice, or the agent gets nothing of them"
     }
   ],
   "observed": {
@@ -568,6 +1383,90 @@
           "at": "2026-11-23",
           "on": "test instance",
           "build": "oss-system 131dc681"
+        }
+      },
+      {
+        "step": "media-shows-on-the-timeline",
+        "title": "MCP uploads show as a single card, a grouped card, a pair and a video card; full size and inline play work; a non-reader gets 404",
+        "who": "Lena",
+        "given": "A local cargo dev stack (slot 6, no sandboxes) with the seeded thread from build step 2, which already held three items; seven PNG screenshots of Studio taken with agent-browser, a 4-second MP4 with a PNG poster, and a 3-second WebM",
+        "when": "the harness sends create media with target=thread:<id> and uploads each file with curl --upload-file: one screenshot; two minutes later two more; two minutes later a pair (side=before/after, pair=sign-in); two minutes later the poster (no target), the MP4 with poster=<id> and the WebM; then the founder opens the thread in Studio and a teammate in another project asks for the items",
+        "then": "all 16 calls passed (each item ready after its upload); the thread page showed seven cards: \"Local founder shared 1 image\" (Settings page), \"Local founder shared 2 images\" (Home page, Releases page), \"Local founder shared 2 images\" with Before · Sign-in page in light mode and After · Sign-in page in dark mode side by side, and \"Local founder shared 2 videos\": the MP4 as a video with its poster and controls, the WebM as a play tile that played in place on a click (currentTime 2.3 s); an image opened full size in the lightbox (1280×800 original); light, dark and 390 px phone width all fit with no horizontal scroll; the teammate got 404 for every original and preview and 403 for the thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio, signed in",
+              "title": "Fix the login page and share a screenshot",
+              "elements": [
+                "Local founder shared 1 image · Settings page on a wide screen",
+                "Local founder shared 2 images · Home page after sign-in · Releases page, no changes yet",
+                "Local founder shared 2 images · Before · Sign-in page in light mode | After · Sign-in page in dark mode",
+                "Local founder shared 2 videos · ▶ poster · Four seconds of test pattern, with a poster · ▶ tile · A WebM clip with no poster"
+              ],
+              "actions": [
+                "Open image → lightbox, 1280×800",
+                "Play tile → plays in place"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio API",
+              "by": "teammate session",
+              "title": "GET /api/v1/media/<id> and /preview",
+              "elements": [
+                "404 for every item",
+                "GET /api/v1/threads/<id> → 403"
+              ],
+              "actions": [
+                "GET each item and its preview as the teammate"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya (MCP harness and curl) and for Lena (Studio in agent-browser); the seeded teammate as the non-reader",
+        "departs": "The founder plays both Priya and Lena; captions name the screens of the local stack, not Tessera's. Screenshots: media-5 shots light-grouped, light-pair, light-video, light-video-playing, light-lightbox, dark-pair, phone-pair (local, under the run's scratch folder).",
+        "setup": "Reused the thread seeded for build step 2 with the operator command.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system d49afcfa"
+        }
+      },
+      {
+        "step": "share-images-from-the-composer",
+        "title": "A PNG and an MP4 added with the composer's + become the thread's media and show under the message",
+        "who": "Lena",
+        "given": "The same stack and thread, the founder signed in to Studio",
+        "when": "the founder adds a 43,743-byte PNG and the 92,708-byte MP4 with the composer's file picker and sends \"Here is the releases page and a short test clip. What do you see in the image?\"",
+        "then": "each chip read ready (the image with its preview, the video as Video); the stored message carried mediaIds for both; the thread's media listed them with source composer at the send time; they showed under the message (the image, then the video's play tile) and in no other card; the teammate got 404 for both, and her POST /api/v1/media for the thread answered 404; POST /api/v1/media refused a PDF (\"Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.\") and a 60 MB video (\"A video can be at most 50 MiB. …\"); the agent's preview part (a line naming the item, then the JPEG preview within the 1 MB file budget, or the line alone past it) passed on Postgres and RustFS in postgres_composer_media_attach_with_their_message_and_reach_the_agent_as_previews, because this stack runs no Chief sandbox and the message stayed undelivered",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio, signed in",
+              "title": "Composer",
+              "elements": [
+                "chip: burst2.png (image preview) · ready",
+                "chip: demo.mp4 · Video · ready",
+                "sent: Here is the releases page and a short test clip. What do you see in the image?",
+                "under it: burst2.png image · demo.mp4 play tile"
+              ],
+              "actions": [
+                "+ → Upload files",
+                "Send"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, in Studio through agent-browser",
+        "departs": "Chief did not take the message on a --no-sandboxes stack (its operation stayed pending), so what the agent receives is shown by the database test, not by a live turn. Screenshots: light-message, dark-message (local).",
+        "setup": "None beyond the stack.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system d49afcfa"
         }
       }
     ]

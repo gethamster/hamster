@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard } from './media-card.mjs';
+
+const at = (m, s = 0) => `2026-01-01T00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}Z`;
+const max = 'u-max';
+const ana = 'u-ana';
+const item = (id, minute, extra = {}) => ({ id, kind: 'image', caption: `Shot ${id}`, source: 'upload', byId: max, by: 'Max', at: at(minute), ...extra });
+const names = ({ card }) => card.rows.map(row => row.map(tile => tile.name));
+
+test('one person\'s uploads within two minutes share a card placed at the newest', () => {
+  const messages = [{ at: at(0) }, { at: at(1, 30) }, { at: at(10) }];
+  const placed = mediaCards(messages, [item('a', 1), item('b', 2), item('c', 3, { at: at(3, 1) })]);
+  assert.equal(placed.length, 2);
+  assert.deepEqual(names(placed[0]), [['Shot a'], ['Shot b']]);
+  assert.equal(placed[0].index, 2);
+  assert.equal(placed[0].card.by, 'Max');
+  assert.equal(placed[0].card.label, null);
+  assert.deepEqual(names(placed[1]), [['Shot c']]);
+});
+
+test('another person\'s upload starts its own card', () => {
+  const placed = mediaCards([], [item('a', 1), item('b', 1, { byId: ana, by: 'Ana', at: at(1, 10) }), item('c', 1, { at: at(1, 20) })]);
+  assert.deepEqual(placed.map(p => p.card.by), ['Max', 'Ana', 'Max']);
+});
+
+test('a pair key puts Before and After side by side whatever their order', () => {
+  const [placed] = mediaCards([], [
+    item('x', 1, { side: 'after', pair: 'button' }),
+    item('y', 1, { at: at(1, 5) }),
+    item('z', 1, { at: at(1, 10), side: 'before', pair: 'button' }),
+  ]);
+  assert.deepEqual(names(placed), [['Before · Shot z', 'After · Shot x'], ['Shot y']]);
+});
+
+test('a walkthrough generation is one card labelled Walkthrough, in index order', () => {
+  const placed = mediaCards([], [
+    item('w2', 5, { source: 'walkthrough', generation: 3, index: 1, side: 'after' }),
+    item('w1', 5, { source: 'walkthrough', generation: 3, index: 0, side: 'before' }),
+    item('u', 5, { at: at(5, 30) }),
+  ]);
+  assert.equal(placed[0].card.label, 'Walkthrough');
+  assert.deepEqual(names(placed[0]), [['Before · Shot w1', 'After · Shot w2']]);
+  assert.equal(placed[1].card.label, null);
+});
+
+test('video plays from the original and shows its poster only when it has one; URLs come from ids', () => {
+  const [placed] = mediaCards([], [
+    item('v', 1, { kind: 'video', posterId: 'p' }),
+    item('n', 1, { kind: 'video' }),
+    item('bad', 1, { kind: 'audio' }),
+    item('', 1),
+    item('blank', 1, { caption: '  ' }),
+  ]);
+  assert.deepEqual(placed.card.rows, [
+    [{ key: 'v', kind: 'video', name: 'Shot v', src: '/api/v1/media/v', poster: '/api/v1/media/v/preview' }],
+    [{ key: 'n', kind: 'video', name: 'Shot n', src: '/api/v1/media/n' }],
+  ]);
+});
+
+test('items a message refers to show under that message, not on their own card', () => {
+  const messages = [{ id: 'm1', at: at(1), mediaIds: ['b', 'gone'] }];
+  const media = [item('a', 1), item('b', 1)];
+  const shown = referencedMedia(messages);
+  assert.deepEqual(mediaCards(messages, media, shown).map(names), [[['Shot a']]]);
+  assert.deepEqual(messageMediaCard(messages[0], media).rows.map(row => row.map(t => t.key)), [['b']]);
+  assert.equal(messageMediaCard({ id: 'm2', mediaIds: ['gone'] }, media), null);
+  assert.equal(messageMediaCard({ id: 'm3' }, media), null);
+});
+
+test('an older walkthrough record draws as the same card', () => {
+  const card = walkthroughCard({ key: '2', rows: [[{ index: 0, name: 'A', src: '/s/a' }]] });
+  assert.deepEqual(card, { key: 'screenshots:2', label: 'Walkthrough', by: null, count: 1, rows: [[{ key: '0', kind: 'image', name: 'A', src: '/s/a' }]] });
+});
