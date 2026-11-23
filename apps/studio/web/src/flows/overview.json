@@ -365,6 +365,28 @@
           }
         },
         {
+          "id": "D31",
+          "label": "A Slack answer names the thread's media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-slack-answer-names-the-media"
+          }
+        },
+        {
+          "id": "D32",
+          "label": "A Slack DM adds your own link",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-private-slack-message-adds-her-own-link"
+          }
+        },
+        {
           "id": "D21",
           "label": "Your delivery's walkthrough screenshots are media",
           "actor": "system",

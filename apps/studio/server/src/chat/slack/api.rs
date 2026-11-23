@@ -110,6 +110,10 @@ pub(crate) async fn post(
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
     options.thread_ts = thread_ts.map(str::to_owned);
     options.text = Some(bounded(text));
+    // Nothing Studio posts unfurls: a media or thread link opens only after sign-in in Studio,
+    // so Slack's unfurler is given nothing to fetch (decision 622a0587, 6.6).
+    options.unfurl_links = false;
+    options.unfurl_media = false;
     // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
     // so a `markdown` block renders them as written; `text` stays as the notification fallback.
     if text.chars().count() <= MARKDOWN_BLOCK_MAX {

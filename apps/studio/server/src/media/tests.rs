@@ -555,3 +555,6 @@ async fn postgres_composer_media_attach_with_their_message_and_reach_the_agent_a
 
 #[path = "member_link_tests.rs"]
 mod member_links;
+
+#[path = "chat_tests.rs"]
+mod chat;

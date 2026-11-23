@@ -799,6 +799,36 @@
       "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
     },
     {
+      "id": "a-slack-answer-names-the-media",
+      "label": "Slack channel",
+      "title": "An answer in a Slack channel lists the thread's media as captions with Studio links that need sign-in",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack thread, not a Studio page. The recorded run shows the posted text."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio, her team's channel has the Supabuild app, and her thread holds screenshots",
+      "when": "she mentions the app in the channel and the agent's answer names her thread",
+      "then": "the answer lists the newest media on that thread: each caption links to Studio, where it opens only after sign-in for someone who can read the thread, with a count and the thread's link for the rest; Slack is asked not to unfurl, gets no image bytes and no file upload, and the app has no files:write",
+      "falsifier": "The post carries image bytes or a file, a link opens without a Studio session, Slack unfurls a preview, or media from a thread Priya cannot read is listed"
+    },
+    {
+      "id": "a-private-slack-message-adds-her-own-link",
+      "label": "Slack DM",
+      "title": "In a direct message, each item also gets a link that acts only as the linked member",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack direct message, not a Studio page. The recorded run shows the posted text and the link opening without a session."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio and her thread holds screenshots",
+      "when": "she asks the app in a direct message and the agent's answer names her thread",
+      "then": "next to each caption's sign-in link the answer adds a member-scoped link issued to Priya's own Slack connection, which opens that one file without a Studio session for at most 24 hours and stops when her access or connection ends; a channel answer never carries one",
+      "falsifier": "A member-scoped link appears in a channel or group conversation, is issued to anyone but the linked member, or opens after her access ends"
+    },
+    {
       "id": "a-delivery-walkthrough-is-media",
       "label": "Walkthrough media",
       "title": "A delivery's walkthrough screenshots are media on the thread and on its change",
@@ -1587,6 +1617,74 @@
           "build": "oss-system 48052b41"
         },
         "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
+      },
+      {
+        "step": "a-slack-answer-names-the-media",
+        "title": "A channel answer lists four captions with sign-in links, the thread's link, and asks Slack not to unfurl",
+        "who": "Priya",
+        "given": "A linked Slack user, a seeded thread with four ready screenshots, and an answer naming the thread in channel C0MEDIA9",
+        "when": "the worker posted the answer in the channel thread",
+        "then": "chat.postMessage carried '**Media on Share the sign-in page fix with the team in Slack** (sign in to Studio to open):', one line per item '[caption](<origin>/api/v1/media/<id>)', and 'All of it on the thread: <origin>/#thread=<id>'; no /m/ link; unfurl_links and unfurl_media false; the recorder saw only auth.test, chat.postMessage and assistant.threads.setStatus, no files.* call and no image bytes; a sign-in link answered 401 'Sign in to continue.' without a session and the image with the founder's session",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Slack (recorder)",
+              "by": "local Slack Web API recorder",
+              "title": "chat.postMessage C0MEDIA9",
+              "elements": [
+                "Media on Share the sign-in page fix with the team in Slack (sign in to Studio to open):",
+                "• Sign-in page at phone width → /api/v1/media/<id>",
+                "• Sign-in page after the fix, light → /api/v1/media/<id>",
+                "• All of it on the thread: /#thread=<id>",
+                "unfurl_links: false · unfurl_media: false"
+              ],
+              "actions": [
+                "open a caption: 401 signed out, the image signed in"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder on a local cargo dev stack (slot 7, --no-sandboxes): signed Slack events to Studio's real ingress route and Slack's Web API answered by a local recorder (STUDIO_SLACK_API_URL); media uploaded with create media and curl",
+        "departs": null,
+        "setup": "Real: Studio, ingress, the chat worker's link offer and confirm, the ask started as the linked member, media upload, member-link issue and fetch. Simulated: Slack itself (recorder) and Chief's answer: Chief's workspace cannot start without sandboxes, so a scratch caller ran the worker's own posting code (media_section, post_once) with a completed answer naming the thread. The two screenshots on the thread are of Studio's sign-in page.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 494a5433"
+        }
+      },
+      {
+        "step": "a-private-slack-message-adds-her-own-link",
+        "title": "A DM answer adds a member link per item that opens without a session; the channel answer has none",
+        "who": "Priya",
+        "given": "The same thread; the founder linked Slack user U7798BF5F through the one-time link the app sent in the DM",
+        "when": "the worker posted the answer in the DM D0MEDIA9",
+        "then": "each line added '· [your link](<origin>/m/<id>/original/<expires>/<signature>), for you only, for 24 hours'; media_links held the records under the founder and the Slack connection; a member link answered 200 image/png with inline, sandbox CSP, nosniff and private max-age about 86,365 in curl and in a browser with no session at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Slack (recorder)",
+              "by": "local Slack Web API recorder",
+              "title": "chat.postMessage D0MEDIA9",
+              "elements": [
+                "• Sign-in page at phone width → sign-in link · your link (for you only, for 24 hours)",
+                "4 items, 4 member links",
+                "unfurl_links: false · unfurl_media: false"
+              ],
+              "actions": [
+                "open your link with no session: 200 image"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder on a local cargo dev stack (slot 7, --no-sandboxes): signed Slack events to Studio's real ingress route and Slack's Web API answered by a local recorder (STUDIO_SLACK_API_URL); media uploaded with create media and curl",
+        "departs": null,
+        "setup": "Real: Studio, ingress, the chat worker's link offer and confirm, the ask started as the linked member, media upload, member-link issue and fetch. Simulated: Slack itself (recorder) and Chief's answer: Chief's workspace cannot start without sandboxes, so a scratch caller ran the worker's own posting code (media_section, post_once) with a completed answer naming the thread. The two screenshots on the thread are of Studio's sign-in page.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 494a5433"
+        }
       },
       {
         "step": "a-delivery-walkthrough-is-media",

@@ -10302,6 +10302,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D31": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio posts the answer in the Slack thread with each media item's caption and a Studio link that opens only after sign-in; Slack unfurls nothing and gets no bytes.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-slack-answer-names-the-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D32": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "In a direct message with the linked member, each item also gets a link issued to that member's Slack connection, which opens without a Studio session for at most 24 hours.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-private-slack-message-adds-her-own-link"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D21": {
         "moves": [
           {
