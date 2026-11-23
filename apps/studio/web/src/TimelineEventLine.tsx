@@ -18,7 +18,7 @@ const ICONS = {
 export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEvent; onOpenArtifact: (id: string) => void }) {
   const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : ICONS[event.kind];
   return (
-    <div className="timeline-event" data-kind={event.kind}>
+    <div className="timeline-event" data-kind={event.kind} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
       <Icon size={16} aria-hidden="true" className="timeline-event-icon" />
       <div className="timeline-event-body">
         <p className="timeline-event-line">
@@ -32,6 +32,8 @@ export function TimelineEventLine({ event, onOpenArtifact }: { event: TimelineEv
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className="timeline-event-detail" title={event.title}>{event.detail}</p>}
         {event.kind === "question" && <QuestionAnswer event={event} />}
         {event.kind === "result" && <ResultDetail event={event} />}
+        {/* Chief's opening line, when it says more than the thread's title. */}
+        {event.kind === "origin" && event.opening && <div className="timeline-event-quote"><MarkdownView compact content={event.opening} /></div>}
         {event.kind === "origin" && event.conversationId && <OriginConversation id={event.conversationId} />}
       </div>
     </div>

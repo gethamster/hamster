@@ -44,7 +44,7 @@ import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
 import { TimelineEventLine } from "./TimelineEventLine";
-import { timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 import { EvidenceView, type Listing } from "./EvidenceSection";
@@ -92,7 +92,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
    * Who is involved, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
-    const messages = thread.messages ?? [];
+    const messages = shownMessages(thread, thread.messages ?? []);
     const placed = timelinePlacements(messages, timelineEvents(thread));
     const at = (index: number) => placed.filter(entry => entry.index === index)
       .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />);
