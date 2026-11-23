@@ -1,5 +1,5 @@
 // The thread list polls cheap summaries and reads the open thread's full detail on its own; neither
-// poll, nor the presentation poll beside them, stacks a request on one the server has not answered
+// poll stacks a request on one the server has not answered
 // yet. A stacked GET is held by the browser behind the pending one, and the held ones reach the
 // server together once it answers fast, as when an outage starts failing them.
 import assert from 'node:assert/strict';
@@ -85,16 +85,17 @@ try {
  const quietRow=page.getByRole('button',{name:/^Quiet thread/});
  assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress');
 
- listGate=deferred();presentationGate=deferred();
- const beforeHold=reads.list, presentationBeforeHold=reads.presentation;
- await until(()=>reads.list>beforeHold&&reads.presentation>presentationBeforeHold,'the list and presentation polls run every 3 seconds');
- const held=reads.list, presentationHeld=reads.presentation;
+ // Goals, initiatives and measures are knowledge records, not threads: the list page never reads them.
+ assert.equal(reads.presentation,0,'the threads list reads no knowledge records');
+ listGate=deferred();
+ const beforeHold=reads.list;
+ await until(()=>reads.list>beforeHold,'the list poll runs every 3 seconds');
+ const held=reads.list;
  await page.waitForTimeout(7000);
  assert.equal(reads.list,held,'no list request is issued while the previous one is pending');
- assert.equal(reads.presentation,presentationHeld,'no presentation request is issued while the previous one is pending');
- listGate.resolve();listGate=null;presentationGate.resolve();presentationGate=null;
- await until(()=>reads.list>held&&reads.presentation>presentationHeld,'the list and presentation polls resume once the pending requests answer');
- console.log('List and presentation polls: 0 additional requests across 7 seconds while one was pending; polling resumed after it answered.');
+ listGate.resolve();listGate=null;
+ await until(()=>reads.list>held,'the list poll resumes once the pending request answers');
+ console.log('List poll: 0 additional requests across 7 seconds while one was pending; polling resumed after it answered. The list read no records.');
 
  detailGate=deferred();
  await page.getByRole('button',{name:/Quiet thread/}).click();
@@ -147,5 +148,5 @@ try {
 
  await page.waitForTimeout(500);
  assert.deepEqual(errors,[]);
- console.log('Thread list summaries, the open thread’s detail and the list, detail and presentation poll guards passed.');
+ console.log('Thread list summaries, the open thread’s detail and the list and detail poll guards passed.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally {await browser.close();await server.close()}

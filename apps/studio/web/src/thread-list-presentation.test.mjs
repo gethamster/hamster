@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recordAttentionState, recordStatusGroup, statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
+import { statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
 const idle = { attention: { stage: 'Shape the idea', state: 'Needs you', waitingFor: null } };
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery', teamWork: idle };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
@@ -46,16 +46,4 @@ test('status groups follow the attention states every emitted stage maps to', ()
     ['Question for you', [row('Question for you', 'Needs you')]],
   ]);
   assert.deepEqual(statusGroupOrder(grouped), ['Needs your input', 'Question for you', 'In progress', 'No action needed', 'Unknown']);
-});
-test('records join status groups by their state and rank with the threads', () => {
-  const active = { data: { state: 'active' } }, achieved = { data: { state: 'achieved' } };
-  assert.equal(recordStatusGroup(active), 'In progress');
-  assert.equal(recordStatusGroup(achieved), 'Achieved');
-  assert.equal(recordStatusGroup({ data: {} }), 'No action needed');
-  const grouped = new Map([
-    ['In progress', [{ state: 'Working' }, { state: recordAttentionState(active) }]],
-    ['Achieved', [{ state: recordAttentionState(achieved) }]],
-    ['Question for you', [{ state: 'Needs you' }]],
-  ]);
-  assert.deepEqual(statusGroupOrder(grouped), ['Question for you', 'In progress', 'Achieved']);
 });

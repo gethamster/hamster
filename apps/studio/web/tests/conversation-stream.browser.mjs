@@ -229,7 +229,8 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
 
   await page.getByRole('button', { name: 'Threads', exact: true }).click();
-  await waitFor(() => reads.threads > beforeRenewal.threads && reads.organization > 0 && streams.at(-1).destroyed);
+  await waitFor(() => reads.threads > beforeRenewal.threads && streams.at(-1).destroyed);
+  assert.equal(reads.organization, 0, 'The threads page reads no goal, initiative or measure records.');
   const refusal = await page.evaluate(async () => {
     const { consumeNdjson } = await import('/src/api.ts');
     try {
