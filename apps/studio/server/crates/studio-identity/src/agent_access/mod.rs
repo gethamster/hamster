@@ -3,6 +3,7 @@ mod client_metadata;
 mod connections;
 mod consent;
 mod git_connections;
+mod git_device;
 mod git_oauth;
 mod guard;
 mod oauth;
@@ -138,6 +139,17 @@ pub fn router() -> Router<AppState> {
             delete(git_connections::revoke),
         )
         .route(
+            "/oauth/device_authorization",
+            post(git_device::authorization)
+                .layer(axum::middleware::from_fn(crate::auth::limits::device))
+                .options(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route("/device", get(git_device::page))
+        .route(
+            "/api/v1/git-device",
+            get(git_device::show).post(git_device::decide),
+        )
+        .route(
             "/oauth/revoke",
             post(oauth::revoke).options(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
@@ -172,7 +184,12 @@ async fn no_store(
     let metadata_endpoint = request.uri().path() == "/.well-known/oauth-authorization-server";
     // Browser-based MCP clients call these cross-origin, without credentials.
     let token_endpoint =
-        ["/oauth/token", "/oauth/register", "/oauth/revoke"].contains(&request.uri().path());
+        [
+        "/oauth/token",
+        "/oauth/register",
+        "/oauth/revoke",
+        "/oauth/device_authorization",
+    ].contains(&request.uri().path());
     let mut response = next.run(request).await;
     if token_endpoint || metadata_endpoint {
         response

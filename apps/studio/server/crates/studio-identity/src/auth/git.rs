@@ -418,13 +418,14 @@ async fn listed_repositories(
 async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let result = match Config::from_env() {
         // The edge forwards the client's own credential, which a member's Git token is not
-        // for the Git service: only Studio's own `/git/` route serves those.
+        // for the Git service: only Studio's own `/git/` route serves those. 403, not 401:
+        // a 401 makes Git's helper throw the token away and sign in again, in a loop.
         Ok(config) if member::presented(&headers).is_none() => {
             authorize_request(&state, &headers, &config, None, None)
                 .await
                 .map(|_| ())
         }
-        Ok(_) => Err(StatusCode::UNAUTHORIZED),
+        Ok(_) => Err(StatusCode::FORBIDDEN),
         Err(status) => Err(status),
     };
     let mut response = result

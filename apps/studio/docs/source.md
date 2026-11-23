@@ -202,6 +202,24 @@ Studio's checks.
   (`POST /api/v1/git-connections` with `label`, `ceiling` and `expiresInDays` 7 or
   30); the token is shown once. A member holds at most 20 active Git connections and
   creates at most 10 an hour. No MCP route issues or returns one.
+- **Issue on a machine with no browser.** An SSH box or a container uses the OAuth
+  2.0 device authorization grant (RFC 8628) with the same client, resource and scopes.
+  `POST /oauth/device_authorization` (form: `client_id=hamster-git`, `scope`,
+  `resource`, optional `label`) returns `device_code`, `user_code` (eight consonants
+  shown as `BCDF-GHJK`), `verification_uri` (`<origin>/device`),
+  `verification_uri_complete`, `expires_in` 600 and `interval` 5. The machine prints the
+  address and the code, and polls `/oauth/token` with `grant_type`
+  `urn:ietf:params:oauth:grant-type:device_code`, `client_id` and `device_code`. Until
+  the member answers, it gets `authorization_pending`; a poll sooner than `interval`
+  gets `slow_down` and five more seconds. The member opens the address in any browser,
+  signs in, and sees the code, the machine's label, the address it asked from and how
+  long ago, the access asked for and the 30-day life; they allow or deny. Allowed, the
+  next poll returns the same `hog_` token as the browser sign-in, once. Denied or past
+  10 minutes, the poll gets `access_denied` or `expired_token`. Studio stores both
+  codes only as hashes. One client address gets at most 10 codes a minute, the
+  instance holds at most 1,000 open requests, and a member can try at most 10 codes a
+  minute on the approval page. The authorization server metadata names
+  `device_authorization_endpoint`.
 - **List and revoke.** `GET /api/v1/git-connections` lists the member's own
   (`label`, `ceiling`, `createdAt`, `expiresAt`, `lastUsedAt`, `lastUsedAddress`,
   `status`, `issuedBy`) with `gitUrl`. `DELETE /api/v1/git-connections/<id>` revokes
@@ -251,8 +269,13 @@ upload. nginx stops sending an upload once the answer starts, so Studio holds an
 accepting answer until it has forwarded the upload. A refusal goes back at once.
 
 An edge that already applies [the authorization configuration](../deploy/git-access.nginx.conf)
-keeps working: Studio still serves the two internal routes that file calls. Do not
-add that file to a new installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
+keeps working for credentials the Git service issues: Studio still serves the two
+internal routes that file calls. Do not add that file to a new installation. A
+member's Git connection works only through Studio's own `/git/` route, because the
+edge passes the member's token on to the Git service, which does not know it. The
+edge's check therefore answers 403 to a `hog_` token (not 401, which would make Git's
+helper sign in again in a loop). Move such an installation with
+[Moving an edge-routed Git service to Studio's route](#moving-an-edge-routed-git-service-to-studios-route). Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
 `/_auth/me` URL and `STUDIO_BOOTSTRAP_ORGANIZATION_ID` to the owning organization.
 `STUDIO_GIT_SERVICE_PRINCIPALS_JSON` explicitly lists existing installation
 service principals whose Git credentials retain their host-level authority.
@@ -290,6 +313,33 @@ any broader canonical-repository nginx regex, route both URL families through it
 and keep request buffering disabled.
 Compressed receive-pack bodies and malformed or oversized command preludes
 are rejected; the Git pack itself is streamed.
+
+### Moving an edge-routed Git service to Studio's route
+
+Some installations run the Git service themselves, route `/git/` to it in their edge
+with the authorization configuration above, and let the Git service sign people in
+with its own OIDC sign-in and personal access tokens. Members' Git connections are the
+common path on every install. The move keeps everyone's current access at each step:
+
+1. **Give the Git service the `member` principal.** Add a write principal named
+   `member` (not admin, in no policy bypass) to the Git service's token list, with a
+   new random token. Set the same token as `STUDIO_OUR_GIT_MEMBER_TOKEN` for Studio.
+   Do not list `member` in `STUDIO_GIT_SERVICE_PRINCIPALS_JSON`. Check that
+   `STUDIO_OUR_GIT_READ_TOKEN` names a read principal. Restart both.
+2. **Route `/git/` to Studio.** Remove the edge's `location /git/` block and its
+   receive-pack location, so `/git/` reaches Studio like any other path. A Standalone
+   release that routes `/git/` to Studio itself does this. Studio then checks every
+   request: a token the Git service issued is still asked of the Git service
+   (`/_auth/me`), so existing personal tokens keep working, and a `hog_` token is
+   checked by Studio and forwarded as `read` or `member`.
+3. **Move people.** Each member installs the agent kit, whose Git helper signs in in
+   the browser (or with the device sign-in on a machine without one), or creates a Git
+   credential in Settings → Agents. The Git connections list shows who has moved.
+4. **Retire the Git service's own sign-in.** When nobody depends on a personal token
+   any more, switch the Git service back to token mode
+   and remove the edge locations that serve its sign-in and token pages. Its personal
+   tokens then fail with 401 and Git asks for a credential again. Service principals
+   and the paths they use do not change.
 
 Upgrading does not expand existing roles or grant Git access automatically.
 An organization administrator assigns the desired role to existing members.

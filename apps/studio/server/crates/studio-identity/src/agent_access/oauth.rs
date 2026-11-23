@@ -88,9 +88,9 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
     let mut metadata = json!({
         "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
         "token_endpoint":format!("{origin}/oauth/token"),"response_types_supported":["code"],
-        "grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],
+        "grant_types_supported":["authorization_code",git_device::GRANT_TYPE],"code_challenge_methods_supported":["S256"],
         "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access","git:read","git:write"],
-        "revocation_endpoint":format!("{origin}/oauth/revoke"),"revocation_endpoint_auth_methods_supported":["none"],
+        "revocation_endpoint":format!("{origin}/oauth/revoke"),"device_authorization_endpoint":format!("{origin}/oauth/device_authorization"),"revocation_endpoint_auth_methods_supported":["none"],
         "authorization_response_iss_parameter_supported":true
     });
     if registration::open() {
@@ -164,10 +164,16 @@ pub(super) async fn authorize(
 pub(super) struct TokenRequest {
     pub(super) grant_type: String,
     pub(super) client_id: String,
+    #[serde(default)]
     pub(super) redirect_uri: String,
+    #[serde(default)]
     pub(super) code: String,
+    #[serde(default)]
     pub(super) code_verifier: String,
     pub(super) resource: Option<String>,
+    /// The device grant's code (RFC 8628 §3.4).
+    #[serde(default)]
+    pub(super) device_code: String,
 }
 pub(super) fn oauth_error(code: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
@@ -176,6 +182,9 @@ pub(super) async fn token(
     State(state): State<AppState>,
     Form(input): Form<TokenRequest>,
 ) -> AppResult<Response> {
+    if input.grant_type == git_device::GRANT_TYPE {
+        return git_device::token(&state, &input.client_id, &input.device_code).await;
+    }
     if input.grant_type != "authorization_code" {
         return Ok(oauth_error("unsupported_grant_type"));
     }

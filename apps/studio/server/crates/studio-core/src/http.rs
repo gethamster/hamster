@@ -83,7 +83,9 @@ struct Window {
 static WINDOWS: OnceLock<Mutex<HashMap<IpAddr, Window>>> = OnceLock::new();
 
 pub async fn boundary(request: Request, next: Next) -> Response {
-    let consent = request.uri().path() == "/agent-consent";
+    // The agent consent page and the Git device approval page grant access: no framing,
+    // no referrer, no caching, scripts from this origin only.
+    let consent = matches!(request.uri().path(), "/agent-consent" | "/git-device");
     let api =
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
     if let Some(client) = client_address(&request) {

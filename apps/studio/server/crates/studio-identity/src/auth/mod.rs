@@ -231,7 +231,15 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 /// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
 /// when it starts; completion checks the stored page with `signin::return_path` only.
 pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
-    consent_return(path).or_else(|| preview_return(path))
+    consent_return(path)
+        .or_else(|| preview_return(path))
+        .or_else(|| device_return(path))
+}
+/// The Git device sign-in page, with or without the code the machine printed.
+fn device_return(path: &str) -> Option<&str> {
+    let code = |c: &str| c.len() == 9 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'-');
+    (path == "/device" || path.strip_prefix("/device?user_code=").is_some_and(code))
+        .then_some(path)
 }
 /// An agent's pending consent on this origin.
 pub(crate) fn consent_return(path: &str) -> Option<&str> {

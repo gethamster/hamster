@@ -1255,8 +1255,31 @@ CREATE TABLE public.git_connections (
     last_used_address text,
     revoked_at timestamp with time zone,
     CONSTRAINT git_connections_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
-    CONSTRAINT git_connections_issued_by_check CHECK ((issued_by = ANY (ARRAY['browser'::text, 'settings'::text]))),
+    CONSTRAINT git_connections_issued_by_check CHECK ((issued_by = ANY (ARRAY['browser'::text, 'device'::text, 'settings'::text]))),
     CONSTRAINT git_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
+);
+
+--
+-- Name: git_device_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_device_codes (
+    device_code_hash text NOT NULL,
+    user_code_hash text NOT NULL,
+    client_id text NOT NULL,
+    ceiling text NOT NULL,
+    label text,
+    requested_address text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
+    interval_seconds integer DEFAULT 5 NOT NULL,
+    polled_at timestamp with time zone,
+    connection_id uuid,
+    denied_at timestamp with time zone,
+    CONSTRAINT git_device_codes_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT git_device_codes_check CHECK (((connection_id IS NULL) OR (denied_at IS NULL))),
+    CONSTRAINT git_device_codes_interval_seconds_check CHECK (((interval_seconds >= 5) AND (interval_seconds <= 60))),
+    CONSTRAINT git_device_codes_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
 );
 
 --
@@ -4282,6 +4305,20 @@ ALTER TABLE ONLY public.git_connections
     ADD CONSTRAINT git_connections_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: git_device_codes git_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_pkey PRIMARY KEY (device_code_hash);
+
+--
+-- Name: git_device_codes git_device_codes_user_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_user_code_hash_key UNIQUE (user_code_hash);
+
+--
 -- Name: github_device_codes github_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5960,6 +5997,12 @@ CREATE INDEX git_authorization_codes_expiry ON public.git_authorization_codes US
 CREATE INDEX git_connections_actor ON public.git_connections USING btree (actor_id, created_at DESC);
 
 --
+-- Name: git_device_codes_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_device_codes_expiry ON public.git_device_codes USING btree (expires_at);
+
+--
 -- Name: intelligence_channel_threads_resource; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7111,6 +7154,13 @@ ALTER TABLE ONLY public.git_authorization_codes
 
 ALTER TABLE ONLY public.git_connections
     ADD CONSTRAINT git_connections_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: git_device_codes git_device_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.git_connections(id) ON DELETE CASCADE;
 
 --
 -- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
