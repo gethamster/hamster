@@ -56,6 +56,11 @@ pub(crate) fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
 }
 
+/// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
+pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
+    format!("{origin}/#signals&view=issues&signal={id}&project={project}")
+}
+
 /// `{origin}/#releases?project=…&change=…`: one source change in the project's Releases,
 /// where a person reviews and approves it.
 pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {

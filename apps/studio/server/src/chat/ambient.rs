@@ -3,8 +3,9 @@
 //! operator can leave a channel out with `chat_channels.ambient = 'off'`.
 //!
 //! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
-//! (`step`), drops it if it is too short, searches the project's knowledge for items every
-//! member of the organization may read, and, when something clears the retrieval floor, asks
+//! (`step`), drops it if it is too short, searches the project's knowledge, active threads and
+//! Signals issues for items every member of the organization may read (`retrieve`), and, when
+//! something clears the retrieval floor, asks
 //! the decision model whether a short note would help (`decide`). Every burst ends as one
 //! `chat_decisions` row: the candidates with scores, the full answer vector, the thresholds and
 //! the mode. When the decision is to reply, the bot posts one short note in the conversation's
@@ -15,10 +16,12 @@
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
 mod jev;
+mod retrieve;
 
 use super::Provider;
 use crate::{AppState, error::AppResult};
-use decide::Candidate;
+use decide::{Candidate, Source};
+use retrieve::retrieve;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Instant;
@@ -35,12 +38,6 @@ const MIN_WORDS: usize = 12;
 /// Prior thread messages given as context, and the cap on the state text.
 const CONTEXT_MESSAGES: i64 = 20;
 const STATE_MAX_CHARS: usize = 24_000;
-/// Candidates searched, and kept for the model.
-const SEARCH_LIMIT: usize = 12;
-const KEEP: usize = 3;
-// ponytail: floor 0 means any BM25 hit reaches the model. Scores scale with query length, so
-// the floor is set from trial-mode data, not guessed (feature note §14).
-const KNOWLEDGE_FLOOR: f64 = 0.0;
 
 /// Ingress: keeps an unaddressed message when its channel is in trial mode. One statement, so
 /// the provider's acknowledgement does not wait.
@@ -275,7 +272,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     let scope = json!({"audience":"every organization member"});
     let listed: Vec<Value> = candidates
         .iter()
-        .map(|c| json!({"ref":c.label,"source":"knowledge","id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
+        .map(|c| json!({"ref":c.label,"source":c.source.as_str(),"id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
         .collect();
     if candidates.is_empty() {
         return Decided::vetoed("no_candidate", json!({"scope":scope}));
@@ -340,64 +337,6 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     }
 }
 
-/// Knowledge items for the burst, kept only when every member of the organization may read
-/// them: the floor the feature note sets while the channel's real audience is unknown.
-// ponytail: members × candidates permission checks per burst, through the knowledge module's
-// own per-file rule; fine for internal workspaces (D12). Cache per revision if bursts get frequent.
-async fn retrieve(
-    state: &AppState,
-    org: Uuid,
-    project: Uuid,
-    text: &str,
-) -> AppResult<Vec<Candidate>> {
-    let graph = crate::knowledge_files::system_graph(state, project).await?;
-    let members: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM memberships WHERE org_id=$1 AND active AND authz_member_valid($1,user_id)",
-    )
-    .bind(org)
-    .fetch_all(&state.pool)
-    .await?;
-    if members.is_empty() {
-        return Ok(Vec::new());
-    }
-    let hits: Vec<(Uuid, f64)> = graph
-        .search(text, None, &[], SEARCH_LIMIT)
-        .into_iter()
-        .filter(|(id, score)| {
-            *score > KNOWLEDGE_FLOOR
-                && !graph.summary(*id)["type"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case("term")
-        })
-        .collect();
-    let readable = crate::knowledge_files::readable_by_all(
-        state,
-        org,
-        project,
-        &members,
-        hits.iter().map(|(id, _)| *id).collect(),
-    )
-    .await?;
-    let mut kept = Vec::new();
-    for (id, score) in hits.into_iter().filter(|(id, _)| readable.contains(id)) {
-        if kept.len() == KEEP {
-            break;
-        }
-        let summary = graph.summary(id);
-        kept.push(Candidate {
-            label: format!("K{}", kept.len() + 1),
-            id: id.to_string(),
-            title: summary["title"].as_str().unwrap_or_default().to_owned(),
-            kind: summary["type"].as_str().unwrap_or_default().to_owned(),
-            standing: graph.standing(id).to_owned(),
-            snippet: graph.snippet(id, text).chars().take(300).collect(),
-            score,
-        });
-    }
-    Ok(kept)
-}
-
 /// Stores the decision; `None` when this burst was already recorded.
 async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Option<Uuid>> {
     let excerpt: String = burst.lines.join("\n").chars().take(8000).collect();
@@ -439,12 +378,7 @@ async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate)
     let Some(project) = burst.project else {
         return Ok(());
     };
-    let url = crate::system_mcp::links::document(
-        state.config.origin().trim_end_matches('/'),
-        project,
-        &cite.id,
-        None,
-    );
+    let url = link(cite, state.config.origin().trim_end_matches('/'), project);
     let text = note(cite, &url);
     let result = match super::install(state, burst.install).await? {
         Some(install) => {
@@ -475,11 +409,28 @@ async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate)
     Ok(())
 }
 
+/// The Studio page for the cited item, on the instance's own origin.
+fn link(cite: &Candidate, origin: &str, project: Uuid) -> String {
+    use crate::system_mcp::links;
+    match cite.source {
+        Source::Knowledge => links::document(origin, project, &cite.id, None),
+        Source::Thread => links::thread(origin, &cite.id),
+        Source::Signals => links::signals_issue(origin, project, &cite.id),
+    }
+}
+
 /// The note: at most three short sentences, tied to the cited item, no greeting or recap
 /// (feature note §8). Written from the item itself.
 // ponytail: a fixed shape from the item's own words; Chief writes it once the identity an
 // unprompted post runs as is decided (feature note, open points).
 fn note(cite: &Candidate, url: &str) -> String {
+    if cite.source == Source::Signals {
+        // Metadata only: what the issue is and when it was last seen, never its telemetry.
+        return format!(
+            "This may be related to the Signals issue \"{}\" ({}). {url}",
+            cite.title, cite.snippet
+        );
+    }
     let kind = if cite.kind.is_empty() {
         "note"
     } else {
@@ -571,6 +522,7 @@ mod tests {
     #[test]
     fn a_note_cites_the_item_in_a_few_words_and_links_it() {
         let cite = Candidate {
+            source: Source::Knowledge,
             label: "K1".into(),
             id: "doc-1".into(),
             title: "Every chat app goes through one Studio flow".into(),
@@ -608,6 +560,48 @@ mod tests {
         assert_eq!(
             note(&bare, "u"),
             "This looks related to the note \"Every chat app goes through one Studio flow\". u"
+        );
+    }
+
+    #[test]
+    fn each_source_links_its_own_studio_page() {
+        let project = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let item = |source, id: &str| Candidate {
+            source,
+            label: "K1".into(),
+            id: id.into(),
+            title: "Billing webhook retries".into(),
+            kind: "thread".into(),
+            standing: "building".into(),
+            snippet: "Stripe retries fail after the deploy.".into(),
+            score: 4.0,
+        };
+        let o = "https://studio.test";
+        assert_eq!(
+            link(&item(Source::Knowledge, "d1"), o, project),
+            format!("{o}/#knowledge&project={project}&doc=d1")
+        );
+        assert_eq!(
+            link(&item(Source::Thread, "t1"), o, project),
+            format!("{o}/#thread=t1")
+        );
+        assert_eq!(
+            link(&item(Source::Signals, "i1"), o, project),
+            format!("{o}/#signals&view=issues&signal=i1&project={project}")
+        );
+        let thread = note(&item(Source::Thread, "t1"), "U");
+        assert_eq!(
+            thread,
+            "This looks related to the building thread \"Billing webhook retries\". Stripe retries fail after the deploy. U"
+        );
+        let issue = Candidate {
+            kind: "http_errors".into(),
+            snippet: "http_errors issue (checkout-api, production), last seen 2026-11-22".into(),
+            ..item(Source::Signals, "i1")
+        };
+        assert_eq!(
+            note(&issue, "U"),
+            "This may be related to the Signals issue \"Billing webhook retries\" (http_errors issue (checkout-api, production), last seen 2026-11-22). U"
         );
     }
 }
