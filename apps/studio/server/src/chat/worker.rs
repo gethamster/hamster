@@ -43,6 +43,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
+            let step = state.clone();
+            match tokio::spawn(async move { super::ambient::step(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
+                Err(error) => tracing::error!(%error, "ambient decision stopped"),
+            }
             // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
             // polling the thread. The Discovery answer above is still this worker's.
             if pruned.elapsed() >= PRUNE_EVERY {
@@ -70,6 +76,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     sqlx::query("DELETE FROM chat_events WHERE state IN ('done','ignored','failed') AND updated_at<now()-interval '3 days'")
         .execute(pool)
         .await?;
+    super::ambient::prune(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;

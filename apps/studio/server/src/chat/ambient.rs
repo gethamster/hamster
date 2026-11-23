@@ -1,0 +1,613 @@
+//! Ambient engagement (features/slack-and-teams-team-bots.md, Tier 2). No trial phase: every
+//! channel the bot is in takes part, and people remove the bot from a channel to stop it. An
+//! operator can leave a channel out with `chat_channels.ambient = 'off'`.
+//!
+//! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
+//! (`step`), drops it if it is too short, searches the project's knowledge for items every
+//! member of the organization may read, and, when something clears the retrieval floor, asks
+//! the decision model whether a short note would help (`decide`). Every burst ends as one
+//! `chat_decisions` row: the candidates with scores, the full answer vector, the thresholds and
+//! the mode. When the decision is to reply, the bot posts one short note in the conversation's
+//! thread citing the item (`post`), and the row records what was posted. A thread the bot has
+//! posted in is never decided again: one contribution per conversation.
+//!
+//! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
+//! those first, so a message is either answered or buffered, never both.
+pub mod decide;
+mod jev;
+
+use super::Provider;
+use crate::{AppState, error::AppResult};
+use decide::Candidate;
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::time::Instant;
+use uuid::Uuid;
+
+/// A burst is decided after this long without a new message in its thread…
+const QUIET_SECS: i32 = 45;
+/// …or once it holds this many messages.
+const BURST_MAX: i64 = 8;
+/// At most one decision per thread in this window.
+const THREAD_GAP_SECS: i32 = 300;
+/// A burst with fewer words than this is too short to judge (pre-filter).
+const MIN_WORDS: usize = 12;
+/// Prior thread messages given as context, and the cap on the state text.
+const CONTEXT_MESSAGES: i64 = 20;
+const STATE_MAX_CHARS: usize = 24_000;
+/// Candidates searched, and kept for the model.
+const SEARCH_LIMIT: usize = 12;
+const KEEP: usize = 3;
+// ponytail: floor 0 means any BM25 hit reaches the model. Scores scale with query length, so
+// the floor is set from trial-mode data, not guessed (feature note §14).
+const KNOWLEDGE_FLOOR: f64 = 0.0;
+
+/// Ingress: keeps an unaddressed message when its channel is in trial mode. One statement, so
+/// the provider's acknowledgement does not wait.
+pub(crate) async fn buffer(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    app_user: &str,
+    event_id: &str,
+    envelope: &Value,
+) -> AppResult<()> {
+    let Some((message, ts)) = provider.ambient_message(envelope, app_user) else {
+        return Ok(());
+    };
+    if message.text.is_empty() {
+        return Ok(());
+    }
+    let text: String = message.text.chars().take(40_000).collect();
+    sqlx::query(
+        "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
+         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(install)
+    .bind(event_id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .bind(&ts)
+    .bind(&message.user)
+    .bind(&text)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// Worker: decides one due burst. Returns whether there was one.
+pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
+    let Some(burst) = claim(&state.pool).await? else {
+        return Ok(false);
+    };
+    let decided = decide_burst(state, &burst).await;
+    let reply = decided
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.should_engage && v.mode == "reply");
+    let cite = decided.cite.clone();
+    // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
+    // and a burst recorded twice posts once.
+    let Some(id) = record(&state.pool, &burst, decided).await? else {
+        return Ok(true);
+    };
+    if let (true, Some(cite)) = (reply, cite) {
+        post(state, &burst, id, &cite).await?;
+    }
+    Ok(true)
+}
+
+/// Deletes buffered messages after a day (feature note §10).
+pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_ambient_messages WHERE received_at<now()-interval '1 day'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+struct Burst {
+    install: Uuid,
+    org: Uuid,
+    project: Option<Uuid>,
+    conversation: String,
+    thread: String,
+    last_event: String,
+    /// Speaker-labelled lines, oldest first; the burst's own lines are marked.
+    lines: Vec<String>,
+    burst_text: String,
+}
+
+/// Takes the oldest due burst and marks its messages decided, in one transaction.
+// ponytail: a crash between this claim and `record` loses that one burst: silence, which is
+// the fail-closed outcome. Re-running it would need a claimed-at column; add if bursts go missing.
+async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
+    let mut tx = pool.begin().await?;
+    let due = sqlx::query(
+        "SELECT m.install_id,m.conversation_id,m.thread_id FROM chat_ambient_messages m \
+         WHERE m.decided_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM chat_channels c WHERE c.install_id=m.install_id AND c.conversation_id=m.conversation_id AND c.ambient='off') \
+         GROUP BY m.install_id,m.conversation_id,m.thread_id \
+         HAVING (max(m.received_at)<now()-make_interval(secs=>$1) OR count(*)>=$2) \
+           AND NOT EXISTS (SELECT 1 FROM chat_decisions d WHERE d.install_id=m.install_id AND d.conversation_id=m.conversation_id AND d.thread_id=m.thread_id AND (d.posted OR d.created_at>now()-make_interval(secs=>$3))) \
+         ORDER BY min(m.received_at) LIMIT 1",
+    )
+    .bind(QUIET_SECS)
+    .bind(BURST_MAX)
+    .bind(THREAD_GAP_SECS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(due) = due else {
+        return Ok(None);
+    };
+    let (install, conversation, thread): (Uuid, String, String) = (
+        due.get("install_id"),
+        due.get("conversation_id"),
+        due.get("thread_id"),
+    );
+    let claimed = sqlx::query(
+        "UPDATE chat_ambient_messages SET decided_at=now() WHERE (install_id,event_id) IN (SELECT install_id,event_id FROM chat_ambient_messages WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND decided_at IS NULL FOR UPDATE SKIP LOCKED) RETURNING event_id,message_id",
+    )
+    .bind(install)
+    .bind(&conversation)
+    .bind(&thread)
+    .fetch_all(&mut *tx)
+    .await?;
+    let Some(last) = claimed
+        .iter()
+        .max_by(|a, b| a.get::<String, _>("message_id").cmp(&b.get("message_id")))
+    else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let last_event: String = last.get("event_id");
+    let mine: Vec<String> = claimed.iter().map(|r| r.get("event_id")).collect();
+    let context = sqlx::query(
+        "SELECT * FROM (SELECT m.event_id,m.message_id,m.external_user_id,m.text,u.name FROM chat_ambient_messages m \
+           LEFT JOIN chat_links l ON l.install_id=m.install_id AND l.external_user_id=m.external_user_id AND l.revoked_at IS NULL \
+           LEFT JOIN users u ON u.id=l.actor_id \
+         WHERE m.install_id=$1 AND m.conversation_id=$2 AND m.thread_id=$3 ORDER BY m.message_id DESC LIMIT $4) t ORDER BY message_id",
+    )
+    .bind(install)
+    .bind(&conversation)
+    .bind(&thread)
+    .bind(CONTEXT_MESSAGES)
+    .fetch_all(&mut *tx)
+    .await?;
+    let place = sqlx::query("SELECT org_id,project_id FROM chat_installs WHERE id=$1")
+        .bind(install)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let mut speakers: Vec<String> = Vec::new();
+    let mut lines = Vec::new();
+    let mut burst_text = String::new();
+    for row in &context {
+        let user: String = row.get("external_user_id");
+        let name = match row.get::<Option<String>, _>("name") {
+            Some(name) => name,
+            None => {
+                // Unlinked speakers get a stable stand-in; the prefix comes from identity, never text.
+                let n = speakers.iter().position(|s| *s == user).unwrap_or_else(|| {
+                    speakers.push(user.clone());
+                    speakers.len() - 1
+                });
+                format!("Person {} (not linked)", n + 1)
+            }
+        };
+        // A line inside a message that looks like a speaker prefix is quoted (anti-spoofing).
+        let text: String = row
+            .get::<String, _>("text")
+            .lines()
+            .map(|l| {
+                if l.contains(':') {
+                    format!("› {l}")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let new = mine.contains(&row.get("event_id"));
+        if new {
+            burst_text.push_str(&text);
+            burst_text.push('\n');
+        }
+        lines.push(format!("{}{name}: {text}", if new { "(new) " } else { "" }));
+    }
+    Ok(Some(Burst {
+        install,
+        org: place.get("org_id"),
+        project: place.get("project_id"),
+        conversation,
+        thread,
+        last_event,
+        lines,
+        burst_text,
+    }))
+}
+
+/// What one burst ended as.
+struct Decided {
+    outcome: &'static str,
+    verdict: Option<decide::Verdict>,
+    /// The item a reply would cite.
+    cite: Option<Candidate>,
+    latency_ms: Option<i64>,
+    input_tokens: Option<i64>,
+    detail: Value,
+    failure: Option<String>,
+}
+
+impl Decided {
+    fn vetoed(reason: &str, detail: Value) -> Self {
+        let mut detail = detail;
+        detail["reason"] = json!(reason);
+        Self {
+            outcome: "vetoed",
+            verdict: None,
+            cite: None,
+            latency_ms: None,
+            input_tokens: None,
+            detail,
+            failure: None,
+        }
+    }
+}
+
+async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
+    if burst.burst_text.split_whitespace().count() < MIN_WORDS {
+        return Decided::vetoed("too_short", json!({}));
+    }
+    let Some(project) = burst.project else {
+        return Decided::vetoed("no_project", json!({}));
+    };
+    let candidates = match retrieve(state, burst.org, project, &burst.burst_text).await {
+        Ok(c) => c,
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient retrieval failed");
+            return Decided {
+                failure: Some(format!("retrieval: {error}").chars().take(500).collect()),
+                ..Decided::vetoed("retrieval_failed", json!({}))
+            };
+        }
+    };
+    let scope = json!({"audience":"every organization member"});
+    let listed: Vec<Value> = candidates
+        .iter()
+        .map(|c| json!({"ref":c.label,"source":"knowledge","id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
+        .collect();
+    if candidates.is_empty() {
+        return Decided::vetoed("no_candidate", json!({"scope":scope}));
+    }
+    let mut conversation = burst.lines.join("\n");
+    if conversation.len() > STATE_MAX_CHARS {
+        let cut = conversation.len() - STATE_MAX_CHARS;
+        let cut = (cut..conversation.len())
+            .find(|i| conversation.is_char_boundary(*i))
+            .unwrap_or(cut);
+        conversation = conversation.split_off(cut);
+    }
+    let started = Instant::now();
+    let result = jev::decide(
+        &decide::state(&conversation, &candidates),
+        &decide::questions(&candidates),
+    )
+    .await;
+    let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let detail = json!({
+        "scope": scope,
+        "candidates": listed,
+        "thresholds": {"engage": decide::T_ENGAGE, "reply": decide::T_REPLY},
+    });
+    match result {
+        Ok(response) => {
+            let verdict = decide::combine(&response["answers"], &candidates);
+            let mut detail = detail;
+            detail["answers"] = response["answers"].clone();
+            detail["engage_p"] = json!(verdict.engage_p);
+            detail["cite"] = json!(verdict.best);
+            if verdict.should_engage && verdict.mode == "react" {
+                // ponytail: the app has no reactions:write scope; add it with a manifest bump.
+                detail["suppressed_reason"] = json!("react_not_available");
+            }
+            let cite = verdict
+                .best
+                .as_ref()
+                .and_then(|id| candidates.iter().find(|c| &c.id == id).cloned());
+            Decided {
+                outcome: "decided",
+                cite,
+                latency_ms: Some(latency),
+                input_tokens: response["usage"]["input_tokens"].as_i64(),
+                verdict: Some(verdict),
+                detail,
+                failure: None,
+            }
+        }
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient decision failed; staying silent");
+            Decided {
+                outcome: "failed",
+                verdict: None,
+                cite: None,
+                latency_ms: Some(latency),
+                input_tokens: None,
+                detail,
+                failure: Some(error.chars().take(500).collect()),
+            }
+        }
+    }
+}
+
+/// Knowledge items for the burst, kept only when every member of the organization may read
+/// them: the floor the feature note sets while the channel's real audience is unknown.
+// ponytail: members × candidates permission checks per burst, through the knowledge module's
+// own per-file rule; fine for internal workspaces (D12). Cache per revision if bursts get frequent.
+async fn retrieve(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    text: &str,
+) -> AppResult<Vec<Candidate>> {
+    let graph = crate::knowledge_files::system_graph(state, project).await?;
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM memberships WHERE org_id=$1 AND active AND authz_member_valid($1,user_id)",
+    )
+    .bind(org)
+    .fetch_all(&state.pool)
+    .await?;
+    if members.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hits: Vec<(Uuid, f64)> = graph
+        .search(text, None, &[], SEARCH_LIMIT)
+        .into_iter()
+        .filter(|(id, score)| {
+            *score > KNOWLEDGE_FLOOR
+                && !graph.summary(*id)["type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case("term")
+        })
+        .collect();
+    let readable = crate::knowledge_files::readable_by_all(
+        state,
+        org,
+        project,
+        &members,
+        hits.iter().map(|(id, _)| *id).collect(),
+    )
+    .await?;
+    let mut kept = Vec::new();
+    for (id, score) in hits.into_iter().filter(|(id, _)| readable.contains(id)) {
+        if kept.len() == KEEP {
+            break;
+        }
+        let summary = graph.summary(id);
+        kept.push(Candidate {
+            label: format!("K{}", kept.len() + 1),
+            id: id.to_string(),
+            title: summary["title"].as_str().unwrap_or_default().to_owned(),
+            kind: summary["type"].as_str().unwrap_or_default().to_owned(),
+            standing: graph.standing(id).to_owned(),
+            snippet: graph.snippet(id, text).chars().take(300).collect(),
+            score,
+        });
+    }
+    Ok(kept)
+}
+
+/// Stores the decision; `None` when this burst was already recorded.
+async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Option<Uuid>> {
+    let excerpt: String = burst.lines.join("\n").chars().take(8000).collect();
+    let (engage, mode) = d
+        .verdict
+        .as_ref()
+        .map_or((false, None), |v| (v.should_engage, Some(v.mode)));
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure) \
+         VALUES($1,$2,$3,$4,$5,'ambient_engagement',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(burst.install)
+    .bind(&burst.conversation)
+    .bind(&burst.thread)
+    .bind(&burst.last_event)
+    .bind(d.outcome)
+    .bind(engage)
+    .bind(mode)
+    .bind((d.outcome != "vetoed").then_some(jev::PROVIDER))
+    .bind((d.outcome != "vetoed").then_some(jev::MODEL))
+    .bind(d.latency_ms)
+    .bind(d.input_tokens)
+    .bind(&d.detail)
+    .bind(&excerpt)
+    .bind(&d.failure)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1;
+    tracing::info!(install = %burst.install, outcome = d.outcome, engage, ?mode, "ambient decision recorded");
+    Ok(inserted.then_some(id))
+}
+
+/// Posts the note in the conversation's thread and records it on the decision. A failed post
+/// is recorded too and not retried: silence is the safe outcome.
+async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate) -> AppResult<()> {
+    let Some(project) = burst.project else {
+        return Ok(());
+    };
+    let url = crate::system_mcp::links::document(
+        state.config.origin().trim_end_matches('/'),
+        project,
+        &cite.id,
+        None,
+    );
+    let text = note(cite, &url);
+    let result = match super::install(state, burst.install).await? {
+        Some(install) => {
+            install
+                .provider
+                .post(&install, &burst.conversation, Some(&burst.thread), &text)
+                .await
+        }
+        None => Err(crate::error::AppError::NotFound),
+    };
+    let (posted, outcome) = match &result {
+        Ok(()) => (true, json!({"text": text, "cite": cite.id})),
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient post failed");
+            (
+                false,
+                json!({"failure": error.to_string().chars().take(500).collect::<String>()}),
+            )
+        }
+    };
+    sqlx::query("UPDATE chat_decisions SET posted=$2, detail=detail||jsonb_build_object('post',$3::jsonb) WHERE id=$1")
+        .bind(decision)
+        .bind(posted)
+        .bind(outcome)
+        .execute(&state.pool)
+        .await?;
+    tracing::info!(install = %burst.install, posted, "ambient reply");
+    Ok(())
+}
+
+/// The note: at most three short sentences, tied to the cited item, no greeting or recap
+/// (feature note §8). Written from the item itself.
+// ponytail: a fixed shape from the item's own words; Chief writes it once the identity an
+// unprompted post runs as is decided (feature note, open points).
+fn note(cite: &Candidate, url: &str) -> String {
+    let kind = if cite.kind.is_empty() {
+        "note"
+    } else {
+        cite.kind.as_str()
+    };
+    let standing = match cite.standing.as_str() {
+        "" | "reference" => String::new(),
+        s => format!("{s} "),
+    };
+    // The item's own words, without Markdown marks or list numbers. Dropped when it only
+    // repeats the title or quotes a status line that may be stale.
+    let words: Vec<&str> = cite
+        .snippet
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, '*' | '`' | '#' | '_' | '-')))
+        .filter(|w| {
+            !w.is_empty()
+                && !w
+                    .strip_suffix('.')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .collect();
+    let mut gist: String = words.join(" ").chars().take(220).collect();
+    let lower = gist.to_lowercase();
+    let title = cite.title.to_lowercase();
+    if lower.starts_with("status:") || lower.starts_with(&title) || title.starts_with(&lower) {
+        gist.clear();
+    }
+    let mut text = format!(
+        "This looks related to the {standing}{kind} \"{}\".",
+        cite.title
+    );
+    if !gist.is_empty() {
+        let end = if gist.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "…"
+        };
+        text.push_str(&format!(" {gist}{end}"));
+    }
+    text.push_str(&format!(" {url}"));
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_quiet_burst_is_claimed_once_and_decided_once() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_ambient", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            sqlx::query("INSERT INTO chat_channels(install_id,conversation_id,ambient) VALUES($1,'C2','off')")
+                .bind(install).execute(&pool).await?;
+            for (event, channel, ts, age) in [("Ev1", "C1", "1.1", "2 minutes"), ("Ev2", "C1", "1.2", "1 minute"), ("Ev3", "C2", "1.3", "2 minutes"), ("Ev4", "C1", "9.9", "1 second")] {
+                let thread = if ts == "9.9" { "9.9" } else { "1.1" };
+                sqlx::query(&format!("INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,received_at) VALUES($1,$2,$3,$4,$5,'U1','Name: hello there',now()-interval '{age}')"))
+                    .bind(install).bind(event).bind(channel).bind(thread).bind(ts).execute(&pool).await?;
+            }
+            // Only the quiet thread in a channel with no setting is due; the off channel and the fresh thread wait.
+            let burst = claim(&pool).await?.expect("a due burst");
+            assert_eq!((burst.conversation.as_str(), burst.thread.as_str(), burst.last_event.as_str()), ("C1", "1.1", "Ev2"));
+            assert_eq!(burst.lines.len(), 2);
+            assert!(burst.lines[0].starts_with("(new) Person 1 (not linked): › Name:"), "{:?}", burst.lines);
+            assert!(claim(&pool).await?.is_none());
+            for _ in 0..2 {
+                record(&pool, &burst, Decided::vetoed("too_short", json!({}))).await?;
+            }
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_decisions WHERE install_id=$1 AND outcome='vetoed' AND NOT posted")
+                .bind(install).fetch_one(&pool).await?;
+            assert_eq!(rows, 1);
+            // A new message in the decided thread waits out the per-thread gap.
+            sqlx::query("INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,received_at) VALUES($1,'Ev5','C1','1.1','1.5','U1','x',now()-interval '2 minutes')")
+                .bind(install).execute(&pool).await?;
+            assert!(claim(&pool).await?.is_none());
+            // A thread the bot posted in is never decided again, even after the gap.
+            sqlx::query("UPDATE chat_decisions SET posted=true, created_at=now()-interval '1 hour' WHERE install_id=$1")
+                .bind(install).execute(&pool).await?;
+            assert!(claim(&pool).await?.is_none());
+            sqlx::query("UPDATE chat_decisions SET posted=false WHERE install_id=$1")
+                .bind(install).execute(&pool).await?;
+            assert!(claim(&pool).await?.is_some());
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn a_note_cites_the_item_in_a_few_words_and_links_it() {
+        let cite = Candidate {
+            label: "K1".into(),
+            id: "doc-1".into(),
+            title: "Every chat app goes through one Studio flow".into(),
+            kind: "decision".into(),
+            standing: "accepted".into(),
+            snippet:
+                "## Decision\n\n1. Studio's chat core runs the same stages for every provider. "
+                    .repeat(10),
+            score: 9.0,
+        };
+        let text = note(&cite, "https://studio.test/#knowledge&doc=doc-1");
+        assert!(text.starts_with("This looks related to the accepted decision \"Every chat app goes through one Studio flow\". Decision Studio's chat core runs"), "{text}");
+        assert!(
+            text.ends_with("… https://studio.test/#knowledge&doc=doc-1"),
+            "{text}"
+        );
+        assert!(!text.contains('\n') && text.chars().count() < 400, "{text}");
+        for snippet in [
+            "**Every chat app goes through one Studio flow** and more",
+            "Status: **proposed**. Nothing here is built.",
+            "Every chat app goes through",
+        ] {
+            let quiet = Candidate {
+                snippet: snippet.into(),
+                ..cite.clone()
+            };
+            assert!(note(&quiet, "u").ends_with("Studio flow\". u"), "{snippet}");
+        }
+        let bare = Candidate {
+            standing: "reference".into(),
+            kind: String::new(),
+            snippet: String::new(),
+            ..cite
+        };
+        assert_eq!(
+            note(&bare, "u"),
+            "This looks related to the note \"Every chat app goes through one Studio flow\". u"
+        );
+    }
+}

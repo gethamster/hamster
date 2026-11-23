@@ -385,6 +385,42 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     })
 }
 
+/// Ambient: a person's channel message that does not address the app, with its own `ts`, or
+/// `None`. DMs, mentions (Slack also sends a `message` copy of each mention), bots, the app
+/// itself and edits are left out, so a message is either acted on or buffered, never both.
+pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Message, String)> {
+    let e = &envelope["event"];
+    if e["type"] != "message"
+        || !matches!(e["channel_type"].as_str(), Some("channel" | "group"))
+        || e.get("bot_id").is_some_and(|v| !v.is_null())
+        || e.get("subtype").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let user = e["user"]
+        .as_str()
+        .filter(|u| !u.is_empty() && *u != bot_user)?;
+    let raw = e["text"].as_str().unwrap_or_default();
+    if raw.contains(&format!("<@{bot_user}>")) {
+        return None;
+    }
+    let ts = e["ts"].as_str()?;
+    let thread_ts = e["thread_ts"].as_str();
+    Some((
+        Message {
+            user: user.to_owned(),
+            conversation: e["channel"].as_str()?.to_owned(),
+            thread: thread_ts.unwrap_or(ts).to_owned(),
+            in_thread: thread_ts.is_some(),
+            text: unescape(raw).trim().to_owned(),
+            direct: false,
+            mention: false,
+            mentions_other: raw.contains("<@"),
+        },
+        ts.to_owned(),
+    ))
+}
+
 /// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
 fn unescape(text: &str) -> String {
     adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
@@ -416,6 +452,22 @@ mod tests {
         assert!(read(json!({"type":"message","channel_type":"im","user":"U1","bot_id":"B1","channel":"D1","ts":"6.6","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"im","user":"UBOT","channel":"D1","ts":"7.7","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"im","subtype":"message_changed","user":"U1","channel":"D1","ts":"8.8"})).is_none());
+    }
+
+    #[test]
+    fn ambient_reads_only_unaddressed_channel_messages() {
+        let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
+        let (top, ts) = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"a &amp; b"})).unwrap();
+        assert!(top.thread == "4.4" && !top.in_thread && top.text == "a & b" && ts == "4.4");
+        let (reply, ts) = read(json!({"type":"message","channel_type":"group","user":"U1","channel":"G1","ts":"5.5","thread_ts":"4.4","text":"more"})).unwrap();
+        assert!(reply.in_thread && reply.thread == "4.4" && ts == "5.5");
+        // Mentions (and their message copy), DMs, bots, the app and edits are not ambient.
+        assert!(read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"6.6","text":"<@UBOT> hi"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"6.6","text":"<@UBOT> hi"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"7.7","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","bot_id":"B1","channel":"C1","ts":"8.8","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"UBOT","channel":"C1","ts":"9.9","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_changed","user":"U1","channel":"C1","ts":"1.0"})).is_none());
     }
 
     #[test]
