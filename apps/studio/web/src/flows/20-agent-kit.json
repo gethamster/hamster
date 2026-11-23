@@ -16,7 +16,7 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The account MCP's start guide offers the agent kit once, after the instance MCP is connected, and hands over to the instance's own install steps."
+          "missing": "After the instance MCP is connected and signed in, the account MCP's hand-off and start guide have the agent ask once, as its own yes-or-no question, whether to set up Claude Code or Codex on this computer, then follow the instance's read agent-kit steps; a no moves on to the first task."
         }
       ],
       "given": "Priya is signing up through her agent, and her instance is ready and connected",
@@ -118,6 +118,57 @@
   "observed": {
     "browser": [
       {
+        "step": "offer-the-kit-in-onboarding",
+        "title": "Claude Code asks once after the instance connects; a yes installs both clients, a no moves on",
+        "who": "Priya",
+        "given": "A fresh HOME on this Mac (only the login keychain linked, Codex's sign-in copied) with Claude Code 2.1.330 and Codex 0.163; the account MCP from dashboard-dev on oss-dashboard branch maxtuzz/agent-kit-3-onboarding; its manager reports the new instance ready at a cargo dev stack (slot 8) on this branch that serves the kit",
+        "when": "Priya's agent is asked to set up Hamster OSS through the account MCP with an invitation code",
+        "then": "it signed up, redeemed the code, created and connected the instance and read its root, then asked one yes-or-no question about setting up Claude Code on this computer; on Priya's yes for both clients it read agent-kit for claude-code and codex, checked both versions, listed what would be written and waited for a second yes, then downloaded and checked the bundle, installed the plugin hamster-oss@hamster-oss and the Codex skill and hooks, saved the repository list, ran doctor for both (ok), and reported in one message with how to turn it off; it skipped the test session because no project repository was connected yet",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "Claude Code",
+              "title": "The offer, after the instance connects",
+              "elements": [
+                "MCP read / and ontology/help on the instance",
+                "One question first: do you want me to set up Claude Code on this computer to work with your Hamster instance? Yes or no?",
+                "Priya: Yes please, set up both Claude Code and Codex on this computer."
+              ],
+              "actions": [
+                "read agent-kit?client=claude-code",
+                "read agent-kit?client=codex"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "Claude Code",
+              "title": "One confirmation, then install and report",
+              "elements": [
+                "Both apps are new enough: Claude Code 2.1.330, Codex 0.163.0; lists the kit folder, the Claude Code plugin, the Codex skill and ~/.codex/hooks.json",
+                "Reply \"yes\" to install it for both apps. Nothing gets written until you do.",
+                "download and check → hooks.py install --client claude → hooks.py install --client codex → read source, hooks.py repos → doctor claude ok, doctor codex ok",
+                "The Hamster agent kit (version dev+88f387ef) is now installed for both Claude Code and Codex. The health check passed for each.",
+                "To turn the kit off: a file named off in a folder's .hamster-oss folder, HAMSTER_OSS_LOCAL_DEV=off, or ask me to uninstall it."
+              ],
+              "actions": [
+                "hooks.py install",
+                "hooks.py doctor"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A scripted person standing in for Priya, with a new dashboard-dev account per run, from a local session on a clean profile",
+        "departs": null,
+        "note": "The no ran as its own onboarding on another fresh HOME: asked the same question, Priya answered \"No thanks, not now.\", and the agent said \"If you change your mind, just ask me to 'set up the Hamster agent kit'\" and went on to the first task, with no agent-kit read and nothing written to ~/.hamster-oss. The instance sign-in in each client used the stack's scripted token, and the person skipped connecting code. Earlier runs before the fix dropped the offer once read / took over: the hand-off (connect.signIn) now asks for it.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        }
+      },
+      {
         "step": "install-the-kit-at-user-level",
         "title": "Claude Code and Codex install the kit their instance serves by following read agent-kit",
         "who": "Priya",
@@ -169,7 +220,8 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance"
-        }
+        },
+        "note": "Repeated on 2026-11-23 through onboarding on another fresh HOME: after the account MCP's offer, Claude Code installed the kit for itself and Codex from read agent-kit after one confirmation, and doctor answered ok for both."
       },
       {
         "step": "hooks-speak-in-a-project-repository",
