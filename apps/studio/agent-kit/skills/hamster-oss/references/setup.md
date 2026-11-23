@@ -49,8 +49,12 @@ Codex loads hooks from the developer's own `~/.codex/hooks.json`; the agent kit'
 install adds its two hooks there. A repository may also ship `.codex/hooks.json`, but
 Codex loads project hooks only from a trusted project, and Codex 0.163 did not load
 them at all in testing (its `/hooks` view listed only the user's own hooks). Codex asks
-the developer to trust new hooks once: ask them to approve the two Hamster OSS hooks in
-`/hooks`. Where the hooks do not run, run the session-start steps of this skill
+the developer to trust new hooks once: at the next interactive session it shows "Hooks
+need review"; they choose Review hooks and press `t` to trust each (or Trust all), or
+open `/hooks` later. Until then Codex does not run them. Codex keeps each approval in
+`~/.codex/config.toml` (a `trusted_hash` under `[hooks.state]`) while the hook's command
+stays the same, and the kit's command names its `current` folder, so an update needs no
+new approval. Where the hooks do not run, run the session-start steps of this skill
 yourself at the start and the close-out check before you end.
 
 ## The agent kit

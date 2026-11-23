@@ -105,6 +105,12 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
+    // The hooks' command names the kit's `current` folder, so Codex keeps them approved.
+    let reload = if flag == "codex" {
+        "Ask the person to start a new Codex session. The hooks stay approved: their command does not change."
+    } else {
+        restart
+    };
     let check = step(
         "Check the client",
         Some(version_command),
@@ -147,7 +153,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Install it", Some(&install), &format!(
                 "Moves {HOME}/current to {version} and updates the skill and hooks for {label}. It keeps the version before and removes older ones."
             )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!("Its kit version must be {version}. {restart}")),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!("Its kit version must be {version}. {reload}")),
         ],
         "uninstall": [
             step("Confirm with the person", None, &format!(

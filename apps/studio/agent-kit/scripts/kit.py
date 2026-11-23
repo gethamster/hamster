@@ -126,13 +126,18 @@ def _codex_install(active, home):
     script = json.dumps(str(active / "scripts" / "hooks.py"))[1:-1]
     ours = json.loads(template.replace(HOOKS_PY, script))
     path = _codex_home(home) / "hooks.json"
-    config = _without_kit_hooks(hooks._load_json(path))
+    before = hooks._load_json(path)
+    config = _without_kit_hooks(before)
     events = dict(config["hooks"])
     for event, groups in ours["hooks"].items():
         events[event] = list(events.get(event) or []) + groups
-    hooks._write_json(path, {**config, "hooks": events})
+    written = {**config, "hooks": events}
+    hooks._write_json(path, written)
+    # Codex keeps a hook approved while its command stays the same; ours names `current`.
+    same = before.get("hooks") == written["hooks"]
     return {"skill": str(skill), "hooks": str(path),
-            "next": "Ask the person to approve the two Hamster OSS hooks in /hooks in Codex."}
+            "next": "Ask the person to start a new Codex session; the hooks stay approved." if same
+            else "Ask the person to approve the two Hamster OSS hooks in /hooks in Codex."}
 
 
 def _claude_install(active):
