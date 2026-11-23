@@ -50,6 +50,8 @@
 //! 7. [`import`] keeps an image stored before media (a delivery walkthrough item) as a
 //!    ready item with its old id, time and stored version, for moving such records into
 //!    media. It checks no member's access.
+//! 8. [`on_target`] lists a target's ready items with their attachment, for a member who can
+//!    read the target (otherwise `NotFound`); [`can_add`] says whether they may add more.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -68,6 +70,9 @@
 //! `POST /api/v1/media` creates an item for Studio's composer under the signed-in session and
 //! returns its upload link; a message that refers to the item (`mediaIds`) attaches it to the
 //! thread, and the thread detail lists the thread's media for its timeline (see `composer`).
+//! `GET` and `POST /api/v1/admin/organizations/{org}/projects/{project}/media` list a
+//! target's items (`?target=`) and create one for a target with its upload link, for the
+//! Evidence sections on the change review screen and a Releases build ([`session`]).
 // Build steps 2–11 call the internal API; until they land only the routes, the sweeper and
 // the tests do.
 #![allow(dead_code, unused_imports)]
@@ -75,7 +80,9 @@ mod access;
 mod composer;
 mod kind;
 mod member_link;
+mod listing;
 mod read;
+mod session;
 mod store;
 mod sweep;
 #[cfg(test)]
@@ -95,6 +102,7 @@ pub(crate) use member_link::{
     LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
     issue_for as issue_member_links_for,
 };
+pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use read::{Rendition, Served, read, readable};
 pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
 pub use sweep::run;
@@ -115,6 +123,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(upload::routes())
         .merge(member_link::routes())
         .merge(composer::routes())
+        .merge(session::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

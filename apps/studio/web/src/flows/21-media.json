@@ -532,7 +532,40 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The Evidence section on the change review screen (build step 7). The item shows on the change with the head it was taken at, and on the change's thread."
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            }
+          }
         }
       ],
       "given": "Priya's screenshot is on the thread and her pushed branch is raised as a change on it",
@@ -554,6 +587,186 @@
       "when": "a file does not match what was declared, is too large or is an SVG, the link expired or was already used, or Marcus tries to read, attach or detach Priya's item or add media to her thread",
       "then": "each is refused with one sentence and the step to take, nothing is stored, and Marcus learns nothing about the item or thread",
       "falsifier": "A mismatched, oversized, SVG, expired or reused upload is stored, or Marcus can see, attach or detach the item or add to the thread"
+    },
+    {
+      "id": "add-evidence-on-the-change-review",
+      "label": "Add evidence",
+      "title": "A reviewer sees the change's evidence above its files, adds a before and after, and sees which head each was taken at",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            },
+            "adding": true
+          }
+        },
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "before",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page before: one cart per browser",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-before",
+                    "mediaId": "before",
+                    "target": "change:submission:1",
+                    "side": "before",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:20:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "after",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page after: the saved cart follows the member",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-after",
+                    "mediaId": "after",
+                    "target": "change:submission:1",
+                    "side": "after",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:21:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the thread, her agent already put a screenshot on it, and she opens the change in Releases",
+      "when": "she uses Add evidence on the change review to upload a before and an after screenshot, then pushes another commit and raises the branch again",
+      "then": "the Evidence section sits above the files with the agent's screenshot; her before and after sit side by side once uploaded, each on the change and on its thread; after the new raise the earlier items say \"taken at\" the short commit they were added at, and items added at the current head say nothing",
+      "falsifier": "Evidence is missing from the review, the before and after do not pair, an item at an older head shows no commit or one at the current head does, or a member who cannot read the change sees its evidence"
+    },
+    {
+      "id": "evidence-on-a-release-build",
+      "label": "Build evidence",
+      "title": "Whoever cuts a release adds evidence to the build by hand",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "build-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "release",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Checkout on the release candidate, signed in",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-release",
+                    "mediaId": "release",
+                    "target": "release:abababababababababababababababababababababababababababababababab",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": null,
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya can manage the organization, so she sees the Builds tab, and the change's build has finished",
+      "when": "she opens the build and uses Add evidence to upload a screenshot of the release candidate",
+      "then": "the build's Evidence section shows it with its caption; a teammate who cannot manage the organization has no Builds tab, and reading the build's media directly answers not found",
+      "falsifier": "The build shows no Evidence section to Priya, the upload does not appear on the build, or a teammate without organization management can list or add build evidence"
     },
     {
       "id": "a-teammates-bot-opens-the-screenshot-by-link",
@@ -1201,6 +1414,74 @@
           "build": "oss-system fd09cef5"
         },
         "note": "On oss-system a921d751 the teammate's create media targeting his thread answered forbidden with a reconnect hint; fd09cef5 answers not_found."
+      },
+      {
+        "step": "add-evidence-on-the-change-review",
+        "title": "The change review shows the agent's screenshot above the files; Add evidence uploads a before and after side by side; raising the branch again labels older items \"taken at\"",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a seeded thread, an Our Git repository carts and branch priya/saved-carts raised as change submission:<id> at 1238fe9; the agent's screenshot (cart-after.png, 1024×640) uploaded on the thread and attached to the change through MCP",
+        "when": "the founder opens #releases?change=submission:<id>, uses Add evidence twice (a before and an after, chosen with the Side picker), pushes a commit and raises the branch again at 976cc29 through MCP, reloads, adds one more item at the new head, then the teammate asks for the same change's media",
+        "then": "the Evidence section sat between Open thread and the files with the agent's screenshot; each upload made the item ready and listed it, the before and after side by side labelled Before and After; raising again kept the same change id at the new head and the three earlier items read \"taken at 1238fe9\" while the item added at 976cc29 showed no commit; the list API answered the founder 200 with heads [1238fe9, 1238fe9, 1238fe9, 976cc29] and canAdd true; the teammate got 404 for the list, the file, the preview and creating an item on the change, and MCP read media/<id> answered not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · change review",
+              "by": "Studio",
+              "title": "Saved carts keep one cart per member · 976cc29b61ee",
+              "elements": [
+                "Evidence · Add evidence",
+                "Cart after the fix: the saved cart follows Priya · taken at 1238fe9",
+                "Before · Cart before: saved on this browser only · taken at 1238fe9 | After · Cart after: the saved cart follows the member · taken at 1238fe9",
+                "Checkout says where the cart is saved",
+                "carts.js +2 −1"
+              ],
+              "actions": [
+                "Add evidence → File, Caption, Side (Neither, Before, After) → Upload"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, signed in to Studio in a real browser (agent-browser) and through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; the teammate account as the member who cannot read the change",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command; the repository's enrollment was marked active in the slot database, because its credential store needs sandboxes. Screenshots of a small shop page were made with agent-browser.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a8ace869"
+        }
+      },
+      {
+        "step": "evidence-on-a-release-build",
+        "title": "A build shows its Evidence; Add evidence uploads a screenshot; a member without organization management gets nothing",
+        "who": "Priya",
+        "given": "The same stack with Studio pointed at a local Releases host (releases-host managed-serve at the dev pin, scratch database) holding one passed build of carts main at 976cc29",
+        "when": "the founder opens the build from the Builds tab and uses Add evidence, the agent attaches its earlier screenshot to the build through MCP, and the teammate asks for the build's media",
+        "then": "the build page showed Evidence with \"No evidence yet\" and Add evidence, then the uploaded screenshot with its caption above Source; MCP create media/<id>/attachments?target=release:<buildId> added the attachment; the founder's list answered 200 with canAdd true; the teammate's session had canManageOrganization false (no Builds tab), the list and the file answered 404, and the teammate's MCP attach answered not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · build",
+              "by": "Studio",
+              "title": "Build dbe9d6252cc4 · Build passed · main · release.json · linux/amd64",
+              "elements": [
+                "Evidence · Add evidence",
+                "Checkout on the release candidate, signed in as Priya",
+                "Source 976cc29b61ee…"
+              ],
+              "actions": [
+                "Add evidence → Upload"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, signed in to Studio in a real browser (agent-browser) and through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; the teammate account as the member who cannot read the change",
+        "departs": "Releases ran as a local releases-host with one seeded build record instead of a real build; cargo dev was started with a local, uncommitted change that passes STUDIO_MANAGED_RELEASES_URL, _TOKEN and _ORGANIZATIONS through to Studio.",
+        "setup": "The build record was written into the Releases host's scratch database.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a8ace869"
+        }
       },
       {
         "step": "a-teammates-bot-opens-the-screenshot-by-link",

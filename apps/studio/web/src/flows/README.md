@@ -82,6 +82,8 @@ The updates action follows coding setup and links to the existing `2-sign-up.jso
 | D24, Add a photo or clip with the composer | Proven locally | `share-images-from-the-composer`: on the same stack a PNG and an MP4 added with the composer's + became the thread's media, the message carried their ids and they showed under it and nowhere else; PDFs and oversized video were refused as media. Chief takes no turn on a stack without sandboxes, so the agent's preview part is shown by a Postgres and RustFS test, not a live turn. |
 | D29, Your bot reads the media with its own links | Proven locally | `a-bot-reads-the-thread-with-its-media`: on 2026-11-23 a local cargo dev stack at oss-system f30878a5 listed the thread's 12 items in `read threads/<id>` and the change's 3 in `read changes/<id>` (with the head each was taken at), each with a url and previewUrl issued to the reading connection that answered 200 with no session (originals byte for byte); six previews followed their captions as image blocks under 150,000 characters. A teammate whose connection covered only her own project was told the thread's project and how to add it, not “Check the ID”; connected for it, she got links of her own. No real Grok, claude.ai or Claude Desktop reached the localhost stack. |
 | D30, The card shows the media and plays video | Proven locally | `the-card-shows-media-and-plays-video`: on the same stack the real thread card (view v2) in the repository's reference MCP Apps host, under the spec CSP from a Claude-pinned connection, showed the media inline and fullscreen in light, dark and phone width, the pair side by side, the change's Evidence, and played each video from its member link with no CSP violation. claude.ai's and ChatGPT's own sandboxes were not exercised. |
+| D25, Reviewers see evidence on the change | Proven locally | [`21-media.json`](21-media.json), `add-evidence-on-the-change-review`: on 2026-11-23 a local cargo dev stack at oss-system a8ace869 showed the agent's screenshot in the change review's Evidence section above the files; the founder, signed in to Studio in a real browser, added a before and an after with Add evidence and they sat side by side; raising the branch again at a new head kept the change and labelled the earlier items "taken at 1238fe9", and an item added at the new head had no label. The teammate, who cannot read the change, got 404 for its media, files and adding, and not_found over MCP. The repository's enrollment was marked active in the slot database. |
+| D26, Evidence goes on the release build | Proven locally | `evidence-on-a-release-build`: on the same stack, with Studio pointed at a local Releases host holding one seeded build, the founder added a screenshot to the build with Add evidence and the agent attached its screenshot to the build over MCP; the teammate, without organization management, had no Builds tab and got 404 and not_found. The build was a seeded record, not a real build, and cargo dev passed the Releases settings to Studio through a local, uncommitted change. |
 | B3, Approve your bot | Proven on hosted | Historical proof remains unchanged. The dated Run 6 note in [`2-sign-up.json`](2-sign-up.json), `approve-bot`, records grok.com custom account-connector Connected without observed consent, then one independently logged HTTP401 `access_missing` and no way to authorize. Its discovery/registration/token history is unknown, not proved absent; the older Cursor-client capture is retained separately in `bots.json`. Run 7 proves bounded instance consent, not Grok account sign-up. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
@@ -246,13 +248,13 @@ raised change as evidence, bad uploads and members without access are refused, t
 page shows the items as timeline cards (grouped, paired, video in place), and a teammate adds
 a photo and a clip with the composer's +. Like
 flow 19 its steps name no `cast`, and its recordings are under `browser`, from a local
-cargo dev stack driven by the live-eval MCP harness and `curl`. Until the timeline card
-(build step 5) and the change's Evidence section (build step 7) exist, its screens are
-`missing` sentences and its recordings draw the MCP exchanges as wireframes. Build step 3 adds the
+cargo dev stack driven by the live-eval MCP harness and `curl`. Build step 3 adds the
 member-scoped link: a teammate's bot fetches a screenshot with no Studio session through a link
-issued to him and his connection, and the link becomes a bare 404 once his access, the connection
+issued to them and their connection, and the link becomes a bare 404 once their access, the connection
 or the item ends or it expires. Build step 4 adds a delivery sandbox's walkthrough as media
 (`a-delivery-walkthrough-is-media`, from real deliveries on a stack with sandboxes) and the move of
 walkthroughs from before media (`older-walkthroughs-move-into-media`). Build step 6 adds media in MCP
 reads with links issued to the reader (`a-bot-reads-the-thread-with-its-media`) and on the thread card
-(`the-card-shows-media-and-plays-video`). Each media build step adds its own steps here.
+(`the-card-shows-media-and-plays-video`). The change review's and a Releases build's Evidence sections
+(build step 7) are `web` screens, `change-evidence` and `build-evidence`, with stand-in stills drawn
+from each caption. Each media build step adds its own steps here.
