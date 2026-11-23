@@ -1,7 +1,9 @@
 //! Receive: the public route each provider posts events to. It is a path on the existing public
 //! host and needs no Studio session: the provider's own proof (`Provider::verify`) authenticates
 //! every request, and the route does one thing, turn a verified event into a queued
-//! `chat_events` row. It reads no Studio resource and returns no Studio data.
+//! `chat_events` row, or, for an unaddressed message in a channel an admin opted into ambient
+//! engagement, a `chat_ambient_messages` row (`ambient`). It reads no Studio resource and
+//! returns no Studio data.
 use super::{Inbound, Provider};
 use crate::{AppState, error::AppResult};
 use axum::{
@@ -95,6 +97,8 @@ async fn handle(
         Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
             if !acted_on(state, provider, install, &app_user, &envelope).await? {
+                super::ambient::buffer(state, provider, install, &app_user, &event_id, &envelope)
+                    .await?;
                 return Ok(StatusCode::OK.into_response());
             }
             // Saved before the provider gets its answer; its retry of the same event changes nothing.

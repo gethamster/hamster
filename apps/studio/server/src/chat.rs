@@ -35,6 +35,11 @@
 //!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
 //! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
+//!
+//! Ambient (`ambient`): in a channel an admin opted into trial mode, unaddressed messages are
+//! buffered and a decision model judges whether a short note would help. Only the decision is
+//! logged; nothing is posted.
+pub mod ambient;
 pub mod app;
 pub mod ingress;
 pub mod link;
@@ -269,6 +274,13 @@ impl Provider {
     fn message(self, envelope: &Value, app_user: &str) -> Option<Message> {
         match self {
             Provider::Slack => slack::message(envelope, app_user),
+        }
+    }
+
+    /// Ambient: a channel message that does not address the app, with the message's own id.
+    fn ambient_message(self, envelope: &Value, app_user: &str) -> Option<(Message, String)> {
+        match self {
+            Provider::Slack => slack::ambient_message(envelope, app_user),
         }
     }
 
