@@ -116,9 +116,10 @@ failing instances yet, and the incident joins the merged thread instead. That
 hold lasts 24 hours from the merge; after it, the incident opens the next thread
 and the hand-off member is told. Without Start work, every incident of an issue
 joins its newest thread, merged or not. The member is also told when a start is refused
-because they lack edit or approve, or keeps failing for 2 hours; the incident
-keeps its thread without work. Studio tells them through their agent
-connections' webhooks (`setup.updated`, step `signalsHandoff`).
+because they lack edit or approve, or when it cannot start within 2 hours of the
+incident arriving; the incident keeps its thread without work. Studio tells them
+through their agent connections' webhooks in the project's organization
+(`setup.updated`, step `signalsHandoff`).
 
 The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
