@@ -734,6 +734,43 @@ mod tests {
         }
     }
 
+    /// One real call to OpenRouter with the platform key, a billing stub that allows it, and
+    /// Studio's tags: Jev answers, and the receipt is the call's actual `usage.cost`.
+    #[tokio::test]
+    #[ignore = "requires MODEL_BROKER_OPENROUTER_API_KEY; makes one paid OpenRouter call"]
+    async fn live_openrouter_decision() {
+        let key = std::env::var(OPENROUTER_KEY_ENV).unwrap();
+        let fixture = crate::tests::Fixture::new().await;
+        let billing = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        billed(&fixture, &billing, directory.path());
+        credits(&billing).await;
+        let body = json!({"model":"jev-1.14.0",
+            "state":"#eng: Alice: does anyone know why the Stripe webhook retries twice?",
+            "questions":{"rel":{"type":"noul","instructions":"Is the conversation about payments?","criteria":{"true":"It is about payments.","false":"It is not about payments."}}},
+            "attribution":{"organization":"live","project":"live","channel":"C-live","tier":"ambient_engagement"}});
+        let upstream = Upstream {
+            endpoint: OPENROUTER,
+            key: &key,
+        };
+        let (status, event, answer) = call(
+            &fixture,
+            "authority-only",
+            &serde_json::to_vec(&body).unwrap(),
+            Some(upstream),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(event.is_some(), "{answer}");
+        let receipt = &pending(directory.path())[0];
+        let cost = answer["usage"]["cost"]
+            .as_f64()
+            .expect("OpenRouter reports usage.cost");
+        assert_eq!(receipt["units"].as_u64(), Some((cost * 1e9).round() as u64));
+        assert_eq!(receipt["attribution"]["channel"], "C-live");
+        println!("answer: {answer}\nreceipt: {receipt}");
+    }
+
     #[tokio::test]
     async fn the_broker_serves_the_route_and_without_a_key_answers_not_configured() {
         use tower::ServiceExt;
