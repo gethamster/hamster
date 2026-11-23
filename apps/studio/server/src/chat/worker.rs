@@ -708,9 +708,7 @@ pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
     .bind(&key)
     .fetch_all(&state.pool)
     .await?;
-    let summary = event["data"]["summary"]
-        .as_str()
-        .unwrap_or("A delivery changed.");
+    let summary = slack_notice(&event);
     for row in rows {
         let install_id: Uuid = row.get("install_id");
         let Some(install) = install(state, install_id).await? else {
@@ -720,7 +718,7 @@ pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
         let thread: String = row.get("slack_thread_id");
         install
             .provider
-            .post(&install, &conversation, Some(&thread), summary)
+            .post(&install, &conversation, Some(&thread), &summary)
             .await?;
         sqlx::query(
             "UPDATE intelligence_channel_threads SET last_notice=$3 WHERE connection_id=$1 AND resource_id=$2",
@@ -749,6 +747,42 @@ pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// The Slack sentence for one bridge event. The shared summary says what happened.
+/// A submitted change also carries its full head commit, and a merged change its full
+/// merge commit, when that commit is not already in the sentence. The thread title is
+/// named when the summary does not already name it.
+fn slack_notice(event: &Value) -> String {
+    let data = &event["data"];
+    let mut text = data["summary"]
+        .as_str()
+        .unwrap_or("A delivery changed.")
+        .trim()
+        .to_owned();
+    let sha_field = match data["change"].as_str().unwrap_or("") {
+        "submitted" => "headSha",
+        "merged" => "mergeSha",
+        _ => "",
+    };
+    if let Some(sha) = data["sourceChange"][sha_field]
+        .as_str()
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty() && !text.contains(sha))
+    {
+        if !text.ends_with('.') {
+            text.push('.');
+        }
+        text.push_str(&format!(" Commit {sha}."));
+    }
+    if let Some(title) = data["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && !text.contains(title))
+    {
+        text = format!("On {title}: {text}");
+    }
+    text
 }
 
 /// Whether a bridge event is posted into the origin thread. Only progress is withheld.
@@ -895,7 +929,7 @@ fn questions(result: &Value, origin: &str) -> String {
 
 #[cfg(test)]
 pub(in crate::chat) mod tests {
-    use super::{bridge_key, bridge_notice};
+    use super::{bridge_key, bridge_notice, slack_notice};
 
     #[test]
     fn progress_is_not_a_slack_post() {
@@ -905,6 +939,37 @@ pub(in crate::chat) mod tests {
         assert!(bridge_notice("thread.updated", "answered"));
         assert!(bridge_notice("thread.updated", "failed"));
         assert!(!bridge_notice("decision.requested", "submitted"));
+    }
+
+    #[test]
+    fn a_submitted_or_merged_change_names_its_thread_and_full_commit() {
+        let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let submitted = slack_notice(&json!({
+            "data": {
+                "change": "submitted",
+                "title": "Login",
+                "summary": "A thread's change is awaiting approval.",
+                "sourceChange": {"headSha": head, "mergeSha": merge}
+            }
+        }));
+        assert!(submitted.starts_with("On Login: "), "{submitted}");
+        assert!(submitted.contains(head) && !submitted.contains(merge), "{submitted}");
+        let named = slack_notice(&json!({
+            "data": {
+                "change": "merged",
+                "title": "Login",
+                "summary": "“Login” was merged.",
+                "sourceChange": {"headSha": head, "mergeSha": merge}
+            }
+        }));
+        assert!(named.starts_with("“Login” was merged."), "{named}");
+        assert!(!named.contains("On Login:"), "{named}");
+        assert!(named.contains(merge) && !named.contains(&format!("Commit {head}")), "{named}");
+        let other = slack_notice(&json!({
+            "data": {"change": "failed", "summary": "A thread's delivery failed.", "sourceChange": {"headSha": head}}
+        }));
+        assert_eq!(other, "A thread's delivery failed.");
     }
 
     #[test]
