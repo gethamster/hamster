@@ -36,7 +36,7 @@ pub const MANIFEST_PATH: &str = "/agent-kit/manifest.json";
 const BUNDLE_NAME: &str = "agent-kit.tar.gz";
 
 /// The kit's source files that ship, as `build_kit.py`'s `source_files` selects them: every file
-/// under `skills/`, `claude/` and `codex/`, plus the two scripts. `tests.rs` fails when a file is
+/// under `skills/`, `claude/` and `codex/`, plus the three scripts. `tests.rs` fails when a file is
 /// added to the folder and not here.
 macro_rules! kit_files {
     ($($path:literal),* $(,)?) => {
@@ -49,6 +49,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "claude/plugin/.claude-plugin/plugin.json",
     "claude/plugin/hooks/hooks.json",
     "codex/hooks.json",
+    "scripts/git_credential.py",
     "scripts/hooks.py",
     "scripts/kit.py",
     "skills/hamster-oss/SKILL.md",

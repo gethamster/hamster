@@ -16,8 +16,9 @@ that adds the repository's own rules) and runs these hooks from its own
 | Path | What it is |
 |---|---|
 | `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims) and `agents/openai.yaml`. No repository, instance or oss-system path. |
-| `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`. Standard-library Python 3.9+. |
+| `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`, `git-credential`, `git-logout`. Standard-library Python 3.9+. |
 | `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
+| `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser sign-in, keychain storage, doctor's Git checks. |
 | `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
 | `scripts/hooks_test.py` | Tests for all of the above. |
 | `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
@@ -57,6 +58,48 @@ the skill to `~/.agents/skills/hamster-oss` and merges the hooks into
 `~/.codex/hooks.json`, keeping the person's own hooks. Codex asks the person to approve
 new hooks in `/hooks` once.
 
+## Git sign-in
+
+Decision `c54d5743` section 4. `install` (either client) writes, in the person's global Git
+config, for the instance's Git address only:
+
+```ini
+[credential "https://<instance>/git"]
+	helper =
+	helper = "!python3 \"<home>/.hamster-oss/agent-kit/current/scripts/hooks.py\" git-credential --origin https://<instance>"
+```
+
+The empty first value clears helpers set more widely (osxkeychain, `store`), so they never
+answer with an old token for this address. Git then runs the helper:
+
+- `get`: returns the stored Git token as HTTP Basic (`hamster-oss` / `hog_…`) with
+  `password_expiry_utc`. Before it does, it checks the token with one small request
+  (`GET <origin>/git/api/v1/me`); a 401 means revoked or expired. With no live token it
+  signs Git in once in the browser: OAuth 2.0 with PKCE, client `hamster-git`, a redirect
+  to `http://127.0.0.1:<free port>/callback`, resource `<origin>/git`, scope `git:write`,
+  and `label=<host name>`. It prints the approval address on stderr (Git shows it) in case
+  the browser does not open, waits up to 5 minutes (`HAMSTER_OSS_GIT_APPROVAL_SECONDS`), and
+  checks `state` and `iss`. One approval runs at a time on the machine. So the next Git
+  command after 30 days or a revocation opens the browser again, rather than failing once.
+- `erase`: forgets the token when it is the one Git says failed. `store`: nothing.
+- `HAMSTER_OSS_GIT_NO_BROWSER=1`: never opens the browser (doctor sets it).
+
+The token is kept in the macOS Keychain (`security`, generic password, service
+`hamster-oss-git <origin>`; the value goes on stdin, never on a command line), else the
+Secret Service on Linux (`secret-tool`, attributes `service=hamster-oss-git`,
+`origin=<origin>`), else `~/.hamster-oss/git-credentials.json` with mode 0600 (a machine
+with neither, or `HAMSTER_OSS_GIT_STORE=file`). Doctor's `git` entry names the store.
+
+`doctor` reports, for each instance, `helper` (configured as above), `token`, `expiresAt`,
+`expired`, `expiresSoon` (3 days), and, when the repository list has a `cloneUrl`, a dry
+`git ls-remote` of it and `canPush` (Studio's answer to `info/refs?service=git-receive-pack`).
+`state` is one of `not_configured`, `not_signed_in`, `signed_in`, `ok`, `expired`, `revoked`
+or `ls_remote_failed`, with `next` in plain words. Its overall `ok` needs the helper
+configured, not a token: the first Git command signs in. `uninstall` of the last client
+revokes the token (`POST <origin>/oauth/revoke`), forgets it and removes the section;
+`hooks.py git-logout --origin <origin>` does the revoke alone. The session-start hook says
+once when the token ends within 3 days.
+
 ## How Studio serves it
 
 Studio embeds these files at build time (`apps/studio/server/src/agent_kit.rs`, which lists
@@ -76,6 +119,10 @@ session-start hook checks the manifest at most once a day and offers an update o
 version; a new Studio release with the same kit files is not an update.
 
 ## Test
+
+The tests keep Git config (`GIT_CONFIG_GLOBAL`) and the Git token (`HAMSTER_OSS_GIT_STORE=file`)
+in a temporary home, and play Studio's OAuth, revoke and Git routes with a local server.
+
 
 ```sh
 python3 -I apps/studio/agent-kit/scripts/hooks_test.py
