@@ -425,7 +425,8 @@ try {
       screen.conversation ? flatScreens(screen.conversation.screens) : [screen]);
     const authoredScreens = flatScreens(screens);
     const turns = authoredScreens.flatMap(screen => screen.chat ?? []);
-    const bubbles = panel.locator('.chat-message');
+    // A Studio page drawn as a web screen (the thread timeline) has its own messages.
+    const bubbles = panel.locator('.chat-message:not(.mcp-index-web-screen .chat-message)');
     assert.equal(await bubbles.count(), turns.length, `${context}: no invented or dropped authored bubbles`);
     const plainInline = text => text.replace(/\*\*([^]+?)\*\*|`([^`]+)`|\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g,
       (_, bold, code, link) => bold ?? code ?? link);

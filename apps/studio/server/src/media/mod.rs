@@ -71,16 +71,18 @@ mod store;
 mod sweep;
 #[cfg(test)]
 pub(crate) mod tests;
+mod upload;
 
 pub(crate) use access::{
-    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach, attachments,
-    detach,
+    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
+    attachment_media, attachments, detach,
 };
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use read::{Rendition, Served, read, readable};
-pub(crate) use store::{Imported, NewMedia, create, finish, import};
+pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
+pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
 
 use crate::{
     AppState,
@@ -92,7 +94,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
-    read::routes()
+    read::routes().merge(upload::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

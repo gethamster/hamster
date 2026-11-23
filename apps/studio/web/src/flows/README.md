@@ -72,6 +72,8 @@ The updates action follows coding setup and links to the existing `2-sign-up.jso
 | D13, Threads start only from Chief | Proven locally | `threads-start-only-from-chief`: MCP `create threads` refused with recovery through Chief, POST `/api/v1/threads` answered 405, no New thread control, and Chief started a thread that delivered a change, on oss-system 0abf3b51 with a Vertex model and an imported Codex sign-in. |
 | D14, The thread shows what it produced | Proven locally | `the-thread-shows-what-it-produced`: Studio's thread page listed raised and delivered changes, the delivery sandbox row, Nothing produced yet, and local sessions under Who is involved. |
 | D16, The thread tells its story | Proven locally | `the-thread-tells-its-story`: on oss-system 18187c0d (branch maxtuzz/thread-timeline) a local cargo dev stack's thread pages read Chief's start, a real delivery's question, finish and pause, and changes raised, merged, rejected and held by their own titles among the messages, in light, dark and phone width; main's web on the same data is the before. Chief did not bring its own proposal to the thread; that was done with the thread's command. |
+| D17, Your coding agent shares a screenshot on the thread | Proven locally | [`21-media.json`](21-media.json), `share-a-screenshot-on-the-thread`: on 2026-11-23 a local cargo dev stack at oss-system fd09cef5, driven by the live-eval MCP harness, created an item on a seeded thread, uploaded a 27,454-byte PNG with `curl --upload-file` to its link, got the same item with a fresh link on a retry, and had the used and retried links refused with "This item is already uploaded."; Studio then served the file byte for byte and a JPEG preview. The founder stood in for Priya and no real coding agent took part. |
+| D18, The screenshot goes on your change as evidence | Proven locally | `evidence-goes-on-the-change`: on the same stack the item was attached to a branch raised as a change on the thread, with the raised head recorded and the thread attachment kept, then detached from the change and the thread, which deleted it. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes. |
 | B3, Approve your bot | Proven on hosted | Historical proof remains unchanged. The dated Run 6 note in [`2-sign-up.json`](2-sign-up.json), `approve-bot`, records grok.com custom account-connector Connected without observed consent, then one independently logged HTTP401 `access_missing` and no way to authorize. Its discovery/registration/token history is unknown, not proved absent; the older Cursor-client capture is retained separately in `bots.json`. Run 7 proves bounded instance consent, not Grok account sign-up. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
@@ -228,3 +230,13 @@ therefore under `browser`, from a local cargo dev stack (`test instance`) driven
 the live-eval MCP harness, with each MCP exchange drawn as that harness's wireframe and
 Studio pages as `web` screens; `thread-artifacts` renders the thread page's Artifacts
 and Who is involved. Chief opens a thread without delivery when the ask says the idea is built elsewhere.
+
+Flow 21 (`21-media.json`) is media on threads and changes (decision 622a0587): a coding
+agent uploads a screenshot of the working copy to the idea's thread through a one-time
+upload link, a chat-only bot sends one small image inline, the same item goes on the
+raised change as evidence, and bad uploads and members without access are refused. Like
+flow 19 its steps name no `cast`, and its recordings are under `browser`, from a local
+cargo dev stack driven by the live-eval MCP harness and `curl`. Until the timeline card
+(build step 5) and the change's Evidence section (build step 7) exist, its screens are
+`missing` sentences and its recordings draw the MCP exchanges as wireframes. Each media
+build step adds its own steps here.

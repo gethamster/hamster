@@ -328,7 +328,22 @@ pub(super) async fn with_change_thread(
     )
     .await?
     {
-        return Err(AppError::Forbidden);
+        // A target the actor cannot see is not found; one they read but may not comment on
+        // is forbidden.
+        let readable = allows(
+            state,
+            actor,
+            item.org,
+            item.project,
+            &target.target,
+            Access::Read,
+        )
+        .await?;
+        return Err(if readable {
+            AppError::Forbidden
+        } else {
+            AppError::NotFound
+        });
     }
     if let Some(pair) = &target.pair {
         kind::pair(pair)?;
@@ -447,6 +462,15 @@ pub(super) async fn attach_in_tx(
         .execute(&mut *conn)
         .await?;
     Ok(attachment(&row))
+}
+
+/// The item an attachment belongs to, live or removed, with no access check.
+pub(crate) async fn attachment_media(state: &AppState, attachment: Uuid) -> AppResult<Uuid> {
+    sqlx::query_scalar("SELECT media_id FROM media_attachments WHERE id=$1")
+        .bind(attachment)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)
 }
 
 /// The outcome of a detach.
