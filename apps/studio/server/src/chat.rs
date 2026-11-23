@@ -42,8 +42,10 @@
 //! Ambient (`ambient`): in a channel an admin opted into trial mode, unaddressed messages are
 //! buffered and a decision model judges whether a short note would help. Only the decision is
 //! logged; nothing is posted.
+pub mod addressee;
 pub mod ambient;
 pub mod app;
+pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
@@ -301,6 +303,47 @@ impl Provider {
         }
     }
 
+    /// The thread's last `limit` messages, oldest first, the app's own posts included and
+    /// marked. Other bots' messages are left out.
+    pub(crate) async fn thread(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: &str,
+        limit: u32,
+    ) -> AppResult<Vec<addressee::Turn>> {
+        let lines = match self {
+            Provider::Slack => {
+                slack::api::replies(&install.token, conversation, thread, limit).await?
+            }
+        };
+        Ok(lines
+            .into_iter()
+            .filter(|(user, _, bot)| !bot || *user == install.app_user_id)
+            .map(|(user, text, _)| addressee::Turn {
+                bot: user == install.app_user_id,
+                user,
+                text,
+            })
+            .collect())
+    }
+
+    /// Adds one reaction, `emoji` (a name without colons), to the message `message_id` in
+    /// `conversation`. A provider without reactions returns an error.
+    async fn react(
+        self,
+        install: &Install,
+        conversation: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                slack::api::react(&install.token, conversation, message_id, emoji).await
+            }
+        }
+    }
+
     /// Posts `text` that only `user` sees, in `conversation` and `thread`.
     async fn post_private(
         self,
@@ -441,6 +484,8 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
+        .merge(decisions::router())
+        .merge(ambient::router())
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
