@@ -245,7 +245,6 @@ try {
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   await page.getByRole("button", { name: "Latency guidance", exact: true }).click();
   await page.getByRole("textbox", { name: "Search knowledge" }).fill("guidance");
-  await page.getByRole("button", { name: "Review proposal", exact: true }).click();
   await page.getByRole("button", { name: "Use as guidance", exact: true }).click();
   const decision = page.waitForResponse(response => response.url().endsWith("/knowledge/decisions"));
   await page.getByRole("button", { name: "Signals", exact: true }).click();
@@ -266,6 +265,7 @@ try {
   });
   console.log(`Retained Knowledge return painted in ${returnPaint.toFixed(1)} ms with revalidation held.`);
   assert.equal(await page.getByRole("textbox", { name: "Search knowledge" }).inputValue(), "guidance", "Knowledge keeps its search while revalidation is pending");
+  await page.locator(".knowledge-document-details summary").click();
   await page.getByRole("button", { name: "Stop using as guidance", exact: true }).waitFor();
   assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).isVisible(), true, "the loaded document remains visible without waiting for revalidation");
   denyKnowledge = true;

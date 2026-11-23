@@ -1,6 +1,9 @@
 import type { KnowledgeProposal, LocalSession, ThreadDetail } from './thread-shapes';
 import type { KnowledgeKind } from './knowledge-kind.mjs';
 
+/** The dot beside a state (`StatusPill`'s tone). */
+export type ArtifactTone = 'waiting' | 'done' | 'attention' | 'ended';
+
 export type KnowledgeStanding = 'proposed' | 'accepted' | 'rejected' | 'superseded' | 'retired' | 'reference';
 
 export type ChangeOrigin =
@@ -10,14 +13,16 @@ export type ChangeOrigin =
 export type KnowledgeArtifact = {
   kind: 'knowledge'; key: string; title: string; path: string | null;
   /** What kind of knowledge it is, and "<Kind> · <path>" for its row. */
-  type: KnowledgeKind; meta: string; standing: KnowledgeStanding; label: string;
+  type: KnowledgeKind; meta: string; standing: KnowledgeStanding; label: string; tone: ArtifactTone | null;
   /** Opens in the thread's document view; null for a proposal no artifact shows. */
   artifactId: string | null;
   /** The Knowledge page at the proposed revision, for a proposal. */
   href: string | null;
   proposal: KnowledgeProposal | null;
 };
-export type ChangeArtifact = { kind: 'change'; key: string; title: string; meta: string; state: string; label: string; origin: ChangeOrigin; href: string };
+export type ChangeArtifact = { kind: 'change'; key: string; title: string; meta: string; state: string; label: string; tone: ArtifactTone | null;
+  /** Still waiting for a person or a merge; a settled change (merged, rejected, closed) is not. */
+  open: boolean; origin: ChangeOrigin; href: string };
 export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; status: string | null; summary: string | null; report: string | null; href: string | null; linkLabel: string | null };
 export type ThreadArtifact = KnowledgeArtifact | SandboxArtifact;
 

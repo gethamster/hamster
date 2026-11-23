@@ -28,16 +28,17 @@ function unquote(value) {
   return /^(['"]).*\1$/.test(v) ? v.slice(1, -1) : v;
 }
 
-/** Drops a leading H1 that exactly repeats `title` (the surrounding header already shows it). */
+/** Drops a leading H1, or a leading one-line paragraph, that exactly repeats `title` (the surrounding header already shows it). */
 export function omitRepeatedTitle(body, title) {
   const wanted = String(title ?? "").trim();
-  const match = /^\s*#[ \t]+(.+?)[ \t#]*(?:\n|$)/.exec(body);
-  return wanted && match && match[1].trim() === wanted ? body.slice(match[0].length) : body;
+  const match = /^\s*(?:#[ \t]+(.+?)[ \t#]*|([^\n]+?)[ \t]*(?=\n[ \t]*\n|\n?$))(?:\n|$)/.exec(body);
+  return wanted && match && (match[1] ?? match[2]).trim() === wanted ? body.slice(match[0].length) : body;
 }
 
 /** Splits content for display. Files may open with YAML frontmatter; chat text never does,
  * so `frontmatter: false` keeps a leading `---` block as part of the body. */
 export function markdownDocument(content, { frontmatter = true, omitTitle } = {}) {
   const { meta, body } = frontmatter ? splitFrontmatter(content) : { meta: [], body: String(content ?? "") };
-  return { meta, body: omitRepeatedTitle(body, omitTitle) };
+  const wanted = String(omitTitle ?? "").trim();
+  return { meta: wanted ? meta.filter(([key, value]) => key !== "title" || value.trim() !== wanted) : meta, body: omitRepeatedTitle(body, omitTitle) };
 }

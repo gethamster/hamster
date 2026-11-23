@@ -26,7 +26,7 @@ try {
   const detail = page.locator('.detail-pane');
   const artifacts = detail.getByRole('region', { name: 'Artifacts' });
   const changes = detail.getByRole('region', { name: 'Changes' });
-  const involved = detail.getByRole('region', { name: 'Who is involved' });
+  const involved = detail.getByRole('region', { name: 'People' });
   /** Opens the thread fresh on `snapshot` and waits for its idea. */
   async function open(snapshot) {
     fixture.setList(null);
@@ -49,7 +49,7 @@ try {
     await involved.getByText('Thread owner', { exact: true }).waitFor();
     await involved.getByText('Grace Hopper', { exact: true }).waitFor();
     const sections = await order();
-    assert.ok(sections.indexOf('Conversation') < sections.indexOf('Artifacts') && sections.indexOf('Artifacts') < sections.indexOf('Who is involved'),
+    assert.ok(sections.indexOf('Conversation') < sections.indexOf('Artifacts') && sections.indexOf('Artifacts') < sections.indexOf('People'),
       `The conversation, then the artifacts, then who is involved: ${sections}`);
     await capture('zero');
     // Delivery starts through Chief: the action asks for it in the composer and sends nothing.
@@ -89,7 +89,7 @@ try {
       teamWork: {
         ...threadSnapshot({ workspace: { phase: 'running', generation: 1 } }).teamWork,
         sourceChanges: [{ id: 'submission:1', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'pending', branch: `threads/${threadId}`, requestedBy: 'Owner' }],
-        questions: [{ id: 'q-1', question: 'Which payment errors are worth a retry?', respondentId: 'owner', answer: null, answeredBy: null, answeredAt: null }],
+        questions: [{ id: 'q-1', question: 'Which payment errors are worth a retry?', respondentId: 'grace', answer: null, answeredBy: null, answeredAt: null }],
       },
     }));
     const rows = artifacts.getByRole('listitem');
@@ -98,14 +98,14 @@ try {
     const change = changes.getByRole('listitem').filter({ hasText: 'shop' });
     await change.getByText('Awaiting approval', { exact: true }).waitFor();
     await change.getByText('shop · From the delivery sandbox', { exact: true }).waitFor();
-    assert.equal(await change.locator('a', { hasText: 'Open' }).getAttribute('href'), '#releases?project=project&change=submission%3A1');
+    assert.equal(await change.locator('a', { hasText: 'Review' }).getAttribute('href'), '#releases?project=project&change=submission%3A1');
     const sandbox = rows.filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
     await sandbox.getByText('Working', { exact: true }).waitFor();
     await sandbox.getByText('Editing files', { exact: true }).waitFor();
     // The question is the thread's, in its timeline, not inside the sandbox's row.
     const question = detail.locator('.timeline-event[data-kind="question"]');
     await question.getByText('Which payment errors are worth a retry?').waitFor();
-    await question.getByText('Waiting for Owner').waitFor();
+    await question.getByText('Waiting for Grace Hopper').waitFor();
     assert.equal(await sandbox.getByText('Which payment errors are worth a retry?').count(), 0, 'Questions show at the thread level');
     assert.equal(await artifacts.getByText('Nothing produced yet.').count(), 0);
     await capture('one-sandbox');
@@ -126,8 +126,11 @@ try {
     const proposed = rows.filter({ hasText: 'Payment errors worth a retry' });
     await proposed.getByText('Proposed', { exact: true }).waitFor();
     assert.equal(await proposed.locator('a', { hasText: 'Open' }).getAttribute('href'), '#knowledge&project=project&doc=file-2&revision=rev-2');
-    // A proposal keeps its decision on its row.
-    await proposed.getByText('Review decision: payment-errors.md').waitFor();
+    // A proposal keeps its decision on its row: Accept and Reject for its revision, and where it applies.
+    const decisionGroup = proposed.getByRole('group', { name: 'Decide on payment-errors.md' });
+    await decisionGroup.getByRole('button', { name: 'Accept', exact: true }).waitFor();
+    await decisionGroup.getByRole('button', { name: 'Reject', exact: true }).waitFor();
+    await decisionGroup.getByText('Applies to checkout', { exact: true }).waitFor();
     assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'No delegated work, no sandbox');
     await capture('knowledge-only');
     // Open reads the document in the thread's work panel.
@@ -155,6 +158,39 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
     await capture('outside-change-narrow');
     console.log('PASS outside change: it names who raised it and from which branch; who is involved shows the local session.');
+  }
+
+  // One presentation: the side panel is the thread's work itself (Changes, Artifacts, Releases on their own card,
+  // Media, Follows, People), and while it is open the timeline does not repeat it.
+  {
+    await open(thread({ delegated: false, stage: 'Idea', state: null }, {
+      revision: 1,
+      records: { artifacts: [{ ...artifact, content: decision('accepted') }], prototypes: [], approvals: [],
+        releases: [{ id: 'release-1', threadId, title: 'Version 1', revision: 1, prototypeId: 'p-1', artifactIds: [], artifactVersions: null, at: '2026-11-12T13:00:00.000Z' }] },
+      teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:3', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'merged', sourceBranch: 'grace/retry-payments', raisedBy: 'Grace Hopper', approvedBy: 'Owner', subject: 'feat(checkout): retry a failed payment once' }] },
+      media: [{ id: '00000000-0000-4000-8000-000000000001', attachmentId: 'a-1', kind: 'image', mediaType: 'image/png', caption: 'Checkout retries once', source: 'upload', byId: 'grace', by: 'Grace Hopper', at: '2026-11-12T12:30:00.000Z' }],
+      acceptedKnowledge: [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] }],
+    }));
+    await changes.getByText('shop · Raised by Grace Hopper from grace/retry-payments · Merged by Owner', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open work panel' }).click();
+    const panel = page.locator('[data-panel-id="page"]');
+    await panel.getByRole('region', { name: 'Releases' }).getByText('Version 1', { exact: true }).waitFor();
+    for (const name of ['Changes', 'Artifacts', 'Media', 'Follows', 'People']) await panel.getByRole('region', { name }).waitFor();
+    assert.equal(await detail.getByRole('region', { name: 'Changes' }).count(), 1, 'The open panel is the one copy of the work');
+    await capture('side-panel');
+    await panel.getByRole('button', { name: 'Open Checkout retries once' }).click();
+    await page.getByRole('dialog', { name: 'Checkout retries once' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
+    await capture('side-panel-narrow');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.getByRole('button', { name: 'Close page' }).click();
+    await detail.getByRole('region', { name: 'Changes' }).waitFor();
+    // Under the timeline, which already shows its media where they were shared, the work leaves out Media and Follows.
+    assert.equal(await detail.getByRole('region', { name: 'Media' }).count(), 0, 'The timeline shows its media once');
+    assert.equal(await detail.getByRole('region', { name: 'Follows' }).count(), 0, 'Follows is the side panel\'s');
+    console.log('PASS one presentation: the side panel shows the same work with releases apart, media and guidance; closed, the timeline shows it.');
   }
 
   assert.deepEqual(errors, []);

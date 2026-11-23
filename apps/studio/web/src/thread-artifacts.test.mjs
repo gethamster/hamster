@@ -140,3 +140,21 @@ test('knowledge says what kind it is beside where it lives', () => {
     ['decision', 'Decision · decisions/a.md', 'Accepted'],
   ]);
 });
+
+test('a change says who merged it and whether it still waits, and each state and standing has its dot', () => {
+  const thread = { id: 't', projectId: 'p', records: { artifacts: [] }, knowledgeProposals: [], teamWork: { sourceChanges: [
+    { id: 'submission:1', repository: 'acme/shop', state: 'merged', sourceBranch: 'grace/retry', raisedBy: 'Grace', approvedBy: 'Ada' },
+    { id: 'submission:2', repository: 'acme/shop', state: 'held', sourceBranch: 'grace/badge', raisedBy: 'Grace' },
+    { id: 'submission:3', repository: 'acme/shop', state: 'pending', sourceBranch: 'grace/count', raisedBy: 'Grace' },
+  ] } };
+  const [held, pending, merged] = threadChanges(thread);
+  assert.equal(merged.meta, 'acme/shop · Raised by Grace from grace/retry · Merged by Ada');
+  assert.deepEqual([held.tone, held.open, pending.tone, pending.open, merged.tone, merged.open], ['attention', true, 'waiting', true, 'done', false]);
+  const decision = status => `---\ntype: decision\ntitle: D\nsupabuild:\n  status: ${status}\n---\n`;
+  const tones = threadArtifacts({ ...thread, teamWork: {}, records: { artifacts: [
+    { id: 'a', fileId: 'a', path: 'decisions/a.md', content: decision('accepted') },
+    { id: 'b', fileId: 'b', path: 'decisions/b.md', content: decision('retired') },
+    { id: 'c', fileId: 'c', path: 'notes/c.md', content: '---\ntype: note\n---\n' },
+  ] } }).map(artifact => artifact.tone);
+  assert.deepEqual(tones, ['done', 'ended', null]);
+});

@@ -1,0 +1,15 @@
+/* The thread's work, one group under another: a small label, then rows on a hairline. The same groups under the
+   timeline and in the side panel. */
+.work-group { margin-top: var(--space-8); min-width: 0; }
+.work-group:first-child { margin-top: 0; }
+.work-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--height-control); padding-bottom: var(--space-1); border-bottom: 1px solid var(--stroke-default); }
+.work-group-head h3 { margin: 0; color: var(--text-muted); font-size: var(--text-label); line-height: var(--text-label--line-height); letter-spacing: var(--text-label--letter-spacing); font-weight: var(--weight-medium); text-transform: uppercase; }
+.work-group-head .panel-add-action { margin: 0; }
+.work-group .empty-list { padding-block: var(--space-6); }
+/* Releases are what shipped, not what the thread produced: they sit on their own card. */
+.work-group[data-tone="release"] > .divided-list { margin-top: var(--space-3); padding-inline: var(--space-4); border: 1px solid var(--stroke-default); border-radius: var(--radius-lg); background: var(--surface-control); }
+.work-group[data-tone="release"] .work-group-head { border-bottom: 0; padding-bottom: 0; }
+.proposal-decision { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.proposal-decision-note { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+/* A clickable row's hover stays inside the group, which may sit against a scrolling panel's edge. */
+.work-group .list-row { width: 100%; margin-inline: 0; }
