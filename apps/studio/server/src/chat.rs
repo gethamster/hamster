@@ -398,6 +398,13 @@ impl Provider {
         }
     }
 
+    /// How a message names a chat user so the provider shows and notifies them.
+    pub fn mention(self, user: &str) -> String {
+        match self {
+            Provider::Slack => format!("<@{user}>"),
+        }
+    }
+
     /// How a person starts an ask in this provider, to finish a sentence ("mention me").
     pub fn how_to_ask(self) -> &'static str {
         match self {

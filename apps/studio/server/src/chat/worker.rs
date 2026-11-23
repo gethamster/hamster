@@ -210,11 +210,13 @@ async fn act(
         return Ok(false);
     }
     // Checked before linking, so nobody gets a link offer for a thread they cannot continue.
-    if !own {
-        tell(&install, &message, &format!(
-            "Only the person who started this thread's ask can continue it. To start your own ask, {}.",
-            install.provider.how_to_ask()
-        )).await?;
+    if let Some(row) = ask.as_ref().filter(|_| !own) {
+        tell(
+            &install,
+            &message,
+            &not_yours(install.provider, &row.get::<String, _>("starter")),
+        )
+        .await?;
         return Ok(true);
     }
     let Some(project) = install.project_id else {
@@ -863,6 +865,16 @@ fn bridge_key(change: &str, data: &Value) -> String {
     format!("{change}:{source}:{question}")
 }
 
+/// What a teammate hears when they address the bot in a thread whose ask someone else
+/// started: who owns it, and how to get their own.
+fn not_yours(provider: crate::chat::Provider, starter: &str) -> String {
+    format!(
+        "{} started this work, so only they can steer it. Ask them to pass your request on. To start your own ask, {}.",
+        provider.mention(starter),
+        provider.how_to_ask()
+    )
+}
+
 /// The latest change recorded for a delivery, from `source_submissions`.
 #[cfg(test)]
 struct Submission {
@@ -994,7 +1006,15 @@ fn questions(result: &Value, origin: &str) -> String {
 
 #[cfg(test)]
 pub(in crate::chat) mod tests {
-    use super::{bridge_key, bridge_notice, slack_notice};
+    use super::{bridge_key, bridge_notice, not_yours, slack_notice};
+
+    #[test]
+    fn a_teammate_learns_who_owns_the_work() {
+        assert_eq!(
+            not_yours(crate::chat::Provider::Slack, "U123"),
+            "<@U123> started this work, so only they can steer it. Ask them to pass your request on. To start your own ask, message me, or mention me in a channel."
+        );
+    }
 
     #[test]
     fn progress_is_not_a_slack_post() {
