@@ -43,7 +43,7 @@ async function open(handoff, canManageAccess = true) {
 try {
   // The hand-off is one row named for itself: its state, who turned it on and its controls, with the picker opened from it.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText(/^Off\./).waitFor();
+  await off.section.getByText(/^New incidents are not analysed\./).waitFor();
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
   assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker opens from the row');
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
@@ -51,11 +51,11 @@ try {
   assert.equal(await off.page.getByRole('option', { name: 'Elsewhere' }).count(), 0, 'Only connections that reach this project are offered');
   await off.page.getByRole('option', { name: 'Incidents' }).click();
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
-  await off.section.getByText(/^On\. .*Turned on by Member with the agent connection Incidents, which ends on/).waitFor();
+  await off.section.getByText(/^New incidents are analysed and recorded .*Turned on by Member with the agent connection Incidents, which ends on/).waitFor();
   assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker closes once the hand-off is on');
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
   await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
-  await off.section.getByText(/^Off\./).waitFor();
+  await off.section.getByText(/^New incidents are not analysed\./).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
@@ -73,17 +73,17 @@ try {
   await changing.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await starting.section.getByText(/^Incidents are recorded on their threads and wait/).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
-  await starting.section.getByText(/^On\. When Chief recommends work/).waitFor();
+  await starting.section.getByText(/^When Chief recommends work/).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await starting.section.getByText(/^Incidents are recorded on their threads and wait/).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
 
   const another = await open({ ...on, canStartWork: false });
-  await another.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await another.section.getByText(/^Incidents are recorded on their threads and wait/).waitFor();
   assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, "Only the hand-off's own member changes Start work");
   await another.page.close();
 
@@ -92,7 +92,7 @@ try {
   assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
-  // A hand-off that cannot run says so, and why, instead of On.
+  // A hand-off that cannot run says so, and why, instead of reading as running.
   for (const [handoff, why] of [
     [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
     [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
@@ -101,13 +101,13 @@ try {
   ]) {
     const stopped = await open(handoff);
     await stopped.section.getByText(why).waitFor();
-    assert.equal(await stopped.section.getByText(/^On\./).count(), 0, 'A hand-off that cannot run is not shown as On');
+    assert.equal(await stopped.section.getByText(/^New incidents are analysed/).count(), 0, 'A hand-off that cannot run is not shown as running');
     assert.deepEqual(stopped.errors, []);
     await stopped.page.close();
   }
 
   const reader = await open({ ...on, canManage: false, canStartWork: false }, false);
-  await reader.section.getByText(/^On\./).waitFor();
+  await reader.section.getByText(/^New incidents are analysed and recorded/).waitFor();
   assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
   console.log('PASS A member who manages access turns the incident hand-off and its Start work on and off; others only read it.');
