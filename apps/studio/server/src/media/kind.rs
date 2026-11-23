@@ -67,6 +67,18 @@ impl MediaType {
         }
     }
 
+    /// The file name extension an item of this type is placed with on disk.
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Mp4 => "mp4",
+            Self::Webm => "webm",
+        }
+    }
+
     /// A declared type such as a `Content-Type` value; parameters are ignored.
     pub(crate) fn parse(declared: &str) -> Option<Self> {
         let essence = declared
