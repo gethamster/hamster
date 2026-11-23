@@ -203,6 +203,7 @@ fn every_event_is_listed_for_webhook_delivery() {
             THREAD_UPDATED,
             DECISION_REQUESTED,
             MESSAGE_UPDATED,
+            super::THREAD_ACTIVITY,
             SETUP_UPDATED
         ]
     );
