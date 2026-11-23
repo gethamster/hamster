@@ -10,10 +10,13 @@ import { useMountEffect } from './hooks/useMountEffect';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 
+/** Why a hand-off that is on cannot run: its agent connection, or its read from Signals. */
+type Stopped = 'connection' | 'signals' | null;
+
 /** `GET …/telemetry/handoff`: off, set by the operator, or turned on by a member with their own agent connection. */
 export type Handoff = { on: false; canManage: boolean }
-  | { on: true; operator: true; canManage: false }
-  | { on: true; operator: false; canManage: boolean; active: boolean; startWork: boolean; canStartWork: boolean;
+  | { on: true; operator: true; canManage: false; active: boolean; stopped: Stopped }
+  | { on: true; operator: false; canManage: boolean; active: boolean; stopped: Stopped; startWork: boolean; canStartWork: boolean;
       turnedOnBy: { id: string; name: string; at: string };
       connection: { id: string; label: string; expiresAt: string } };
 
@@ -60,8 +63,10 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
       <SettingsRow label="State" description={!handoff.on ? 'Off. Incidents wait on the Signals page until a member starts work.'
-        : handoff.operator ? "On. This installation's operator set it, so it cannot be changed here."
-        : member?.active ? 'On.' : 'Stopped: its agent connection has ended or no longer reaches this project. Choose another to turn it on again.'} />
+        : handoff.stopped === 'signals' ? 'Stopped: Signals is not answering for this project, so new incidents are not read. It starts again on its own once Signals answers.'
+        : handoff.operator ? (handoff.active ? "On. This installation's operator set it, so it cannot be changed here."
+          : "Stopped: the agent connection this installation's operator set has ended or no longer reaches this project. Only the operator can set another.")
+        : handoff.active ? 'On.' : 'Stopped: its agent connection has ended or no longer reaches this project. Choose another to turn it on again.'} />
       {member && <SettingsRow label="Turned on by" description={`${member.turnedOnBy.name}, with the agent connection ${member.connection.label}. That connection ends on ${date(member.connection.expiresAt)}; reconnect it in Settings > Agents to keep the hand-off.`} />}
       {member && <SettingsRow label="Start work" description={member.startWork
         ? `On. When Chief recommends work for an incident and its issue's thread has no work yet, work starts on that thread in ${member.turnedOnBy.name}'s name, under their edit and approve. A person still approves and merges its change.`
