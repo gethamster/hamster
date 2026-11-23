@@ -139,8 +139,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
     // Member B holds the custom Editor role: it publishes proposals but cannot decide.
     crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+    let editor_grant = Uuid::new_v4();
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
-        .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).execute(&mut *tx).await?;
+        .bind(editor_grant).bind(org).bind(project).bind(member).execute(&mut *tx).await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "claude-code"), (member, "codex")] {
         let id = Uuid::new_v4();
@@ -532,13 +533,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     provenance(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
-    // Revocation: B loses project access; drafts and publication stop at once.
+    // Revocation: B loses project access (the participant grant B gained as a participant,
+    // and the Editor grant from setup); drafts and publication stop at once.
     let mut tx = pool.begin().await?;
     w.state
         .authz
         .grant_participant(&mut tx, org, project, owner, member, true)
         .await?;
     tx.commit().await?;
+    crate::authz::remove_grant_as(&w.state, owner, org, editor_grant).await?;
     let saved = draft(
         &conversations[2],
         json!({"action":"save","operationId":"s3","baseRevision":base,"files":tree("three")}),
@@ -1316,11 +1319,19 @@ async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<Uuid> {
     w.publish(&w.b, "context-02-pending", vec![json!({"id":proposal,"path":"decisions/minor-units-v2.md","content":okf("Decision","Amounts use decimal strings",&format!("  status: proposed\n  supersedes: {ledger}\n"),"Proposed replacement.")})]).await?;
 
     let request = "Let finance download each invoice as a spreadsheet";
+    // The work bound to the scope asks for its context. A scope seeds only explicitly: it is
+    // the work order of one delivery, never matched by its words (context.rs,
+    // `seeds_by_relevance`).
     let owner = w
-        .agent(&w.a, "knowledge.context", json!({"request":request}))
+        .agent(
+            &w.a,
+            "knowledge.context",
+            json!({"request":request,"seeds":[scope]}),
+        )
         .await?;
     assert_eq!(owner["selection"]["complete"], json!(true), "{owner}");
-    let linked = required(&owner, ledger).expect("linked constraint with different wording");
+    let linked = required(&owner, ledger)
+        .unwrap_or_else(|| panic!("linked constraint with different wording: {owner}"));
     assert_eq!(linked["why"][0]["kind"], "link", "{linked}");
     let hop = linked["why"][0]["path"]
         .as_array()

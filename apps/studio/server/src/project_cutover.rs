@@ -507,7 +507,7 @@ mod tests {
                 .bind(old_projects[0]).bind(org).execute(&mut *tx).await?;
             let old_system = old_projects[1];
             let role = Uuid::new_v4();
-            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor',ARRAY['read','edit','git_read','git_write'])")
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Project contributor',ARRAY['read','edit','git_read','git_write'])")
                 .bind(role).bind(org).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES(gen_random_uuid(),$1,$2,'user',$3,$4,'allow')")
                 .bind(org).bind(old_system).bind(reader).bind(role).execute(&mut *tx).await?;

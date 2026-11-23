@@ -58,10 +58,23 @@ fn wants(want: &str, phase: &str) -> Option<(String, String)> {
     Some((want.to_owned(), phase.to_owned()))
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()>
-{
+fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()> {
+    // In a debug build this test's futures overflow the 2 MB test thread stack.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(generations_suspension_and_code_checkpoints())
+        })?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the minion contract test panicked"))?
+}
+
+async fn generations_suspension_and_code_checkpoints() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     // The idle pause this test turns on must not outlive it.

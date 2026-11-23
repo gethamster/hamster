@@ -3563,23 +3563,25 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{tier_again}"
     );
 
-    // Invitations need an organization admin before anything else.
-    let invitation = uuid::Uuid::new_v4();
-    for (verb, arguments) in [
-        (
-            "create",
-            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-        ),
-        (
-            "update",
-            json!({"path": format!("invitations/{invitation}/revocation")}),
-        ),
-    ] {
-        let by_reader = call(&reader, verb, arguments.clone()).await?;
-        assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
-        let by_admin = call(&admin, verb, arguments).await?;
-        assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
+    // This test connection has no mail and cannot create identity accounts, so it can invite
+    // nobody: every caller gets the same handoff refusal before any role check (server.rs,
+    // `people`). Revoking still needs an organization admin first.
+    let invite = json!({"path":"invitations?email=teammate@example.test","body":"Teammate"});
+    for caller in [&reader, &admin] {
+        let refusal = call(caller, "create", invite.clone()).await?;
+        assert_eq!(refused(&refusal), "forbidden", "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains("cannot create an identity account or send an email"),
+            "{refusal}"
+        );
     }
+    let revoke = json!({"path": format!("invitations/{}/revocation", uuid::Uuid::new_v4())});
+    let by_reader = call(&reader, "update", revoke.clone()).await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    let by_admin = call(&admin, "update", revoke).await?;
+    assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
     let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation' IN ('members.list','grants.create','grants.remove','invitations.create','invitations.revoke')")
         .fetch_one(&pool).await?;
     assert!(audited >= 10, "each people call is audited: {audited}");
@@ -4816,7 +4818,25 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
                         users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"]}));
                         json!({"userId":id,"emailCode":"fixture-email-code"})
                     }
-                    ("POST", "/v2/users") => json!({"result":*users}),
+                    // A search by email or user name (`find_by_email`, `resolve_login`) returns
+                    // only that address's holder, shaped as the identity service returns it.
+                    ("POST", "/v2/users") => {
+                        fn searched(queries: &Value) -> Option<String> {
+                            queries.as_array()?.iter().find_map(|query| {
+                                query["emailQuery"]["emailAddress"].as_str()
+                                    .or(query["userNameQuery"]["userName"].as_str())
+                                    .map(str::to_owned)
+                                    .or_else(|| searched(&query["orQuery"]["queries"]))
+                            })
+                        }
+                        match searched(&body["queries"]) {
+                            Some(login) => json!({"result": users.iter()
+                                .filter(|user| user["email"].as_str().is_some_and(|email| email.eq_ignore_ascii_case(&login)))
+                                .map(|user| json!({"userId":user["id"],"human":{"email":{"email":user["email"]}}}))
+                                .collect::<Vec<_>>()}),
+                            None => json!({"result":*users}),
+                        }
+                    }
                     ("POST", "/v2/sessions") => {
                         let checks = &body["checks"];
                         let user = users.iter().find(|user| user["id"] == checks["user"]["userId"]
@@ -4914,8 +4934,9 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
             let invitation = admission_http(&state, "POST",
                 &format!("/api/v1/identity/{org}/invitations"), Some(&owner_cookie),
                 json!({"name":"Teammate","email":"teammate@example.test"})).await?;
-            assert_eq!(invitation.status(), StatusCode::OK);
+            let status = invitation.status();
             let invitation = admission_json(invitation).await?;
+            assert_eq!(status, StatusCode::OK, "{invitation}");
             let encoded = invitation["signInUrl"].as_str().unwrap().split_once("#invite=").unwrap().1;
             let payload: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
             let accepted = admission_http(&state, "POST", "/auth/recovery/finish", None, json!({
@@ -4975,16 +4996,10 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
             let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
             assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{read}");
             let revision = read["structuredContent"]["revision"].as_str().unwrap();
-            // acceptance.rs:165-176: contributor cannot approve even its own published proposal.
+            // An Admin and a Contributor both hold approve (authz/tiers.rs), so either accepts.
             let decided = call("update", json!({"path":format!("knowledge/{document}/decision?key=accept-{slug}&revision={revision}"),"body":"accept"})).await?;
-            if administrator {
-                assert_eq!(decided["isError"], false, "{case}: {decided}");
-                assert_eq!(decided["structuredContent"]["action"], "accept");
-            } else {
-                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{case}: {decided}");
-                let unchanged = call("read", json!({"path":format!("knowledge/{document}")})).await?;
-                assert_eq!(unchanged["structuredContent"]["document"]["standing"], "proposed");
-            }
+            assert_eq!(decided["isError"], false, "{case}: {decided}");
+            assert_eq!(decided["structuredContent"]["action"], "accept", "{case}: {decided}");
         }
         let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
         assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
@@ -5012,13 +5027,13 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         let source = admission_http(&state, "POST",
             &format!("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{submission}/approve"),
             Some(&cookie), json!({"headSha":head})).await?;
-        assert_eq!(source.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
-            "{case}: source/submissions.rs:248,264 requires project and repository git_merge");
+        // source/submissions.rs requires project and repository git_merge, which an Admin and a
+        // Contributor both hold (authz/tiers.rs).
+        assert_eq!(source.status(), StatusCode::OK, "{case}: git_merge approves the merge");
         let persisted: (String, Option<uuid::Uuid>) = sqlx::query_as(
             "SELECT state,approved_by FROM source_submissions WHERE id=$1",
         ).bind(submission).fetch_one(&pool).await?;
-        assert_eq!(persisted, if administrator { ("approved".into(), Some(actor)) }
-            else { ("pending".into(), None) }, "{case}: only Admin may approve the merge");
+        assert_eq!(persisted, ("approved".into(), Some(actor)), "{case}");
         // Runtime-dependent work is checked at the exact handler resource/action, with no
         // model or sandbox harness: commands.rs:270-281 maps build/stop/retry to execute.
         state.authz.check(actor, org, thread, "execute").await?;
@@ -5046,7 +5061,13 @@ async fn admission_json(response: Response) -> anyhow::Result<Value> {
 }
 
 async fn admission_session(response: Response) -> anyhow::Result<(uuid::Uuid, String)> {
-    assert_eq!(response.status(), StatusCode::OK);
+    if response.status() != StatusCode::OK {
+        let status = response.status();
+        anyhow::bail!(
+            "admission returned {status}: {}",
+            admission_json(response).await?
+        );
+    }
     let cookie = response
         .headers()
         .get_all(header::SET_COOKIE)
