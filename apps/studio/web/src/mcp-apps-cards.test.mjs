@@ -7,7 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, commentPosted,
+  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -380,9 +380,9 @@ test("a delivered thread links its pull request and open preview, and never draw
     pullRequest: "https://github.com/acme/app/pull/92",
     previews: [{ port: 3000, active: false }, { port: 5173, active: true, url: `${ORIGIN}/sandbox-previews/open/${DOC}/5173` }],
   };
-  // The image blocks are the assistant's; the card draws only the widget-only walkthrough in `_meta`.
+  // The image blocks are the assistant's; the card draws only the widget-only media in `_meta`.
   const delivered = cardModel("thread", { structuredContent: status, content: [{ type: "text", text: "{}" }, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" }], isError: false });
-  assert.equal(delivered.walkthrough.images.length, 0);
+  assert.equal(delivered.media.images.length, 0);
   assert.equal(delivered.pullRequestUrl, "https://github.com/acme/app/pull/92");
   assert.equal(delivered.previewUrl, `${ORIGIN}/sandbox-previews/open/${DOC}/5173`);
   // Each action needs its URL: no preview url (stopped), another origin, or a link that isn't a pull request offers nothing.
@@ -410,20 +410,47 @@ const delivered = (sourceChange, extra = {}, approvals = STEP_APPROVALS) => card
     previews: [{ port: 3000, url: `${ORIGIN}/sandbox-previews/open/${DOC}/3000` }], sourceChange,
     scopeBinding: { scope: { title: "Green Get started button", fileId: DOC } }, ...extra,
   },
-  _meta: { "supabuild/approval": approvals, "supabuild/walkthrough": [
+  _meta: { "supabuild/approval": approvals, "supabuild/media": [
     // As Studio sends them: each caption already shown with its side.
-    { caption: "Before · Home page", side: "before", src: JPEG }, { caption: "After · Home page", side: "after", src: JPEG },
-    { caption: "On a phone", side: null, src: JPEG }, { caption: "Linked", src: "https://evil.example/x.png" },
+    { kind: "image", caption: "Before · Home page", side: "before", src: JPEG }, { kind: "image", caption: "After · Home page", side: "after", src: JPEG },
+    { kind: "image", caption: "On a phone", side: null, src: JPEG }, { kind: "image", caption: "Linked", src: "https://evil.example/x.png" },
   ] },
   isError: false,
 });
 const plan = card => threadActionPlan(card).map(action => `${action.primary ? "*" : ""}${action.label}`);
 
-test("a delivered thread's walkthrough comes from widget-only image data, a Before / After pair on one row; never a URL", () => {
+test("a delivered thread's media comes from widget-only image data, a Before / After pair on one row; never an image URL", () => {
   const card = delivered(change("available"));
-  assert.deepEqual(card.walkthrough.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
-  assert.equal(card.walkthrough.images.length, 3);
-  assert.equal(threadMeta(card), "Delivered · 3 screenshots · 1 file +3 \u22121");
+  assert.deepEqual(card.media.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
+  assert.equal(card.media.images.length, 3);
+  assert.equal(threadMeta(card), "Delivered · 3 images · 1 file +3 \u22121");
+});
+
+test("a video plays from its member link on Studio's origin only, and evidence on the change says the head it was taken at", () => {
+  const link = `${ORIGIN}/m/${DOC}/original/1790000000/abc_DEF-123`;
+  const sub = change("pending");
+  const card = delivered(sub, {}, STEP_APPROVALS);
+  const media = mediaFromMeta({ "supabuild/media": [
+    { kind: "video", caption: "Sign-in flow", video: link, src: JPEG, changes: [{ changeId: sub.id, headSha: "c".repeat(40) }] },
+    { kind: "video", caption: "No poster", video: link },
+    { kind: "video", caption: "Elsewhere", video: `https://evil.example/m/${DOC}/original/1790000000/abc` },
+    { kind: "video", caption: "Not a link", video: `${ORIGIN}/api/v1/media/${DOC}` },
+    { kind: "image", caption: "After", side: "after", pair: "home", src: JPEG, changes: [{ changeId: sub.id, headSha: sub.headSha }] },
+    { kind: "image", caption: "Other", src: JPEG },
+    { kind: "image", caption: "Before", side: "before", pair: "home", src: JPEG, changes: [{ changeId: sub.id, headSha: sub.headSha }] },
+  ] }, ORIGIN);
+  assert.deepEqual(media.rows.map(row => row.map(image => image.name)), [["Sign-in flow"], ["No poster"], ["Before", "After"], ["Other"]]);
+  assert.deepEqual(media.images.map(image => [image.video ? "video" : "image", image.src ? "src" : ""]),
+    [["video", "src"], ["video", ""], ["image", "src"], ["image", "src"], ["image", "src"]]);
+  assert.equal(threadMeta({ ...card, media }), "Delivered · 3 images · 2 videos · 1 file +3 \u22121");
+  // The thread's own count wins over what the card was sent.
+  const listed = delivered(sub, { media: [{ kind: "image" }, { kind: "image" }, { kind: "video" }, { kind: "image" }] });
+  assert.equal(threadMeta(listed), "Delivered · 3 images · 1 video · 1 file +3 \u22121");
+  assert.deepEqual(changeEvidence(media, card.change).map(row => row.map(image => [image.name, image.takenAt])),
+    [[["Sign-in flow", "c".repeat(40)]], [["Before", ""], ["After", ""]]]);
+  assert.deepEqual(changeEvidence(media, null), []);
+  assert.equal(memberVideoUrl(link, ORIGIN), link);
+  assert.equal(memberVideoUrl(link, ""), "");
 });
 
 test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
@@ -442,8 +469,8 @@ test("each change state offers its next step and the preview, never two primarie
   const stale = delivered(change("pending", { canApprove: false, blockers: ["Source changed since this review was submitted. Review the new revision."] }));
   assert.equal(changeStep(stale.change).note, "Source changed since this review was submitted. Review the new revision.");
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
-  assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 screenshots · Merging into main");
-  assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 screenshots · Merged into main");
+  assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 images · Merging into main");
+  assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 images · Merged into main");
   // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
   const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
   assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");

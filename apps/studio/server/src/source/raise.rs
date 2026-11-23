@@ -121,7 +121,10 @@ pub(super) async fn raise_as(
         return Ok(id);
     }
     let frozen = freeze(&binding, &raise).await?;
-    record(state, actor, org, project, &binding, &raise, frozen).await
+    let id = record(state, actor, org, project, &binding, &raise, frozen).await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, id).await;
+    Ok(id)
 }
 
 /// The change this raise already made, when its operation was recorded before.

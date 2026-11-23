@@ -296,6 +296,117 @@
             "file": "19-local-dev.json",
             "step": "the-thread-tells-its-story"
           }
+        },
+        {
+          "id": "D17",
+          "label": "Your coding agent shares a screenshot on the thread",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-a-screenshot-on-the-thread"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D18",
+          "label": "The screenshot goes on your change as evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "evidence-goes-on-the-change"
+          }
+        },
+        {
+          "id": "D19",
+          "label": "A teammate's bot opens it by link",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-teammates-bot-opens-the-screenshot-by-link"
+          }
+        },
+        {
+          "id": "D20",
+          "label": "The link ends with access",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-link-stops-when-access-ends"
+          }
+        },
+        {
+          "id": "D21",
+          "label": "Your delivery's walkthrough screenshots are media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-delivery-walkthrough-is-media"
+          }
+        },
+        {
+          "id": "D22",
+          "label": "Older walkthroughs move into media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "older-walkthroughs-move-into-media"
+          }
+        },
+        {
+          "id": "D23",
+          "label": "Your teammates see the screenshots on the thread",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "media-shows-on-the-timeline"
+          }
+        },
+        {
+          "id": "D24",
+          "label": "Add a photo or clip with the composer",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-images-from-the-composer"
+          }
+        },
+        {
+          "id": "D29",
+          "label": "Your bot reads the media with its own links",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-bot-reads-the-thread-with-its-media"
+          }
+        },
+        {
+          "id": "D30",
+          "label": "The card shows the media and plays video",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-card-shows-media-and-plays-video"
+          }
         }
       ]
     },

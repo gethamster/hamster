@@ -1322,6 +1322,16 @@ async fn view_assets_are_served_cross_origin() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: this ignored test runs alone in its process, before any other thread reads
+        // the environment. Thread reads issue media links under it.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-card-tools-test-secret-0123456789",
+            )
+        };
+    }
     studio_db::test_util::isolated("mcp_card_tools", card_paths).await
 }
 
@@ -1533,6 +1543,9 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(single_owner.org_id).bind(single)
         .bind(shot(0, "before", 1, lost))
         .execute(&pool).await?;
+    // Studio's media loop moves walkthroughs recorded before media into media; reads show
+    // media only.
+    crate::team_work::screenshot::backfill(&state, 0).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
         .bind(owner.org_id).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,1,'acme/shop','main')")
@@ -1594,6 +1607,21 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             !delivered.to_string().contains("/screenshots/"),
             "{delivered}"
         );
+        // Its media carry links issued to this member, which act only as them.
+        let media = status["media"].as_array().unwrap();
+        assert_eq!(media.len(), 3, "{media:?}");
+        let origin = state.config.origin().trim_end_matches('/');
+        for item in media {
+            assert_eq!(item["source"], "walkthrough");
+            assert!(
+                item["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{origin}/m/"))
+                    && item["previewUrl"].as_str().unwrap().contains("/preview/"),
+                "{item}"
+            );
+        }
         // Its app preview links where it opens now: the delivered thread's sandbox runs.
         assert_eq!(
             status["previews"][0]["url"],
@@ -1657,7 +1685,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "each image follows its caption"
         );
         // Only the card carries the same images for its own view, never as a link.
-        match delivered["_meta"][WALKTHROUGH_META].as_array() {
+        match delivered["_meta"][MEDIA_META].as_array() {
             Some(shown) => {
                 assert_eq!(delivered["_meta"][CARD_META]["kind"], "thread");
                 let sides: Vec<(&Value, &Value)> = shown
@@ -1746,19 +1774,6 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let refused = read(&outsider, thread).await?;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(images(&refused).is_empty());
-    assert!(
-        matches!(
-            crate::team_work::screenshot::walkthrough(
-                &state,
-                outsider.actor_id,
-                owner.org_id,
-                thread
-            )
-            .await,
-            Err(crate::error::AppError::NotFound)
-        ),
-        "a non-reader gets no images"
-    );
 
     // One thread gives one answer: a new thread still shaping its idea, with no team work,
     // and the delegated one, read as the list's row and as a status.

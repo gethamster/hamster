@@ -218,3 +218,14 @@ test('reset forgets every message the outbox holds, so the next person in the ta
   // The next message reserves as on a fresh tab.
   assert.ok(outbox.reserve(scope, value('Mine')));
 });
+
+test('a message sends media items as mediaIds and other files as attachmentIds', () => {
+  const value = messageValue({ text: ' look ', files: [
+    { id: 'f', name: 'notes.md', mediaType: 'text/markdown', size: 3 },
+    { id: 'm', name: 'shot.png', mediaType: 'image/png', size: 9, media: true },
+  ] });
+  assert.deepEqual(value.payload, { text: 'look', attachmentIds: ['f'], mediaIds: ['m'] });
+  assert.deepEqual(value.attachments.map(file => file.media ?? false), [false, true]);
+  assert.deepEqual(messageValue({ text: 'x', files: [{ id: 'm', name: 's', mediaType: 'video/mp4', size: 1, media: true }] }).payload,
+    { text: 'x', mediaIds: ['m'] });
+});

@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{people, signals, variables};
+use crate::system_mcp::{media, people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -300,6 +300,10 @@ const SECRET: Seg = Seg::Id {
     name: "secretId",
     arg: "secretId",
 };
+const MEDIA: Seg = Seg::Id {
+    name: "mediaId",
+    arg: "mediaId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -330,7 +334,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 106] = [
+pub(super) static ROUTES: [Route; 110] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1247,6 +1251,56 @@ pub(super) static ROUTES: [Route; 106] = [
                 Seg::Lit("thread"),
             ],
             signals::START,
+        )
+    },
+    // Media (decision 622a0587, 4.1): the key names the item, so a retry finds it and gets a
+    // fresh upload link while it waits for its file.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Int("size", "size"),
+            Query::Text("sha256", "sha256"),
+            Query::List("target", "targets"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+            Query::Text("poster", "poster"),
+        ],
+        ..base(&[Seg::Lit("media")], media::CREATE)
+    },
+    base(&[Seg::Lit("media"), MEDIA], media::GET),
+    // Attaching where the item already shows returns that attachment, so a retry is safe.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("target", "target"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+        ],
+        requires: Some("target"),
+        ..base(
+            &[Seg::Lit("media"), MEDIA, Seg::Lit("attachments")],
+            media::ATTACH,
+        )
+    },
+    // Removing a removed attachment answers the same, so it needs no key.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("media"),
+                MEDIA,
+                Seg::Lit("attachments"),
+                Seg::Id {
+                    name: "attachmentId",
+                    arg: "attachmentId",
+                },
+                Seg::Lit("removal"),
+            ],
+            media::DETACH,
         )
     },
     Route {
