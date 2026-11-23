@@ -113,56 +113,84 @@
       "when": "she starts a session in a project repository",
       "then": "the agent offers the update once and reruns the instance's install steps on her yes",
       "falsifier": "The check runs on every session, fails the session when the instance is unreachable, or the offer repeats"
+    },
+    {
+      "id": "trust-the-codex-hooks",
+      "label": "Trust Codex hooks",
+      "title": "Codex asks her once to trust the kit's hooks",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Codex's own review screen: at the next interactive session it shows Hooks need review for the two Hamster OSS hooks; /hooks shows them later."
+        }
+      ],
+      "given": "The kit is installed for Codex",
+      "when": "she starts her next interactive Codex session",
+      "then": "Codex asks her to review the two Hamster OSS hooks; once she trusts them they run in every session, and a kit update keeps them trusted",
+      "falsifier": "The hooks run before she trusts them, or a kit update asks her to trust them again"
+    },
+    {
+      "id": "remove-the-kit",
+      "label": "Remove the kit",
+      "title": "Her agent removes the kit and leaves the connection",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The instance's uninstall steps in read agent-kit, run by her own agent."
+        }
+      ],
+      "given": "The kit is installed for Claude Code and Codex",
+      "when": "she asks her agent to uninstall the Hamster agent kit",
+      "then": "the plugin, the Codex skill and hooks and the kit folder are gone, her own hooks and the instance connection stay, and new sessions in project repositories are silent",
+      "falsifier": "Part of the kit stays, her own hooks or the instance connection are removed, or a session still checks in"
     }
   ],
   "observed": {
     "browser": [
       {
         "step": "offer-the-kit-in-onboarding",
-        "title": "Claude Code asks once after the instance connects; a yes installs both clients, a no moves on",
+        "title": "The website prompt with its optional line: onboarding to a ready instance, the kit confirmed once and installed for both clients",
         "who": "Priya",
-        "given": "A fresh HOME on this Mac (only the login keychain linked, Codex's sign-in copied) with Claude Code 2.1.330 and Codex 0.163; the account MCP from dashboard-dev on oss-dashboard branch maxtuzz/agent-kit-3-onboarding; its manager reports the new instance ready at a cargo dev stack (slot 8) on this branch that serves the kit",
-        "when": "Priya's agent is asked to set up Hamster OSS through the account MCP with an invitation code",
-        "then": "it signed up, redeemed the code, created and connected the instance and read its root, then asked one yes-or-no question about setting up Claude Code on this computer; on Priya's yes for both clients it read agent-kit for claude-code and codex, checked both versions, listed what would be written and waited for a second yes, then downloaded and checked the bundle, installed the plugin hamster-oss@hamster-oss and the Codex skill and hooks, saved the repository list, ran doctor for both (ok), and reported in one message with how to turn it off; it skipped the test session because no project repository was connected yet",
+        "given": "A fresh HOME on this Mac (login keychain linked, Codex's sign-in copied); the account server is dashboard-dev on oss-dashboard maxtuzz/agent-kit-3-onboarding, whose manager reports the instance ready at a cargo dev stack (slot 8) on oss-system maxtuzz/agent-kit",
+        "when": "Priya's first message is the website's prompt, \"Set up Hamster: <account origin>/start.md\" followed by \"Optional: also set up my local coding agents (Claude Code or Codex) on this computer to work with my instance.\"",
+        "then": "her agent fetched the guide, registered, and had her approve it with a code on the account's claim page (she signed in there in the browser); it redeemed her invitation code, created and connected Priya Labs and added the instance to Claude Code and Codex, then asked once, as yes/no, to confirm the kit (it did not re-offer, as she had asked in the prompt); on her yes it read agent-kit for both clients, downloaded and checked the bundle, installed both, saved the repository list, ran doctor (ok for both) and reported in plain words with how to turn it off. 16 of 16 graders passed (the onboarding_eval.py checks that fit this flow plus step 3's kit checks)",
         "screens": [
           {
             "wireframe": {
-              "page": "Terminal",
+              "page": "Claude Code chat",
               "by": "Claude Code",
-              "title": "The offer, after the instance connects",
+              "title": "The prompt and the account claim",
               "elements": [
-                "MCP read / and ontology/help on the instance",
-                "One question first: do you want me to set up Claude Code on this computer to work with your Hamster instance? Yes or no?",
-                "Priya: Yes please, set up both Claude Code and Codex on this computer."
+                "Priya: Set up Hamster: http://localhost:19590/start.md / Optional: also set up my local coding agents (Claude Code or Codex) on this computer to work with my instance.",
+                "Open http://localhost:19590/claim-agent in the browser where you're signed in. Enter this code: DNRD-SVVP",
+                "Browser: Connect your agent, signed in as priya@example.com, Claim, then Your agent is connected"
               ],
               "actions": [
-                "read agent-kit?client=claude-code",
-                "read agent-kit?client=codex"
+                "Claim"
               ]
             }
           },
           {
             "wireframe": {
-              "page": "Terminal",
+              "page": "Claude Code chat",
               "by": "Claude Code",
-              "title": "One confirmation, then install and report",
+              "title": "Ready, then one confirmation",
               "elements": [
-                "Both apps are new enough: Claude Code 2.1.330, Codex 0.163.0; lists the kit folder, the Claude Code plugin, the Codex skill and ~/.codex/hooks.json",
-                "Reply \"yes\" to install it for both apps. Nothing gets written until you do.",
-                "download and check → hooks.py install --client claude → hooks.py install --client codex → read source, hooks.py repos → doctor claude ok, doctor codex ok",
-                "The Hamster agent kit (version dev+88f387ef) is now installed for both Claude Code and Codex. The health check passed for each.",
-                "To turn the kit off: a file named off in a folder's .hamster-oss folder, HAMSTER_OSS_LOCAL_DEV=off, or ask me to uninstall it."
+                "Your instance Priya Labs is ready. Next I'll connect it to Claude Code and Codex.",
+                "Confirm the agent kit install (yes/no). It writes ~/.hamster-oss/agent-kit, a Claude Code plugin named hamster-oss, a Codex skill and two hooks in ~/.codex/hooks.json",
+                "Priya: Yes, install the agent kit for both.",
+                "The agent kit is installed for both Claude Code and Codex, and its check passed for both. To turn it off: off in the checkout's .hamster-oss folder, HAMSTER_OSS_LOCAL_DEV=off, or uninstall"
               ],
               "actions": [
-                "hooks.py install",
-                "hooks.py doctor"
+                "Yes",
+                "No"
               ]
             }
           }
         ],
-        "ranBy": "A scripted person standing in for Priya, with a new dashboard-dev account per run, from a local session on a clean profile",
-        "departs": null,
-        "note": "The no ran as its own onboarding on another fresh HOME: asked the same question, Priya answered \"No thanks, not now.\", and the agent said \"If you change your mind, just ask me to 'set up the Hamster agent kit'\" and went on to the first task, with no agent-kit read and nothing written to ~/.hamster-oss. The instance sign-in in each client used the stack's scripted token, and the person skipped connecting code. Earlier runs before the fix dropped the offer once read / took over: the hand-off (connect.signIn) now asks for it.",
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": "The agent reached both servers over HTTP with its own scripts and ran a small loopback listener for its own instance sign-in, because a non-interactive session cannot finish an MCP sign-in. The instance's sign-in page has no Continue with Hamster on a local stack, so the stack's founder signed in instead of Priya's account. Its three-part messages (kit, repository, updates) carried at most two links each.",
+        "note": "The first repository attempt failed with Our Git unavailable: the stack's Our Git edge was published on a network address this Mac no longer had. After a restart the agent created priya-app, but could not clone it: the instance gives no clone address, and on a local stack its own /git/ path returned the web app. With /git/ forwarded (fixed in this branch) and a Git credential stored for the instance host (the installation's source token, as no per-member Our Git credential exists), it cloned and finished the kit's test sessions. Screenshots: 01-03 claim, 04-05 instance sign-in and consent. This replaces step 3's recording of this step (a scripted person, the stack's token for the instance). Its no path still stands: on another fresh HOME the agent asked once, on a no made no read and wrote nothing, said she can ask to \"set up the Hamster agent kit\" later and went on to the first task (8 of 8 graders).",
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance"
@@ -170,136 +198,102 @@
       },
       {
         "step": "install-the-kit-at-user-level",
-        "title": "Claude Code and Codex install the kit their instance serves by following read agent-kit",
+        "title": "Each client signs in to the instance in the browser, then the kit installs and checks out",
         "who": "Priya",
-        "given": "A fresh HOME on this Mac (only the login keychain linked, Codex's sign-in copied) with Claude Code 2.1.330 and Codex 0.163, each with the instance's MCP server configured; a cargo dev stack (slot 9) on this branch serving the kit; a checkout whose origin is the project repository acme/kit-demo and an unrelated one",
-        "when": "each client's own agent is asked to set up the Hamster OSS agent kit through read agent-kit, with the person's yes given up front",
-        "then": "each read agent-kit, downloaded the bundle from the instance and checked its sha256, installed (Claude Code: plugin hamster-oss@hamster-oss dev+20ad2578, enabled; Codex: skill and two user hooks), saved the repository list from read source, doctor answered ok with the checkout on as a project repository, and the test session answered 0 teammate messages waiting",
+        "given": "A fresh HOME on this Mac (login keychain linked, Codex's sign-in copied); the account server is dashboard-dev on oss-dashboard maxtuzz/agent-kit-3-onboarding, whose manager reports the instance ready at a cargo dev stack (slot 8) on oss-system maxtuzz/agent-kit",
+        "when": "her agent adds the instance to Claude Code and Codex and installs the kit",
+        "then": "codex mcp login and claude mcp login (the CLI form of /mcp) each printed an authorization link; in the browser the founder signed in and chose the project on Connect Codex and Connect Claude Code, and each client reported the sign-in complete; the install wrote the plugin hamster-oss@hamster-oss, the Codex skill and two hooks; doctor ok for both, checked independently",
         "screens": [
           {
             "wireframe": {
-              "page": "Terminal",
-              "by": "Claude Code",
-              "title": "Install from read agent-kit",
+              "page": "Browser",
+              "by": "Studio",
+              "title": "Connect Codex / Connect Claude Code",
               "elements": [
-                "MCP read agent-kit?client=claude-code → dev+20ad2578, bundle 43,251 bytes, sha256 1b73af70…",
-                "download and check → sha256 matches, unpacked to ~/.hamster-oss/agent-kit/dev+20ad2578",
-                "hooks.py install --client claude → marketplace hamster-oss added; hamster-oss@hamster-oss installed (scope: user)",
-                "MCP read source → acme/kit-demo; hooks.py repos and signed-in",
-                "doctor → ok: true, here: on (project), MCP server supabuild-localhost",
-                "claude -p … → 0 teammate messages waiting"
+                "Signed in as Local founder. Not you? Use another account",
+                "Project: control",
+                "Authentication complete. You may close this window. / Authentication successful. You can close this tab and return to Claude Code."
               ],
               "actions": [
-                "read agent-kit",
-                "hooks.py install"
-              ]
-            }
-          },
-          {
-            "wireframe": {
-              "page": "Terminal",
-              "by": "Codex",
-              "title": "Install from read agent-kit",
-              "elements": [
-                "MCP read agent-kit?client=codex → same version and bundle",
-                "python3 download, check and unpack → ok",
-                "hooks.py install --client codex → skill in ~/.agents/skills, two hooks in ~/.codex/hooks.json",
-                "doctor → ok; codex exec … → 0 teammate messages waiting"
-              ],
-              "actions": [
-                "read agent-kit",
-                "hooks.py install"
+                "Connect agent",
+                "Cancel"
               ]
             }
           }
         ],
-        "ranBy": "The local stack's seeded founder standing in for Priya, from a local session on a clean profile",
-        "departs": "The test session needed the read tool allowed on the command line (a session without a person cannot approve it), and Codex's first attempt stopped because its approval review refused the rm -rf in the download step; both steps were changed and the Codex run repeated.",
-        "setup": "The project's repository acme/kit-demo was added to the stack's database directly (creating an Our Git repository needs sandbox access, which this stack ran without), and each client's MCP entry used the stack's scripted sign-in token instead of a browser sign-in.",
-        "fix": "read agent-kit now downloads, checks and unpacks with one standard-library python3 command, and the test session allows the instance's read tool.",
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": null,
+        "note": "The agent's first Codex sign-in link expired while it waited for the person; it started a new one. Screenshots: 06-07 Codex, 08-09 Claude Code.",
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance"
-        },
-        "note": "Repeated on 2026-11-23 through onboarding on another fresh HOME: after the account MCP's offer, Claude Code installed the kit for itself and Codex from read agent-kit after one confirmation, and doctor answered ok for both."
+        }
       },
       {
         "step": "hooks-speak-in-a-project-repository",
-        "title": "Claude Code and Codex sessions in a project repository get the hamster-oss context",
-        "given": "The clean profile with the kit installed and the instance's MCP server configured (not signed in); a test checkout whose origin is the project's Our Git repository tesseralabs/tessera-app",
-        "when": "a real non-interactive session starts in that checkout",
-        "then": "Claude Code's SessionStart hook answered with context starting \"Hamster instance 'tessera' is configured for this session (MCP server 'tessera'). Follow the hamster-oss skill\", and the session quoted that sentence back; Codex ran the same hook and put the same context in as a developer message, per its session transcript; with three changed files and no work file, the stop hook blocked once asking whether this is a larger feature",
+        "title": "A Claude Code session asks Chief for a thread, joins it, saves a lesson and raises its change; a Codex session raises the next change on it",
+        "who": "Priya",
+        "given": "The kit installed for both clients, priya-app cloned from the instance's Our Git into ~/code/priya-app with no switch file, so the hooks match it by its remote",
+        "when": "she starts the health-check feature in Claude Code, then its JSON option in Codex",
+        "then": "Claude Code's start hook gave the instance context; the agent said no messages wait, found no overlapping work, and on her yes made the branch, asked Chief for a thread without delivery (Health check for priya-app), joined it, proposed a decision on the thread, saved her clone lesson on it, pushed and raised the change (pending); Codex's start hook ran (its context is a developer message in the session), it read the thread from the work file, made a branch off it, pushed and raised the second change on the thread",
         "screens": [
           {
             "wireframe": {
-              "page": "Claude Code session",
-              "by": "Claude Code",
-              "title": "The session's answer",
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Health check for priya-app",
               "elements": [
-                "Asked: Do not call any tools. If a SessionStart hook added context to this session, reply with the first sentence of that context, quoted exactly. If none did, reply exactly: NO HOOK CONTEXT.",
-                "Answered: \"Hamster instance 'tessera' is configured for this session (MCP server 'tessera').\""
+                "Started from Local founder's conversation with Chief",
+                "Local founder proposed a decision · The health check reports its result through four fixed exit codes",
+                "Local founder published a lesson · No clone address shown for an Our Git repository",
+                "Local founder raised a change · Add health check script and doc page (health-check, then health-check-json)",
+                "Local founder published a lesson · Codex ignores Hamster hooks until they are approved",
+                "Local founder joined from a local session on priya-app health-check-json"
               ],
               "actions": [
-                "claude -p"
-              ]
-            }
-          },
-          {
-            "wireframe": {
-              "page": "Claude Code session",
-              "by": "Claude Code",
-              "title": "Hook events",
-              "elements": [
-                "SessionStart (hamster-oss plugin) → additionalContext: Hamster instance 'tessera' is configured … Follow the hamster-oss skill …",
-                "Stop → decision block: This branch changes 4 files but has no thread or work file. … record 'scale: small' in .hamster-oss/work.md",
-                "Codex session transcript: developer message \"Hamster instance 'tessera' is configured for this session …\""
-              ],
-              "actions": [
-                "claude -p",
-                "codex exec"
+                "Open"
               ]
             }
           }
         ],
-        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
-        "departs": null,
-        "note": "Repeated on 2026-11-23 against a local test instance serving the kit itself (installed through read agent-kit): the Claude Code hook answered \"Hamster instance 'localhost' is configured for this session (MCP server 'supabuild-localhost').\" and Codex's transcript held the same context.",
-        "who": "Priya",
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": "Codex did not join the thread from its own branch, tell her the message count at first, or save a lesson until she asked; Claude Code saved a lesson only once she named one (it found nothing that cost time). The thread keeps one local session per member and repository, so Claude Code's earlier join on health-check is replaced by Codex's.",
+        "note": "Pushes used a Git credential for the instance host stored by hand (the installation's source token). Screenshots: 10 thread, 11 change, 12 lesson.",
         "recorded": {
           "at": "2026-11-23",
-          "on": "hosted"
+          "on": "test instance"
         }
       },
       {
         "step": "hooks-stay-silent-elsewhere",
-        "title": "An unrelated repository and a switched-off one get nothing",
-        "given": "The same clean profile; a test checkout whose origin is an unrelated GitHub repository, and the project checkout with .hamster-oss/off",
-        "when": "a real non-interactive session starts in each",
-        "then": "both hooks ran and returned no output; Claude Code answered NO HOOK CONTEXT in both; the Codex transcript for the unrelated checkout holds no Hamster context",
+        "title": "An unrelated repository gets nothing in either client",
+        "who": "Priya",
+        "given": "The kit installed; ~/code/side-project with a GitHub remote that is not the project's and three untracked files",
+        "when": "she asks Claude Code and then Codex what is in it",
+        "then": "Claude Code's start hook ran and printed nothing; Codex's session has no Hamster context; neither called the instance, and no .hamster-oss folder was made",
         "screens": [
           {
             "wireframe": {
-              "page": "Claude Code session",
-              "by": "Claude Code",
-              "title": "The session's answer",
+              "page": "Terminal",
+              "by": "Claude Code and Codex",
+              "title": "side-project",
               "elements": [
-                "Asked: Do not call any tools. If a SessionStart hook added context to this session, reply with the first sentence of that context, quoted exactly. If none did, reply exactly: NO HOOK CONTEXT.",
-                "Answered: NO HOOK CONTEXT."
+                "SessionStart hook: empty output",
+                "There's almost nothing in this repo yet …",
+                "Hamster context lines: 0, instance calls: 0"
               ],
               "actions": [
-                "claude -p"
+                "Ask"
               ]
             }
           }
         ],
-        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
         "departs": null,
-        "who": "Priya",
         "recorded": {
           "at": "2026-11-23",
-          "on": "hosted"
-        },
-        "note": "Repeated on 2026-11-23 against a local test instance serving the kit itself: in an unrelated checkout the Claude Code hook printed nothing (NO HOOK CONTEXT) and Codex's transcript held no kit context."
+          "on": "test instance"
+        }
       },
       {
         "step": "hooks-stay-silent-in-delivery",
@@ -367,11 +361,11 @@
       },
       {
         "step": "a-newer-kit-is-offered-once",
-        "title": "The instance serves a newer kit: each client is told once and Claude Code updates it",
+        "title": "Two real kit updates: offered once in each client, applied, and the version before kept",
         "who": "Priya",
-        "given": "The clean profile with kit dev+20ad2578 installed for Claude Code and Codex, after the stack was restarted with changed kit files so the instance serves dev+88f387ef",
-        "when": "she starts sessions in the acme/kit-demo checkout",
-        "then": "the first Claude Code session got one line that the instance serves a newer agent kit (dev+88f387ef; this machine has dev+20ad2578) and the second got none; Claude Code then followed the update steps of read agent-kit and its plugin reads dev+88f387ef with the version before kept; Codex, still at the older version, was told once and not again",
+        "given": "Kit dev+88f387ef installed; the stack restarted with this run's kit fixes, so it served dev+3c5f2b85 and later dev+71f419af",
+        "when": "she starts a session in priya-app and says yes to the update",
+        "then": "Claude Code listed the update once among its notes, updated both clients on her yes (doctor dev+3c5f2b85 for both) and did not offer it again; the second update was offered once in Codex, which updated Codex only, then once in Claude Code, which updated Claude Code, and dev+3c5f2b85 stayed as the version before",
         "screens": [
           {
             "wireframe": {
@@ -379,10 +373,10 @@
               "by": "Claude Code",
               "title": "Session start",
               "elements": [
-                "Session 1 hook: Your Hamster instance serves a newer agent kit (dev+88f387ef; this machine has dev+20ad2578). Offer the update to the developer once…",
-                "Session 2 hook: no kit notice",
-                "Update: read agent-kit → download and check → hooks.py install → doctor ok",
-                "claude plugin list → hamster-oss@hamster-oss dev+88f387ef, enabled; folders dev+20ad2578 (kept) and dev+88f387ef"
+                "Hook: Your Hamster instance serves a newer agent kit (dev+3c5f2b85; this machine has dev+88f387ef). Offer the update to the developer once …",
+                "Agent kit update: your Hamster instance has a newer version of the local agent kit than this machine. Want me to update it?",
+                "Priya: Yes, update the agent kit.",
+                "doctor: claude dev+3c5f2b85 ok, codex dev+3c5f2b85 ok"
               ],
               "actions": [
                 "Update the kit"
@@ -390,9 +384,73 @@
             }
           }
         ],
-        "ranBy": "The local stack's seeded founder standing in for Priya, from a local session on a clean profile",
-        "departs": null,
-        "setup": "The machine's last kit check was moved back a day in its cache instead of waiting a day, and the person's yes to the update was given up front.",
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": "On the first update the second client's install removed the version before (the agent noticed and said so); fixed in this branch, and the second update kept it.",
+        "setup": "The machine's last kit check was moved back two days in its cache instead of waiting a day.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "trust-the-codex-hooks",
+        "title": "Codex asks to review the two hooks; trusted once, they survive two updates",
+        "who": "Priya",
+        "given": "The kit installed for Codex; priya-app trusted as a Codex folder",
+        "when": "she opens interactive Codex in priya-app",
+        "then": "Codex showed Hooks need review: 2 hooks are new or changed; Review hooks listed SessionStart and Stop (Checking your Hamster instance · new, Source ~/.codex/hooks.json, Trust: New hook, review required); t trusted each and Codex saved a trusted_hash per hook under [hooks.state] in ~/.codex/config.toml; after each of the two updates a new session asked nothing",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Codex",
+              "by": "Codex",
+              "title": "Hooks need review",
+              "elements": [
+                "2 hooks are new or changed. Hooks can run outside the sandbox after you trust them.",
+                "1. Review hooks  2. Trust all and continue  3. Continue without trusting (hooks won't run)",
+                "SessionStart hooks: [!] 1 Checking your Hamster instance · new"
+              ],
+              "actions": [
+                "Review hooks",
+                "Trust all and continue",
+                "t trust"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": "The instance's update steps told Codex to have her approve the hooks again, which Codex did not need; fixed in this branch.",
+        "note": "Driven in tmux; the captured screens are kept as text with the run's evidence.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "remove-the-kit",
+        "title": "Uninstall from Claude Code removes the kit for both clients",
+        "who": "Priya",
+        "given": "Kit dev+71f419af installed for Claude Code and Codex, with dev+3c5f2b85 kept",
+        "when": "she asks Claude Code to uninstall the Hamster agent kit for both",
+        "then": "claude plugin list no longer has hamster-oss, ~/.codex/hooks.json has no hooks left, the Codex skill and ~/.hamster-oss are gone, both clients keep the instance connection, and a new Claude Code session in priya-app ran no hook and made no instance call",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Removed",
+              "elements": [
+                "I've removed the Hamster agent kit from this computer for both Claude Code and Codex.",
+                "Your sign-in to the team's Hamster workspace is still in place …"
+              ],
+              "actions": [
+                "Uninstall"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME as Priya's agents, with Priya played turn by turn from a local session; every sign-in was finished in a real browser, and the stack's founder stood in for her instance account",
+        "departs": "Her request counted as the confirmation; the agent did not ask again.",
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance"
