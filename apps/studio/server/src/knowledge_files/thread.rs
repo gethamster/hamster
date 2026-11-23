@@ -11,8 +11,50 @@
 use super::*;
 use sqlx::{Postgres, Transaction};
 
-/// Audit action naming who put a document on a thread, for the thread page's timeline.
+/// Audit action naming who put a document on a thread, for the thread page's timeline. Its data
+/// also keeps when and by whom the document was first published (`first_publication`), so the
+/// timeline dates the document by its own history, not by when it was put on the thread.
 pub(crate) const ATTACHED: &str = "thread.knowledge";
+
+/// When and by whom document `file` was first published in `project`, from its revision history
+/// (`studio::history`, newest first), or None when the history can't tell. Kept per file once
+/// read: a document's first publication never changes, and the thread page reads it on every poll
+/// for documents put on a thread before the audit event kept it.
+pub(crate) async fn first_publication(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+) -> AppResult<Option<(chrono::DateTime<chrono::Utc>, String)>> {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+    type First = Option<(chrono::DateTime<chrono::Utc>, String)>;
+    static KNOWN: LazyLock<Mutex<HashMap<(Uuid, Uuid), First>>> = LazyLock::new(Default::default);
+    if let Some(found) = KNOWN
+        .lock()
+        .ok()
+        .and_then(|known| known.get(&(project, file)).cloned())
+    {
+        return Ok(found);
+    }
+    let history = super::studio::history(state, project, file, &Storage::configured()?).await?;
+    let first = history
+        .as_array()
+        .and_then(|entries| entries.last())
+        .and_then(|entry| {
+            let at = serde_json::from_value(entry["at"].clone()).ok()?;
+            Some((at, entry["actor"].as_str().unwrap_or_default().to_owned()))
+        });
+    if let Ok(mut known) = KNOWN.lock() {
+        // ponytail: cleared whole when full, as the live branch cache is.
+        if known.len() >= 4096 {
+            known.clear();
+        }
+        known.insert((project, file), first.clone());
+    }
+    Ok(first)
+}
 
 /// The thread artifact type a document reads as, from its OKF `type`.
 fn artifact_kind(kind: &str) -> &'static str {
@@ -61,6 +103,8 @@ pub(super) async fn attach(
     readable_thread(state, authority, thread).await?;
     authorize_file(state, authority, file, "read").await?;
     let project = authority.project_id;
+    // Read before the transaction: the history reads the publications' manifests from storage.
+    let first = first_publication(state, project, file).await?;
     let mut tx = state.pool.begin().await?;
     let head: Uuid = sqlx::query_scalar::<_, Option<Uuid>>(
         "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR SHARE",
@@ -123,7 +167,8 @@ pub(super) async fn attach(
             .bind(authority.actor_id)
             .bind(file)
             .bind(ATTACHED)
-            .bind(json!({"threadId":thread,"revision":head}))
+            .bind(json!({"threadId":thread,"revision":head,
+                "publishedAt":first.as_ref().map(|(at, _)| at),"publishedBy":first.as_ref().map(|(_, by)| by)}))
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE resources SET updated_at=now() WHERE id=$1")
