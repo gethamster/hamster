@@ -2370,7 +2370,10 @@ mod tests {
             let mut data = thread_payload(change, status);
             describe(super::super::THREAD_UPDATED, change, &mut data, me);
             let summary = data["summary"].as_str().unwrap().to_owned();
-            assert!(!summary.contains("readWith"), "the person reads no call: {summary}");
+            assert!(
+                !summary.contains("readWith"),
+                "the person reads no call: {summary}"
+            );
             summary
         };
         assert_eq!(
