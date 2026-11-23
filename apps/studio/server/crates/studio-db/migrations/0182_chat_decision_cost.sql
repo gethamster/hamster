@@ -6,11 +6,9 @@
 -- install), channel (conversation_id) and tier (kind). It now also keeps the project whose
 -- settings the decision used and what the call cost in USD when the provider reports it
 -- (OpenRouter's usage.cost). Both are null for older decisions and for calls that report no
--- cost. The provider may now be 'openrouter': an organization's own OpenRouter key.
+-- cost. Decision calls on the platform key reach OpenRouter only through the model broker;
+-- provider then records the upstream the broker used ('openrouter' or 'typesafe').
 ALTER TABLE chat_decisions
     ADD COLUMN project_id uuid,
     ADD COLUMN cost_usd double precision CHECK (cost_usd >= 0);
 
-ALTER TABLE chat_decision_providers DROP CONSTRAINT chat_decision_providers_provider_check;
-ALTER TABLE chat_decision_providers ADD CONSTRAINT chat_decision_providers_provider_check
-    CHECK (provider IN ('typesafe', 'openrouter', 'gemini', 'openai', 'azure_foundry')) NOT VALID;

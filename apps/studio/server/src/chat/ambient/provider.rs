@@ -20,17 +20,14 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Typesafe,
-    /// Jev through OpenRouter, with an organization's own OpenRouter key.
-    Openrouter,
     Gemini,
     Openai,
     AzureFoundry,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 4] = [
         Kind::Typesafe,
-        Kind::Openrouter,
         Kind::Gemini,
         Kind::Openai,
         Kind::AzureFoundry,
@@ -43,7 +40,6 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Typesafe => "typesafe",
-            Kind::Openrouter => "openrouter",
             Kind::Gemini => "gemini",
             Kind::Openai => "openai",
             Kind::AzureFoundry => "azure_foundry",
@@ -53,7 +49,6 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Typesafe => "Jev (TypeSafe)",
-            Kind::Openrouter => "Jev (OpenRouter)",
             Kind::Gemini => "Gemini Decision 1 (Gemini API)",
             Kind::Openai => "OpenAI Decisions",
             Kind::AzureFoundry => "Microsoft-Decision-1.1 (Azure AI Foundry)",
@@ -78,7 +73,6 @@ impl Kind {
     pub fn model_ok(self, model: &str) -> bool {
         match self {
             Kind::Typesafe => jev::pinned_version(model),
-            Kind::Openrouter => jev::pinned_openrouter(model),
             Kind::Gemini => model == gemini::MODEL,
             Kind::Openai => model == openai::MODEL,
             Kind::AzureFoundry => {

@@ -98,7 +98,7 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
     let reply = threshold(row.reply, "reply")?;
     let addressee = threshold(row.addressee, "addressee")?;
     let thresholds = match kind {
-        Kind::Typesafe | Kind::Openrouter => Thresholds {
+        Kind::Typesafe => Thresholds {
             engage: engage.unwrap_or(jev::DEFAULT_THRESHOLDS.engage),
             reply: reply.unwrap_or(jev::DEFAULT_THRESHOLDS.reply),
             addressee: addressee.unwrap_or(jev::DEFAULT_THRESHOLDS.addressee),
@@ -132,11 +132,6 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
             } else {
                 jev::Via::Typesafe
             },
-        }),
-        Kind::Openrouter => Box::new(Jev {
-            model: row.model.clone(),
-            thresholds,
-            via: jev::Via::Openrouter,
         }),
         Kind::Gemini => Box::new(Gemini { thresholds }),
         Kind::Openai => Box::new(Openai { thresholds }),
@@ -317,7 +312,7 @@ fn catalog() -> Value {
                     "verified": k.verified(),
                     "enabled": k.enabled(),
                     "needsEndpoint": *k == Kind::AzureFoundry,
-                    "needsThresholds": !matches!(k, Kind::Typesafe | Kind::Openrouter),
+                    "needsThresholds": *k != Kind::Typesafe,
                 })
             })
             .collect(),
@@ -583,9 +578,8 @@ mod tests {
             ("openai", "gpt-5"),
             ("openai", "gpt-6-luna/../x"),
             ("unknown", "x"),
-            ("openrouter", "jev-1.14.0"),
-            ("openrouter", "~typesafe/jev-latest"),
-            ("openrouter", "typesafe/jev-router"),
+            // Studio never calls OpenRouter itself: only the model broker does.
+            ("openrouter", "typesafe/jev-1.14"),
         ] {
             assert!(build_provider(&tuned(row(p, m))).is_err(), "{p} {m}");
         }
@@ -622,12 +616,5 @@ mod tests {
             own.request("s", &[]).unwrap().route,
             super::super::provider::Route::Direct { .. }
         ));
-        // An organization's own OpenRouter key: Jev's starting thresholds, OpenRouter's id.
-        let routed = build_provider(&row("openrouter", "typesafe/jev-1.14")).unwrap();
-        assert_eq!(routed.thresholds().engage, jev::DEFAULT_THRESHOLDS.engage);
-        assert_eq!(
-            routed.request("s", &[]).unwrap().body["provider"]["allow_fallbacks"],
-            false
-        );
     }
 }
