@@ -1,9 +1,6 @@
-//! Slack request signing (`v0=` HMAC-SHA256 over `v0:<timestamp>:<body>`), ported from
-//! gethamster/oss-adam `adam-channel-slack` (`chat_adapter_slack/webhook.rs`, 40ca185) as source,
-//! not as a dependency. See <https://docs.slack.dev/authentication/verifying-requests-from-slack>.
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+//! Slack request signing, delegated to `adam-channel-slack`
+//! (`chat_adapter_slack/webhook.rs`). See
+//! <https://docs.slack.dev/authentication/verifying-requests-from-slack>.
 
 /// Slack's own replay window: a request older or newer than this is refused.
 pub const MAX_SKEW_SECONDS: i64 = 60 * 5;
@@ -17,14 +14,15 @@ pub enum Refused {
     BadSignature,
 }
 
-/// Slack's `v0=<hex>` signature of `body` sent at `timestamp`.
-pub fn sign(secret: &[u8], timestamp: &str, body: &[u8]) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes a key of any length");
-    mac.update(b"v0:");
-    mac.update(timestamp.as_bytes());
-    mac.update(b":");
-    mac.update(body);
-    format!("v0={}", hex::encode(mac.finalize().into_bytes()))
+/// Slack's `v0=<hex>` signature of `body` sent at `timestamp`. `None` when the secret or the
+/// body is not UTF-8: adam signs text, and signing a replacement (such as an empty key)
+/// would accept a request nobody holding the real secret signed.
+pub fn sign(secret: &[u8], timestamp: &str, body: &[u8]) -> Option<String> {
+    let secret = std::str::from_utf8(secret).ok().filter(|s| !s.is_empty())?;
+    let body = std::str::from_utf8(body).ok()?;
+    Some(adam_channel_slack::chat_adapter_slack::webhook::sign_slack_request(
+        secret, timestamp, body,
+    ))
 }
 
 /// Accepts a request only when its timestamp is within [`MAX_SKEW_SECONDS`] of `now` and its
@@ -44,13 +42,17 @@ pub fn check(
     if now.abs_diff(sent) > MAX_SKEW_SECONDS.unsigned_abs() {
         return Err(Refused::Stale);
     }
-    let expected = sign(secret, timestamp, body);
+    let Some(expected) = sign(secret, timestamp, body) else {
+        return Err(Refused::BadSignature);
+    };
     if bool::from(expected.as_bytes().ct_eq(signature.as_bytes())) {
         Ok(())
     } else {
         Err(Refused::BadSignature)
     }
 }
+
+use subtle::ConstantTimeEq;
 
 #[cfg(test)]
 mod tests {
@@ -63,14 +65,14 @@ mod tests {
     #[test]
     fn matches_slacks_documented_example() {
         assert_eq!(
-            sign(SECRET, "1531420618", BODY),
-            "v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503"
+            sign(SECRET, "1531420618", BODY).as_deref(),
+            Some("v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503")
         );
         assert_eq!(
             check(
                 SECRET,
                 Some("1531420618"),
-                Some(&sign(SECRET, "1531420618", BODY)),
+                sign(SECRET, "1531420618", BODY).as_deref(),
                 BODY,
                 NOW
             ),
@@ -80,7 +82,7 @@ mod tests {
 
     #[test]
     fn refuses_wrong_missing_stale_and_garbled() {
-        let good = sign(SECRET, "1531420618", BODY);
+        let good = sign(SECRET, "1531420618", BODY).unwrap();
         assert_eq!(
             check(b"other", Some("1531420618"), Some(&good), BODY, NOW),
             Err(Refused::BadSignature)
@@ -121,5 +123,24 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn refuses_a_secret_or_body_that_is_not_text() {
+        // Signed with an empty key, which a non-UTF-8 secret must never stand in for.
+        let empty_key = {
+            use hmac::{Hmac, Mac};
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"").unwrap();
+            mac.update(b"v0:1531420618:");
+            mac.update(BODY);
+            format!("v0={}", hex::encode(mac.finalize().into_bytes()))
+        };
+        assert_eq!(sign(b"\xff\xfe", "1531420618", BODY), None);
+        assert_eq!(sign(b"", "1531420618", BODY), None);
+        assert_eq!(
+            check(b"\xff\xfe", Some("1531420618"), Some(&empty_key), BODY, NOW),
+            Err(Refused::BadSignature)
+        );
+        assert_eq!(sign(SECRET, "1531420618", b"\xff"), None);
     }
 }

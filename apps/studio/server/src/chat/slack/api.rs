@@ -97,6 +97,30 @@ pub(crate) async fn call(token: &str, method: &str, body: Value) -> AppResult<Va
     Ok(response)
 }
 
+fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackApiOptions {
+    use adam_channel_slack::chat_adapter_slack::api::{SlackApiOptions, SlackRetryPolicy};
+    use adam_channel_slack::clock::tokio_sleeper;
+    use std::sync::Arc;
+    let token = token.to_owned();
+    SlackApiOptions {
+        token: Arc::new(move || {
+            let token = token.clone();
+            Box::pin(async move { Ok(token) })
+        }),
+        base_url: base(),
+        client: reqwest::Client::new(),
+        retry: SlackRetryPolicy {
+            max_attempts: 1,
+            ..SlackRetryPolicy::default()
+        },
+        sleeper: tokio_sleeper(),
+    }
+}
+
+fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
+    AppError::Unavailable(format!("Slack refused {method} ({error})."))
+}
+
 /// A message in `channel`, in the thread `thread_ts` when given.
 pub(crate) async fn post(
     token: &str,
@@ -104,16 +128,19 @@ pub(crate) async fn post(
     thread_ts: Option<&str>,
     text: &str,
 ) -> AppResult<()> {
-    let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false});
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.thread_ts = thread_ts.map(str::to_owned);
+    options.text = Some(bounded(text));
     // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
     // so a `markdown` block renders them as written; `text` stays as the notification fallback.
     if text.chars().count() <= MARKDOWN_BLOCK_MAX {
-        body["blocks"] = json!([{"type": "markdown", "text": text}]);
+        options.blocks = Some(vec![json!({"type": "markdown", "text": text})]);
     }
-    if let Some(ts) = thread_ts {
-        body["thread_ts"] = json!(ts);
-    }
-    call(token, "chat.postMessage", body).await.map(drop)
+    post_slack_message(&options)
+        .await
+        .map(drop)
+        .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
 /// A message only `user` sees, in `channel` (for a link offer made in a shared channel).
@@ -124,11 +151,15 @@ pub(crate) async fn post_private(
     thread_ts: Option<&str>,
     text: &str,
 ) -> AppResult<()> {
-    let mut body = json!({"channel": channel, "user": user, "text": text});
-    if let Some(ts) = thread_ts {
-        body["thread_ts"] = json!(ts);
-    }
-    call(token, "chat.postEphemeral", body).await.map(drop)
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_ephemeral};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.user = Some(user.to_owned());
+    options.thread_ts = thread_ts.map(str::to_owned);
+    options.text = Some(text.to_owned());
+    post_slack_ephemeral(&options)
+        .await
+        .map(drop)
+        .map_err(|error| slack_refused("chat.postEphemeral", error))
 }
 
 #[cfg(test)]
