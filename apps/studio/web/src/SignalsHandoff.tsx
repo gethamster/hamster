@@ -60,19 +60,19 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     } finally { setBusy(false); }
   }
   const member = handoff?.on && !handoff.operator ? handoff : null;
-  const state = !handoff ? '' : !handoff.on ? 'New incidents are not analysed. They wait on the Signals page until a member starts work.'
-    : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project, so its new incidents are not analysed.'
-    : handoff.operator ? (handoff.active ? "New incidents are analysed and recorded on their issues' threads. This installation's operator set it, so it cannot be changed here."
-      : "Stopped: the agent connection this installation's operator set has ended or no longer reaches this project. Only the operator can set another.")
-    : handoff.active ? "New incidents are analysed and recorded on their issues' threads."
-    : 'Stopped: its agent connection has ended or no longer reaches this project. Choose another to turn it on again.';
-  const turnedOnBy = member && `Turned on by ${member.turnedOnBy.name} with the agent connection ${member.connection.label}, which ends on ${date(member.connection.expiresAt)}.${member.active ? ' Reconnect it in Settings > Agents to keep the hand-off.' : ''}`;
+  const connectionName = member && `${member.connection.label.replace(/\s+connection$/i, '')} connection`;
+  const state = !handoff ? '' : !handoff.on ? 'New incidents wait on the Signals page until a member starts work.'
+    : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
+    : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
+      : 'Stopped: this installation’s agent connection expired or no longer reaches this project. Ask your instance operator.')
+    : handoff.active ? `Running as ${handoff.turnedOnBy.name} until their ${connectionName} expires on ${date(handoff.connection.expiresAt)}.`
+    : `Stopped: ${handoff.turnedOnBy.name}’s ${connectionName} expired or no longer reaches this project.`;
   return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}
-    description="Chief analyses each new incident of this project and records it on its issue's thread, in the name of the member who turns this on. It starts work only with Start work on.">
+    description="Chief analyzes each new incident and records it on its issue’s thread, as the member who turns this on. It starts work only with Start work on.">
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
-      <SettingsRow label="Hand-off" description={turnedOnBy ? `${state} ${turnedOnBy}` : state}
+      <SettingsRow label="Hand-off" description={state}
         control={handoff.canManage && <>
           <Button type="button" size="sm" variant={member ? 'ghost' : 'outline'} disabled={busy} aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>
             {choosing ? 'Cancel' : member ? 'Change connection' : 'Turn on'}</Button>
@@ -88,8 +88,8 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         </form>}
       </SettingsRow>
       {member && <SettingsRow label="Start work" description={member.startWork
-        ? `When Chief recommends work for an incident and its issue's thread has no work yet, work starts on that thread in ${member.turnedOnBy.name}'s name, under their edit and approve. A person still approves and merges its change.`
-        : 'Incidents are recorded on their threads and wait for a member to start work.'}
+        ? `When Chief recommends work on an incident and its thread has none, work starts there as ${member.turnedOnBy.name}, with their edit and approve permission. A person still approves and merges the change.`
+        : 'Incidents wait for a member to start work.'}
         control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy} aria-pressed={member.startWork}
           aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}
           onClick={() => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on: !member.startWork })}>

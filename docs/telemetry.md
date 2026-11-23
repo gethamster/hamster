@@ -73,17 +73,17 @@ Operator closure records a reason independently of measured recovery.
 A member who manages a project's access, and may create its Threads and run its
 agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**
 with one of their own agent connections that reaches the project. Chief then works
-in that member's name; turning it off drops the project's event cursor and ends
+as that member; turning it off drops the project's event cursor and ends
 incidents still waiting for analysis, and reconnecting the connection keeps the
-hand-off. Once it is on, any member who presses **Investigate** runs Chief in the
-name of the member who turned it on. An operator can also set it with private
+hand-off. Once it is on, any member who presses **Investigate** runs Chief as the
+member who turned it on. An operator can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
 on every pass, so neither needs a restart. The card says **Stopped**, and why, when
-the hand-off's agent connection has ended or no longer reaches the project, or when
+the hand-off's agent connection expired or no longer reaches the project, or when
 Signals does not answer the project's event head within 3 seconds; its new incidents
-are then not analysed. An operator's hand-off reports the same.
+are then not analyzed. An operator's hand-off reports the same.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
 thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
