@@ -387,6 +387,17 @@
           }
         },
         {
+          "id": "D38",
+          "label": "Screenshots sit among what happened",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "media-sit-among-what-happened"
+          }
+        },
+        {
           "id": "D24",
           "label": "Add a photo or clip with the composer",
           "actor": "teammate",

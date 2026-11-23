@@ -109,7 +109,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const thread = data as ThreadDetail;
     const messages = shownMessages(thread, thread.messages ?? []);
     const placed = timelinePlacements(messages, timelineEvents(thread));
-    const media = mediaCards(messages, thread.media, referencedMedia(messages));
+    const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
     const at = (index: number) => inTimeOrder([
       ...placed.filter(entry => entry.index === index)
         .map(entry => ({ at: entry.event.at, node: <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} /> })),

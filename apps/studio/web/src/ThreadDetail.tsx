@@ -180,7 +180,8 @@ export function Detail({
     // A walkthrough item already in `media` shows from there; `screenshots` would show it again.
     ...walkthroughs(thread.id, timedMessages, screenshotsOutsideMedia(thread.teamWork?.screenshots, thread.media))
       .map(placed => ({ index: placed.index, at: placed.at, card: walkthroughCard(placed.walkthrough) })),
-    ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages)),
+    ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages),
+      [...events.map(placed => placed.event.at), ...previews.map(placed => placed.preview.at)]),
   ] : [];
   const screenshotsAt = (index: number) => media.filter(placed => placed.index === index)
     .map(placed => ({ at: placed.at, node: <MediaCard key={placed.card.key} card={placed.card} /> }));
