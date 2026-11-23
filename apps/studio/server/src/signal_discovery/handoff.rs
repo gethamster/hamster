@@ -269,10 +269,13 @@ pub(super) async fn turn_on(
 /// Gives each member's hand-off a new connection Studio holds for the member when its
 /// connection has under `RENEW_WITHIN` left, or is still one of the member's own agent
 /// connections from before hand-offs ran as their member (that connection stays the
-/// member's). Only while the member may still run the hand-off: `active_grant` re-reads their
-/// role, then `may_run`. The new connection takes the hand-off, its cursor and the incidents
-/// it has not ended, and Start work stays. Without that access nothing is replaced, so the
-/// hand-off stops when its connection lapses. The worker calls this before each pass.
+/// member's; this stays because an installation may skip releases). Only while the member
+/// may still run the hand-off: `active_grant` re-reads their role, then `may_run`. The new
+/// connection takes the hand-off, its cursor and the incidents it has not ended, and Start
+/// work stays. Without that access nothing is replaced: a member who is deactivated or can
+/// no longer read the project stops the hand-off on the next pass, and one who can no longer
+/// create its threads or run its agents stops it when its connection lapses, at the latest.
+/// The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;
     let due: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
@@ -372,8 +375,9 @@ pub(super) async fn set_start_work(
     Ok(private(view(&state, actor, org, project).await?))
 }
 
-/// Turns the hand-off off, ending its connection. Its cursor goes, so turning it on again starts at the current
-/// Signals event, and incidents still waiting for analysis or a thread end with it.
+/// Turns the hand-off off, ending its connection unless thread work was started under it
+/// (`release`). Its cursor goes, so turning it on again starts at the current Signals event,
+/// and incidents still waiting for analysis or a thread end with it.
 pub(super) async fn turn_off(
     State(state): State<AppState>,
     user: CurrentUser,
