@@ -450,7 +450,7 @@ def media_context(root, work):
             "screenshot or short recording of a working state, create the item on "
             "the thread, upload it with curl and list it under Media in the work file."
         )
-    elif answer != "no":
+    elif answer not in ("no", "unavailable"):
         lines.append(
             "Ask the developer once whether to share screenshots on the thread as you "
             "go, and record the answer as 'media: yes' or 'media: no' in the work file."

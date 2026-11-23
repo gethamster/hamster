@@ -16,6 +16,11 @@ go?" One yes covers the whole session. Record the answer in the work file's head
 `media: yes` or `media: no`. With `no`, take screenshots for yourself as usual and upload
 nothing; still offer evidence on the change at close-out, once.
 
+**An instance without media.** When `create media` answers `not_found` ("No path media
+exists"), this instance does not have media yet. Say so once in plain words, record
+`media: unavailable` in the work file, and carry on without uploads or evidence; mark the
+close-out item "Evidence attached to the change (media unavailable)".
+
 ## What teammates already showed
 
 Before work starts, after joining the thread, read what is already on it:

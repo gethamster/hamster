@@ -169,7 +169,7 @@ lists documents in `published`, put each on the thread with
   ([notes](references/notes.md#decision)). Never bury them in a note or a commit
   message. Tell the developer it is waiting for a decision and who can make it.
 - **Media as you go.** After a screenshot or short recording that shows a working
-  state, put it on the thread: `create media?key=media-<slug>&...&target=thread:<threadId>`
+  state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
   in the work file's `## Media` ([media](references/media.md#as-you-go)). Ask the developer
   once, "Share screenshots on the thread as we go?"; one yes covers the session. One item
@@ -186,7 +186,7 @@ lists documents in `published`, put each on the thread with
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
    with the repository's id from `read source` and the pushed commit as `head`. Add
    `&title=<one line>` with the change's title (what it does, in a few words); an
-   instance that refuses `title` as unknown takes the raise without it. A refusal's
+   instance that refuses `title` as unknown takes the raise without it, under a new key. A refusal's
    `recovery` names the next step (for example, merge the base and push again).
    Raising the same branch again with a new head updates the same change.
    Record the change's link in the work file's `change:` line and give it to the

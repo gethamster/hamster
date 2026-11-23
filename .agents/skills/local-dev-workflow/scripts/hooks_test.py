@@ -247,6 +247,8 @@ class HooksTest(unittest.TestCase):
         self.assertIn("upload it with curl", text)
         self.raised_work_file(media="media: no")
         self.assertNotIn("screenshot", self.context())
+        self.raised_work_file(media="media: unavailable")
+        self.assertNotIn("screenshot", self.context())
 
     def test_start_resumes_a_fallback_claim(self):
         self.connect_claude()
