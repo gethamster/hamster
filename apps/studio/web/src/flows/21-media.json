@@ -1503,7 +1503,7 @@
         "step": "a-bot-reads-the-thread-with-its-media",
         "title": "Thread and change reads list media with member links that open with no session",
         "who": "Marcus",
-        "given": "A local cargo dev stack (no sandboxes) at oss-system build step 6, with step 2 and 5's thread in the founder's project “control”: nine images (one Before / After pair) and three videos (MP4 with a poster, MP4 and WebM without), uploaded over MCP and with the composer; a raised change submission:54fd7e28 at 876c6bb9",
+        "given": "A local cargo dev stack (no sandboxes) at oss-system f30878a5, with step 2 and 5's thread in the founder's project “control”: nine images (one Before / After pair) and three videos (MP4 with a poster, MP4 and WebM without), uploaded over MCP and with the composer; a raised change submission:54fd7e28 at 876c6bb9",
         "when": "the founder's live-eval connection read the thread, attached the pair and the poster video to the change, read the change and the thread again; the teammate read the thread with a connection for her own project only, was given a Contributor role on “control”, read again, then connected for “control” and read",
         "then": "the thread read listed 12 items, each with id, kind, caption, side, pair, at, by, url and previewUrl (none for the two videos without a poster), media named untrusted and screenshots kept; six image blocks followed their caption lines within 150,000 characters. Every url and previewUrl answered 200 to a request with no cookie or token: originals byte for byte (sha256 as read media gives it), previews image/jpeg, with inline, sandbox and private max-age near 86,400; a changed signature answered 404. The change read listed its three items with headSha 876c6bb9 and the thread read named the change on each. Before the role, the teammate's read was the plain not_found (Studio answered 403); with it, Studio's thread API answered 200 and the read answered “This thread is in the project control, not in this connection's home project.” with the Settings → Agents link and the thread's link; connected for control she got all 12 items with links of her own, different from the founder's, which opened with no session",
         "screens": [
@@ -1533,7 +1533,7 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system build step 6"
+          "build": "oss-system f30878a5"
         }
       },
       {
@@ -1567,7 +1567,7 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system build step 6"
+          "build": "oss-system f30878a5"
         }
       }
     ]
