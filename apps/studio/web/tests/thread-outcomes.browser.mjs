@@ -152,47 +152,17 @@ try {
     await page.context().close();
   }
 
-  // A2a: a failed intelligence read keeps the records it last showed and says nothing.
+  // A2: goals, initiatives and measures are knowledge records, not threads: the threads page never lists them.
   {
     const page = await newPage();
     fixture.setList(null);
-    let presentationReads = 0;
-    let failing = false;
-    await page.route(url => url.pathname === '/api/v1/intelligence/presentation', route => {
-      presentationReads++;
-      return failing
-        ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture intelligence failed.' }) })
-        : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ inputs: [], records: [{ id: 'goal-kept', kind: 'goal', title: 'Kept goal', version: 1, data: { state: 'active' } }] }) });
-    });
+    await page.route(url => url.pathname === '/api/v1/intelligence/presentation', route =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ inputs: [], records: [{ id: 'goal-kept', kind: 'goal', title: 'Kept goal', version: 1, data: { state: 'active' } }] }) }));
     await page.goto(fixture.base);
-    const record = page.locator('.thread-list').getByRole('button', { name: /^Kept goal/ });
-    await record.waitFor();
-    failing = true;
-    const before = presentationReads;
-    await until(() => presentationReads > before + 1, 'The intelligence poll fails twice');
+    await page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
     await settle(page);
-    assert.equal(await record.count(), 1, 'The records stay after a failed read');
-    assert.equal(await page.getByText('Fixture intelligence failed.').count(), 0, 'A failed read over records says nothing');
-    console.log('PASS A2a: a failed intelligence read keeps its records and shows no error.');
-    await page.context().close();
-  }
-
-  // A2b: a refused intelligence read is never silent: it replaces the records it showed with its reason, in the list area.
-  {
-    const page = await newPage();
-    fixture.setList(null);
-    let refused = false;
-    await page.route(url => url.pathname === '/api/v1/intelligence/presentation', route => refused
-      ? route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture intelligence refused.' }) })
-      : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ inputs: [], records: [{ id: 'goal-kept', kind: 'goal', title: 'Kept goal', version: 1, data: { state: 'active' } }] }) }));
-    await page.goto(fixture.base);
-    const record = page.locator('.thread-list').getByRole('button', { name: /^Kept goal/ });
-    await record.waitFor();
-    refused = true;
-    await page.locator('.thread-list').getByRole('alert').filter({ hasText: 'Fixture intelligence refused.' }).waitFor();
-    assert.equal(await record.count(), 0, 'The refusal replaces the records');
-    await noToast(page, 'Refused intelligence read');
-    console.log('PASS A2b: a refused intelligence read replaces its records with the reason in the list area.');
+    assert.equal(await page.getByText('Kept goal').count(), 0, 'A goal record is not a thread row');
+    console.log('PASS A2: the threads page lists threads only, never goal, initiative or measure records.');
     await page.context().close();
   }
 

@@ -1,16 +1,5 @@
 // @ts-check
 /** @import { ConversationNode, ConversationRow, ThreadSummary } from "./thread-shapes" */
-/** @import { IntelligenceRecord } from "./agent-intelligence" */
-/** Goal and initiative states, worded like the thread statuses beside them.
- * @type {Record<string, string>} */
-export const recordStateLabels = { active: 'In progress', achieved: 'Achieved', abandoned: 'Abandoned', at_risk: 'At risk' };
-/** A record's attention state, as the filter tabs read it (Working = active, Done = achieved or abandoned).
- * @param {IntelligenceRecord} record */
-export const recordAttentionState = (record) => (/** @type {Record<string, string>} */ ({ active: 'Working', at_risk: 'Working', achieved: 'Done', abandoned: 'Done' }))[record.data?.state] ?? 'Done';
-/** The status group a record joins: its state label, else the threads' own fallback status.
- * @param {IntelligenceRecord} record */
-export const recordStatusGroup = (record) => recordStateLabels[record.data?.state] ?? 'No action needed';
-
 // Attention states in the order the filter tabs present them (summaries and conversationState emit these).
 /** @type {(string | undefined)[]} */
 const stateOrder = ['Needs you', 'Working', 'Done'];
