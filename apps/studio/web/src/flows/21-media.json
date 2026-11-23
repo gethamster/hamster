@@ -479,7 +479,7 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 8d7b1a7df + step 9 working tree"
+          "build": "oss-system 494a5433"
         }
       },
       {
@@ -512,7 +512,7 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 8d7b1a7df + step 9 working tree"
+          "build": "oss-system 494a5433"
         }
       }
     ]
