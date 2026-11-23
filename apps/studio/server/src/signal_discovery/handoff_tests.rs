@@ -321,7 +321,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_reconnecting_moves_only_the_member_handoff() -> anyhow::Result<()> {
+async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Result<()> {
     use crate::agent_access_capacity_smoke::{sign_in, state};
     studio_db::test_util::isolated("signals_handoff_reconnect", |pool| async move {
         let state = state(pool).await?;
@@ -345,12 +345,8 @@ async fn postgres_reconnecting_moves_only_the_member_handoff() -> anyhow::Result
                 .execute(&state.pool).await?;
         }
 
-        let rotated = member
-            .send("POST", &format!("/api/v1/agent-connections/{old}/reconnect"))
-            .await?;
-        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
-        let new: Uuid = body(rotated).await?["connection"]["id"].as_str().unwrap().parse()?;
-
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
         let grant_of = |table: &'static str, project: Uuid| {
             let pool = state.pool.clone();
             async move {
@@ -360,20 +356,30 @@ async fn postgres_reconnecting_moves_only_the_member_handoff() -> anyhow::Result
                     .await
             }
         };
-        for table in [
-            "signals_discovery_settings",
-            "signals_discovery_cursors",
-            "signals_discovery_jobs",
-        ] {
-            assert_eq!(grant_of(table, member_set).await?, new, "{table} follows the member's hand-off");
-        }
+        // A hand-off from before hand-offs ran as their member moves on the worker's next pass
+        // to a connection Studio holds for the member, with its cursor and the incidents it has
+        // not ended. The member's own connection stays theirs.
+        handoff::renew(&state).await?;
+        let held = grant_of("signals_discovery_settings", member_set).await?;
+        let client: String = sqlx::query_scalar("SELECT client_id FROM agent_connections WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL")
+            .bind(held).bind(actor).fetch_one(&state.pool).await?;
+        assert_eq!(client, handoff::CLIENT);
         for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
-            assert_eq!(
-                grant_of(table, operator_set).await?,
-                old,
-                "{table} of a project the operator set keeps the connection its configuration names"
-            );
+            assert_eq!(grant_of(table, member_set).await?, held, "{table} follows the member's hand-off");
+            assert_eq!(grant_of(table, operator_set).await?, old, "{table} of a project the operator set keeps the connection its configuration names");
         }
+        handoff::renew(&state).await?;
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held, "once is enough");
+
+        // Reconnecting the member's own connection now moves nothing.
+        let rotated = member
+            .send("POST", &format!("/api/v1/agent-connections/{old}/reconnect"))
+            .await?;
+        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+        for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
+            assert_eq!(grant_of(table, operator_set).await?, old, "{table}");
+        }
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held);
         Ok(())
     })
     .await

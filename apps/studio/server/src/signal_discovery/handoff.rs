@@ -268,18 +268,20 @@ pub(super) async fn turn_on(
     Ok(private(view(&state, actor, org, project).await?))
 }
 
-/// Replaces each member's hand-off connection that has under `RENEW_WITHIN` left, while the
-/// member may still run the hand-off: `active_grant` re-reads their role, then `may_run`.
-/// The new connection takes the hand-off, its cursor and the incidents it has not ended, and
-/// Start work stays. Without that access nothing is replaced, so the hand-off stops when its
-/// connection lapses. The worker calls this before each pass.
+/// Gives each member's hand-off a new connection Studio holds for the member when its
+/// connection has under `RENEW_WITHIN` left, or is still one of the member's own agent
+/// connections from before hand-offs ran as their member (that connection stays the
+/// member's). Only while the member may still run the hand-off: `active_grant` re-reads their
+/// role, then `may_run`. The new connection takes the hand-off, its cursor and the incidents
+/// it has not ended, and Start work stays. Without that access nothing is replaced, so the
+/// hand-off stops when its connection lapses. The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;
     let due: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT s.org_id,s.project_id,s.grant_id,s.updated_by FROM signals_discovery_settings s
          JOIN agent_connections c ON c.id=s.grant_id AND c.actor_id=s.updated_by
-         WHERE c.client_id=$1 AND c.revoked_at IS NULL
-           AND c.expires_at>now() AND c.expires_at<now()+$2::interval",
+         WHERE c.revoked_at IS NULL AND c.expires_at>now()
+           AND (c.client_id<>$1 OR c.expires_at<now()+$2::interval)",
     )
     .bind(CLIENT)
     .bind(RENEW_WITHIN)
