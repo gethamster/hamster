@@ -2043,6 +2043,14 @@ impl Owner {
             }
         }
         steps.mark("knowledge_upload");
+        // The thread's media, read-only at /sandbox/media. It never holds up a boot: a
+        // Studio from before `thread_media` refuses it, and media are not the work.
+        if let Some(thread) = binding.thread_id()
+            && let Err(error) = self.place_media(thread, &authority, name, id, &files).await
+        {
+            tracing::warn!(thread, failure = %format!("{error:#}"), "The thread's media were not placed");
+        }
+        steps.mark("media");
         if let Some(thread) = binding.thread_id() {
             self.place_preparations(thread, &authority, name, id, &files)
                 .await;
@@ -2058,6 +2066,35 @@ impl Owner {
             )
             .await?;
         steps.mark("upload_ready");
+        Ok(())
+    }
+
+    /// Places the thread's media under the boot's `media/`, which the entry moves to
+    /// `/sandbox/media` read-only. Each item file is read from Studio in parts.
+    async fn place_media(
+        &self,
+        thread: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        files: &boot::Files,
+    ) -> Result<()> {
+        let layout = self
+            .api(json!({"action": "thread_media", "threadId": thread}))
+            .await?;
+        let dir = files.path("media");
+        let written =
+            crate::sandbox_media::write(&dir, layout, None, |media, rendition, offset| {
+                self.api(json!({"action": "thread_media_part", "threadId": thread,
+                "mediaId": media, "rendition": rendition, "offset": offset}))
+            })
+            .await?;
+        self.placement
+            .upload_tree(authority, name, id, &dir, &format!("{BOOT}/media"))
+            .await?;
+        self.store
+            .record(json!({"event": "media_placed", "threadId": thread,
+            "items": written.items, "skipped": written.skipped}));
         Ok(())
     }
 

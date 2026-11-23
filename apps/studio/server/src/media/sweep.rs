@@ -47,8 +47,8 @@ pub async fn run(state: AppState) {
 
 /// One pass. First, items past `expires_at` become `deleted` and lose any attachment
 /// (an unfinished upload after 1 hour, a finished but unattached item after 24 hours).
-/// Then every stored version of deleted items is deleted and the item marked swept; the
-/// record stays as a tombstone. Last, link records a day past their expiry are deleted.
+/// Then every stored version of deleted items (and any parts a delivery sandbox sent) is
+/// deleted and the item marked swept; the record stays as a tombstone. Last, link records a day past their expiry are deleted.
 pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     let mut tx = state.pool.begin().await?;
     let expired: Vec<Uuid> = sqlx::query_scalar(
@@ -66,7 +66,7 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     }
     tx.commit().await?;
     let unswept = sqlx::query(
-        "SELECT id,object,preview_object FROM media WHERE state='deleted' AND swept_at IS NULL ORDER BY deleted_at LIMIT $1",
+        "SELECT id,org_id,object,preview_object FROM media WHERE state='deleted' AND swept_at IS NULL ORDER BY deleted_at LIMIT $1",
     )
     .bind(BATCH)
     .fetch_all(&state.pool)
@@ -89,6 +89,13 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
                     tracing::warn!(media = %id, %error, "A deleted media file is not deleted yet");
                     complete = false;
                 }
+            }
+            // Parts a delivery sandbox sent for an upload that never finished.
+            let org: Uuid = row.get("org_id");
+            if let Err(error) = crate::team_work::delivery_media::purge_parts(state, org, id).await
+            {
+                tracing::warn!(media = %id, %error, "A deleted media item's parts are not deleted yet");
+                complete = false;
             }
             if complete {
                 purged +=
