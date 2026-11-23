@@ -1,12 +1,13 @@
-//! Ambient engagement, trial (shadow) mode only (features/slack-and-teams-team-bots.md, Tier 2).
+//! Ambient engagement (features/slack-and-teams-team-bots.md, Tier 2). No trial phase: every
+//! channel the bot is in takes part, and people remove the bot from a channel to stop it. An
+//! operator can leave a channel out with `chat_channels.ambient = 'off'`.
 //!
-//! An admin opts a channel in (`chat_channels.ambient = 'shadow'`). Ingress buffers that
-//! channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
+//! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
 //! (`step`), drops it if it is too short, searches the project's knowledge for items every
 //! member of the organization may read, and, when something clears the retrieval floor, asks
 //! the decision model whether a short note would help (`decide`). Every burst ends as one
 //! `chat_decisions` row: the candidates with scores, the full answer vector, the thresholds and
-//! the mode the bot would have used. Nothing is posted: this module never loads the bot token.
+//! the mode the bot would use. Posting is not built yet: this module never loads the bot token.
 //!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
@@ -58,7 +59,7 @@ pub(crate) async fn buffer(
     let text: String = message.text.chars().take(40_000).collect();
     sqlx::query(
         "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
-         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='shadow') \
+         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
          ON CONFLICT DO NOTHING",
     )
     .bind(install)
@@ -110,8 +111,8 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
     let mut tx = pool.begin().await?;
     let due = sqlx::query(
         "SELECT m.install_id,m.conversation_id,m.thread_id FROM chat_ambient_messages m \
-         JOIN chat_channels c ON c.install_id=m.install_id AND c.conversation_id=m.conversation_id AND c.ambient='shadow' \
          WHERE m.decided_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM chat_channels c WHERE c.install_id=m.install_id AND c.conversation_id=m.conversation_id AND c.ambient='off') \
          GROUP BY m.install_id,m.conversation_id,m.thread_id \
          HAVING (max(m.received_at)<now()-make_interval(secs=>$1) OR count(*)>=$2) \
            AND NOT EXISTS (SELECT 1 FROM chat_decisions d WHERE d.install_id=m.install_id AND d.conversation_id=m.conversation_id AND d.thread_id=m.thread_id AND d.created_at>now()-make_interval(secs=>$3)) \
@@ -289,7 +290,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             detail["answers"] = response["answers"].clone();
             detail["engage_p"] = json!(verdict.engage_p);
             detail["cite"] = json!(verdict.best);
-            detail["suppressed_reason"] = json!("channel ambient=shadow");
+            detail["suppressed_reason"] = json!("posting_not_built");
             Decided {
                 outcome: "decided",
                 latency_ms: Some(latency),
@@ -398,7 +399,7 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<()>
     .bind(&d.failure)
     .execute(pool)
     .await?;
-    tracing::info!(install = %burst.install, outcome = d.outcome, engage, ?mode, "ambient decision recorded (shadow, not posted)");
+    tracing::info!(install = %burst.install, outcome = d.outcome, engage, ?mode, "ambient decision recorded (not posted)");
     Ok(())
 }
 
@@ -411,14 +412,14 @@ mod tests {
     async fn postgres_a_quiet_burst_is_claimed_once_and_decided_once() -> anyhow::Result<()> {
         studio_db::test_util::isolated("chat_ambient", |pool| async move {
             let (_, install) = super::super::worker::tests::install(&pool).await?;
-            sqlx::query("INSERT INTO chat_channels(install_id,conversation_id,ambient) VALUES($1,'C1','shadow'),($1,'C2','off')")
+            sqlx::query("INSERT INTO chat_channels(install_id,conversation_id,ambient) VALUES($1,'C2','off')")
                 .bind(install).execute(&pool).await?;
             for (event, channel, ts, age) in [("Ev1", "C1", "1.1", "2 minutes"), ("Ev2", "C1", "1.2", "1 minute"), ("Ev3", "C2", "1.3", "2 minutes"), ("Ev4", "C1", "9.9", "1 second")] {
                 let thread = if ts == "9.9" { "9.9" } else { "1.1" };
                 sqlx::query(&format!("INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,received_at) VALUES($1,$2,$3,$4,$5,'U1','Name: hello there',now()-interval '{age}')"))
                     .bind(install).bind(event).bind(channel).bind(thread).bind(ts).execute(&pool).await?;
             }
-            // Only the quiet thread in the shadow channel is due; the off channel and the fresh thread wait.
+            // Only the quiet thread in a channel with no setting is due; the off channel and the fresh thread wait.
             let burst = claim(&pool).await?.expect("a due burst");
             assert_eq!((burst.conversation.as_str(), burst.thread.as_str(), burst.last_event.as_str()), ("C1", "1.1", "Ev2"));
             assert_eq!(burst.lines.len(), 2);
