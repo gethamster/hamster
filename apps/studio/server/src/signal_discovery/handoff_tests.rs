@@ -292,6 +292,8 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(managed).execute(&state.pool).await?;
         sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '10 days' WHERE id=$1")
             .bind(next).execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE client_id=$1")
+            .bind(handoff::CLIENT).execute(&state.pool).await?;
         handoff::renew(&state).await?;
         assert_eq!(held().await?, next, "no replacement without the access");
         assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"));
@@ -372,7 +374,12 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
         }
         assert_eq!(grant_of("signals_discovery_settings", member_set).await?, old);
         assert_eq!(live_handoffs().await?, 0, "no unused hand-off connection is left behind");
+        let made: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2")
+            .bind(actor).bind(handoff::CLIENT).fetch_one(&state.pool).await?;
+        assert_eq!(made, 1, "a failing replacement tries once per 5 minutes, not every pass");
         sqlx::query("DROP TRIGGER handoff_move_fails ON signals_discovery_settings").execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE actor_id=$1 AND client_id=$2")
+            .bind(actor).bind(handoff::CLIENT).execute(&state.pool).await?;
 
         // A hand-off from before hand-offs ran as their member moves on the worker's next pass
         // to a connection Studio holds for the member, with its cursor and the incidents it has

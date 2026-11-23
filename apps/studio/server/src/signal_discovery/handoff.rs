@@ -275,6 +275,8 @@ pub(super) async fn turn_on(
 /// work stays. Without that access nothing is replaced: a member who is deactivated or can
 /// no longer read the project stops the hand-off on the next pass, and one who can no longer
 /// create its threads or run its agents stops it when its connection lapses, at the latest.
+/// A hand-off whose member had one made in the last 5 minutes waits, so a replacement that
+/// keeps failing tries once per 5 minutes and stays clear of the member's connection limit.
 /// The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;
@@ -282,7 +284,10 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
         "SELECT s.org_id,s.project_id,s.grant_id,s.updated_by FROM signals_discovery_settings s
          JOIN agent_connections c ON c.id=s.grant_id AND c.actor_id=s.updated_by
          WHERE c.revoked_at IS NULL AND c.expires_at>now()
-           AND (c.client_id<>$1 OR c.expires_at<now()+$2::interval)",
+           AND (c.client_id<>$1 OR c.expires_at<now()+$2::interval)
+           AND NOT EXISTS(SELECT 1 FROM agent_connections n WHERE n.actor_id=s.updated_by
+               AND n.project_id=s.project_id AND n.client_id=$1 AND n.id<>s.grant_id
+               AND n.created_at>now()-interval '5 minutes')",
     )
     .bind(CLIENT)
     .bind(RENEW_WITHIN)
