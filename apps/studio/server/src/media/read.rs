@@ -54,7 +54,12 @@ pub(crate) async fn read(
     media: Uuid,
     rendition: Rendition,
 ) -> AppResult<Served> {
-    let item = readable(state, actor, media).await?;
+    bytes(state, &readable(state, actor, media).await?, rendition).await
+}
+
+/// The bytes of `rendition` of an item the caller already found readable.
+pub(super) async fn bytes(state: &AppState, item: &Item, rendition: Rendition) -> AppResult<Served> {
+    let media = item.id;
     let (object, media_type) = match (rendition, item.kind) {
         (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),
         (Rendition::Preview, Kind::Image) => (item.preview_object.clone(), "image/jpeg"),
@@ -111,7 +116,13 @@ async fn serve(
     rendition: Rendition,
     request: &HeaderMap,
 ) -> AppResult<Response> {
-    let served = read(state, actor, media, rendition).await?;
+    respond(read(state, actor, media, rendition).await?, request)
+}
+
+/// The response for `served`: one byte range when `request` asks for a single one, else the
+/// whole file, with the stored type, `nosniff`, `inline` and `Content-Security-Policy:
+/// sandbox`. Callers set `Cache-Control`.
+pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response> {
     let total = served.bytes.len();
     let range = request
         .get(header::RANGE)

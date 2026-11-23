@@ -19,6 +19,8 @@ pub(crate) struct Swept {
     pub(crate) expired: u64,
     /// Deleted items whose stored files were deleted.
     pub(crate) purged: u64,
+    /// Member-scoped link records deleted a day after they expired.
+    pub(crate) links: u64,
 }
 
 /// Runs [`sweep`] every [`INTERVAL`] for as long as Studio serves. Any Studio may run it:
@@ -33,6 +35,7 @@ pub async fn run(state: AppState) {
                 tracing::info!(
                     expired = swept.expired,
                     purged = swept.purged,
+                    links = swept.links,
                     "Media sweep"
                 );
             }
@@ -45,7 +48,7 @@ pub async fn run(state: AppState) {
 /// One pass. First, items past `expires_at` become `deleted` and lose any attachment
 /// (an unfinished upload after 1 hour, a finished but unattached item after 24 hours).
 /// Then every stored version of deleted items is deleted and the item marked swept; the
-/// record stays as a tombstone.
+/// record stays as a tombstone. Last, link records a day past their expiry are deleted.
 pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     let mut tx = state.pool.begin().await?;
     let expired: Vec<Uuid> = sqlx::query_scalar(
@@ -97,8 +100,10 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
             }
         }
     }
+    let links = super::link::sweep(state, BATCH).await?;
     Ok(Swept {
         expired: expired.len() as u64,
         purged,
+        links,
     })
 }

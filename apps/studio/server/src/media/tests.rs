@@ -282,7 +282,7 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         let storage = Storage::configured()?;
         assert!(storage.read(&objects[0]).await.is_ok());
         let swept = sweep(&state).await?;
-        assert_eq!(swept, sweep::Swept { expired: 0, purged: 1 });
+        assert_eq!(swept, sweep::Swept { expired: 0, purged: 1, links: 0 });
         for object in &objects {
             assert!(storage.read(object).await.is_err(), "every stored version is deleted");
         }
@@ -299,7 +299,7 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
             .bind(vec![stale.id, lonely.id]).execute(&pool).await?;
         let late = finish(&state, stale.id, owner, shot.clone()).await;
         assert!(matches!(&late, Err(AppError::Invalid(message)) if message.contains("expired")), "{late:?}");
-        assert_eq!(sweep(&state).await?, sweep::Swept { expired: 2, purged: 2 });
+        assert_eq!(sweep(&state).await?, sweep::Swept { expired: 2, purged: 2, links: 0 });
         assert!(attachments(&state, stale.id).await?.is_empty(), "an expired upload's attachments go with it");
         assert!(storage.read(lonely.object.as_ref().unwrap()).await.is_err());
         assert_eq!(item_state(&pool, lonely.id).await, "deleted");
@@ -351,3 +351,6 @@ fn json_names_follow_the_api() {
     assert_eq!(value, "before");
     assert_eq!(json!(Source::Walkthrough), "walkthrough");
 }
+
+#[path = "link_tests.rs"]
+mod links;

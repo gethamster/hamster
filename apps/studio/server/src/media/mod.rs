@@ -43,6 +43,9 @@
 //! 5. [`read`] an item's original or preview bytes ([`Rendition`]) for a member who can
 //!    read at least one target (or the uploader of an unattached item); [`readable`] for
 //!    the record alone, [`attachments`] for where it shows.
+//! 6. [`issue_links`] with a connection grant id and item ids: a member-scoped `url` and
+//!    `previewUrl` ([`Links`]) for each item the connection's member can read now, for
+//!    MCP read results (build step 6). Items they cannot read are left out.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -62,6 +65,7 @@
 #![allow(dead_code, unused_imports)]
 mod access;
 mod kind;
+mod link;
 mod read;
 mod store;
 mod sweep;
@@ -73,6 +77,7 @@ pub(crate) use access::{
     detach,
 };
 pub(crate) use kind::{Kind, MediaType};
+pub(crate) use link::{LIFE as LINK_LIFE, Links, issue as issue_links, issue_for as issue_links_for};
 pub(crate) use read::{Rendition, Served, read, readable};
 pub(crate) use store::{NewMedia, create, finish};
 pub use sweep::run;
@@ -88,7 +93,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
-    read::routes()
+    read::routes().merge(link::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
