@@ -77,6 +77,14 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         tracing::warn!(%thread, number, "The pull request the thread names isn't from its branch; its screenshots stay off it");
         return Ok(());
     }
+    // The walkthrough is also the change's evidence, as each item's uploader.
+    super::to_change(
+        state,
+        None,
+        thread,
+        crate::media::TargetRef::Change(format!("github:{repository}:{number}")),
+    )
+    .await;
     let files: Vec<(String, &[u8])> = shots
         .iter()
         .map(|(item, png)| (format!("{}.png", item["index"]), png.as_slice()))

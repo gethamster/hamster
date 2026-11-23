@@ -1,0 +1,4 @@
+{
+  "clients": ["claude-code", "codex"],
+  "minimumClient": {"claudeCode": "2.1.0", "codex": "0.163.0"}
+}

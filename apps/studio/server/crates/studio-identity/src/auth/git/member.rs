@@ -12,12 +12,10 @@ pub(super) fn presented(headers: &HeaderMap) -> Option<Result<String, StatusCode
     let value = values.next()?.to_str().ok()?;
     let token = if let Some(token) = value.strip_prefix("Bearer ") {
         token.trim().to_owned()
-    } else if let Some(encoded) = value.strip_prefix("Basic ") {
-        let decoded = STANDARD.decode(encoded.trim()).ok()?;
-        let decoded = String::from_utf8(decoded).ok()?;
-        decoded.split_once(':')?.1.to_owned()
     } else {
-        return None;
+        let encoded = value.strip_prefix("Basic ")?;
+        let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
+        decoded.split_once(':')?.1.to_owned()
     };
     if !token.starts_with(crate::agent_access::GIT_TOKEN_PREFIX) {
         return None;

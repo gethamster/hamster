@@ -4,7 +4,9 @@
 //! without both Studio starts nothing. Studio writes the configuration itself from its
 //! environment, so one copy of the rules serves every installation:
 //!
-//! - The plain listener refuses `/internal` and serves `/sandbox-previews` and `/git/`.
+//! - The plain listener refuses `/internal` and serves `/sandbox-previews`, `/git/` and
+//!   the member-scoped media links at `/m/`, which reach Studio with no cookie or
+//!   credential and only as reads.
 //! - `STUDIO_PROXY_TLS_LISTEN`, `STUDIO_PROXY_TLS_CERT` and `STUDIO_PROXY_TLS_KEY` add the
 //!   private TLS listener, which keeps `/internal` open.
 //! - `STUDIO_PROXY_IDENTITY_UPSTREAM` sends the sign-in routes to the identity service and
@@ -329,7 +331,22 @@ http {{
         } else {
             String::new()
         };
-        format!("\n  location ~ ^/internal(?:/|$) {{ return 404; }}{previews}{git}")
+        // Member-scoped media links (`media/link.rs`) are the one public route that serves
+        // a client with no session: the link alone is the authority, so the proxy sends no
+        // cookie or credential with it and takes reads only.
+        let media_links = format!(
+            r#"
+  location ^~ /m/ {{
+    limit_except GET {{ deny all; }}
+    proxy_pass {studio};
+    proxy_http_version 1.1; proxy_set_header Host {host};
+    proxy_set_header X-Forwarded-Proto {scheme};
+    {to_studio}
+    proxy_set_header Cookie ""; proxy_set_header Authorization "";
+    proxy_read_timeout 300s; proxy_buffering off;
+  }}"#
+        );
+        format!("\n  location ~ ^/internal(?:/|$) {{ return 404; }}{previews}{git}{media_links}")
     }
 }
 

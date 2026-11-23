@@ -1,0 +1,35 @@
+/* The media timeline card, stacked: a heading, then each image or video with its caption under it, a single at the
+   width of a pair, a Before / After pair at about 320px each. At phone width a pair stays side by side, each half of
+   the card. */
+.media-card { flex-direction: column; }
+.media-card-bare { margin: var(--space-2) 0 0; }
+.media-card-head { display: flex; align-items: center; gap: var(--space-3); }
+.media-card-row { display: grid; grid-template-columns: minmax(0, calc(40rem + var(--space-3))); align-items: start; gap: var(--space-3); }
+.media-card-row[data-pair] { grid-template-columns: repeat(2, minmax(0, 20rem)); }
+.media-card-row figure { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; margin: 0; }
+.media-card-row figcaption { color: var(--text-secondary); overflow-wrap: anywhere; }
+.media-card-row button,
+.media-card-row video {
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+.media-card-row button { cursor: zoom-in; }
+.media-card-row button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: 2px; }
+/* Each capture spans its column whole; one taller than 25rem shows its top at full width rather than a sliver. The
+   lightbox shows it whole. */
+.media-card-row img { display: block; width: 100%; height: auto; max-height: 25rem; object-fit: cover; object-position: top; }
+.media-card-row video { height: auto; max-height: 25rem; }
+/* A video without a poster: a 16:9 tile with a play mark until it is started. */
+.media-card-row .media-card-play {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.media-card-row .media-card-play:hover { color: var(--text-primary); }

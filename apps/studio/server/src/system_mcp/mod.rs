@@ -36,6 +36,8 @@ pub(crate) mod feedback;
 pub(crate) mod hosted_feedback;
 pub(crate) mod links;
 mod mcp_apps;
+mod media;
+mod media_reads;
 mod models;
 mod overview;
 mod people;
@@ -55,7 +57,9 @@ pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
 pub const METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 const ROOT_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 const SCOPE: &str = "system:access";
-const BODY_MAX_BYTES: usize = 1024 * 1024;
+/// Room for `create media`'s inline fallback: one 1 MiB image as base64 (about 1.4 MB) and
+/// its call.
+const BODY_MAX_BYTES: usize = 1536 * 1024;
 
 /// The caller's verified grant for one HTTP request, and its revocation guard until a tool
 /// takes it. Nothing outlives the request: every request authenticates again.

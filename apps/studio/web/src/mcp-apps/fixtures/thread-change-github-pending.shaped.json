@@ -98,7 +98,7 @@
       "kind": "thread",
       "title": "Thread"
     },
-    "supabuild/walkthrough": "{walkthrough}",
+    "supabuild/media": "{media}",
     "supabuild/approval": {
       "approve_change": "fixture-github-pending-approval"
     }

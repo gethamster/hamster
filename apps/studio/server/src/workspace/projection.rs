@@ -189,6 +189,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     result["discussions"] = json!(discussions);
     // Who is working on it from a local session (`join.rs`), beside `members`.
     result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
+    // The images and videos shown on its timeline (`media/composer.rs`).
+    result["media"] = json!(crate::media::thread_media(state, id).await?);
     // Where the thread started: the conversation with Chief that opened it.
     result["origin"] = origin(state, actor, org, id).await?;
     let data: Value = row.get("data");

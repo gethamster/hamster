@@ -367,7 +367,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let submitted = call(&full, "submit_change", submit(operation, &submit_approval)).await?;
     assert_eq!(
         submitted["structuredContent"],
-        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)}),
+        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "provider": "our_git", "repositoryId": repository.to_string(), "studioUrl": link(&submission)}),
         "{submitted}"
     );
     let replayed = call(&full, "submit_change", submit(operation, &submit_approval)).await?;
@@ -705,7 +705,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 "status": 403,
                 "message": "You do not have access to this action.",
                 "retryable": false,
-                "recovery": "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator."
+                "recovery": crate::system_mcp::tools::THREAD_MESSAGE_RECOVERY
             }),
             "path missing {missing}: {path}"
         );
@@ -940,7 +940,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(submission.starts_with("submission:"), "{submitted}");
     assert_eq!(
         submitted,
-        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)})
+        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "provider": "our_git", "repositoryId": repository.to_string(), "studioUrl": link(&submission)})
     );
     assert_eq!(
         path(&full, "update", step(&live, "submission", "path-1", &head)).await?,
