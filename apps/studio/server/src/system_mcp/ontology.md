@@ -68,8 +68,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Introduce working together, then act.** In your first update, explain how knowledge keeps
   shared context, decisions capture agreed direction, and threads carry work forward together.
   Relate this to the request. Encourage involving teammates who can contribute context or
-  decisions; ask who to involve while continuing authorized work. Use `ontology/help` for
-  common read paths. Read further sections for unfamiliar operations and write contracts.
+  decisions, inviting them to this instance; ask who to involve while continuing authorized work. Read further sections for
+  unfamiliar operations and write contracts.
   Find relevant context and existing work, continue matching work, and verify outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
@@ -94,8 +94,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
   when unclear. Do not ask which repository: the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
-  `provider: github` is a default. Read `ontology/source` and source settings before describing support.
-  Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
+  `provider: github` is a default. Read `ontology/source` (connection and App administration steps) and source settings before describing support.
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
@@ -279,7 +278,8 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 | create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>` | none | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch does not contain its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. Supabuild never writes to or deletes the branch: when the base moves, the change is held until the member merges the base, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
 
 To start a thread, `create discovery` with the delivery request in the body. A local session
-looks for its idea with `read threads?q=<words>` first and joins a matching thread.
+looks for its idea with `read threads?q=<words>` first and joins a matching thread. It shares
+screenshots on the thread with `create media` (see `media`).
 
 ## changes
 
@@ -320,6 +320,26 @@ say to merge the base into the branch, push and raise it again.
 Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRequest` for a GitHub change, and `studioUrl`.
 An Our Git approval usually returns `approved`, since Source merges it just after; read
 the change again for `merged` and its `mergeSha`.
+
+## media
+
+Images and short videos on threads, changes and releases. Each is one stored item with a
+caption. Anyone who can read a thread or change can see its media; a release's needs the
+member's manage access. Images are PNG, JPEG, WebP or GIF up to 10 MiB and 8,000 px; videos
+are MP4 or WebM up to 50 MiB. SVG and other files are refused. The type is read from the
+file, not from what you declare. A thread holds at most 500 items and 2 GiB.
+
+A target is `thread:<threadId>`, `change:<changeId>` (as `read changes` gives it, for
+example `change:submission:<id>`) or `release:<buildId>`. Adding to a target needs
+`comment` on it. An item on a change also shows on that change's thread, and records the
+change's head. An item on no target is visible only to you, and is removed after 24 hours.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| create | `media?key=<key>[&type=<media type>&size=<bytes>&sha256=<hex>][&target=<target>,<target>...][&side=before\|after][&pair=<pair>][&poster=<mediaId>]` | required: the caption, one line of at most 200 characters (also the alt text) | Creates the item and returns `media` (its `id` and `state`), `attachments` (each with its `id`), and `uploadUrl`, `expiresAt` and `uploadWith`. Upload the file within 15 minutes with `curl --fail --upload-file <file> '<uploadUrl>'`: the link works once, only for that exact file. Studio checks the size, digest and type, and the item becomes `ready`. A second upload is refused: "This item is already uploaded.". A retry with the same key returns the same item and a fresh link while it waits for its file. `side` and `pair` show two items side by side as before and after. A video's `poster` is an uploaded image. A client that cannot run `curl` leaves out `type`, `size` and `sha256` and puts one image of at most 1 MiB in the body, after the caption on its own line, as `data:image/png;base64,<data>`: the item is ready at once, with no link. Video always needs the link. |
+| read | `media/<mediaId>` | none | The item and its live `attachments`. |
+| create | `media/<mediaId>/attachments?key=<key>&target=<target>[&side=before\|after][&pair=<pair>]` | none | Shows the item on another target too, without uploading it again. Already there, it returns that attachment. |
+| update | `media/<mediaId>/attachments/<attachmentId>/removal` | none | Removes the item from that target, for its uploader or anyone with `comment` there. `mediaDeleted: true` means that was its last target: the item is deleted at once. |
 
 ## source
 

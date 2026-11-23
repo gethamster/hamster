@@ -106,7 +106,7 @@ studio-db.workspace = true
 studio-identity.workspace = true
 ring = "0.17"
 zeroize = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
 prost.workspace = true

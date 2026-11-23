@@ -1,0 +1,185 @@
+//! Member-scoped links against Postgres and the object store: issue, fetch without a
+//! session, and every way a link stops working.
+use super::*;
+
+/// A live connection for `member` whose home project is `project`.
+async fn connection(pool: &sqlx::PgPool, org: Uuid, project: Uuid, member: Uuid) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'grok','Media links',md5($1::text),now()+interval '1 day')")
+        .bind(id).bind(member).bind(org).bind(project)
+        .execute(pool).await.unwrap();
+    id
+}
+
+async fn fetch(app: &Router, url: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let path = url
+        .strip_prefix("http://localhost")
+        .expect("links are absolute");
+    let mut request = Request::get(path);
+    if let Some(range) = range {
+        request = request.header("Range", range);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = axum::body::to_bytes(response.into_body(), 64 << 20)
+        .await
+        .unwrap();
+    (status, headers, body.to_vec())
+}
+
+async fn fetches(pool: &sqlx::PgPool, media: Uuid) -> Vec<(Uuid, serde_json::Value)> {
+    sqlx::query_as("SELECT actor_id,data FROM audit_events WHERE action='media.link_fetch' AND data->>'mediaId'=$1 ORDER BY id")
+        .bind(media.to_string()).fetch_all(pool).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_member_links_serve_one_file_while_the_member_connection_and_item_last()
+-> anyhow::Result<()> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-media-link-test-secret-0123456789",
+            )
+        };
+    }
+    studio_db::test_util::isolated("media_links", |pool| async move {
+        let (owner, reader, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Uploader'),($2,'Reviewer'),($3,'Outsider')")
+            .bind(owner).bind(reader).bind(outsider).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2),($1,$3)")
+            .bind(org).bind(reader).bind(outsider).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Media','media')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        let thread_id = thread(&pool, org, project, owner).await;
+        grant(&pool, org, project, reader, &["read"]).await;
+        let app = crate::router(state.clone());
+        let as_reader = connection(&pool, org, project, reader).await;
+        let as_outsider = connection(&pool, org, project, outsider).await;
+
+        let shot = png(1200, 600);
+        let item = create(&state, new(org, project, owner, &shot, "image/png", vec![on(thread_id)])).await?;
+        let item = finish(&state, item.id, owner, shot.clone()).await?;
+        let other_bytes = png(64, 64);
+        let other = create(&state, new(org, project, owner, &other_bytes, "image/png", vec![on(thread_id)])).await?;
+        finish(&state, other.id, owner, other_bytes).await?;
+
+        // Issue: the reviewer's connection gets a link and a preview link; the outsider's none.
+        let links = issue_member_links(&state, as_reader, &[item.id]).await?;
+        assert_eq!(links.len(), 1);
+        let link = &links[0];
+        let life = (link.expires_at - chrono::Utc::now()).num_minutes();
+        assert!((1435..=1440).contains(&life), "a link lasts at most 24 hours: {life} min");
+        assert!(link.url.starts_with(&format!("http://localhost/m/{}/original/", item.id)), "{}", link.url);
+        assert!(!link.url.contains(&reader.to_string()) && !link.url.contains(&as_reader.to_string()), "the link carries no member or grant");
+        assert!(issue_member_links(&state, as_outsider, &[item.id]).await?.is_empty(), "no link for a member who can't read the thread");
+        let again = issue_member_links(&state, as_reader, &[item.id]).await?;
+        assert!(again[0].url == link.url || again[0].expires_at - link.expires_at == chrono::Duration::minutes(1), "one minute, one link");
+        assert_eq!(link.expires_at.timestamp() % 60, 0, "a 24-hour link ends on a whole minute");
+        let long = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::days(7)).await?;
+        assert!(long[0].expires_at <= chrono::Utc::now() + MEMBER_LINK_LIFE, "no link outlives 24 hours");
+
+        // Fetch without a session: 200, the bytes, and the 5.2.6 headers.
+        let (status, headers, body) = fetch(&app, &link.url, None).await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, shot.as_slice()));
+        assert_eq!(headers["content-type"], "image/png");
+        assert_eq!(headers["content-disposition"], "inline");
+        assert_eq!(headers["content-security-policy"], "sandbox");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        let cache = headers["cache-control"].to_str()?;
+        let max_age: i64 = cache.strip_prefix("private, max-age=").expect(cache).parse()?;
+        assert!((86_000..=86_400).contains(&max_age), "{cache}");
+        let remaining = link.expires_at.timestamp() - chrono::Utc::now().timestamp();
+        assert!((0..=1).contains(&(max_age - remaining)), "private caching lasts no longer than the link: {max_age} {remaining}");
+        let (status, headers, preview) = fetch(&app, link.preview_url.as_deref().unwrap(), None).await;
+        assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"image/jpeg".parse()?));
+        assert!(!preview.is_empty());
+        let (status, _, part) = fetch(&app, &link.url, Some("bytes=0-7")).await;
+        assert_eq!((status, part.as_slice()), (StatusCode::PARTIAL_CONTENT, &b"\x89PNG\r\n\x1a\n"[..]));
+
+        // A forwarded link reaches that one file only: any other item, rendition, expiry or
+        // signature is 404.
+        let parts: Vec<&str> = link.url.rsplitn(4, '/').collect();
+        let (signature, expires) = (parts[0], parts[1]);
+        for forged in [
+            format!("http://localhost/m/{}/original/{expires}/{signature}", other.id),
+            format!("http://localhost/m/{}/preview/{expires}/{signature}", item.id),
+            format!("http://localhost/m/{}/original/{}/{signature}", item.id, expires.parse::<i64>()? + 60),
+            format!("http://localhost/m/{}/original/{expires}/{}", item.id, "A".repeat(43)),
+            format!("http://localhost/m/{}/original/{expires}/short", item.id),
+            format!("http://localhost/m/{}/thumbnail/{expires}/{signature}", item.id),
+        ] {
+            let (status, headers, body) = fetch(&app, &forged, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{forged}");
+            assert_eq!(headers["cache-control"], "no-store");
+            assert!(body.is_empty(), "a refusal says nothing");
+        }
+
+        // Every served fetch is audited under the member and the connection.
+        let audited = fetches(&pool, item.id).await;
+        assert_eq!(audited.len(), 3, "{audited:?}");
+        assert!(audited.iter().all(|(actor, data)| *actor == reader && data["connectionId"] == json!(as_reader) && data["served"] == json!(true)));
+
+        // Revoking the member's access stops the link at once; restoring it brings it back.
+        sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1").bind(reader).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1").bind(org).execute(&pool).await?;
+        assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::NOT_FOUND, "access revoked");
+        grant(&pool, org, project, reader, &["read"]).await;
+        assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::OK, "access restored");
+
+        // Revoking the connection stops it.
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(as_reader).execute(&pool).await?;
+        assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::NOT_FOUND, "connection revoked");
+        assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty(), "a revoked connection gets no links");
+        let as_reader = connection(&pool, org, project, reader).await;
+        let fresh = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::seconds(2)).await?;
+        let fresh = fresh[0].url.clone();
+        assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::OK);
+
+        // Expiry stops it.
+        tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+        assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::NOT_FOUND, "expired");
+
+        // Deleting the item stops it.
+        let live = issue_member_links(&state, as_reader, &[item.id]).await?[0].url.clone();
+        assert_eq!(fetch(&app, &live, None).await.0, StatusCode::OK);
+        let attachment = attachments(&state, item.id).await?[0].id;
+        assert!(detach(&state, owner, attachment).await?.media_deleted);
+        assert_eq!(fetch(&app, &live, None).await.0, StatusCode::NOT_FOUND, "item deleted");
+        assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty());
+
+        let refusals: Vec<String> = fetches(&pool, item.id).await.into_iter()
+            .filter_map(|(_, data)| data["refusal"].as_str().map(str::to_owned)).collect();
+        assert_eq!(refusals, ["access", "connection", "expired", "access"], "every refused fetch of a known link is audited with its reason");
+
+        // An unattached upload gets no link, even for its uploader's own connection.
+        let draft_bytes = png(32, 32);
+        let draft = create(&state, new(org, project, owner, &draft_bytes, "image/png", vec![])).await?;
+        finish(&state, draft.id, owner, draft_bytes).await?;
+        let as_owner = connection(&pool, org, project, owner).await;
+        assert!(issue_member_links(&state, as_owner, &[draft.id]).await?.is_empty());
+
+        // Records are swept a day after they expire.
+        sqlx::query("UPDATE media_links SET expires_at=now()-interval '2 days',created_at=now()-interval '3 days'").execute(&pool).await?;
+        let swept = sweep(&state).await?;
+        assert!(swept.links >= 4, "{swept:?}");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM media_links").fetch_one(&pool).await?;
+        assert_eq!(left, 0);
+        anyhow::Ok(())
+    })
+    .await
+}

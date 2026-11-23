@@ -359,7 +359,8 @@ fn effect(operation: &str) -> Effect {
         | "members.list"
         | "variables.list"
         | "models.settings"
-        | "models.catalog" => Effect::Read,
+        | "models.catalog"
+        | "media.get" => Effect::Read,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -367,6 +368,8 @@ fn effect(operation: &str) -> Effect {
         "chief.cancel" | "team.stop" => Effect::Cancels,
         // Lists the member on a thread they can read and records their local session.
         "threads.join" => Effect::Records,
+        // Adds a media item, shows it on another target, or removes it from one.
+        "media.create" | "media.attach" | "media.detach" => Effect::Records,
         // Puts a published document on a thread the member can read; it changes no document.
         "knowledge.attach" => Effect::Records,
         // A new proposed document: shared, but it adds and never changes or decides anything.
@@ -514,7 +517,9 @@ fn search_and_read_split_queries_from_lookups() {
             "source.our_git.create",
             "projects.create",
             "memory.remember",
-            "signals.start"
+            "signals.start",
+            "media.create",
+            "media.attach"
         ]
     );
     assert_eq!(
@@ -552,6 +557,7 @@ fn search_and_read_split_queries_from_lookups() {
             "memory.forget",
             "messages.respond",
             "signals.revoke",
+            "media.detach",
             "incidents.close"
         ]
     );
@@ -1951,6 +1957,34 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "variables.remove",
             json!({"variableId":D,"revision":2}),
+        ),
+        (
+            Verb::Create,
+            format!("media?key=k1&type=image/png&size=2048&sha256={}&target=thread:{D},change:submission:{D}&side=after&pair=login", "a".repeat(64)),
+            Some("Login page after the fix"),
+            "media.create",
+            json!({"operationId":"k1","type":"image/png","size":2048,"sha256":"a".repeat(64),"targets":[format!("thread:{D}"),format!("change:submission:{D}")],"side":"after","pair":"login","body":"Login page after the fix"}),
+        ),
+        (
+            Verb::Read,
+            format!("media/{D}"),
+            None,
+            "media.get",
+            json!({"mediaId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("media/{D}/attachments?key=k2&target=change:submission:{D}"),
+            None,
+            "media.attach",
+            json!({"mediaId":D,"operationId":"k2","target":format!("change:submission:{D}")}),
+        ),
+        (
+            Verb::Update,
+            format!("media/{D}/attachments/{D}/removal"),
+            None,
+            "media.detach",
+            json!({"mediaId":D,"attachmentId":D}),
         ),
         (
             Verb::Update,
@@ -3582,6 +3616,10 @@ fn sample_path(path: &str) -> String {
             "<headSha>" => HEAD,
             "<path>" => "notes/sample.md",
             "<revision>" => D,
+            "<type>" => "image/png",
+            "<size>" => "1024",
+            "<sha256>" => "0000000000000000000000000000000000000000000000000000000000000000",
+            "<changeId>" => "submission:11111111-1111-4111-8111-111111111111",
             p if p.ends_with("Id>") => T,
             _ => "x",
         });

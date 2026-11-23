@@ -1,13 +1,36 @@
 //! A walkthrough image as an assistant gets it with a delivered thread: one JPEG small enough
 //! to share a tool result with the thread's status and the other images (claude.ai keeps
 //! about 150,000 characters of one; a 1 MiB PNG in base64 is about 1.4 million).
-use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder, imageops};
+//!
+//! The same fitting makes a media item's still preview ([`fit_image`] with
+//! [`crate::media`]'s bounds).
+use image::{
+    DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder,
+    imageops,
+};
 use std::io::Cursor;
 
-/// The largest image sent: wide enough to read a desktop view, never taller than 1.5 times
-/// that. A larger image is scaled down to fit, whole; a smaller one is never enlarged.
-const WIDTH: u32 = 1024;
-const HEIGHT: u32 = 1536;
+/// How large a fitted JPEG may be, and how large an image may be decoded to make it.
+pub(crate) struct Bounds {
+    /// The largest JPEG: a larger image is scaled down to fit, whole; a smaller one is never
+    /// enlarged.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// A small file can hold a huge blank image: decoding refuses anything larger.
+    pub(crate) decode_width: u32,
+    pub(crate) decode_height: u32,
+    pub(crate) decode_alloc: u64,
+}
+
+/// The largest walkthrough image sent: wide enough to read a desktop view, never taller than
+/// 1.5 times that. 192 MiB of decoding holds a 2880 px wide retina page 16,384 px tall.
+const WALKTHROUGH: Bounds = Bounds {
+    width: 1024,
+    height: 1536,
+    decode_width: 4096,
+    decode_height: 16384,
+    decode_alloc: 192 * 1024 * 1024,
+};
 /// All of a thread's images together: their base64, about 87,000 characters, leaves the rest
 /// of a tool result to the thread's status and the captions.
 pub(super) const BUDGET: usize = 64 * 1024;
@@ -16,26 +39,35 @@ pub(super) const BUDGET: usize = 64 * 1024;
 /// quarters), that fits. None when the PNG can't be decoded within the limits or even the
 /// smallest JPEG is over the budget.
 pub(super) fn fit(png: &[u8], budget: usize) -> image::ImageResult<Option<Vec<u8>>> {
-    // A small PNG can hold a huge blank image: bound what decoding may allocate. 192 MiB holds
-    // a 2880 px wide retina page 16,384 px tall.
-    let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
+    fit_image(png, ImageFormat::Png, &WALKTHROUGH, budget)
+}
+
+/// `bytes` of `format` as a JPEG within `bounds` and `budget`, as [`fit`] does. A transparent
+/// image is laid on white. The first frame of an animation stands for it.
+pub(crate) fn fit_image(
+    bytes: &[u8],
+    format: ImageFormat,
+    bounds: &Bounds,
+    budget: usize,
+) -> image::ImageResult<Option<Vec<u8>>> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(192 * 1024 * 1024);
+    limits.max_image_width = Some(bounds.decode_width);
+    limits.max_image_height = Some(bounds.decode_height);
+    limits.max_alloc = Some(bounds.decode_alloc);
     reader.limits(limits);
     let shot = match reader.decode() {
-        Ok(shot) => shot.to_rgb8(),
+        Ok(shot) => opaque(shot),
         Err(error) => {
-            tracing::warn!(%error, "A walkthrough image is left out of a tool result");
+            tracing::warn!(%error, "An image can't be decoded for its JPEG");
             return Ok(None);
         }
     };
     let scale = f64::min(
         1.0,
         f64::min(
-            f64::from(WIDTH) / f64::from(shot.width()),
-            f64::from(HEIGHT) / f64::from(shot.height()),
+            f64::from(bounds.width) / f64::from(shot.width()),
+            f64::from(bounds.height) / f64::from(shot.height()),
         ),
     );
     let mut jpeg = Vec::new();
@@ -67,17 +99,28 @@ pub(super) fn fit(png: &[u8], budget: usize) -> image::ImageResult<Option<Vec<u8
             return Ok(Some(jpeg));
         }
     }
-    tracing::warn!(
-        budget,
-        "A walkthrough image doesn't fit its share of a tool result"
-    );
+    tracing::warn!(budget, "An image doesn't fit its JPEG budget");
     Ok(None)
+}
+
+/// RGB pixels, with any transparency laid on white rather than dropped to black.
+fn opaque(image: DynamicImage) -> RgbImage {
+    if !image.color().has_alpha() {
+        return image.to_rgb8();
+    }
+    let rgba = image.to_rgba8();
+    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let over = |channel: u8| {
+            ((u16::from(channel) * u16::from(a) + 255 * (255 - u16::from(a))) / 255) as u8
+        };
+        Rgb([over(r), over(g), over(b)])
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgb, RgbImage};
 
     /// A light page of flat cards or, with `text`, of a 14 px line of "words" every 32 px.
     fn png(width: u32, height: u32, text: bool) -> Vec<u8> {
