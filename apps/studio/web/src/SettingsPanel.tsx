@@ -20,6 +20,7 @@ import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
+import { GitConnections } from "./GitConnections";
 import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { SlackSettings } from "./SlackSettings";
 import { SourceSettings } from "./SourceSettings";
@@ -215,7 +216,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
             {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" />}
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
-            {open && page === "agents" && <AgentConnections orgId={orgId} />}
+            {open && page === "agents" && <div className="grid grid-cols-1 gap-8"><AgentConnections orgId={orgId} /><GitConnections /></div>}
             {open && page === "github" && <GitHubAccount />}
             {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /><SlackSettings orgId={orgId} projects={projects} /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}

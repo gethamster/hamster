@@ -132,7 +132,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             )),
             step("Connect this instance", None, &mcp),
             step("Save the repository list", Some(&format!("{hooks} repos --url {mcp_url}")), &format!(
-                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories."
+                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories. It keeps each Our Git repository's cloneUrl, where the person clones and pushes it."
             )),
             step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on."),
             step("Try one session", Some(session), &format!(

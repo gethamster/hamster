@@ -311,6 +311,21 @@ pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Valu
     }
 }
 
+/// A repository the member reads. An Our Git one also gives the `repositoryId` that raising a
+/// pushed branch names, and the `cloneUrl` the member clones and pushes it from.
+fn member_repository(origin: &str, source: &crate::source::ProjectSource) -> Value {
+    let binding = &source.binding;
+    let mut repository = json!({"fullName": binding.full_name, "baseBranch": binding.base_branch});
+    if binding.provider == crate::source::Provider::OurGit {
+        repository["repositoryId"] = json!(binding.repository_id);
+        repository["cloneUrl"] = json!(crate::source::readiness::clone_url(
+            origin,
+            &binding.full_name
+        ));
+    }
+    repository
+}
+
 /// The member's own `manage_org`, not the grant's project ceiling.
 pub(super) async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
     match state
@@ -377,10 +392,7 @@ async fn readiness_as(
             )
             .await
             {
-                Ok(()) => repositories.push(json!({
-                    "fullName": source.binding.full_name,
-                    "baseBranch": source.binding.base_branch,
-                })),
+                Ok(()) => repositories.push(member_repository(state.config.origin(), &source)),
                 Err(AppError::Forbidden | AppError::NotFound) => {}
                 Err(error) => return Err(error),
             }
