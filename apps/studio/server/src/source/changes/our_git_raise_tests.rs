@@ -46,6 +46,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         repository_id: repository,
         branch: branch.into(),
         head_sha: head.into(),
+        title: None,
     };
     let refused = |result: crate::error::AppResult<Uuid>| match result {
         Err(AppError::ConflictWithRecovery { recovery, .. }) => recovery,
@@ -231,6 +232,218 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         third,
         "merging keeps the branch"
     );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_raised_changes_are_named_by_their_own_work_and_read_without_git()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_raised_names", named).await
+}
+
+/// Branches built on each other, as a series of build steps is: each change is named by its own
+/// first commit, or by the title its member gave; a change raised behind its base keeps its counts
+/// at raise, so its status reads no Git; and a change recorded before that is counted once.
+async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    let step = |name: &str, from: &str, subjects: &[&str]| -> anyhow::Result<String> {
+        git(&repo, &["checkout", "-q", "-b", name, from])?;
+        for subject in subjects {
+            std::fs::write(repo.join(format!("{name}.txt").replace('/', "-")), subject)?;
+            git(&repo, &["add", "."])?;
+            git(&repo, &["commit", "--quiet", "-m", subject])?;
+        }
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let one = step("max/step-1", "main", &["feat: the store", "fix: review"])?;
+    let two = step("max/step-2", "max/step-1", &["feat: uploads"])?;
+    let three = step("max/step-3", "max/step-2", &["feat: links", "docs: links"])?;
+    git(&repo, &["checkout", "-q", "-b", "scratch", "main"])?;
+    let raise = |key: &str, branch: &str, head: &str, title: Option<&str>| Raise {
+        operation_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes()),
+        thread_id: thread,
+        repository_id: repository,
+        branch: branch.into(),
+        head_sha: head.into(),
+        title: title.map(str::to_owned),
+    };
+    let subject = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT file_stats->>'subject' FROM source_submissions WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let first = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n1", "max/step-1", &one, None),
+    )
+    .await?;
+    let second = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n2", "max/step-2", &two, None),
+    )
+    .await?;
+    let third = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n3", "max/step-3", &three, None),
+    )
+    .await?;
+    assert_eq!(subject(first).await?.as_deref(), Some("feat: the store"));
+    assert_eq!(subject(second).await?.as_deref(), Some("feat: uploads"));
+    assert_eq!(subject(third).await?.as_deref(), Some("feat: links"));
+
+    // A title given when raising names the change, also when raised again at the same head,
+    // and a later raise without one keeps it.
+    let titled = Some("Member-scoped links");
+    assert_eq!(
+        third,
+        raise_as(
+            &state,
+            actor,
+            org,
+            project,
+            raise("n3t", "max/step-3", &three, titled)
+        )
+        .await?
+    );
+    assert_eq!(
+        subject(third).await?.as_deref(),
+        Some("Member-scoped links")
+    );
+    raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n3b", "max/step-3", &three, None),
+    )
+    .await?;
+    assert_eq!(
+        subject(third).await?.as_deref(),
+        Some("Member-scoped links")
+    );
+    let refused = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n4", "max/step-3", &three, Some("two\nlines")),
+    )
+    .await;
+    assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+
+    // Main moves: a branch raised behind it is held and keeps its counts and name at raise.
+    git(&repo, &["checkout", "-q", "main"])?;
+    std::fs::write(repo.join("base.txt"), "base moved")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "--quiet", "-m", "base moved"])?;
+    let four = step("max/step-4", "max/step-3", &["feat: evidence"])?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let held = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n5", "max/step-4", &four, None),
+    )
+    .await?;
+    let kept: (String, Option<Value>) =
+        sqlx::query_as("SELECT state,file_stats FROM source_submissions WHERE id=$1")
+            .bind(held)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept.0, "held");
+    let stats = kept.1.expect("a held raise keeps its counts");
+    assert_eq!(stats["subject"], "feat: evidence");
+    assert_eq!(stats["files"].as_array().map(Vec::len), Some(4));
+
+    // A branch that copied step 4's commit rather than building on it is named by its own.
+    git(&repo, &["checkout", "-q", "-b", "max/step-5", "max/step-3"])?;
+    git(&repo, &["cherry-pick", "max/step-4"])?;
+    std::fs::write(repo.join("max-step-5.txt"), "feat: reads")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "--quiet", "-m", "feat: reads"])?;
+    let five = git(&repo, &["rev-parse", "HEAD"])?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let copied = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        raise("n6", "max/step-5", &five, None),
+    )
+    .await?;
+    assert_eq!(subject(copied).await?.as_deref(), Some("feat: reads"));
+
+    // Its status, read on every poll of the thread, downloads nothing.
+    let before = requests.load(std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..3 {
+        let change = status::submission_status(&state, org, project, held).await?;
+        assert_eq!(change.state, "held");
+        assert_eq!(change.files.as_ref().map(Vec::len), Some(4));
+        assert_eq!(
+            change.blockers,
+            ["Merge the base branch into max/step-4, push, and raise it again."]
+        );
+    }
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), before);
+
+    // Changes recorded before Studio kept counts at raise, or named by the older rule (here all
+    // of them, the first rejected since), are counted and named once at start, oldest first.
+    sqlx::query("UPDATE source_submissions SET state='rejected',rejected_at=now() WHERE id=$1")
+        .bind(first)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE source_submissions SET file_stats=CASE WHEN id=ANY($1) THEN NULL ELSE file_stats-'subjectFrom'-'commitSubjects' END WHERE thread_id=$2 AND file_stats->>'subjectFrom' IS DISTINCT FROM 'raiser'")
+        .bind([second, held])
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    crate::source::keep_change_counts(state.clone()).await;
+    assert_eq!(subject(first).await?.as_deref(), Some("feat: the store"));
+    assert_eq!(subject(second).await?.as_deref(), Some("feat: uploads"));
+    assert_eq!(subject(held).await?.as_deref(), Some("feat: evidence"));
+    assert_eq!(subject(copied).await?.as_deref(), Some("feat: reads"));
+    assert_eq!(
+        subject(third).await?.as_deref(),
+        Some("Member-scoped links")
+    );
+    let before = requests.load(std::sync::atomic::Ordering::SeqCst);
+    crate::source::keep_change_counts(state.clone()).await;
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), before);
     server.abort();
     Ok(())
 }

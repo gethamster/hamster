@@ -5624,6 +5624,12 @@ CREATE INDEX alert_destinations_actor_idx ON public.alert_destinations USING btr
 CREATE INDEX audit_events_org_cursor ON public.audit_events USING btree (org_id, id);
 
 --
+-- Name: audit_events_resource; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX audit_events_resource ON public.audit_events USING btree (resource_id, action, id);
+
+--
 -- Name: authz_grants_lookup; Type: INDEX; Schema: public; Owner: -
 --
 

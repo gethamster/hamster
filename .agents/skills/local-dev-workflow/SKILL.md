@@ -170,8 +170,11 @@ lists documents in `published`, put each on the thread with
    then push to the Foundry remote (`origin`). Do not open a GitHub pull request or
    push to a GitHub remote for this repository.
 2. **Raise it as a change on the thread:**
-   `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
-   with the repository's id from `read source` and the pushed commit as `head`. A
+   `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
+   with the repository's id from `read source`, the pushed commit as `head`, and a
+   one-line title of what this branch does (up to 200 characters, URL-encoded), so
+   each change on the thread reads as its own work. An instance that refuses `title`
+   is older: raise without it. A
    refusal's `recovery` names the next step (for example, merge the base and push
    again). Raising the same branch again with a new head updates the same change.
    Give the developer the change's link; a person with Merge Git approves it.

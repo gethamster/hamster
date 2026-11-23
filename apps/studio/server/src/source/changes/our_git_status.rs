@@ -47,7 +47,12 @@ pub(in crate::source::changes) async fn submission_status(
 ) -> AppResult<Change> {
     let mut change = recorded_submission(state, org, project, id).await?;
     match change.state.as_str() {
-        "held" => return submission(state, org, project, id, true).await,
+        // A held change of the thread's own branch reads in full: that read may bring the
+        // thread up to date. A held raised change waits for its member to merge the base and
+        // raise it again, so its record and kept counts are all there is to read.
+        "held" if !super::raised(&change) => {
+            return submission(state, org, project, id, true).await;
+        }
         // A rejected change's thread branch is retired; its record stands without a diff.
         "rejected" => return Ok(change),
         _ => {}
@@ -110,9 +115,32 @@ async fn kept_files(
     if let Some(Value::Array(files)) = kept {
         return Ok(files);
     }
+    let stats = keep_counts(state, id, remote, base_branch, branch, base, head).await?;
+    Ok(stats["files"].as_array().cloned().unwrap_or_default())
+}
+
+/// Counts submission `id` between `base` and `head` from Our Git and keeps them on its row with
+/// its subject: the title its member raised it with, else its own commits' (`kept_stats`).
+/// Kept only while the row still names these commits; a reconciled row counts again.
+pub(in crate::source::changes) async fn keep_counts(
+    state: &AppState,
+    id: Uuid,
+    remote: &str,
+    base_branch: &str,
+    branch: &str,
+    base: &str,
+    head: &str,
+) -> AppResult<Value> {
+    let row: (Uuid, Uuid, Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT thread_id,repository_id,source_branch,file_stats->>'subjectFrom',file_stats->>'subject' FROM source_submissions WHERE id=$1")
+        .bind(id).fetch_one(&state.pool).await?;
+    let (thread, repository, source_branch, from, subject) = row;
+    let title = subject.filter(|_| from.as_deref() == Some(super::RAISER));
+    let others = match source_branch {
+        Some(source_branch) => super::others(state, thread, repository, &source_branch).await?,
+        None => super::Others::default(),
+    };
     let checkout = Checkout::fetch(remote, base_branch, branch).await?;
-    let stats = super::kept_stats(&checkout, base, head).await?;
-    // Kept only while the row still names these commits; a reconciled row counts again.
+    let stats = super::kept_stats(&checkout, base, head, &others, title.as_deref()).await?;
     sqlx::query(
         "UPDATE source_submissions SET file_stats=$4 WHERE id=$1 AND base_sha=$2 AND head_sha=$3",
     )
@@ -122,7 +150,7 @@ async fn kept_files(
     .bind(&stats)
     .execute(&state.pool)
     .await?;
-    Ok(stats["files"].as_array().cloned().unwrap_or_default())
+    Ok(stats)
 }
 
 /// Thread `thread`'s live branch with its file counts, as `thread(.., true)` reads it

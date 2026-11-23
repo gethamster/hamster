@@ -157,7 +157,8 @@ pub fn resolve_for_scope(
         }
         "cursor" => {
             hosts.push("api2.cursor.sh".into());
-            binaries = vec!["/opt/cursor-agent/node"];
+            // ponytail: the old path stays while thread images built before the move are in use.
+            binaries = vec!["/usr/local/lib/cursor-agent/node", "/opt/cursor-agent/node"];
             primary("CURSOR_AUTH_TOKEN", "bearer", "authorization");
             refresh = Some((
                 "CURSOR_AUTH_TOKEN",
