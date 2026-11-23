@@ -3413,6 +3413,8 @@ CREATE TABLE public.team_messages (
     body_sealed bytea,
     key_version bigint,
     digest_version bigint DEFAULT 0 NOT NULL,
+    thread_id uuid,
+    media_ids uuid[],
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
@@ -3574,6 +3576,33 @@ CREATE TABLE public.telemetry_alerts (
 );
 
 --
+-- Name: thread_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_activity (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid,
+    thread_id uuid,
+    actor_id uuid,
+    kind text NOT NULL,
+    subject_kind text,
+    subject_id text,
+    addressed uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    body text,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    operation_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_activity_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
+    CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
+    CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))),
+    CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
+    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200))),
+    CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text])))
+);
+
+--
 -- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3584,6 +3613,21 @@ CREATE TABLE public.thread_source_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
+);
+
+--
+-- Name: thread_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_subscriptions (
+    thread_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    subscribed boolean DEFAULT true NOT NULL,
+    reason text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_subscriptions_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 40)))
 );
 
 --
@@ -4941,7 +4985,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text, 'thread.activity'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_last_delivery_error_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -5809,11 +5853,25 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
 
 --
+-- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_subscriptions thread_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_pkey PRIMARY KEY (thread_id, member_id);
 
 --
 -- Name: users users_google_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6550,6 +6608,12 @@ CREATE INDEX team_messages_reply_to ON public.team_messages USING btree (reply_t
 CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (project_id, sender_id, created_at);
 
 --
+-- Name: team_messages_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_thread ON public.team_messages USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6568,10 +6632,40 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
+-- Name: thread_activity_operation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_activity_operation ON public.thread_activity USING btree (org_id, operation_id);
+
+--
+-- Name: thread_activity_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_recent ON public.thread_activity USING btree (org_id, created_at);
+
+--
+-- Name: thread_activity_subject; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_subject ON public.thread_activity USING btree (subject_kind, subject_id, created_at) WHERE (subject_id IS NOT NULL);
+
+--
+-- Name: thread_activity_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX thread_source_bindings_project_idx ON public.thread_source_bindings USING btree (project_id);
+
+--
+-- Name: thread_subscriptions_member; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_subscriptions_member ON public.thread_subscriptions USING btree (member_id, thread_id) WHERE subscribed;
 
 --
 -- Name: vocabulary_changes_feed; Type: INDEX; Schema: public; Owner: -
@@ -9156,6 +9250,20 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
+-- Name: thread_activity thread_activity_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_activity thread_activity_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9168,6 +9276,20 @@ ALTER TABLE ONLY public.thread_source_bindings
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_subscriptions thread_subscriptions_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_subscriptions thread_subscriptions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: vocabulary_changes vocabulary_changes_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
