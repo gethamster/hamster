@@ -1402,6 +1402,37 @@ pub struct Delegate {
     /// Closed thread, so the new thread links back to it. Omit it otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows_from: Option<String>,
+    /// Set it only when the member's request names the coding agent: Claude Code, Codex or
+    /// Cursor. Omit it otherwise: the thread then uses the member's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding_agent: Option<CodingAgent>,
+}
+
+/// The coding agents a member can name for a thread. The built-in coding session is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodingAgent {
+    Claude,
+    Codex,
+    Cursor,
+}
+
+/// Tells Chief when Studio did not record the coding agent it asked for. An older Studio
+/// ignores the field and its receipt does not echo it; the thread then uses the member's
+/// default.
+pub fn delegate_receipt(arguments: &Value, mut receipt: Value) -> Value {
+    let asked = &arguments["codingAgent"];
+    if !asked.is_null()
+        && receipt["codingAgent"] != *asked
+        && let Some(fields) = receipt.as_object_mut()
+    {
+        fields.insert("codingAgent".into(), Value::Null);
+        fields.insert(
+            "codingAgentNote".into(),
+            "This Supabuild cannot record the coding agent yet, so the thread uses the member's default coding agent. Tell the member this in your reply.".into(),
+        );
+    }
+    receipt
 }
 /// A scoped adjustment to delivery already underway, with a stable retry identity.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1735,4 +1766,29 @@ pub struct DecisionOverview {
 pub struct FeatureContext {
     /// Stable ID of the feature or scope document.
     pub id: String,
+}
+
+#[cfg(test)]
+mod delegate_receipt_tests {
+    use super::delegate_receipt;
+    use serde_json::json;
+
+    #[test]
+    fn a_receipt_without_the_coding_agent_tells_chief() {
+        let sent = json!({"title":"t","codingAgent":"cursor"});
+        let noted = delegate_receipt(&sent, json!({"threadId":"t1"}));
+        assert!(
+            noted["codingAgentNote"]
+                .as_str()
+                .unwrap()
+                .contains("default")
+        );
+        let echoed = json!({"threadId":"t1","codingAgent":"cursor"});
+        assert_eq!(delegate_receipt(&sent, echoed.clone()), echoed);
+        let plain = json!({"threadId":"t1"});
+        assert_eq!(
+            delegate_receipt(&json!({"title":"t"}), plain.clone()),
+            plain
+        );
+    }
 }
