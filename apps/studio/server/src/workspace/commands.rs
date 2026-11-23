@@ -860,8 +860,9 @@ async fn store_message(
     c: &Command,
 ) -> AppResult<()> {
     let attachment_ids = super::attachments::payload_ids(&c.payload)?;
-    // A message may be only files; its text is then empty.
-    let content = if attachment_ids.is_empty()
+    let media_ids = crate::media::payload_ids(&c.payload)?;
+    // A message may be only files or media; its text is then empty.
+    let content = if (attachment_ids.is_empty() && media_ids.is_empty())
         || !c.payload["text"]
             .as_str()
             .unwrap_or_default()
@@ -887,7 +888,18 @@ async fn store_message(
             .check_in_tx(tx, actor, org, id, "comment")
             .await?;
     }
-    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
+    // The media a message refers to are part of its record, so every read of the message
+    // names them (`mediaIds`); the items themselves show on the thread's timeline.
+    let mut provenance = c
+        .payload
+        .get("provenance")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !media_ids.is_empty() && provenance.is_object() {
+        provenance["mediaIds"] = json!(media_ids);
+    }
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(provenance).execute(&mut **tx).await?;
+    crate::media::attach_to_message(state, tx, actor, thread, &media_ids).await?;
     if !attachment_ids.is_empty() {
         let message: Uuid = sqlx::query_scalar("SELECT id FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3")
             .bind(thread).bind(actor).bind(&c.operation_id).fetch_one(&mut **tx).await?;

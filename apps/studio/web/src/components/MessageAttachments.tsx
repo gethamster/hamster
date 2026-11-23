@@ -4,9 +4,12 @@ import { isImage, typeLabel } from "../attachments.mjs";
 import { ImageLightbox } from "./ImageLightbox";
 import "./message-attachments.css";
 
-export type MessageAttachment = { id: string; name: string; mediaType: string; size: number };
+/** A message file, or with `media` a media item sent with the message (shown this way only while it is on its way). */
+export type MessageAttachment = { id: string; name: string; mediaType: string; size: number; media?: boolean };
 
-const fileUrl = (id: string) => `/api/v1/attachments/${encodeURIComponent(id)}`;
+const fileUrl = (file: MessageAttachment, preview = false) => file.media
+  ? `/api/v1/media/${encodeURIComponent(file.id)}${preview ? "/preview" : ""}`
+  : `/api/v1/attachments/${encodeURIComponent(file.id)}`;
 
 /** A sent message's files above its bubble, after Studio v1: a grid of 48px image
  * thumbnails that open full size, then a chip per other file that downloads it. */
@@ -21,12 +24,12 @@ export function MessageAttachments({ files }: { files: MessageAttachment[] }) {
       {images.map(file => broken.has(file.id)
         ? <span key={file.id} className="message-attachment-thumb message-attachment-missing" role="img" aria-label={`${file.name} is unavailable`}><FileText size={20} aria-hidden="true" /></span>
         : <button key={file.id} type="button" className="message-attachment-thumb" aria-label={`Open ${file.name}`} onClick={() => setOpen(file)}>
-          <img src={fileUrl(file.id)} alt={file.name} width={48} height={48} loading="lazy"
+          <img src={fileUrl(file, true)} alt={file.name} width={48} height={48} loading="lazy"
             onError={() => setBroken(current => new Set(current).add(file.id))} />
         </button>)}
     </div>}
     {documents.length > 0 && <div className="message-attachment-files">
-      {documents.map(file => <a key={file.id} className="message-attachment-file" href={fileUrl(file.id)} download={file.name} title={file.name}>
+      {documents.map(file => <a key={file.id} className="message-attachment-file" href={fileUrl(file)} download={file.name} title={file.name}>
         <span className="message-attachment-icon" aria-hidden="true"><FileText size={16} /></span>
         <span className="message-attachment-text">
           <span className="message-attachment-name">{file.name}</span>
@@ -34,6 +37,6 @@ export function MessageAttachments({ files }: { files: MessageAttachment[] }) {
         </span>
       </a>)}
     </div>}
-    <ImageLightbox image={open && { src: fileUrl(open.id), name: open.name }} onClose={() => setOpen(null)} />
+    <ImageLightbox image={open && { src: fileUrl(open), name: open.name }} onClose={() => setOpen(null)} />
   </div>;
 }

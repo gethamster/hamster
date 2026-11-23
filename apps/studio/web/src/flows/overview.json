@@ -321,6 +321,28 @@
           }
         },
         {
+          "id": "D23",
+          "label": "Your teammates see the screenshots on the thread",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "media-shows-on-the-timeline"
+          }
+        },
+        {
+          "id": "D24",
+          "label": "Add a photo or clip with the composer",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "share-images-from-the-composer"
+          }
+        },
+        {
           "id": "D21",
           "label": "Your delivery's walkthrough screenshots are media",
           "actor": "system",

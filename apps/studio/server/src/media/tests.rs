@@ -362,3 +362,70 @@ fn json_names_follow_the_api() {
     assert_eq!(value, "before");
     assert_eq!(json!(Source::Walkthrough), "walkthrough");
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_composer_media_attach_with_their_message_and_reach_the_agent_as_previews()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("media_composer", |pool| async move {
+        let (owner, outsider) = (Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Uploader'),($2,'Outsider')")
+            .bind(owner).bind(outsider).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(outsider).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Media','media')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        let thread_id = thread(&pool, org, project, owner).await;
+
+        // The composer makes an item with no attachment; only its uploader sees it until a
+        // message refers to it.
+        let shot = png(2400, 1200);
+        let item = create(&state, new(org, project, owner, &shot, "image/png", vec![])).await?;
+        let pending = attach_to_message(&state, &mut *pool.acquire().await?, owner, thread_id, &[item.id]).await;
+        assert!(matches!(&pending, Err(AppError::Invalid(m)) if m.contains("still uploading")), "{pending:?}");
+        let item = finish(&state, item.id, owner, shot).await?;
+        assert!(thread_media(&state, thread_id).await?.is_empty(), "nothing shows before the message");
+        let foreign = attach_to_message(&state, &mut *pool.acquire().await?, outsider, thread_id, &[item.id]).await;
+        assert!(matches!(&foreign, Err(AppError::Invalid(m)) if m.contains("missing")), "{foreign:?}");
+
+        // Storing the message attaches it to the thread, once, as a composer item.
+        for _ in 0..2 {
+            let mut tx = pool.begin().await?;
+            attach_to_message(&state, &mut tx, owner, thread_id, &[item.id]).await?;
+            tx.commit().await?;
+        }
+        let listed = thread_media(&state, thread_id).await?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], json!(item.id));
+        assert_eq!(listed[0]["source"], "composer");
+        assert_eq!(listed[0]["kind"], "image");
+        assert_eq!(listed[0]["by"], "Uploader");
+
+        // The agent gets a line naming the item and its JPEG preview within the file budget.
+        let mut budget = 1 << 20;
+        let parts = agent_parts(&state, owner, &[item.id], &mut budget).await?;
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0]["text"].as_str().unwrap().contains("\"The plan picker on a phone\"; its preview follows"));
+        assert_eq!(parts[1]["mediaType"], "image/jpeg");
+        let preview = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, parts[1]["data"].as_str().unwrap())?;
+        assert_eq!(&preview[..2], &[0xFF, 0xD8]);
+        assert_eq!(budget, (1 << 20) - preview.len());
+        // Past the budget the line goes alone, and someone who cannot see the item gets nothing.
+        let mut small = 10;
+        let parts = agent_parts(&state, owner, &[item.id], &mut small).await?;
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0]["text"].as_str().unwrap().contains("no preview was sent"));
+        assert_eq!(small, 10);
+        assert!(agent_parts(&state, outsider, &[item.id], &mut budget).await?.is_empty());
+        anyhow::Ok(())
+    })
+    .await
+}
