@@ -29,6 +29,10 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   const decidable = atHead && view.canDecide && view.document.standing === "proposed";
   const retirable = atHead && view.canDecide && view.document.standing === "accepted";
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
+  const reasonField = <>
+    <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} aria-describedby={decisionError ? decisionErrorId : undefined} onChange={event => setRationale(event.target.value)} /></label>
+    {decisionError && <p id={decisionErrorId} role="alert">{decisionError}</p>}
+  </>;
   async function copyId() {
     try { await navigator.clipboard.writeText(view.document.id); toast.success("Document ID copied.", { id: "knowledge:copy-id" }); }
     catch { toast.error("The document ID could not be copied.", { id: "knowledge:copy-id" }); }
@@ -50,16 +54,18 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} omitTitle={draft.title} />} />
-      {(decidable || retirable) && <>
-        <p className="document-review-prompt">{decidable ? "Use this version as guidance for agents working on this project?" : "Stopping keeps its history."}</p>
-        <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} aria-describedby={decisionError ? decisionErrorId : undefined} onChange={event => setRationale(event.target.value)} /></label>
-        {decisionError && <p id={decisionErrorId} role="alert">{decisionError}</p>}
-        <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></>}
-          {retirable && <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Stop using as guidance</Button>}</div>
+      {decidable && <>
+        <p className="document-review-prompt">Use this version as guidance for agents working on this project?</p>
+        {reasonField}
+        <div className="document-review-actions"><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></div>
       </>}
       <details className="knowledge-document-details"><summary>Document details</summary>
         <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
         <Button variant="ghost" size="sm" onClick={() => void copyId()}><Copy size={16} />Copy document ID</Button>
+        {retirable && <>
+          {reasonField}
+          <div className="document-review-actions"><Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Stop using as guidance</Button><span>Stopping keeps its history.</span></div>
+        </>}
       </details>
     </>}
     {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}

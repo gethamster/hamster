@@ -178,6 +178,10 @@ try{
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
+  await page.getByRole('button',{name:'Use as guidance',exact:true}).waitFor({state:'detached'});
+  // Accepted guidance reads as title and body; stopping it sits in the collapsed Document details.
+  assert.equal(await reason.isVisible(),false,'an accepted document shows no Reason box until Document details is opened');
+  await page.locator('.knowledge-document-details summary').click();
   await page.getByRole('button',{name:'Stop using as guidance',exact:true}).waitFor();
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
