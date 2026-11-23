@@ -1,5 +1,5 @@
 //! Jev (TypeSafe), the default decision model, called directly with a TypeSafe key
-//! (`TYPESAFE_API_KEY`). Decision-model API only: no chat or completion endpoint, no fallback.
+//! (`STUDIO_TYPESAFE_API_KEY`). Decision-model API only: no chat or completion endpoint, no fallback.
 //! Any error or timeout is returned, and the caller stays silent (fail closed, §12.4).
 // ponytail: one adapter, so no provider trait yet; add one with the second provider (§12.2).
 use serde_json::{Value, json};
@@ -12,10 +12,10 @@ const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn decide(state: &str, questions: &Value) -> Result<Value, String> {
-    let key = std::env::var("TYPESAFE_API_KEY")
+    let key = std::env::var("STUDIO_TYPESAFE_API_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
-        .ok_or("not_configured: TYPESAFE_API_KEY is not set")?;
+        .ok_or("not_configured: STUDIO_TYPESAFE_API_KEY is not set")?;
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
         reqwest::Client::builder()
