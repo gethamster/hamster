@@ -1216,6 +1216,51 @@ mod tests {
     }
 
     #[test]
+    fn an_incident_thread_idea_stays_within_the_idea_limit() {
+        let line = "障".repeat(ITEM_MAX);
+        let analysis = Analysis {
+            outcome: Outcome::Suggested,
+            summary: "障".repeat(SUMMARY_MAX),
+            observations: vec![line.clone(); 5],
+            hypotheses: vec![line; 5],
+            evidence_ids: vec!["evidence-1".into()],
+        };
+        let reference = json!({"incidentId": "7f068aa0-888b-4db4-b3cf-d72e9cf24c16"});
+        let summary = describe(&analysis, &reference);
+        assert!(
+            summary.len() > crate::workspace::IDEA_MAX,
+            "{}",
+            summary.len()
+        );
+        let job = Job {
+            id: Uuid::new_v4(),
+            org_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            kind: "incident".into(),
+            incident_id: Some(Uuid::new_v4()),
+            title: "Investigate checkout incident".into(),
+            summary,
+            reference,
+            analysis_input: None,
+            state: "thread_pending".into(),
+            conversation_id: None,
+            dispatched_at: None,
+            created_at: Utc::now(),
+            start_actor_id: None,
+            thread_id: None,
+            analysis_outcome: None,
+        };
+        let idea = crate::signal_discovery::thread_request(&job).idea;
+        assert!(idea.len() <= crate::workspace::IDEA_MAX, "{}", idea.len());
+        assert!(
+            idea.len() > crate::workspace::IDEA_MAX - 4,
+            "{}",
+            idea.len()
+        );
+        assert!(idea.starts_with("Investigate checkout incident\n\n障"));
+    }
+
+    #[test]
     fn an_analysed_incident_is_titled_by_the_service_signals_recorded() {
         let record =
             json!({"id":"incident","kind":"platform.fleet.error","service":"tenant-ingress"});
