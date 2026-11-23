@@ -143,6 +143,33 @@ pub(super) async fn git(request: Request, next: Next) -> Response {
     )
     .await
 }
+/// Failed Git token checks from one client address: after this many in a minute, every Git
+/// token from that address is refused until the minute ends.
+const GIT_FAILURES: Budget = Budget {
+    client: 20,
+    global: 600,
+};
+static GIT_FAILURE_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+/// Whether `client` used up its failed Git token checks for this minute.
+pub(crate) fn git_failures_exceeded(client: &str) -> bool {
+    let now = Instant::now();
+    let Some(limits) = GIT_FAILURE_LIMITS.get() else {
+        return false;
+    };
+    let Ok(limits) = limits.lock() else {
+        return true;
+    };
+    let global = now.duration_since(limits.global.started) < WINDOW
+        && limits.global.requests >= GIT_FAILURES.global;
+    global
+        || limits.clients.get(client).is_some_and(|counter| {
+            now.duration_since(counter.started) < WINDOW && counter.requests >= GIT_FAILURES.client
+        })
+}
+/// Counts one failed Git token check from `client`.
+pub(crate) fn record_git_failure(client: &str) {
+    admit(&GIT_FAILURE_LIMITS, &GIT_FAILURES, client.to_owned());
+}
 async fn limit(
     request: Request,
     next: Next,

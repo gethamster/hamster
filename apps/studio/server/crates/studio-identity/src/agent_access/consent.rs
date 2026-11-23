@@ -90,6 +90,7 @@ pub(super) async fn page(
         "userName":identity.get::<String,_>("name"),
         "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"],"orgId":project["orgId"]})).collect::<Vec<_>>(),
         "createProjectIn":creatable,
+        "git":git_oauth::consent_view(&request,&state),
         "request":request,"csrfToken":identity.get::<String,_>("csrf_token")
     })).into_response();
     response
