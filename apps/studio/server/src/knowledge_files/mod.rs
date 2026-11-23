@@ -19,7 +19,7 @@ pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;
-pub(crate) mod thread;
+pub mod thread;
 pub(crate) mod vocabulary;
 use crate::{
     AppState,

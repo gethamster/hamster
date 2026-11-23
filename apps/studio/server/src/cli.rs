@@ -366,6 +366,10 @@ async fn serve() -> anyhow::Result<()> {
     let first_publications = tokio::spawn(crate::knowledge_files::thread::keep_first_publications(
         state.clone(),
     ));
+    // Lessons and other reference documents brought to a thread as proposals become its artifacts.
+    let reference_proposals = tokio::spawn(
+        crate::knowledge_files::thread::place_reference_proposals(state.clone()),
+    );
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
@@ -440,6 +444,7 @@ async fn serve() -> anyhow::Result<()> {
     member_emails.abort();
     change_counts.abort();
     first_publications.abort();
+    reference_proposals.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

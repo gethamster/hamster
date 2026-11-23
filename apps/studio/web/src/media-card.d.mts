@@ -24,7 +24,7 @@ export type MediaCardModel = { key: string; label: string | null; by: string | n
 export const GROUP_WINDOW_MS: number;
 export function mediaTile(item: unknown): { side?: "Before" | "After"; pair?: string; image: MediaTileImage } | null;
 export function mediaRows(tiles: { side?: "Before" | "After"; pair?: string; image: MediaTileImage }[]): MediaTileImage[][];
-export function mediaCards(messages: { at?: string }[], media: ThreadMedia[] | null | undefined, shownWith?: ReadonlySet<string>): { index: number; card: MediaCardModel }[];
+export function mediaCards(messages: { at?: string }[], media: ThreadMedia[] | null | undefined, shownWith?: ReadonlySet<string>): { index: number; at: string; card: MediaCardModel }[];
 export function referencedMedia(messages: readonly { mediaIds?: string[] }[] | null | undefined): Set<string>;
 export function messageMediaCard(message: { id?: string; mediaIds?: string[] }, media: ThreadMedia[] | null | undefined): MediaCardModel | null;
 export function screenshotsOutsideMedia<T extends { id?: string }>(screenshots: T[] | null | undefined, media: ThreadMedia[] | null | undefined): T[];

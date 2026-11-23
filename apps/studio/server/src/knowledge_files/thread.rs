@@ -125,6 +125,97 @@ async fn keep_first_publications_pass(state: &AppState) -> AppResult<(usize, usi
     Ok((filled, left))
 }
 
+/// Reference knowledge (a lesson, a result, a note) an agent brought to a thread before
+/// `acceptance::propose` placed it as an artifact waits there as a proposal nobody decides: the
+/// thread page offered Accept on it and the thread counted it as waiting. Places each such
+/// document on its thread as an artifact, without a new timeline line, and drops the proposal.
+/// One pass at start; a document it cannot read stays for the next start.
+pub async fn place_reference_proposals(state: AppState) {
+    match place_reference_proposals_pass(&state).await {
+        Ok(0) => {}
+        Ok(placed) => tracing::info!(
+            placed,
+            "Placed reference documents brought to threads as their artifacts"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "Placing reference documents brought to threads is pending")
+        }
+    }
+}
+
+/// One pass: how many reference proposals it placed.
+async fn place_reference_proposals_pass(state: &AppState) -> AppResult<usize> {
+    let rows = sqlx::query("SELECT p.thread_id,p.file_id,p.revision,p.project_id,r.org_id,r.creator_id FROM knowledge_file_proposals p JOIN resources r ON r.id=p.thread_id ORDER BY p.project_id,p.revision")
+        .fetch_all(&state.pool)
+        .await?;
+    let storage = Storage::configured()?;
+    let mut snapshots = std::collections::HashMap::new();
+    let mut placed = 0;
+    for row in &rows {
+        let (thread, file, revision, project): (Uuid, Uuid, Uuid, Uuid) = (
+            row.get("thread_id"),
+            row.get("file_id"),
+            row.get("revision"),
+            row.get("project_id"),
+        );
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            snapshots.entry((project, revision))
+        {
+            entry.insert(load_unchecked(state, project, Some(revision), &storage).await?);
+        }
+        let Some((_, path, content, object)) = snapshots[&(project, revision)]
+            .files
+            .iter()
+            .find(|f| f.0 == file)
+        else {
+            continue;
+        };
+        let Ok(concept) = okf::parse(content) else {
+            continue;
+        };
+        if concept.status.is_some() {
+            continue;
+        }
+        let first = first_publication(state, project, file).await?;
+        let authority = Authority {
+            actor_id: row.get("creator_id"),
+            org_id: row.get("org_id"),
+            project_id: project,
+            grant: None,
+            native: None,
+        };
+        let mut tx = state.pool.begin().await?;
+        let placing = put_on_thread(
+            &mut tx,
+            &authority,
+            thread,
+            Placed {
+                file,
+                path,
+                head: revision,
+                concept: &concept,
+                sha256: object.sha256(),
+                first: first.as_ref(),
+                announce: false,
+            },
+        )
+        .await;
+        match placing {
+            // A document already on another thread stays there; this thread drops the proposal.
+            Ok(_) | Err(AppError::Conflict(_)) => {}
+            Err(error) => return Err(error),
+        }
+        sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1 AND file_id=$2")
+            .bind(thread)
+            .bind(file)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        placed += 1;
+    }
+    Ok(placed)
+}
+
 /// The thread artifact type a document reads as, from its OKF `type`.
 fn artifact_kind(kind: &str) -> &'static str {
     if kind.eq_ignore_ascii_case("decision") {
@@ -190,18 +281,73 @@ pub(super) async fn attach(
         .find(|f| f.0 == file)
         .ok_or(AppError::NotFound)?;
     let concept = okf::parse(content).map_err(invalid)?;
-    reference_in_project(
+    let standing = concept.status.map_or("reference", |status| status.as_str());
+    let added = put_on_thread(
         &mut tx,
         authority,
+        thread,
+        Placed {
+            file,
+            path,
+            head,
+            concept: &concept,
+            sha256: object.sha256(),
+            first: first.as_ref(),
+            announce: true,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(
+        json!({"threadId":thread,"documentId":file,"path":path,"title":concept.title,"type":concept.kind,"standing":standing,"revision":head,"attached":added}),
+    )
+}
+
+/// A published document as `put_on_thread` places it: its file, path and the head it was read
+/// at, its parsed concept and content hash, and its first publication.
+pub(super) struct Placed<'a> {
+    pub file: Uuid,
+    pub path: &'a str,
+    pub head: Uuid,
+    pub concept: &'a okf::Concept,
+    pub sha256: &'a str,
+    pub first: Option<&'a (chrono::DateTime<chrono::Utc>, String)>,
+    /// Records the attach event the timeline shows; a repair of an older record leaves it out.
+    pub announce: bool,
+}
+
+/// Puts the document on `thread` as one of its artifacts inside `tx`: its resource under the
+/// project, the thread artifact, a proposal brought for its decision when it is proposed, and the
+/// attach event for the timeline. Returns whether it was newly added; a document already on
+/// another thread is refused.
+pub(super) async fn put_on_thread(
+    tx: &mut Transaction<'_, Postgres>,
+    authority: &Authority<'_>,
+    thread: Uuid,
+    placed: Placed<'_>,
+) -> AppResult<bool> {
+    let Placed {
         file,
-        &json!({"format":"okf","title":concept.title.chars().take(512).collect::<String>(),"path":path,"fileId":file,"projectId":project,"revision":head,"contentSha256":object.sha256(),"deleted":false}),
+        path,
+        head,
+        concept,
+        sha256,
+        first,
+        announce,
+    } = placed;
+    let project = authority.project_id;
+    reference_in_project(
+        tx,
+        authority,
+        file,
+        &json!({"format":"okf","title":concept.title.chars().take(512).collect::<String>(),"path":path,"fileId":file,"projectId":project,"revision":head,"contentSha256":sha256,"deleted":false}),
     )
     .await?;
     let added = sqlx::query("INSERT INTO workspace_artifacts(document_id,thread_id,kind) VALUES($1,$2,$3) ON CONFLICT (document_id) DO NOTHING")
         .bind(file)
         .bind(thread)
         .bind(artifact_kind(&concept.kind))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?
         .rows_affected()
         == 1;
@@ -209,7 +355,7 @@ pub(super) async fn attach(
         let on: Uuid =
             sqlx::query_scalar("SELECT thread_id FROM workspace_artifacts WHERE document_id=$1")
                 .bind(file)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
         if on != thread {
             return Err(AppError::Conflict(format!(
@@ -217,38 +363,28 @@ pub(super) async fn attach(
             )));
         }
     }
-    let standing = concept.status.map_or("reference", |status| status.as_str());
     if added {
         // A proposal waits on the thread for its decision, as one an agent brings does.
         if concept.status == Some(okf::Status::Proposed) {
-            acceptance::propose(
-                state,
-                &mut tx,
-                authority.actor_id,
-                authority.org_id,
-                thread,
-                &json!({"fileId":file,"revision":head}),
-            )
-            .await?;
+            acceptance::insert_proposal(tx, thread, file, head, project, concept).await?;
         }
+    }
+    if added && announce {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)")
             .bind(authority.org_id)
             .bind(authority.actor_id)
             .bind(file)
             .bind(ATTACHED)
             .bind(json!({"threadId":thread,"revision":head,
-                "publishedAt":first.as_ref().map(|(at, _)| at),"publishedBy":first.as_ref().map(|(_, by)| by)}))
-            .execute(&mut *tx)
+                "publishedAt":first.map(|(at, _)| at),"publishedBy":first.map(|(_, by)| by)}))
+            .execute(&mut **tx)
             .await?;
         sqlx::query("UPDATE resources SET updated_at=now() WHERE id=$1")
             .bind(thread)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    tx.commit().await?;
-    Ok(
-        json!({"threadId":thread,"documentId":file,"path":path,"title":concept.title,"type":concept.kind,"standing":standing,"revision":head,"attached":added}),
-    )
+    Ok(added)
 }
 
 /// The document's resource, kept under the project (never the thread) so the knowledge's

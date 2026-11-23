@@ -75,7 +75,7 @@ function card(key, items, { label = null } = {}) {
 }
 
 /**
- * The thread's media cards, each `{ index, card }` placed at its newest item (see
+ * The thread's media cards, each `{ index, at, card }` placed at its newest item (see
  * `timelineIndex`). `media` is the thread detail's `media`, oldest first; ids in `shownWith`
  * (items messages refer to) are left out. Walkthrough items group by sandbox generation in
  * index order; other items group by who attached them, within GROUP_WINDOW_MS of a card's
@@ -107,7 +107,7 @@ export function mediaCards(messages, media, shownWith = new Set()) {
     const made = card(group.key, ordered, { label: group.walkthrough ? 'Walkthrough' : null });
     if (!made) return [];
     const newest = group.items.reduce((at, item) => (time(item.at) > time(at) ? item.at : at), group.items[0].at);
-    return [{ index: timelineIndex(messages, newest), card: made }];
+    return [{ index: timelineIndex(messages, newest), at: newest, card: made }];
   });
 }
 

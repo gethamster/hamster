@@ -198,9 +198,34 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 if let Some(id) = uuid(&item["id"]) {
                     item["studioUrl"] = json!(thread(origin, &id));
                 }
+                for artifact in item["records"]["artifacts"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                {
+                    review_not_standing(artifact);
+                }
             }
         }
         _ => {}
+    }
+}
+
+/// A thread artifact's `status` is its review in Studio (`draft` while nobody was asked to
+/// review it), not the document's standing: an agent read "draft" on a lesson as knowledge
+/// still to decide. The read names it `review` (`none`, `pending` or `approved`); the document's
+/// standing is on `read knowledge/<documentId>`.
+fn review_not_standing(artifact: &mut Value) {
+    let Some(fields) = artifact.as_object_mut() else {
+        return;
+    };
+    if let Some(status) = fields.remove("status") {
+        let review = if status == "draft" {
+            json!("none")
+        } else {
+            status
+        };
+        fields.insert("review".into(), review);
     }
 }
 
@@ -333,5 +358,23 @@ mod tests {
         ] {
             assert_eq!(pin_origin(text, ORIGIN), text);
         }
+    }
+
+    #[test]
+    fn a_thread_list_names_an_artifacts_review_not_draft() {
+        let id = Uuid::new_v4();
+        let mut result = json!([{"id":id.to_string(),"records":{"artifacts":[
+            {"id":"a","kind":"document","status":"draft"},
+            {"id":"b","kind":"decision","status":"pending"}]}}]);
+        annotate("threads.list", &mut result, ORIGIN, Uuid::new_v4());
+        let artifacts = &result[0]["records"]["artifacts"];
+        assert_eq!(
+            artifacts[0],
+            json!({"id":"a","kind":"document","review":"none"})
+        );
+        assert_eq!(
+            artifacts[1],
+            json!({"id":"b","kind":"decision","review":"pending"})
+        );
     }
 }

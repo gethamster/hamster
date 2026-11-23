@@ -181,6 +181,11 @@ try {
       origin: { conversationId: null, at: '2026-11-22T22:48:00.000Z', by: 'Max Tuzzolino' },
       records: { artifacts: [{ id: 'media', documentId: 'media', fileId: 'media', threadId, kind: 'decision', title: 'Media is one stored item', path: 'decisions/media.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'Media is one stored item.', content, permissions: { read: true }, at: '2026-11-23T00:22:31.000Z', attachedAt: '2026-11-23T00:22:31.000Z', attachedBy: 'Max Tuzzolino', publishedAt: '2026-11-22T22:59:00.000Z', publishedBy: 'Max Tuzzolino', acceptedAt: '2026-11-23T00:00:12.000Z', acceptedBy: 'Max Tuzzolino', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null }], prototypes: [], releases: [], approvals: [] },
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:media', repository: 'gethamster/oss-system', state: 'pending', sourceBranch: 'maxtuzz/media-1-store', raisedBy: 'Max Tuzzolino', raisedAt: '2026-11-23T00:53:23.000Z', subject: 'feat(studio): media store and model' }] },
+      // A screenshot shared after the decision was accepted and one after the change was raised.
+      media: [
+        { id: '00000000-0000-4000-8000-0000000000a1', attachmentId: 'm1', kind: 'image', mediaType: 'image/png', caption: 'The store schema', source: 'upload', byId: 'owner', by: 'Max Tuzzolino', at: '2026-11-23T00:10:00.000Z' },
+        { id: '00000000-0000-4000-8000-0000000000a2', attachmentId: 'm2', kind: 'image', mediaType: 'image/png', caption: 'The change review with evidence', source: 'upload', byId: 'owner', by: 'Max Tuzzolino', at: '2026-11-23T01:00:00.000Z' },
+      ],
     }), title);
     // No bubble repeating the title: the page heading already says it.
     assert.equal(await conversation.locator('.chat-message').count(), 0, 'The opening line that restates the title is gone');
@@ -192,6 +197,23 @@ try {
       'Max Tuzzolino raised a change · Media store and model',
     ]);
     assert.equal(await lines.filter({ hasText: 'added the decision' }).getAttribute('data-quiet'), 'true');
+    // Each screenshot sits at the time it was shared, among the lines around it, not after all of them.
+    const story = await conversation.locator('.timeline-event, .media-card').evaluateAll(nodes => nodes.map(node =>
+      {
+      if (node.classList.contains('media-card')) return `media: ${node.querySelector('figcaption')?.textContent}`;
+      const line = node.querySelector('.timeline-event-line').cloneNode(true);
+      line.querySelector('time')?.remove();
+      return line.textContent.replace(/\s+/g, ' ').trim().split(' · ')[0];
+    }));
+    assert.deepEqual(story, [
+      "Started from Max Tuzzolino's conversation with Chief",
+      'Max Tuzzolino proposed a decision',
+      'Max Tuzzolino accepted the decision',
+      'media: The store schema',
+      'Max Tuzzolino added the decision to this thread',
+      'Max Tuzzolino raised a change',
+      'media: The change review with evidence',
+    ]);
     // The change waiting for a merge has its own section, before Artifacts.
     const changes = detail.getByRole('region', { name: 'Changes' });
     await changes.getByRole('listitem').filter({ hasText: 'Media store and model' }).getByText('Awaiting approval', { exact: true }).waitFor();
