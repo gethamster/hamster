@@ -132,6 +132,37 @@ pub(crate) async fn post(
         .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
+/// One reaction on the message `timestamp` in `channel`. `emoji` is a Slack name without
+/// colons. A message that already has the reaction counts as done. An app installed before
+/// `reactions:write` was added gets a plain message that names the step to take.
+pub(crate) async fn react(
+    token: &str,
+    channel: &str,
+    timestamp: &str,
+    emoji: &str,
+) -> AppResult<()> {
+    let response = request(
+        token,
+        "reactions.add",
+        json!({"channel": channel, "timestamp": timestamp, "name": emoji}),
+    )
+    .await?;
+    reaction_outcome(&response)
+}
+
+fn reaction_outcome(response: &Value) -> AppResult<()> {
+    if response["ok"] == json!(true) {
+        return Ok(());
+    }
+    match response["error"].as_str().unwrap_or("unknown") {
+        "already_reacted" => Ok(()),
+        "missing_scope" => Err(AppError::Unavailable(
+            "Slack refused reactions.add (missing_scope). An admin must update the app in Studio and allow the new permission.".into(),
+        )),
+        code => Err(slack_refused("reactions.add", code)),
+    }
+}
+
 /// A message only `user` sees, in `channel` (for a link offer made in a shared channel).
 pub(crate) async fn post_private(
     token: &str,
@@ -153,6 +184,25 @@ pub(crate) async fn post_private(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reaction_refusal_is_a_failure_except_when_already_present() {
+        assert!(reaction_outcome(&json!({"ok": true})).is_ok());
+        assert!(reaction_outcome(&json!({"ok": false, "error": "already_reacted"})).is_ok());
+        let missing = reaction_outcome(&json!({"ok": false, "error": "missing_scope"}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("missing_scope") && missing.contains("admin"),
+            "{missing}"
+        );
+        let other = reaction_outcome(&json!({"ok": false, "error": "message_not_found"}))
+            .unwrap_err()
+            .to_string();
+        assert!(other.contains("message_not_found"), "{other}");
+    }
+
     #[test]
     fn long_answers_are_cut_below_slacks_limit() {
         let long = "a".repeat(50_000);

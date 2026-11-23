@@ -9,7 +9,9 @@
 //! the decision model whether a short note would help (`decide`). Every burst ends as one
 //! `chat_decisions` row: the candidates with scores, the full answer vector, the thresholds and
 //! the mode. When the decision is to reply, the bot posts one short note in the conversation's
-//! thread citing the item (`post`), and the row records what was posted. A thread the bot has
+//! thread citing the item (`post`), and the row records what was posted. When the decision is
+//! to react, the bot adds one emoji (`REACTION`) to the burst's last message instead
+//! (`react_to_last`), recorded the same way. A thread the bot has
 //! posted in is never decided again: one contribution per conversation.
 //!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
@@ -38,6 +40,9 @@ const MIN_WORDS: usize = 12;
 /// Prior thread messages given as context, and the cap on the state text.
 const CONTEXT_MESSAGES: i64 = 20;
 const STATE_MAX_CHARS: usize = 24_000;
+/// The one reaction the bot adds when it has no note to post. It means: "there is a related
+/// item" (Slack emoji name, no colons).
+const REACTION: &str = "eyes";
 
 /// Ingress: keeps an unaddressed message when its channel is in trial mode. One statement, so
 /// the provider's acknowledgement does not wait.
@@ -83,14 +88,20 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         .verdict
         .as_ref()
         .is_some_and(|v| v.should_engage && v.mode == "reply");
+    let react = decided
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.should_engage && v.mode == "react");
     let cite = decided.cite.clone();
     // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
     // and a burst recorded twice posts once.
     let Some(id) = record(&state.pool, &burst, decided).await? else {
         return Ok(true);
     };
-    if let (true, Some(cite)) = (reply, cite) {
+    if let (true, Some(cite)) = (reply, cite.clone()) {
         post(state, &burst, id, &cite).await?;
+    } else if let (true, Some(cite)) = (react, cite) {
+        react_to_last(state, &burst, id, &cite).await?;
     }
     Ok(true)
 }
@@ -110,6 +121,8 @@ struct Burst {
     conversation: String,
     thread: String,
     last_event: String,
+    /// The provider's id of the burst's last message: what a reaction goes on.
+    last_message: String,
     /// Speaker-labelled lines, oldest first; the burst's own lines are marked.
     lines: Vec<String>,
     burst_text: String,
@@ -158,6 +171,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         return Ok(None);
     };
     let last_event: String = last.get("event_id");
+    let last_message: String = last.get("message_id");
     let mine: Vec<String> = claimed.iter().map(|r| r.get("event_id")).collect();
     let context = sqlx::query(
         "SELECT * FROM (SELECT m.event_id,m.message_id,m.external_user_id,m.text,u.name FROM chat_ambient_messages m \
@@ -219,6 +233,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         conversation,
         thread,
         last_event,
+        last_message,
         lines,
         burst_text,
     }))
@@ -304,10 +319,6 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             detail["answers"] = response["answers"].clone();
             detail["engage_p"] = json!(verdict.engage_p);
             detail["cite"] = json!(verdict.best);
-            if verdict.should_engage && verdict.mode == "react" {
-                // ponytail: the app has no reactions:write scope; add it with a manifest bump.
-                detail["suppressed_reason"] = json!("react_not_available");
-            }
             let cite = verdict
                 .best
                 .as_ref()
@@ -419,6 +430,48 @@ fn link(cite: &Candidate, origin: &str, project: Uuid) -> String {
     }
 }
 
+/// Adds `REACTION` to the burst's last message and records it on the decision, as `post` does.
+/// A failed reaction (for example an app without `reactions:write`) is recorded and not retried.
+async fn react_to_last(
+    state: &AppState,
+    burst: &Burst,
+    decision: Uuid,
+    cite: &Candidate,
+) -> AppResult<()> {
+    let result = match super::install(state, burst.install).await? {
+        Some(install) => {
+            install
+                .provider
+                .react(&install, &burst.conversation, &burst.last_message, REACTION)
+                .await
+        }
+        None => Err(crate::error::AppError::NotFound),
+    };
+    let (posted, outcome) = reaction_record(&result, cite);
+    if let Err(error) = &result {
+        tracing::warn!(install = %burst.install, %error, "ambient reaction failed");
+    }
+    sqlx::query("UPDATE chat_decisions SET posted=$2, detail=detail||jsonb_build_object('post',$3::jsonb) WHERE id=$1")
+        .bind(decision)
+        .bind(posted)
+        .bind(outcome)
+        .execute(&state.pool)
+        .await?;
+    tracing::info!(install = %burst.install, posted, "ambient reaction");
+    Ok(())
+}
+
+/// What the decision row keeps of a reaction attempt: `posted` and the `post` detail.
+fn reaction_record(result: &AppResult<()>, cite: &Candidate) -> (bool, Value) {
+    match result {
+        Ok(()) => (true, json!({"reaction": REACTION, "cite": cite.id})),
+        Err(error) => (
+            false,
+            json!({"failure": error.to_string().chars().take(500).collect::<String>()}),
+        ),
+    }
+}
+
 /// The note: at most three short sentences, tied to the cited item, no greeting or recap
 /// (feature note §8). Written from the item itself.
 // ponytail: a fixed shape from the item's own words; Chief writes it once the identity an
@@ -495,6 +548,7 @@ mod tests {
             let burst = claim(&pool).await?.expect("a due burst");
             assert_eq!((burst.conversation.as_str(), burst.thread.as_str(), burst.last_event.as_str()), ("C1", "1.1", "Ev2"));
             assert_eq!(burst.lines.len(), 2);
+            assert_eq!(burst.last_message, "1.2");
             assert!(burst.lines[0].starts_with("(new) Person 1 (not linked): › Name:"), "{:?}", burst.lines);
             assert!(claim(&pool).await?.is_none());
             for _ in 0..2 {
@@ -517,6 +571,34 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn a_reaction_is_recorded_as_posted_and_a_refusal_as_a_failure() {
+        let cite = Candidate {
+            label: "K1".into(),
+            id: "doc-1".into(),
+            title: "t".into(),
+            kind: String::new(),
+            standing: String::new(),
+            snippet: String::new(),
+            score: 1.0,
+        };
+        let (posted, detail) = reaction_record(&Ok(()), &cite);
+        assert!(posted);
+        assert_eq!(detail, json!({"reaction": "eyes", "cite": "doc-1"}));
+        let refused = crate::error::AppError::Unavailable(
+            "Slack refused reactions.add (missing_scope).".into(),
+        );
+        let (posted, detail) = reaction_record(&Err(refused), &cite);
+        assert!(!posted);
+        assert!(
+            detail["failure"]
+                .as_str()
+                .unwrap()
+                .contains("missing_scope")
+        );
+        assert!(detail.get("reaction").is_none());
     }
 
     #[test]

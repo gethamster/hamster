@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 2;
+pub(crate) const MANIFEST_VERSION: i64 = 3;
 
-const BOT_SCOPES: [&str; 8] = [
+const BOT_SCOPES: [&str; 9] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -22,6 +22,7 @@ const BOT_SCOPES: [&str; 8] = [
     "channels:history",
     "groups:history",
     "users:read",
+    "reactions:write",
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").

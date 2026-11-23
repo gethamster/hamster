@@ -297,6 +297,22 @@ impl Provider {
         }
     }
 
+    /// Adds one reaction, `emoji` (a name without colons), to the message `message_id` in
+    /// `conversation`. A provider without reactions returns an error.
+    async fn react(
+        self,
+        install: &Install,
+        conversation: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                slack::api::react(&install.token, conversation, message_id, emoji).await
+            }
+        }
+    }
+
     /// Posts `text` that only `user` sees, in `conversation` and `thread`.
     async fn post_private(
         self,
