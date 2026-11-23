@@ -234,6 +234,8 @@ pub(crate) async fn engages_reply(
                 r.key.as_ref().map(|k| k.as_str()),
                 &self::state(&transcript),
                 &questions(),
+                json!({"organization": org, "project": install.project_id,
+                    "channel": message.conversation, "tier": "addressee"}),
             )
             .await
             .map(|d| (d, r.provider.thresholds().addressee)),

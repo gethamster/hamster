@@ -76,7 +76,7 @@ pub(crate) async fn relay(
     }) else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_configured");
     };
-    let Some(request) = (bytes.len() <= MAX_INPUT_BYTES)
+    let Some((request, attribution)) = (bytes.len() <= MAX_INPUT_BYTES)
         .then(|| upstream_body(bytes))
         .flatten()
     else {
@@ -121,8 +121,12 @@ pub(crate) async fn relay(
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
         return refuse(StatusCode::BAD_GATEWAY, "upstream_unavailable");
     };
-    let event = match body["usage"]["input_tokens"].as_u64() {
-        Some(tokens) if status.is_success() => charge(&tenant, tokens).await,
+    let event = match nanos(&body["usage"]) {
+        Some(nanos) if status.is_success() => charge(&tenant, nanos, attribution).await,
+        None if status.is_success() => {
+            tracing::warn!(tenant = %tenant.binding.id, "An answered decision call reported no usage; the call needs reconciliation");
+            None
+        }
         _ => None,
     };
     let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -154,9 +158,11 @@ async fn gate(tenant: &Tenant) -> Result<(), (StatusCode, &'static str)> {
 
 /// The request OpenRouter gets: only `model`, `state` and `questions` from the caller, the
 /// model as OpenRouter names it, and the broker's own routing (zero data retention, no
-/// fallback to another provider, which could be a language model). `None` when the body is
-/// not a JSON object naming a pinned model, with a state and questions.
-fn upstream_body(bytes: &[u8]) -> Option<Value> {
+/// fallback to another provider, which could be a language model). With it, the caller's
+/// `attribution` for the receipt, which never goes upstream. `None` when the body is not a
+/// JSON object naming a pinned model, with a state and questions, or its attribution is
+/// malformed.
+fn upstream_body(bytes: &[u8]) -> Option<(Value, Value)> {
     let value = serde_json::from_slice::<Value>(bytes).ok()?;
     let model = value["model"].as_str()?;
     let &(_, routed) = MODELS
@@ -165,25 +171,77 @@ fn upstream_body(bytes: &[u8]) -> Option<Value> {
     if !value["state"].is_string() || !value["questions"].is_object() {
         return None;
     }
-    Some(json!({
-        "model": routed,
-        "state": value["state"],
-        "questions": value["questions"],
-        "provider": {"zdr": true, "allow_fallbacks": false},
-    }))
+    let attribution = attribution(&value["attribution"])?;
+    Some((
+        json!({
+            "model": routed,
+            "state": value["state"],
+            "questions": value["questions"],
+            "provider": {"zdr": true, "allow_fallbacks": false},
+        }),
+        attribution,
+    ))
 }
 
-/// Stores the receipt of one answered call for `tenant`: meter `inference`, the input
-/// tokens as units (output is free). Delivery is left to the round, so the answer is not
-/// held. `None` when the tenant has no decision outbox or the receipt could not be stored;
+/// The caller's tags for the receipt: `organization`, `project`, `channel` and `tier`, each a
+/// short string or absent. A Studio from before attribution sends none, so every tag is null.
+/// Any other key, or a tag that is not a short string, is malformed.
+fn attribution(value: &Value) -> Option<Value> {
+    const TAGS: [&str; 4] = ["organization", "project", "channel", "tier"];
+    let empty = serde_json::Map::new();
+    let tags = match value {
+        Value::Null => &empty,
+        Value::Object(tags) => tags,
+        _ => return None,
+    };
+    if tags.keys().any(|key| !TAGS.contains(&key.as_str())) {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for tag in TAGS {
+        let tag_value = match &tags.get(tag) {
+            None | Some(Value::Null) => Value::Null,
+            Some(Value::String(text)) if (1..=128).contains(&text.len()) => json!(text),
+            Some(_) => return None,
+        };
+        out.insert(tag.into(), tag_value);
+    }
+    Some(Value::Object(out))
+}
+
+/// What the call cost, in billionths of a USD: OpenRouter's `usage.cost`, else the
+/// input tokens at Jev 1.14's catalog price. `None` when the answer reports neither.
+fn nanos(usage: &Value) -> Option<u64> {
+    // OpenRouter catalog, typesafe/jev-1.14 (snapshot typesafe/jev-1.14-20261014), 24 Nov 2026:
+    // $0.000000042 per input token, output free.
+    const NANOS_PER_INPUT_TOKEN: u64 = 42;
+    match usage["cost"].as_f64() {
+        Some(cost) if cost.is_finite() && cost >= 0.0 && cost < 1_000.0 => {
+            Some((cost * 1e9).round() as u64)
+        }
+        _ => usage["input_tokens"]
+            .as_u64()
+            .and_then(|tokens| tokens.checked_mul(NANOS_PER_INPUT_TOKEN)),
+    }
+}
+
+/// Stores the receipt of one answered call for `tenant`: meter `decision`, the cost in
+/// billionths of a USD as units, and the caller's attribution. Delivery is left to the round,
+/// so the answer is not held. `None` when the tenant has no decision outbox or the receipt could not be stored;
 /// the call is answered either way.
-async fn charge(tenant: &Tenant, tokens: u64) -> Option<uuid::Uuid> {
+async fn charge(tenant: &Tenant, nanos: u64, attribution: Value) -> Option<uuid::Uuid> {
     let Some(outbox) = tenant.decisions.as_ref() else {
         tracing::warn!(tenant = %tenant.binding.id, "A billed decision call has no receipt outbox; the call needs reconciliation");
         return None;
     };
     let event = uuid::Uuid::new_v4();
-    let value = receipt(&tenant.binding.id, event, tokens, chrono::Utc::now());
+    let value = receipt(
+        &tenant.binding.id,
+        event,
+        nanos,
+        attribution,
+        chrono::Utc::now(),
+    );
     match outbox
         .put(&event.to_string(), &value, |existing| existing == &value)
         .await
@@ -200,11 +258,13 @@ async fn charge(tenant: &Tenant, tokens: u64) -> Option<uuid::Uuid> {
 fn receipt(
     resource: &str,
     event: uuid::Uuid,
-    tokens: u64,
+    nanos: u64,
+    attribution: Value,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Value {
-    json!({"resourceId":resource,"eventId":event,"meter":"inference",
-        "connectionOwnership":"platform","units":tokens,"periodStart":at,"periodEnd":at})
+    json!({"resourceId":resource,"eventId":event,"meter":"decision",
+        "connectionOwnership":"platform","units":nanos,"periodStart":at,"periodEnd":at,
+        "attribution":attribution})
 }
 
 /// Where a tenant's decision receipts wait: beside its completion receipts under the
@@ -384,14 +444,26 @@ mod tests {
                 key: KEY,
             })
         };
-        for model in ["jev-1.14.0", "typesafe/jev-1.14"] {
-            let (status, event, body) =
-                call(&fixture, "authority-only", &request(model), openrouter()).await;
+        // Studio's call carries its four tags; a Studio from before attribution sends none.
+        let tags = json!({"organization":"org-1","project":"project-1","channel":"C1","tier":"ambient_engagement"});
+        let mut tagged: Value = serde_json::from_slice(&request("jev-1.14.0")).unwrap();
+        tagged["attribution"] = tags.clone();
+        for body in [
+            serde_json::to_vec(&tagged).unwrap(),
+            request("typesafe/jev-1.14"),
+        ] {
+            let (status, event, body) = call(&fixture, "authority-only", &body, openrouter()).await;
             assert_eq!((status, &body), (StatusCode::OK, &answer()));
             assert!(event.is_some(), "the receipt is named");
         }
-        let receipts = pending(directory.path());
+        let mut receipts = pending(directory.path());
         assert_eq!(receipts.len(), 2);
+        receipts.sort_by_key(|r| r["attribution"]["tier"].is_null());
+        assert_eq!(receipts[0]["attribution"], tags);
+        assert_eq!(
+            receipts[1]["attribution"],
+            json!({"organization":null,"project":null,"channel":null,"tier":null})
+        );
         for receipt in &receipts {
             let mut keys: Vec<&str> = receipt
                 .as_object()
@@ -403,6 +475,7 @@ mod tests {
             assert_eq!(
                 keys,
                 [
+                    "attribution",
                     "connectionOwnership",
                     "eventId",
                     "meter",
@@ -416,11 +489,43 @@ mod tests {
             assert_eq!(receipt["resourceId"], "one");
             assert_eq!(
                 (receipt["meter"].as_str(), receipt["units"].as_u64()),
-                (Some("inference"), Some(1460))
+                (Some("decision"), Some(61_300)),
+                "OpenRouter's usage.cost ($0.0000613) in billionths of a USD"
             );
             assert_eq!(receipt["connectionOwnership"], "platform");
         }
         assert_ne!(receipts[0]["eventId"], receipts[1]["eventId"]);
+    }
+
+    /// Cost is OpenRouter's `usage.cost`; without it, the input tokens at the catalog price.
+    /// Attribution is four short strings or nothing; anything else is refused before any call.
+    #[test]
+    fn cost_and_attribution() {
+        assert_eq!(
+            nanos(&json!({"cost":0.0000613,"input_tokens":1})),
+            Some(61_300)
+        );
+        assert_eq!(nanos(&json!({"input_tokens":1460})), Some(61_320));
+        assert_eq!(nanos(&json!({"cost":-1.0})), None);
+        assert_eq!(nanos(&json!({})), None);
+        let body = |attribution: Value| {
+            let mut body: Value = serde_json::from_slice(&request("jev-1.14.0")).unwrap();
+            body["attribution"] = attribution;
+            upstream_body(&serde_json::to_vec(&body).unwrap())
+        };
+        let (sent, tags) = body(json!({"tier":"addressee"})).unwrap();
+        assert!(sent.get("attribution").is_none(), "tags never go upstream");
+        assert_eq!(tags["tier"], "addressee");
+        assert!(tags["organization"].is_null());
+        for bad in [
+            json!("org"),
+            json!({"user":"u1"}),
+            json!({"channel":""}),
+            json!({"channel":7}),
+            json!({"channel":"x".repeat(129)}),
+        ] {
+            assert!(body(bad.clone()).is_none(), "{bad}");
+        }
     }
 
     /// Credits are checked before every call, as for a Vertex session. An instance whose

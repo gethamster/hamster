@@ -7,7 +7,7 @@
 -- settings the decision used and what the call cost in USD when the provider reports it
 -- (OpenRouter's usage.cost). Both are null for older decisions and for calls that report no
 -- cost. Decision calls on the platform key reach OpenRouter only through the model broker;
--- provider then records the upstream the broker used ('openrouter' or 'typesafe').
+-- provider then records the upstream the broker used ('openrouter').
 ALTER TABLE chat_decisions
     ADD COLUMN project_id uuid,
     ADD COLUMN cost_usd double precision CHECK (cost_usd >= 0);

@@ -114,7 +114,7 @@ pub struct Decision {
     pub input_tokens: Option<i64>,
     /// What the call cost in USD, when the provider says (OpenRouter's `usage.cost`).
     pub cost_usd: Option<f64>,
-    /// The upstream the model broker used (`openrouter`, `typesafe`); `None` off the broker.
+    /// The upstream the model broker used (`openrouter`); `None` off the broker.
     pub upstream: Option<String>,
     /// The broker's billing receipt for the call; `None` when the call was not billed.
     pub billing_event: Option<String>,
@@ -152,15 +152,21 @@ pub fn error_message(body: &Value) -> &str {
         .unwrap_or("no message")
 }
 
-/// Asks the provider. `key` is the caller's credential; a broker route needs none. Errors carry
-/// the status and the provider's message, never the key or the URL.
+/// Asks the provider. `key` is the caller's credential; a broker route needs none. A broker
+/// call also carries `attribution` (organization, project, channel, tier), which the broker
+/// puts on the instance's billing receipt and never sends upstream. Errors carry the status
+/// and the provider's message, never the key or the URL.
 pub async fn decide(
     provider: &dyn DecisionProvider,
     key: Option<&str>,
     state: &str,
     questions: &[Question],
+    attribution: Value,
 ) -> Result<Decision, String> {
-    let request = provider.request(state, questions)?;
+    let mut request = provider.request(state, questions)?;
+    if matches!(request.route, Route::Broker { .. }) {
+        request.body["attribution"] = attribution;
+    }
     let builder = match request.route {
         Route::Direct { url, auth } => {
             let key = key

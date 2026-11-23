@@ -399,6 +399,8 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         resolved.key.as_ref().map(|k| k.as_str()),
         &decide::state(&conversation, &candidates),
         &asked,
+        json!({"organization": burst.org, "project": project,
+            "channel": burst.conversation, "tier": "ambient_engagement"}),
     )
     .await;
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
