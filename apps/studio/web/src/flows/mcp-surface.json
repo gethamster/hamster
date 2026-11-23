@@ -10382,6 +10382,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D33": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery sends the recording and the full-size image its report lists to the thread with team.media, in parts of at most 1 MiB.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-delivery-sends-video-and-a-large-image"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery refreshes /sandbox/media before the steered turn and names the new item; the coding session reads it there.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-steered-delivery-sees-new-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D21": {
         "moves": [
           {
