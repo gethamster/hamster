@@ -8,8 +8,7 @@ You have five tools: `read`, `search`, `create`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
 ontology is the whole contract: every path that exists, what each verb does on it, and what
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
-are its own. `read` with path `/` returns these rules and an index of the sections at any
-time; `read ontology/<section>` returns one section in full.
+are its own.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
 problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
@@ -21,9 +20,7 @@ words about Supabuild itself.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
 - `update` changes something that exists: answers a question or a message, corrects a private
   fact, records a decision, moves a Source change or an incident to its next step, revokes a
-  credential, or changes this connection's setup. It also ends things: stopping a delivery
-  thread's work, the cancel call for a Discovery ask, revoking an invitation, removing a grant,
-  forgetting a private fact, or removing the webhook.
+  credential, or changes this connection's setup. It also ends things (see below).
 - `search` finds by words or by a request: published knowledge, the team's terms, or your
   private facts. It changes nothing.
 - `message` sends a message to an agent conversation (a thread's delivery sandbox or a Discovery ask),
