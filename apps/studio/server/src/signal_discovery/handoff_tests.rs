@@ -22,6 +22,29 @@ async fn body(response: Response) -> anyhow::Result<Value> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Result<()> {
+    use axum::{http::StatusCode, response::IntoResponse as _};
+    use std::{future::IntoFuture, time::Duration};
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // Signals answers the project's event head while "up", fails while "down", and holds
+    // the read past the page's bound while "slow".
+    let signals = Arc::new(std::sync::Mutex::new("up"));
+    let mode = signals.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = axum::Router::new().fallback(move || {
+        let mode = *mode.lock().unwrap();
+        async move {
+            match mode {
+                "up" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    StatusCode::OK.into_response()
+                }
+                _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+    });
+    tokio::spawn(axum::serve(listener, routes).into_future());
     studio_db::test_util::isolated("signals_handoff", |pool| async move {
         let state = AppState {
             authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -76,6 +99,9 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         tx.commit().await?;
         // SAFETY: database tests run one per process (scripts/database_tests.py).
         unsafe {
+            std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "handoff-test-secret-of-32-bytes!!");
             std::env::set_var(
                 "STUDIO_BACKEND_CREDENTIALS_JSON",
                 json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
@@ -109,6 +135,18 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["connection"]["id"], json!(own));
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
+        assert_eq!(on["stopped"], Value::Null);
+
+        // A hand-off whose read from Signals fails or hangs is not running, and the page
+        // still answers within its bound.
+        for down in ["down", "slow"] {
+            *signals.lock().unwrap() = down;
+            let started = std::time::Instant::now();
+            let shown = body(read(owner).await?).await?;
+            assert_eq!((shown["active"].clone(), shown["stopped"].clone()), (json!(false), json!("signals")), "{down}: {shown}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{down}");
+        }
+        *signals.lock().unwrap() = "up";
 
         // Start work is off until the member who may manage the hand-off turns it on, stays
         // with that member's hand-off, and goes when the hand-off goes or changes hands.
@@ -184,10 +222,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                 json!([{"project_id": project, "grant_id": theirs}]).to_string(),
             );
         }
-        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false}));
+        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false,"active":true,"stopped":null}));
         assert!(matches!(turn_on(owner, own).await, Err(AppError::Conflict(_))));
         assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
+        // The operator's hand-off is not running once its connection has ended.
+        sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1")
+            .bind(theirs).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("connection"));
         Ok(())
     })
     .await
