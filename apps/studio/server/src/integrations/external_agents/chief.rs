@@ -1081,6 +1081,10 @@ pub(super) async fn execute(
                 .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
             let (create, send) = operations(grant.project_id, key)?;
             let text = message(args)?;
+            let coding_agent = crate::team_work::coding_agent(args)?;
+            let continued = args
+                .get("continueInvocationId")
+                .is_some_and(|v| !v.is_null());
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
                     continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
@@ -1104,6 +1108,15 @@ pub(super) async fn execute(
                     id
                 }
             };
+            // The ask's coding agent reaches the threads it starts (`team_work::delegate`): a
+            // new ask without one clears it, a follow-up without one keeps it.
+            if coding_agent.is_some() || !continued {
+                sqlx::query("UPDATE agent_conversations SET coding_agent=$2 WHERE id=$1")
+                    .bind(conversation)
+                    .bind(coding_agent)
+                    .execute(&state.pool)
+                    .await?;
+            }
             scoped(state, grant, conversation).await?;
             if !crate::team_work::workspace::placed(state, conversation).await?
                 && let Err(error) =

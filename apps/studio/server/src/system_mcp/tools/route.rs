@@ -718,6 +718,7 @@ pub(super) static ROUTES: [Route; 144] = [
         verb: Verb::Create,
         key: Some("idempotencyKey"),
         body: Body::Required("message"),
+        query: &[Query::Text("codingAgent", "codingAgent")],
         ..base(&[Seg::Lit("discovery")], "chief.start")
     },
     Route {

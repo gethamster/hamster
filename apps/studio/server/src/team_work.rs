@@ -122,6 +122,20 @@ fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.contains('\0'))
         .ok_or_else(|| AppError::Invalid(format!("Provide bounded {key}.")))
 }
+/// The coding agents a member or a request can name, as the delivery agent's `Harness`
+/// names them.
+pub(crate) const CODING_AGENTS: [&str; 3] = ["claude", "codex", "cursor"];
+
+/// `args.codingAgent` when given: one of `CODING_AGENTS`, else a refusal that lists them.
+pub(crate) fn coding_agent(args: &Value) -> AppResult<Option<&str>> {
+    match args.get("codingAgent").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(Value::String(name)) if CODING_AGENTS.contains(&name.as_str()) => Ok(Some(name)),
+        Some(_) => Err(AppError::Invalid(
+            "codingAgent must be claude, codex or cursor.".into(),
+        )),
+    }
+}
 async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) -> AppResult<()> {
     let live = agent_access::active_grant(state, grant.id, grant.project_id).await?;
     if live.actor_id != grant.actor_id
@@ -311,7 +325,7 @@ pub(crate) async fn status_with(
     // previewHeld: a member's preview use defers the runtime's asked suspension, so a
     // "suspending" observation is not yet pausing.
     let work = sqlx::query(&format!(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent FROM team_work WHERE thread_id=$1 AND org_id=$2",
         minion::preview_held()
     ))
     .bind(thread)
@@ -431,7 +445,7 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
@@ -2325,6 +2339,7 @@ async fn delegate_thread(
         }
         None => true,
     };
+    let requested_agent = coding_agent(args)?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
@@ -2376,14 +2391,12 @@ async fn delegate_thread(
         // Thread work (a minion's conversation) cannot fan out new threads.
         return Err(AppError::Forbidden);
     }
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(
-            json!([title, message, scope, references, start_delivery])
-                .to_string()
-                .as_bytes()
-        )
-    );
+    // Extended only when named, so a request without it keeps its earlier fingerprint.
+    let mut identity = json!([title, message, scope, references, start_delivery]);
+    if let (Some(agent), Some(parts)) = (requested_agent, identity.as_array_mut()) {
+        parts.push(json!(agent));
+    }
+    let fingerprint = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
     // One thread per invocation: a retry, a reworded call or a second dispatch resumes the
     // thread the invocation already created, whatever it now says. `started_by` also finds a
     // thread whose create committed but whose start did not finish.
@@ -2404,12 +2417,24 @@ async fn delegate_thread(
         }
     }
     if !start_delivery {
+        // A record-only thread has no team_work row, so a named coding agent has nowhere to
+        // live here; it is accepted and not stored, and the receipt omits it.
         let thread = match existing {
             Some(thread) => thread,
             None => create_or_existing(state, &grant, conversation, op, title).await?,
         };
         return record_origin(state, &grant, conversation, thread, existing.is_some()).await;
     }
+    // Chief's own value wins; otherwise the one the member's ask carried (`chief.start`).
+    let coding_agent: Option<String> = match requested_agent {
+        Some(agent) => Some(agent.to_owned()),
+        None => {
+            sqlx::query_scalar("SELECT coding_agent FROM agent_conversations WHERE id=$1")
+                .bind(conversation)
+                .fetch_one(&state.pool)
+                .await?
+        }
+    };
     let (binding, work) = scoped_work(
         state,
         &grant,
@@ -2450,10 +2475,11 @@ async fn delegate_thread(
     }
     let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1 AND scope_binding IS NULL",
+        "UPDATE team_work SET scope_binding=$2,coding_agent=$3 WHERE thread_id=$1 AND scope_binding IS NULL",
     )
     .bind(thread)
     .bind(&binding)
+    .bind(&coding_agent)
     .execute(&mut *tx)
     .await?;
     // The primary key (conversation_id, operation_id) is the last guard: the call that inserts it
@@ -2785,16 +2811,24 @@ const REPLAY_NOTE: &str = "This ask already started this thread, so this call st
 /// progress is read separately with team.get and is not a source of this conversation.
 /// The link is here so Chief cites a real one: without it a model composes its own.
 async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
-    let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT state,scope_binding,coding_agent FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?;
     let record_state = observed_state(&state.pool, thread).await?;
     let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
     let mut receipt = match row {
-        Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
-            "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
-            "startDelivery":true,"replayed":replayed}),
+        Some(row) => {
+            let mut receipt = json!({"threadId":thread,"state":row.get::<String,_>("state"),
+                "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
+                "startDelivery":true,"replayed":replayed});
+            // Echoed so a caller can tell an older Studio that ignored the argument.
+            if let Some(agent) = row.get::<Option<String>, _>("coding_agent") {
+                receipt["codingAgent"] = json!(agent);
+            }
+            receipt
+        }
         // A thread opened as a record only has no delivery work.
         None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),

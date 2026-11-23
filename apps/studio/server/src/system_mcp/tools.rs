@@ -348,7 +348,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "chief.start",
             object(
-                json!({"message":text(),"idempotencyKey":key(),"continueInvocationId":uuid()}),
+                json!({"message":text(),"idempotencyKey":key(),"continueInvocationId":uuid(),"codingAgent":{"type":"string","maxLength":16}}),
                 &["message", "idempotencyKey"],
             ),
         ),
