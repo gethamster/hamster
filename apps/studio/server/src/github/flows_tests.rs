@@ -1207,7 +1207,11 @@ async fn browser_link_supersedes_terminal_device_recovery(
                             "Successful browser link must supersede {status}: {path}.{field}: {guidance}");
                     }
                 }
-                let guidance = read.to_string();
+                // newRepositoryRefresh is the deliberate fallback for a repository created after
+                // this link (18d9bce3b); everything else must not restart authorization.
+                let mut rest = read.clone();
+                rest.as_object_mut().map(|o| o.remove("newRepositoryRefresh"));
+                let guidance = rest.to_string();
                 assert!(
                     !guidance.contains("update github/installations")
                         && !guidance.contains("\"path\":\"github/installations\"")
