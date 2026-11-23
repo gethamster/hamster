@@ -17,7 +17,7 @@
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
-mod jev;
+pub(super) mod jev;
 mod retrieve;
 
 use super::Provider;

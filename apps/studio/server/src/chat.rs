@@ -39,6 +39,7 @@
 //! Ambient (`ambient`): in a channel an admin opted into trial mode, unaddressed messages are
 //! buffered and a decision model judges whether a short note would help. Only the decision is
 //! logged; nothing is posted.
+pub mod addressee;
 pub mod ambient;
 pub mod app;
 pub mod ingress;
