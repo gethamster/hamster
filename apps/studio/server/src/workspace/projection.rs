@@ -20,12 +20,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     .await?;
     let phase: String = row.get("phase");
     let brief: String = row.get("brief");
-    let parents = sqlx::query_scalar::<_, Uuid>(
-        "SELECT parent_id FROM workspace_thread_parents WHERE child_id=$1 ORDER BY parent_id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
     let members=sqlx::query("SELECT u.id,u.name,m.role FROM workspace_thread_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,u.name,u.id").bind(id).fetch_all(&state.pool).await?;
     let members=members.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"role":r.get::<String,_>("role")})).collect::<Vec<_>>();
     let links = sqlx::query(
@@ -40,9 +34,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut undelivered = undelivered_messages(state, org, actor, id).await?;
     let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
     let (evidence, sources) = visibility::run_sources(state, id).await?;
-    // The parents, forwarded messages' sources, discussions and execution sources the detail
-    // names are read-checked together under the thread's organization, as the list checks them.
-    let mut named = parents.clone();
+    // The forwarded messages' sources, discussions and execution sources the detail names
+    // are read-checked together under the thread's organization, as the list checks them.
+    let mut named: Vec<Uuid> = Vec::new();
     named.extend(message_rows.iter().filter_map(|r| {
         visibility::forward_source(r.get::<Value, _>("provenance")["sourceId"].as_str())
     }));
@@ -50,10 +44,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     named.extend(sources.iter().flatten().flatten());
     let readable =
         visibility::readable(state, actor, named.into_iter().map(|named| (org, named))).await?;
-    let visible_parents: Vec<Uuid> = parents
-        .into_iter()
-        .filter(|parent| readable.contains(parent))
-        .collect();
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
@@ -183,7 +173,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         }
     }
     let policy: String = row.get("release_policy");
-    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
+    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);

@@ -28,8 +28,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             org_id: org,
             project_id: Some(project),
             idea: "A thread with old knowledge".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: "first-publication-thread".into(),
             attachment_ids: vec![],
         },

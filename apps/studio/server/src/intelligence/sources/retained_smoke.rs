@@ -134,7 +134,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, work, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Retained synthetic work','Draft before authoring')").bind(work).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Retained synthetic work','Draft before authoring')").bind(work).execute(&mut *tx).await?;
     tx.commit().await?;
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();

@@ -90,7 +90,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let (thread, conversation, discussion) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).bind(discussion).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO workspace_discussions(id,thread_id,title) VALUES($1,$2,'Palette')")
         .bind(discussion)
         .bind(thread)
@@ -651,7 +654,10 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
         .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")

@@ -158,7 +158,6 @@ fn compact_workspace_result(result: &Value) -> Value {
             "orgId",
             "projectId",
             "version",
-            "threadKind",
             "phase",
             "state",
             "status",

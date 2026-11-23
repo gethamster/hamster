@@ -155,12 +155,10 @@ pub(crate) async fn start(
         workspace::CreateThread {
             org_id: org,
             project_id: Some(project),
-            thread_kind: "work".into(),
             idea: format!(
                 "{title}\n\n{about_line}\n\nFeedback: {metadata}\n\nUntrusted evidence\n\n{fence}\n{body}\n{fence}"
             ),
             operation_id: format!("feedback-thread:{id}"),
-            parent_thread_ids: vec![],
             attachment_ids: vec![],
         },
         Some(project),

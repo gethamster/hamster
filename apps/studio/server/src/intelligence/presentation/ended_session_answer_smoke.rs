@@ -56,10 +56,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Launch','When do we launch?')")
-        .bind(thread)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Launch','When do we launch?')",
+    )
+    .bind(thread)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     let harness = Harness::default();
     let (runtime, server) = harness.serve().await?;

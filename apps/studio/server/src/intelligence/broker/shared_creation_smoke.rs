@@ -107,7 +107,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM model_call_permits")
         .fetch_one(&state.pool)
         .await?;
-    let org_goal = json!({"idea":"A shared organization outcome before any repository is selected","threadKind":"goal","operationId":"shared-organization-goal"});
+    let org_goal = json!({"idea":"A shared organization outcome before any repository is selected","operationId":"shared-organization-goal"});
     let (status, organization_goal) = native(
         state,
         org,
@@ -135,7 +135,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     .await?;
     assert_eq!(status, StatusCode::OK);
     let project_id = c::id(&project, "id")?;
-    let goal = json!({"idea":"A project outcome","threadKind":"goal","projectId":project_id,"operationId":"shared-project-goal"});
+    let goal = json!({"idea":"A project outcome","projectId":project_id,"operationId":"shared-project-goal"});
     let (status, goal) = native(
         state,
         org,
@@ -149,14 +149,14 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     assert_eq!(
         status,
         StatusCode::OK,
-        "exact newly created project must support goal creation: {goal}"
+        "exact newly created project must support thread creation: {goal}"
     );
     let goal_id = c::id(&goal, "id")?;
-    let (status,initiative)=native(state,org,actor,conversation,"shared-creation-native","workspace.create_thread",json!({"idea":"An initiative implementing the outcome","threadKind":"initiative","projectId":project_id,"parentThreadIds":[goal_id],"operationId":"shared-project-initiative"})).await?;
+    let (status,initiative)=native(state,org,actor,conversation,"shared-creation-native","workspace.create_thread",json!({"idea":"An initiative implementing the outcome","projectId":project_id,"operationId":"shared-project-initiative"})).await?;
     assert_eq!(status, StatusCode::OK);
     let initiative_id = c::id(&initiative, "id")?;
 
-    let work = json!({"idea":"Linked preparation work","threadKind":"work","projectId":project_id,"parentThreadIds":[initiative_id],"operationId":"shared-project-work"});
+    let work = json!({"idea":"Linked preparation work","projectId":project_id,"operationId":"shared-project-work"});
     let (status, created) = native(
         state,
         org,
@@ -170,7 +170,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     assert_eq!(
         status,
         StatusCode::OK,
-        "same owning project must support linked work: {created}"
+        "same owning project must support more threads: {created}"
     );
     let work_id = c::id(&created, "id")?;
     let (status, replayed) = native(
@@ -328,7 +328,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     .bind(scoped)
     .execute(&state.pool)
     .await?;
-    let (status,_)=native(state,org,actor,scoped,"shared-thread-native","workspace.create_thread",json!({"idea":"Do not switch a thread-scoped execution into a different project","threadKind":"work","projectId":project_id,"operationId":"shared-forbidden-project-switch"})).await?;
+    let (status,_)=native(state,org,actor,scoped,"shared-thread-native","workspace.create_thread",json!({"idea":"Do not switch a thread-scoped execution into a different project","projectId":project_id,"operationId":"shared-forbidden-project-switch"})).await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(

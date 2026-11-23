@@ -3970,8 +3970,10 @@ async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (api_thread, conversation) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(api_thread).bind(in_api.org_id).bind(api).bind(in_api.actor_id).bind(conversation).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','API work','Contract')")
-        .bind(api_thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'API work','Contract')")
+        .bind(api_thread)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(in_api.org_id).bind(api_thread).bind(api).bind(in_api.actor_id).bind(api_thread.to_string()).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
@@ -4983,7 +4985,7 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         // workspace/mod.rs:238 checks create on this project, not on the future thread.
         let thread = crate::workspace::create_thread_as(&state, actor, crate::workspace::CreateThread {
             org_id: org, project_id: Some(project), idea: "Day-one contribution".into(),
-            thread_kind: "work".into(), parent_thread_ids: vec![], operation_id: "day-one-thread".into(),
+            operation_id: "day-one-thread".into(),
             attachment_ids: vec![],
         }).await?;
         let thread: uuid::Uuid = serde_json::from_value(thread["id"].clone())?;

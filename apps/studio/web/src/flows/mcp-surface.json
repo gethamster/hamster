@@ -10598,6 +10598,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D38": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio lists every thread the same way: no type, no type filter or grouping, and thread reads carry no type or parent threads.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-thread-is-a-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {
