@@ -15,12 +15,42 @@ import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs'
 const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const changeHref = (projectId, id) => projectId ? `#releases?${new URLSearchParams({ project: projectId, change: id })}` : null;
 
-/** The conversation with Chief that opened the thread. */
+/** Text compared as a reader would: case, spacing and a closing full stop do not count. */
+const plain = text => String(text ?? '').trim().replace(/\s+/g, ' ').replace(/[.。]$/, '').toLowerCase();
+
+/**
+ * The line Chief posts as the member when it opens a thread (`delegate-thread:<op>`), when it
+ * is the thread's first message: `restatesTitle` when it says no more than the thread's title.
+ * Null when the thread opened with a message a person wrote.
+ */
+export function openingMessage(thread) {
+  const first = thread?.messages?.[0];
+  if (!first || !String(first.operationId ?? '').startsWith('delegate-thread:')) return null;
+  return { id: first.id, text: first.text, restatesTitle: plain(first.text) === plain(thread.title) };
+}
+
+/**
+ * The messages the timeline shows: without Chief's opening line when it restates the title, or
+ * when the start line below already carries what it says.
+ */
+export function shownMessages(thread, messages) {
+  const opening = openingMessage(thread);
+  if (!opening || (!opening.restatesTitle && !startsFromChief(thread))) return messages;
+  return messages.filter(message => message.id !== opening.id);
+}
+
+const startsFromChief = thread => Boolean(thread?.origin && valid(thread.origin.at));
+
+/** The conversation with Chief that opened the thread, with Chief's opening line when it says more than the title. */
 function origin(thread) {
   const start = thread.origin;
-  if (!start || !valid(start.at)) return [];
+  if (!startsFromChief(thread)) return [];
   const by = start.by ? `${start.by}'s conversation with Chief` : 'a conversation with Chief';
-  return [{ key: 'origin', kind: 'origin', at: start.at, text: `Started from ${by}`, conversationId: start.conversationId ?? null }];
+  const opening = openingMessage(thread);
+  return [{
+    key: 'origin', kind: 'origin', at: start.at, text: `Started from ${by}`, conversationId: start.conversationId ?? null,
+    opening: opening && !opening.restatesTitle ? opening.text : null,
+  }];
 }
 
 /** Each local session that joined the thread. */
@@ -105,8 +135,11 @@ function knowledge(thread) {
     const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
     const verb = type === 'decision' || proposal ? 'proposed' : 'published';
     return [
-      ...line('on', artifact.at, said(artifact.attachedBy, verb, kindWithArticle(type))),
+      // Dated by the document's own first publication; a document put on the thread later also
+      // says so, quietly, at that time.
+      ...line('on', artifact.publishedAt ?? artifact.at, said(artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy, verb, kindWithArticle(type))),
       ...line('accepted', artifact.acceptedAt ?? proposal?.acceptedAt, accepted(artifact.acceptedBy ?? proposal?.acceptedBy, type)),
+      ...(addedLater(artifact) ? line('added', artifact.attachedAt, said(artifact.attachedBy, 'added', `the ${type} to this thread`)).map(event => ({ ...event, quiet: true })) : []),
     ];
   });
   const brought = proposals.filter(proposal => !shown.has(proposal.fileId)).flatMap(proposal => {
@@ -125,6 +158,12 @@ function knowledge(thread) {
 /** "Max published a lesson", or "Published a lesson" without a name. */
 function said(by, verb, what) {
   return by ? `${by} ${verb} ${what}` : `${kindLabel(verb)} ${what}`;
+}
+
+/** Whether a document was put on the thread more than a minute after it was first published. */
+function addedLater(artifact) {
+  return valid(artifact.attachedAt) && valid(artifact.publishedAt)
+    && Date.parse(artifact.attachedAt) - Date.parse(artifact.publishedAt) > 60_000;
 }
 
 /** "Max accepted the decision", or "Decision accepted" without a name. */

@@ -9,6 +9,8 @@
   line-height: var(--text-body--line-height);
 }
 .timeline-event-icon { flex-shrink: 0; margin-top: 2px; }
+/* A quiet line (a document put on the thread after it was published) reads in meta type. */
+.timeline-event[data-quiet="true"] { margin-top: calc(-1 * var(--space-1)); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 .timeline-event-body { display: grid; flex: 1; gap: var(--space-2); min-width: 0; }
 .timeline-event-line { margin: 0; overflow-wrap: anywhere; }
 .timeline-event-line a,

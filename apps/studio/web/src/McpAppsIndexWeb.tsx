@@ -46,7 +46,7 @@ import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, type MediaCardModel } from "./media-card.mjs";
-import { timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 
@@ -79,7 +79,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
    * Who is involved, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
-    const messages = thread.messages ?? [];
+    const messages = shownMessages(thread, thread.messages ?? []);
     const placed = timelinePlacements(messages, timelineEvents(thread));
     const media = mediaCards(messages, thread.media, referencedMedia(messages));
     const at = (index: number) => [
