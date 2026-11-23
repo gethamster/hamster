@@ -23,6 +23,30 @@ fn alias(reference: &str, claims: &serde_json::Value) -> Result<String> {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?)
     ))
 }
+/// Cursor's agent backend offers only HTTP/2, and the thread proxy that substitutes the
+/// credential placeholder speaks HTTP/1.1: the TLS handshake fails with "no application
+/// protocol". Cursor's own proxy setting moves the agent stream to HTTP/1.1. The file is
+/// merged, never replaced, because Cursor writes its sign-in and privacy cache there.
+fn cursor_http1(home: &std::path::Path) -> Result<()> {
+    let dir = home.join(".cursor");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("cli-config.json");
+    let mut config = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| {
+            // Cursor's defaults (cursor-agent 2026.11): a partial file fails its schema.
+            json!({"version":1,"editor":{"vimMode":false},"hasChangedDefaultModel":false,
+                "permissions":{"allow":["Shell(ls)"],"deny":[]},"approvalMode":"allowlist",
+                "sandbox":{"mode":"disabled","networkAccess":"user_config_with_defaults"},
+                "attribution":{"attributeCommitsToAgent":true,"attributePRsToAgent":true}})
+        });
+    config["network"] = json!({"useHttp1ForAgent": true});
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    Ok(())
+}
+
 pub fn main(args: &[String]) -> Result<()> {
     let harness = args.first().context("Missing coding provider")?;
     let mut command = match harness.as_str() {
@@ -53,6 +77,9 @@ pub fn main(args: &[String]) -> Result<()> {
             let reference = std::env::var("CURSOR_AUTH_TOKEN")
                 .context("Connect a Cursor provider in Settings")?;
             let token = alias(&reference, &json!({"exp":4102444800_i64}))?;
+            cursor_http1(&std::path::PathBuf::from(
+                std::env::var_os("HOME").context("HOME is required")?,
+            ))?;
             let mut command = std::process::Command::new("/usr/local/bin/cursor-agent");
             command.env("CURSOR_AUTH_TOKEN", token);
             command
@@ -66,6 +93,19 @@ pub fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cursor_config_moves_the_agent_to_http1_and_keeps_cursor_keys() {
+        let home = tempfile::tempdir().unwrap();
+        cursor_http1(home.path()).unwrap();
+        let path = home.path().join(".cursor/cli-config.json");
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(read()["network"]["useHttp1ForAgent"], true);
+        assert_eq!(read()["version"], 1);
+        std::fs::write(&path, br#"{"version":1,"authInfo":{"email":"a@b"},"network":{"useHttp1ForAgent":false}}"#).unwrap();
+        cursor_http1(home.path()).unwrap();
+        assert_eq!(read()["authInfo"]["email"], "a@b");
+        assert_eq!(read()["network"]["useHttp1ForAgent"], true);
+    }
     #[test]
     fn jwt_envelope_contains_only_public_claims_and_gateway_reference() {
         let token = alias(
