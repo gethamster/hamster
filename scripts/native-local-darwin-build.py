@@ -73,6 +73,21 @@ def environment(cache, jobs):
             'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0'}
 
 
+ADAM = 'https://github.com/gethamster/adam.git'
+
+
+def adam_source(work, sources):
+    """Serve the private Adam SDK, which Studio links, from the `sdk` source input bundle.
+    Without a supplied bundle (a developer build) Cargo fetches it with local credentials."""
+    bundle = sources / 'sdk.bundle' if sources is not None else None
+    if bundle is None or not bundle.is_file():
+        return {}
+    mirror = work / 'adam.git'
+    subprocess.run(['git', 'clone', '--quiet', '--mirror', str(bundle), str(mirror)], check=True)
+    return {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': f'url.{mirror.as_uri()}.insteadOf',
+            'GIT_CONFIG_VALUE_0': ADAM, 'CARGO_NET_GIT_FETCH_WITH_CLI': 'true'}
+
+
 def execute(command, cwd, env, log):
     with log.open('xb') as output:
         os.chmod(log, 0o600)
@@ -302,6 +317,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
     env = environment(cache, jobs)
     if component == 'studio':
         env['GIT_SHA'] = commit
+        env.update(adam_source(work, preparation_sources))
     tool_commands = {'python':[python,'--version']}
     if component in ('studio', 'system-helper', 'agent', 'releases'): tool_commands['rustc'] = ['rustc','--version']
     if component == 'signals': tool_commands['go'] = ['go','version']
