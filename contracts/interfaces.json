@@ -43,6 +43,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "model-decisions": {
+      "summary": "Studio sends decision-model calls (TypeSafe Jev, pinned models) to the model broker with its broker authority (/sessions/typesafe); the broker adds the platform TypeSafe key. 503 not_configured when the broker has no key.",
+      "provider": "model-broker",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "openshell-gateway": {
       "summary": "Sandbox access forwards admitted calls to the OpenShell gateway (gRPC openshell.v1.OpenShell). OpenShell declares what it serves in its own repository.",
       "provider": "openshell",

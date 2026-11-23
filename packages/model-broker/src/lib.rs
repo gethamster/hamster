@@ -4,6 +4,7 @@ mod billing;
 mod completions;
 mod config;
 mod contract;
+mod decisions;
 mod google;
 mod identity;
 mod outbox;
