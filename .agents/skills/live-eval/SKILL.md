@@ -165,8 +165,8 @@ client's own UI.
 
 **Captures go on the eval's thread as media.** A screenshot or short recording cited
 in a report or a journey's `observed` note goes on the thread of the work under test (the
-local-dev-workflow work file's `thread:`) on the team's instance, through your own
-connection to it, as that skill's [media steps](../local-dev-workflow/references/media.md#as-you-go)
+hamster-oss work file's `thread:`) on the team's instance, through your own
+connection to it, as that skill's [media steps](../../../apps/studio/agent-kit/skills/hamster-oss/references/media.md#as-you-go)
 say: `create media?key=<key>&type=…&size=…&sha256=…&target=thread:<threadId>` with a
 caption, then `curl --fail --upload-file`. Cite it by its media link,
 `<instance origin>/api/v1/media/<mediaId>`, which opens for anyone signed in who can read
