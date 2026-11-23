@@ -199,6 +199,9 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
         match sweep_grant(state, grant, group, now).await {
             Ok(outgoing) => {
                 for event in outgoing {
+                    if let Err(error) = crate::chat::worker::post_bridge_event(state, &event.body).await {
+                        tracing::warn!(%error, "origin thread did not get the bridge event");
+                    }
                     tokio::spawn(deliver(state.pool.clone(), sender.clone(), event));
                 }
             }

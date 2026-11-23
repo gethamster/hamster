@@ -43,12 +43,8 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
-            let step = state.clone();
-            match tokio::spawn(async move { next_delivery(&step).await }).await {
-                Ok(Ok(found)) => busy |= found,
-                Ok(Err(error)) => tracing::warn!(%error, "chat delivery check pending"),
-                Err(error) => tracing::error!(%error, "chat delivery check stopped"),
-            }
+            // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
+            // polling the thread. The Discovery answer above is still this worker's.
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 if let Err(error) = prune(&state).await {
@@ -228,7 +224,7 @@ async fn act(
     // A reply while a delivery question is open answers that question, rather than starting
     // another ask. The delivery decides whether the answer can be taken.
     if let Some(row) = sqlx::query(
-        "SELECT delivery_id, open_question FROM chat_deliveries WHERE install_id=$1 AND conversation_id=$2 AND slack_thread_id=$3 AND open_question IS NOT NULL",
+        "SELECT resource_id AS delivery_id, open_question FROM intelligence_channel_threads WHERE connection_id=$1 AND origin_channel=$2 AND origin_thread=$3 AND open_question IS NOT NULL",
     )
     .bind(install.id)
     .bind(&message.conversation)
@@ -252,7 +248,7 @@ async fn act(
         .await
         {
             Ok(_) => {
-                sqlx::query("UPDATE chat_deliveries SET open_question=NULL WHERE install_id=$1 AND delivery_id=$2 AND open_question=$3")
+                sqlx::query("UPDATE intelligence_channel_threads SET open_question=NULL WHERE connection_id=$1 AND resource_id=$2 AND open_question=$3")
                     .bind(install.id)
                     .bind(delivery)
                     .bind(question)
@@ -637,9 +633,10 @@ fn answer(result: &Value) -> String {
     text
 }
 
-/// Records each delivery the ask started, tied to the Slack thread, so a later phase change
-/// can be posted there. The phase already on the thread is the baseline: the answer itself
-/// says the delivery started.
+/// Records the Slack thread that started the ask as the origin of the delivery it started.
+/// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
+/// `<channel>:<thread>`). A second delivery in that same thread keeps the first origin.
+/// The phase already on the thread is the baseline: the answer itself says it started.
 async fn remember_deliveries(
     state: &AppState,
     ask: &Ask,
@@ -656,7 +653,6 @@ async fn remember_deliveries(
         else {
             continue;
         };
-        let url = thread["studioUrl"].as_str().or(thread["url"].as_str());
         let current = sqlx::query(
             "SELECT phase, revision FROM workspace_threads WHERE id=$1",
         )
@@ -670,148 +666,109 @@ async fn remember_deliveries(
                 row.get::<i32, _>("revision")
             )
         });
+        // The install id is the channel connection. The member who asked is the audience
+        // this row records; a missing resource is not an origin yet, so the answer still posts.
         sqlx::query(
-            "INSERT INTO chat_deliveries(install_id,conversation_id,slack_thread_id,delivery_id,link_id,studio_url,last_notice,next_check_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '15 seconds') ON CONFLICT DO NOTHING",
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
         )
         .bind(ask.install)
         .bind(&ask.conversation)
         .bind(&ask.thread)
         .bind(delivery)
+        .bind(noticed.as_deref())
         .bind(link)
-        .bind(url)
-        .bind(noticed)
         .execute(&state.pool)
         .await?;
     }
     Ok(())
 }
 
-/// Posts one phase change for a delivery the ask started. Returns whether one was due.
-async fn next_delivery(state: &AppState) -> AppResult<bool> {
-    let Some(row) = sqlx::query(
-        "UPDATE chat_deliveries SET next_check_at=now()+interval '15 seconds' WHERE (install_id,delivery_id)=(SELECT install_id,delivery_id FROM chat_deliveries WHERE next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,slack_thread_id,delivery_id,studio_url,last_notice,open_question,outcome",
-    )
-    .fetch_optional(&state.pool)
-    .await?
-    else {
-        return Ok(false);
-    };
-    let install_id: Uuid = row.get("install_id");
-    let delivery: Uuid = row.get("delivery_id");
-    let Some(install) = install(state, install_id).await? else {
-        return Ok(true);
-    };
-    let current = sqlx::query("SELECT title, phase, revision FROM workspace_threads WHERE id=$1")
-        .bind(delivery)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some(current) = current else {
-        sqlx::query("UPDATE chat_deliveries SET next_check_at=now()+interval '60 seconds' WHERE install_id=$1 AND delivery_id=$2")
-            .bind(install_id)
-            .bind(delivery)
-            .execute(&state.pool)
-            .await?;
-        return Ok(true);
-    };
-    let phase: String = current.get("phase");
-    let revision: i32 = current.get("revision");
-    let signature = format!("{phase}:{revision}");
-    let previous: Option<String> = row.get("last_notice");
-    let title: String = current.get("title");
-    let url: Option<String> = row.get("studio_url");
-    let conversation: String = row.get("conversation_id");
-    let thread: String = row.get("slack_thread_id");
-    let link = url.as_deref().unwrap_or("");
-    if previous.as_deref() != Some(signature.as_str()) {
-        install
-            .provider
-            .post(&install, &conversation, Some(&thread), &phase_notice(&title, &phase, link))
-            .await?;
-        sqlx::query("UPDATE chat_deliveries SET last_notice=$3 WHERE install_id=$1 AND delivery_id=$2")
-            .bind(install_id)
-            .bind(delivery)
-            .bind(&signature)
-            .execute(&state.pool)
-            .await?;
+/// Posts one `thread.updated` event into the Slack thread that started that delivery.
+/// Noise is only `progress` (a running thread reports it at most every 30 seconds) and any
+/// event that is not `thread.updated`. Started, ready, question, answered, blocked, completed,
+/// failed, stopped, available, submitted, approved, merged, and held are posts. The same
+/// change is posted once, even when several subscriptions see it.
+pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
+    let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let change = event["data"]["change"].as_str().unwrap_or("");
+    if !bridge_notice(event["name"].as_str().unwrap_or(""), change) {
+        return Ok(());
     }
-    let pending = sqlx::query(
-        "SELECT id, question FROM team_questions WHERE thread_id=$1 AND answer IS NULL ORDER BY id LIMIT 1",
+    let Some(delivery) = event["data"]["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(());
+    };
+    let key = bridge_key(change, &event["data"]);
+    let rows = sqlx::query(
+        "SELECT connection_id AS install_id, origin_channel AS conversation_id, origin_thread AS slack_thread_id FROM intelligence_channel_threads WHERE resource_id=$1 AND last_notice IS DISTINCT FROM $2 AND origin_channel IS NOT NULL AND origin_thread IS NOT NULL",
     )
     .bind(delivery)
-    .fetch_optional(&state.pool)
+    .bind(&key)
+    .fetch_all(&state.pool)
     .await?;
-    let open: Option<Uuid> = row.get("open_question");
-    match pending {
-        Some(pending) => {
-            let id: Uuid = pending.get("id");
-            if open != Some(id) {
-                let question: String = pending.get("question");
-                install
-                    .provider
-                    .post(
-                        &install,
-                        &conversation,
-                        Some(&thread),
-                        &delivery_question(&question, link),
-                    )
-                    .await?;
-                sqlx::query("UPDATE chat_deliveries SET open_question=$3 WHERE install_id=$1 AND delivery_id=$2")
-                    .bind(install_id)
-                    .bind(delivery)
-                    .bind(id)
-                    .execute(&state.pool)
-                    .await?;
-            }
-        }
-        None if open.is_some() => {
-            sqlx::query("UPDATE chat_deliveries SET open_question=NULL WHERE install_id=$1 AND delivery_id=$2")
+    let summary = event["data"]["summary"]
+        .as_str()
+        .unwrap_or("A delivery changed.");
+    for row in rows {
+        let install_id: Uuid = row.get("install_id");
+        let Some(install) = install(state, install_id).await? else {
+            continue;
+        };
+        let conversation: String = row.get("conversation_id");
+        let thread: String = row.get("slack_thread_id");
+        install
+            .provider
+            .post(&install, &conversation, Some(&thread), summary)
+            .await?;
+        sqlx::query(
+            "UPDATE intelligence_channel_threads SET last_notice=$3 WHERE connection_id=$1 AND resource_id=$2",
+        )
+        .bind(install_id)
+        .bind(delivery)
+        .bind(&key)
+        .execute(&state.pool)
+        .await?;
+        if change == "question" {
+            if let Some(id) = event["data"]["questions"]
+                .as_array()
+                .and_then(|questions| questions.first())
+                .and_then(|question| question["id"].as_str())
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                sqlx::query(
+                    "UPDATE intelligence_channel_threads SET open_question=$3 WHERE connection_id=$1 AND resource_id=$2",
+                )
                 .bind(install_id)
                 .bind(delivery)
+                .bind(id)
                 .execute(&state.pool)
                 .await?;
+            }
         }
-        None => {}
     }
-    let work: Option<String> = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
-        .bind(delivery)
-        .fetch_optional(&state.pool)
-        .await?;
-    let submission = sqlx::query(
-        "SELECT id, state, head_sha, merge_sha FROM source_submissions WHERE thread_id=$1 ORDER BY updated_at DESC LIMIT 1",
-    )
-    .bind(delivery)
-    .fetch_optional(&state.pool)
-    .await?;
-    let recorded = submission.as_ref().map(|row| Submission {
-        id: row.get("id"),
-        state: row.get("state"),
-        head_sha: row.get("head_sha"),
-        merge_sha: row.get("merge_sha"),
-    });
-    let previous: Option<String> = row.get("outcome");
-    let mut posted = previous.unwrap_or_default();
-    for (key, text) in delivery_outcomes(&posted, work.as_deref(), recorded.as_ref()) {
-        let mut message = text;
-        if !link.is_empty() {
-            message.push(' ');
-            message.push_str(link);
-        }
-        install
-            .provider
-            .post(&install, &conversation, Some(&thread), &message)
-            .await?;
-        posted = remember(&posted, &key);
-        sqlx::query("UPDATE chat_deliveries SET outcome=$3 WHERE install_id=$1 AND delivery_id=$2")
-            .bind(install_id)
-            .bind(delivery)
-            .bind(&posted)
-            .execute(&state.pool)
-            .await?;
-    }
-    Ok(true)
+    Ok(())
+}
+
+/// Whether a bridge event is posted into the origin thread. Only progress is withheld.
+fn bridge_notice(name: &str, change: &str) -> bool {
+    name == "thread.updated" && !change.is_empty() && change != "progress"
+}
+
+/// One post per change, shared by every subscription that observes it.
+fn bridge_key(change: &str, data: &Value) -> String {
+    let source = data["sourceChange"]["id"].as_str().unwrap_or("");
+    let question = data["questions"]
+        .as_array()
+        .and_then(|questions| questions.first())
+        .and_then(|question| question["id"].as_str())
+        .unwrap_or("");
+    format!("{change}:{source}:{question}")
 }
 
 /// The latest change recorded for a delivery, from `source_submissions`.
+#[cfg(test)]
 struct Submission {
     id: Uuid,
     state: String,
@@ -823,6 +780,7 @@ struct Submission {
 /// A submitted change is still reported when the delivery has also failed or the change is
 /// merged. A rejected change is reported on its own. A merge is not also called a rejection.
 /// Each key is posted once; a later check does not repeat it.
+#[cfg(test)]
 fn delivery_outcomes(
     posted: &str,
     work: Option<&str>,
@@ -869,6 +827,7 @@ fn delivery_outcomes(
 }
 
 /// The outcome record after `key` is posted. A failure and a recovery replace each other.
+#[cfg(test)]
 fn remember(posted: &str, key: &str) -> String {
     let drop: &[&str] = if key == "failed" || key == "running" {
         &["failed", "running"]
@@ -884,6 +843,7 @@ fn remember(posted: &str, key: &str) -> String {
 }
 
 /// One Slack message for an open delivery question. A reply in the thread is the answer.
+#[cfg(test)]
 fn delivery_question(question: &str, url: &str) -> String {
     let mut text = format!(
         "The delivery has a question for you. Reply in this thread to answer it.\n• {question}"
@@ -896,6 +856,7 @@ fn delivery_question(question: &str, url: &str) -> String {
 }
 
 /// One Slack line for a delivery phase change. `url` may be empty.
+#[cfg(test)]
 fn phase_notice(title: &str, phase: &str, url: &str) -> String {
     let name = match title.trim() {
         "" => "Delivery",
@@ -934,6 +895,26 @@ fn questions(result: &Value, origin: &str) -> String {
 
 #[cfg(test)]
 pub(in crate::chat) mod tests {
+    use super::{bridge_key, bridge_notice};
+
+    #[test]
+    fn progress_is_not_a_slack_post() {
+        assert!(!bridge_notice("thread.updated", "progress"));
+        assert!(bridge_notice("thread.updated", "submitted"));
+        assert!(bridge_notice("thread.updated", "question"));
+        assert!(bridge_notice("thread.updated", "answered"));
+        assert!(bridge_notice("thread.updated", "failed"));
+        assert!(!bridge_notice("decision.requested", "submitted"));
+    }
+
+    #[test]
+    fn one_subscription_does_not_post_the_same_change_twice() {
+        let data = json!({"sourceChange": {"id": "c1"}, "questions": [{"id": "q1"}]});
+        assert_eq!(bridge_key("submitted", &data), bridge_key("submitted", &data));
+        assert_ne!(bridge_key("submitted", &data), bridge_key("approved", &data));
+    }
+
+
     use serde_json::json;
     use sqlx::Row;
     use uuid::Uuid;
