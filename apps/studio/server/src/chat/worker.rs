@@ -43,6 +43,8 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
+            // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
+            // polling the thread. The Discovery answer above is still this worker's.
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 if let Err(error) = prune(&state).await {
@@ -217,6 +219,52 @@ async fn act(
             "Write your question in the message, and I will ask your team's agent.",
         )
         .await?;
+        return Ok(true);
+    }
+    // A reply while a delivery question is open answers that question, rather than starting
+    // another ask. The delivery decides whether the answer can be taken.
+    if let Some(row) = sqlx::query(
+        "SELECT resource_id AS delivery_id, open_question FROM intelligence_channel_threads WHERE connection_id=$1 AND origin_channel=$2 AND origin_thread=$3 AND open_question IS NOT NULL",
+    )
+    .bind(install.id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        let delivery: Uuid = row.get("delivery_id");
+        let question: Uuid = row.get("open_question");
+        match run(
+            state,
+            &grant,
+            "team.answer",
+            json!({
+                "threadId": delivery,
+                "questionId": question,
+                "operationId": format!("chat:{event_id}"),
+                "answer": message.text,
+            }),
+        )
+        .await
+        {
+            Ok(_) => {
+                sqlx::query("UPDATE intelligence_channel_threads SET open_question=NULL WHERE connection_id=$1 AND resource_id=$2 AND open_question=$3")
+                    .bind(install.id)
+                    .bind(delivery)
+                    .bind(question)
+                    .execute(&state.pool)
+                    .await?;
+                say(&install, &message, "I passed your answer to the delivery.").await?;
+            }
+            Err(error) => {
+                say(
+                    &install,
+                    &message,
+                    &format!("I could not pass that answer to the delivery. {error}"),
+                )
+                .await?;
+            }
+        }
         return Ok(true);
     }
     // The provider's event id makes a retried event reuse the same ask.
@@ -450,10 +498,12 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
     };
     match result["status"].as_str() {
         Some("completed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
             ask.post_once(state, &install, ask.state, "answered", &answer(&result))
                 .await?
         }
         Some("failed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
             let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
             ask.post_once(state, &install, ask.state, "failed",
                 &format!("The agent could not finish this ask. {reason} Reply in this thread to continue it.")).await?;
@@ -576,11 +626,288 @@ fn answer(result: &Value) -> String {
         .unwrap_or("The agent finished without a reply.")
         .to_owned();
     for thread in result["startedThreads"].as_array().into_iter().flatten() {
-        if let Some(url) = thread["url"].as_str() {
+        if let Some(url) = thread["studioUrl"].as_str().or(thread["url"].as_str()) {
             text.push_str(&format!("\n• Delivery started: {url}"));
         }
     }
     text
+}
+
+/// Records the Slack thread that started the ask as the origin of the delivery it started.
+/// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
+/// `<channel>:<thread>`). A second delivery in that same thread keeps the first origin.
+/// The phase already on the thread is the baseline: the answer itself says it started.
+async fn remember_deliveries(
+    state: &AppState,
+    ask: &Ask,
+    link: Uuid,
+    result: &Value,
+) -> AppResult<()> {
+    let Some(threads) = result["startedThreads"].as_array() else {
+        return Ok(());
+    };
+    for thread in threads {
+        let Some(delivery) = thread["threadId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
+            .bind(delivery)
+            .fetch_optional(&state.pool)
+            .await?;
+        let noticed = current.map(|row| {
+            format!(
+                "{}:{}",
+                row.get::<String, _>("phase"),
+                row.get::<i32, _>("revision")
+            )
+        });
+        // The install id is the channel connection. The member who asked is the audience
+        // this row records; a missing resource is not an origin yet, so the answer still posts.
+        sqlx::query(
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
+        )
+        .bind(ask.install)
+        .bind(&ask.conversation)
+        .bind(&ask.thread)
+        .bind(delivery)
+        .bind(noticed.as_deref())
+        .bind(link)
+        .execute(&state.pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Posts one `thread.updated` event into the Slack thread that started that delivery.
+/// Noise is only `progress` (a running thread reports it at most every 30 seconds) and any
+/// event that is not `thread.updated`. Started, ready, question, answered, blocked, completed,
+/// failed, stopped, available, submitted, approved, merged, and held are posts. The same
+/// change is posted once, even when several subscriptions see it.
+pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
+    let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let change = event["data"]["change"].as_str().unwrap_or("");
+    if !bridge_notice(event["name"].as_str().unwrap_or(""), change) {
+        return Ok(());
+    }
+    let Some(delivery) = event["data"]["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(());
+    };
+    let key = bridge_key(change, &event["data"]);
+    let rows = sqlx::query(
+        "SELECT connection_id AS install_id, origin_channel AS conversation_id, origin_thread AS slack_thread_id FROM intelligence_channel_threads WHERE resource_id=$1 AND last_notice IS DISTINCT FROM $2 AND origin_channel IS NOT NULL AND origin_thread IS NOT NULL",
+    )
+    .bind(delivery)
+    .bind(&key)
+    .fetch_all(&state.pool)
+    .await?;
+    let summary = slack_notice(&event);
+    for row in rows {
+        let install_id: Uuid = row.get("install_id");
+        let Some(install) = install(state, install_id).await? else {
+            continue;
+        };
+        let conversation: String = row.get("conversation_id");
+        let thread: String = row.get("slack_thread_id");
+        install
+            .provider
+            .post(&install, &conversation, Some(&thread), &summary)
+            .await?;
+        sqlx::query(
+            "UPDATE intelligence_channel_threads SET last_notice=$3 WHERE connection_id=$1 AND resource_id=$2",
+        )
+        .bind(install_id)
+        .bind(delivery)
+        .bind(&key)
+        .execute(&state.pool)
+        .await?;
+        if change == "question" {
+            if let Some(id) = event["data"]["questions"]
+                .as_array()
+                .and_then(|questions| questions.first())
+                .and_then(|question| question["id"].as_str())
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                sqlx::query(
+                    "UPDATE intelligence_channel_threads SET open_question=$3 WHERE connection_id=$1 AND resource_id=$2",
+                )
+                .bind(install_id)
+                .bind(delivery)
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The Slack sentence for one bridge event. The shared summary says what happened.
+/// A submitted change also carries its full head commit, and a merged change its full
+/// merge commit, when that commit is not already in the sentence. The thread title is
+/// named when the summary does not already name it.
+fn slack_notice(event: &Value) -> String {
+    let data = &event["data"];
+    let mut text = data["summary"]
+        .as_str()
+        .unwrap_or("A delivery changed.")
+        .trim()
+        .to_owned();
+    let sha_field = match data["change"].as_str().unwrap_or("") {
+        "submitted" => "headSha",
+        "merged" => "mergeSha",
+        _ => "",
+    };
+    if let Some(sha) = data["sourceChange"][sha_field]
+        .as_str()
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty() && !text.contains(sha))
+    {
+        if !text.ends_with('.') {
+            text.push('.');
+        }
+        text.push_str(&format!(" Commit {sha}."));
+    }
+    if let Some(title) = data["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && !text.contains(title))
+    {
+        text = format!("On {title}: {text}");
+    }
+    text
+}
+
+/// Whether a bridge event is posted into the origin thread. Only progress is withheld.
+fn bridge_notice(name: &str, change: &str) -> bool {
+    name == "thread.updated" && !change.is_empty() && change != "progress"
+}
+
+/// One post per change, shared by every subscription that observes it.
+fn bridge_key(change: &str, data: &Value) -> String {
+    let source = data["sourceChange"]["id"].as_str().unwrap_or("");
+    let question = data["questions"]
+        .as_array()
+        .and_then(|questions| questions.first())
+        .and_then(|question| question["id"].as_str())
+        .unwrap_or("");
+    format!("{change}:{source}:{question}")
+}
+
+/// The latest change recorded for a delivery, from `source_submissions`.
+#[cfg(test)]
+struct Submission {
+    id: Uuid,
+    state: String,
+    head_sha: String,
+    merge_sha: Option<String>,
+}
+
+/// Notices not yet posted, in the order a person should read them.
+/// A submitted change is still reported when the delivery has also failed or the change is
+/// merged. A rejected change is reported on its own. A merge is not also called a rejection.
+/// Each key is posted once; a later check does not repeat it.
+#[cfg(test)]
+fn delivery_outcomes(
+    posted: &str,
+    work: Option<&str>,
+    submission: Option<&Submission>,
+) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    let mut push = |key: String, text: String| {
+        if !posted.split_whitespace().any(|item| item == key.as_str()) {
+            notices.push((key, text));
+        }
+    };
+    if let Some(submission) = submission {
+        let submitted = format!("submitted:{}", submission.id);
+        let merged = submission.merge_sha.is_some() || submission.state == "merged";
+        let rejected = submission.state == "rejected";
+        let waiting = submission.state == "pending" || submission.state == "approved";
+        if waiting || merged {
+            push(
+                submitted,
+                format!("A change was submitted: {}.", submission.head_sha),
+            );
+        }
+        if rejected && !merged {
+            push(
+                format!("rejected:{}", submission.id),
+                "The change was not accepted.".to_owned(),
+            );
+        }
+        if let Some(sha) = submission.merge_sha.as_deref() {
+            push(
+                format!("merged:{}", submission.id),
+                format!("The change is merged as {sha}."),
+            );
+        }
+    }
+    if work == Some("failed") {
+        push("failed".to_owned(), "The delivery failed.".to_owned());
+    } else if posted.split_whitespace().any(|item| item == "failed") {
+        // The failure was recorded, then the delivery left that state. Say so, and forget the
+        // failure, so a later failure is posted again instead of being treated as the old one.
+        push(
+            "running".to_owned(),
+            "The delivery is running again.".to_owned(),
+        );
+    }
+    notices
+}
+
+/// The outcome record after `key` is posted. A failure and a recovery replace each other.
+#[cfg(test)]
+fn remember(posted: &str, key: &str) -> String {
+    let drop: &[&str] = if key == "failed" || key == "running" {
+        &["failed", "running"]
+    } else {
+        &[]
+    };
+    let mut parts: Vec<&str> = posted
+        .split_whitespace()
+        .filter(|item| !drop.contains(item) && *item != key)
+        .collect();
+    parts.push(key);
+    parts.join(" ")
+}
+
+/// One Slack message for an open delivery question. A reply in the thread is the answer.
+#[cfg(test)]
+fn delivery_question(question: &str, url: &str) -> String {
+    let mut text = format!(
+        "The delivery has a question for you. Reply in this thread to answer it.\n• {question}"
+    );
+    if !url.is_empty() {
+        text.push('\n');
+        text.push_str(url);
+    }
+    text
+}
+
+/// One Slack line for a delivery phase change. `url` may be empty.
+#[cfg(test)]
+fn phase_notice(title: &str, phase: &str, url: &str) -> String {
+    let name = match title.trim() {
+        "" => "Delivery",
+        other => other,
+    };
+    let sentence = match phase {
+        "released" => format!("{name} is released."),
+        "review" => format!("{name} is in review."),
+        "building" => format!("{name} is building."),
+        "prototype" => format!("{name} has a prototype."),
+        other => format!("{name} is {other}."),
+    };
+    match url {
+        "" => sentence,
+        url => format!("{sentence} {url}"),
+    }
 }
 
 fn questions(result: &Value, origin: &str) -> String {
@@ -603,6 +930,68 @@ fn questions(result: &Value, origin: &str) -> String {
 
 #[cfg(test)]
 pub(in crate::chat) mod tests {
+    use super::{bridge_key, bridge_notice, slack_notice};
+
+    #[test]
+    fn progress_is_not_a_slack_post() {
+        assert!(!bridge_notice("thread.updated", "progress"));
+        assert!(bridge_notice("thread.updated", "submitted"));
+        assert!(bridge_notice("thread.updated", "question"));
+        assert!(bridge_notice("thread.updated", "answered"));
+        assert!(bridge_notice("thread.updated", "failed"));
+        assert!(!bridge_notice("decision.requested", "submitted"));
+    }
+
+    #[test]
+    fn a_submitted_or_merged_change_names_its_thread_and_full_commit() {
+        let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let submitted = slack_notice(&json!({
+            "data": {
+                "change": "submitted",
+                "title": "Login",
+                "summary": "A thread's change is awaiting approval.",
+                "sourceChange": {"headSha": head, "mergeSha": merge}
+            }
+        }));
+        assert!(submitted.starts_with("On Login: "), "{submitted}");
+        assert!(
+            submitted.contains(head) && !submitted.contains(merge),
+            "{submitted}"
+        );
+        let named = slack_notice(&json!({
+            "data": {
+                "change": "merged",
+                "title": "Login",
+                "summary": "“Login” was merged.",
+                "sourceChange": {"headSha": head, "mergeSha": merge}
+            }
+        }));
+        assert!(named.starts_with("“Login” was merged."), "{named}");
+        assert!(!named.contains("On Login:"), "{named}");
+        assert!(
+            named.contains(merge) && !named.contains(&format!("Commit {head}")),
+            "{named}"
+        );
+        let other = slack_notice(&json!({
+            "data": {"change": "failed", "summary": "A thread's delivery failed.", "sourceChange": {"headSha": head}}
+        }));
+        assert_eq!(other, "A thread's delivery failed.");
+    }
+
+    #[test]
+    fn one_subscription_does_not_post_the_same_change_twice() {
+        let data = json!({"sourceChange": {"id": "c1"}, "questions": [{"id": "q1"}]});
+        assert_eq!(
+            bridge_key("submitted", &data),
+            bridge_key("submitted", &data)
+        );
+        assert_ne!(
+            bridge_key("submitted", &data),
+            bridge_key("approved", &data)
+        );
+    }
+
     use serde_json::json;
     use sqlx::Row;
     use uuid::Uuid;
@@ -676,6 +1065,99 @@ pub(in crate::chat) mod tests {
             &json!({"result":{"text":"Done."},"startedThreads":[{"url":"https://x/t/1"}]}),
         );
         assert_eq!(text, "Done.\n• Delivery started: https://x/t/1");
+        let linked = super::answer(&json!({
+            "result": {"text": "Done."},
+            "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "studioUrl": "https://x/t/2"}]
+        }));
+        assert_eq!(linked, "Done.\n• Delivery started: https://x/t/2");
+        assert_eq!(
+            super::phase_notice("Billing", "building", "https://x/t/2"),
+            "Billing is building. https://x/t/2"
+        );
+        assert_eq!(
+            super::phase_notice("", "released", ""),
+            "Delivery is released."
+        );
+        assert_eq!(
+            super::delivery_outcomes("", Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        assert_eq!(
+            super::delivery_outcomes("failed", Some("ready"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery is running again.".to_owned()]
+        );
+        let recovered = super::remember("failed", "running");
+        assert_eq!(recovered, "running");
+        assert_eq!(
+            super::delivery_outcomes(&recovered, Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let submitted = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&submitted))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec![format!("A change was submitted: {head}.")]
+        );
+        let merged = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: Some(merge.into()),
+        };
+        let both = super::delivery_outcomes("", Some("failed"), Some(&merged));
+        assert_eq!(
+            both.iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                format!("A change was submitted: {head}."),
+                format!("The change is merged as {merge}."),
+                "The delivery failed.".to_owned()
+            ]
+        );
+        assert!(
+            super::delivery_outcomes(&both[0].0, Some("failed"), Some(&merged))
+                .iter()
+                .all(|(key, _)| key != &both[0].0),
+            "a notice already posted is not repeated"
+        );
+        let rejected = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "rejected".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&rejected))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The change was not accepted.".to_owned()]
+        );
+        let delivery_asked = super::delivery_question("Which file?", "https://x/t/2");
+        assert!(
+            delivery_asked.contains("Reply in this thread")
+                && delivery_asked.contains("• Which file?")
+        );
+        assert!(delivery_asked.ends_with("https://x/t/2"));
         let asked = super::questions(
             &json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}),
             "https://x/",
