@@ -37,6 +37,14 @@ const OPENROUTER_KEY_ENV: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
 /// The response header that names the call's billing receipt, so Studio can keep it with
 /// the decision.
 pub(crate) const EVENT_HEADER: &str = "x-billing-event-id";
+/// The request header that carries a team's own OpenRouter key. With it, the broker uses that
+/// key instead of the platform key; the team pays OpenRouter, so there is no credit check and
+/// no receipt.
+pub(crate) const TEAM_KEY_HEADER: &str = "x-openrouter-key";
+/// The request header that carries the call's attribution as a JSON object. It is a header, not
+/// a body field, so a broker from before attribution, which forwards the body as sent, never
+/// sends it upstream.
+pub(crate) const ATTRIBUTION_HEADER: &str = "x-decision-attribution";
 /// The response header that names the upstream that answered: `openrouter`.
 pub(crate) const UPSTREAM_HEADER: &str = "x-decision-upstream";
 
@@ -71,22 +79,44 @@ pub(crate) async fn relay(
     let Ok(tenant) = crate::sessions::tenant(broker, headers) else {
         return refuse(StatusCode::UNAUTHORIZED, "unauthorized");
     };
-    let Some(upstream) = upstream.filter(|u| {
-        (16..=512).contains(&u.key.len()) && u.key.bytes().all(|b| b.is_ascii_graphic())
-    }) else {
+    let usable =
+        |key: &str| (16..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
+    let team = match headers.get(TEAM_KEY_HEADER).map(|v| v.to_str()) {
+        None => None,
+        Some(Ok(key)) if usable(key) => Some(key),
+        Some(_) => return refuse(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    let endpoint = upstream.as_ref().map_or(OPENROUTER, |u| u.endpoint);
+    let upstream = match team {
+        Some(key) => Some(Upstream { endpoint, key }),
+        None => upstream.filter(|u| usable(u.key)),
+    };
+    let Some(upstream) = upstream else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_configured");
     };
-    let Some((request, attribution)) = (bytes.len() <= MAX_INPUT_BYTES)
-        .then(|| upstream_body(bytes))
-        .flatten()
-    else {
+    let attribution = match headers.get(ATTRIBUTION_HEADER).map(|v| v.to_str()) {
+        None => attribution(&Value::Null),
+        Some(Ok(text)) => serde_json::from_str(text)
+            .ok()
+            .as_ref()
+            .and_then(attribution),
+        Some(Err(_)) => None,
+    };
+    let (Some(request), Some(attribution)) = (
+        (bytes.len() <= MAX_INPUT_BYTES)
+            .then(|| upstream_body(bytes))
+            .flatten(),
+        attribution,
+    ) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let _capacity = match crate::proxy::throttle(&tenant).await {
         Ok(permit) => permit,
         Err(status) => return refuse(status, "rate_limited"),
     };
-    if let Err((status, error)) = gate(&tenant).await {
+    if team.is_none()
+        && let Err((status, error)) = gate(&tenant).await
+    {
         return refuse(status, error);
     }
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
@@ -122,6 +152,7 @@ pub(crate) async fn relay(
         return refuse(StatusCode::BAD_GATEWAY, "upstream_unavailable");
     };
     let event = match nanos(&body["usage"]) {
+        _ if team.is_some() => None,
         Some(nanos) if status.is_success() => charge(&tenant, nanos, attribution).await,
         None if status.is_success() => {
             tracing::warn!(tenant = %tenant.binding.id, "An answered decision call reported no usage; the call needs reconciliation");
@@ -158,11 +189,9 @@ async fn gate(tenant: &Tenant) -> Result<(), (StatusCode, &'static str)> {
 
 /// The request OpenRouter gets: only `model`, `state` and `questions` from the caller, the
 /// model as OpenRouter names it, and the broker's own routing (zero data retention, no
-/// fallback to another provider, which could be a language model). With it, the caller's
-/// `attribution` for the receipt, which never goes upstream. `None` when the body is not a
-/// JSON object naming a pinned model, with a state and questions, or its attribution is
-/// malformed.
-fn upstream_body(bytes: &[u8]) -> Option<(Value, Value)> {
+/// fallback to another provider, which could be a language model). `None` when the body is
+/// not a JSON object naming a pinned model, with a state and questions.
+fn upstream_body(bytes: &[u8]) -> Option<Value> {
     let value = serde_json::from_slice::<Value>(bytes).ok()?;
     let model = value["model"].as_str()?;
     let &(_, routed) = MODELS
@@ -171,21 +200,17 @@ fn upstream_body(bytes: &[u8]) -> Option<(Value, Value)> {
     if !value["state"].is_string() || !value["questions"].is_object() {
         return None;
     }
-    let attribution = attribution(&value["attribution"])?;
-    Some((
-        json!({
-            "model": routed,
-            "state": value["state"],
-            "questions": value["questions"],
-            "provider": {"zdr": true, "allow_fallbacks": false},
-        }),
-        attribution,
-    ))
+    Some(json!({
+        "model": routed,
+        "state": value["state"],
+        "questions": value["questions"],
+        "provider": {"zdr": true, "allow_fallbacks": false},
+    }))
 }
 
-/// The caller's tags for the receipt: `organization`, `project`, `channel` and `tier`, each a
-/// short string or absent. A Studio from before attribution sends none, so every tag is null.
-/// Any other key, or a tag that is not a short string, is malformed.
+/// The caller's tags for the receipt (the attribution header): `organization`, `project`, `channel` and `tier`, each a
+/// string of 1 to 512 bytes or absent. A Studio from before attribution sends none, so every tag is null.
+/// Any other key, or any other value, is malformed.
 fn attribution(value: &Value) -> Option<Value> {
     const TAGS: [&str; 4] = ["organization", "project", "channel", "tier"];
     let empty = serde_json::Map::new();
@@ -201,7 +226,7 @@ fn attribution(value: &Value) -> Option<Value> {
     for tag in TAGS {
         let tag_value = match &tags.get(tag) {
             None | Some(Value::Null) => Value::Null,
-            Some(Value::String(text)) if (1..=128).contains(&text.len()) => json!(text),
+            Some(Value::String(text)) if (1..=512).contains(&text.len()) => json!(text),
             Some(_) => return None,
         };
         out.insert(tag.into(), tag_value);
@@ -395,7 +420,23 @@ mod tests {
         body: &[u8],
         upstream: Option<Upstream<'_>>,
     ) -> (StatusCode, Option<String>, Value) {
-        let response = relay(&fixture.broker, &headers(token), body, upstream).await;
+        send(fixture, headers(token), body, upstream).await
+    }
+
+    /// As Studio calls: its authority and the call's attribution.
+    fn tagged(tags: &Value) -> HeaderMap {
+        let mut headers = headers("authority-only");
+        headers.insert(ATTRIBUTION_HEADER, tags.to_string().parse().unwrap());
+        headers
+    }
+
+    async fn send(
+        fixture: &crate::tests::Fixture,
+        headers: HeaderMap,
+        body: &[u8],
+        upstream: Option<Upstream<'_>>,
+    ) -> (StatusCode, Option<String>, Value) {
+        let response = relay(&fixture.broker, &headers, body, upstream).await;
         let status = response.status();
         if status.is_success() {
             assert!(response.headers().contains_key(UPSTREAM_HEADER));
@@ -444,13 +485,12 @@ mod tests {
         };
         // Studio's call carries its four tags; a Studio from before attribution sends none.
         let tags = json!({"organization":"org-1","project":"project-1","channel":"C1","tier":"ambient_engagement"});
-        let mut tagged: Value = serde_json::from_slice(&request("jev-1.14.0")).unwrap();
-        tagged["attribution"] = tags.clone();
-        for body in [
-            serde_json::to_vec(&tagged).unwrap(),
-            request("typesafe/jev-1.14"),
+        for (headers, model) in [
+            (tagged(&tags), "jev-1.14.0"),
+            (headers("authority-only"), "typesafe/jev-1.14"),
         ] {
-            let (status, event, body) = call(&fixture, "authority-only", &body, openrouter()).await;
+            let (status, event, body) =
+                send(&fixture, headers, &request(model), openrouter()).await;
             assert_eq!((status, &body), (StatusCode::OK, &answer()));
             assert!(event.is_some(), "the receipt is named");
         }
@@ -496,7 +536,7 @@ mod tests {
     }
 
     /// Cost is OpenRouter's `usage.cost`; without it, the input tokens at the catalog price.
-    /// Attribution is four short strings or nothing; anything else is refused before any call.
+    /// Attribution is four strings of 1 to 512 bytes or nothing; anything else is refused.
     #[test]
     fn cost_and_attribution() {
         assert_eq!(
@@ -506,13 +546,7 @@ mod tests {
         assert_eq!(nanos(&json!({"input_tokens":1460})), Some(61_320));
         assert_eq!(nanos(&json!({"cost":-1.0})), None);
         assert_eq!(nanos(&json!({})), None);
-        let body = |attribution: Value| {
-            let mut body: Value = serde_json::from_slice(&request("jev-1.14.0")).unwrap();
-            body["attribution"] = attribution;
-            upstream_body(&serde_json::to_vec(&body).unwrap())
-        };
-        let (sent, tags) = body(json!({"tier":"addressee"})).unwrap();
-        assert!(sent.get("attribution").is_none(), "tags never go upstream");
+        let tags = attribution(&json!({"tier":"addressee"})).unwrap();
         assert_eq!(tags["tier"], "addressee");
         assert!(tags["organization"].is_null());
         for bad in [
@@ -520,10 +554,78 @@ mod tests {
             json!({"user":"u1"}),
             json!({"channel":""}),
             json!({"channel":7}),
-            json!({"channel":"x".repeat(129)}),
+            json!({"channel":"x".repeat(513)}),
         ] {
-            assert!(body(bad.clone()).is_none(), "{bad}");
+            assert!(attribution(&bad).is_none(), "{bad}");
         }
+    }
+
+    /// Malformed attribution is refused before anything goes upstream or is charged.
+    #[tokio::test]
+    async fn malformed_attribution_never_reaches_openrouter() {
+        let fixture = crate::tests::Fixture::new().await;
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
+            .expect(0)
+            .mount(&upstream)
+            .await;
+        let endpoint = format!("{}/api/v1/systemone", upstream.uri());
+        let mut headers = headers("authority-only");
+        headers.insert(ATTRIBUTION_HEADER, "not json".parse().unwrap());
+        let upstream = Upstream {
+            endpoint: &endpoint,
+            key: KEY,
+        };
+        let (status, _, body) =
+            send(&fixture, headers, &request("jev-1.14.0"), Some(upstream)).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, json!({"error":"invalid_request"}))
+        );
+    }
+
+    /// A team's own OpenRouter key replaces the platform key, with no credit check and no
+    /// receipt: the team pays OpenRouter. A malformed team key is refused before any call.
+    #[tokio::test]
+    async fn a_team_key_is_used_instead_and_never_charged() {
+        let fixture = crate::tests::Fixture::new().await;
+        let (upstream, billing) = (MockServer::start().await, MockServer::start().await);
+        let directory = tempfile::tempdir().unwrap();
+        billed(&fixture, &billing, directory.path());
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/model-session"))
+            .respond_with(ResponseTemplate::new(409))
+            .expect(0)
+            .mount(&billing)
+            .await;
+        let team = "team-openrouter-key-0123456789";
+        Mock::given(method("POST"))
+            .and(path("/api/v1/systemone"))
+            .and(header("authorization", format!("Bearer {team}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let endpoint = format!("{}/api/v1/systemone", upstream.uri());
+        for (key, want) in [(team, StatusCode::OK), ("short", StatusCode::BAD_REQUEST)] {
+            let mut headers = headers("authority-only");
+            headers.insert(TEAM_KEY_HEADER, key.parse().unwrap());
+            let response = relay(
+                &fixture.broker,
+                &headers,
+                &request("jev-1.14.0"),
+                Some(Upstream {
+                    endpoint: &endpoint,
+                    key: KEY,
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), want);
+            assert!(response.headers().get(EVENT_HEADER).is_none());
+        }
+        assert!(pending(directory.path()).is_empty(), "nothing is charged");
+        billing.verify().await;
     }
 
     /// Credits are checked before every call, as for a Vertex session. An instance whose
@@ -745,15 +847,15 @@ mod tests {
         credits(&billing).await;
         let body = json!({"model":"jev-1.14.0",
             "state":"#eng: Alice: does anyone know why the Stripe webhook retries twice?",
-            "questions":{"rel":{"type":"noul","instructions":"Is the conversation about payments?","criteria":{"true":"It is about payments.","false":"It is not about payments."}}},
-            "attribution":{"organization":"live","project":"live","channel":"C-live","tier":"ambient_engagement"}});
+            "questions":{"rel":{"type":"noul","instructions":"Is the conversation about payments?","criteria":{"true":"It is about payments.","false":"It is not about payments."}}}});
+        let tags = json!({"organization":"live","project":"live","channel":"C-live","tier":"ambient_engagement"});
         let upstream = Upstream {
             endpoint: OPENROUTER,
             key: &key,
         };
-        let (status, event, answer) = call(
+        let (status, event, answer) = send(
             &fixture,
-            "authority-only",
+            tagged(&tags),
             &serde_json::to_vec(&body).unwrap(),
             Some(upstream),
         )

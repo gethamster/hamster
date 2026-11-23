@@ -152,10 +152,17 @@ pub fn error_message(body: &Value) -> &str {
         .unwrap_or("no message")
 }
 
-/// Asks the provider. `key` is the caller's credential; a broker route needs none. A broker
-/// call also carries `attribution` (organization, project, channel, tier), which the broker
-/// puts on the instance's billing receipt and never sends upstream. Errors carry the status
-/// and the provider's message, never the key or the URL.
+/// The header that carries a team's own OpenRouter key to the model broker.
+const TEAM_KEY_HEADER: &str = "x-openrouter-key";
+/// The header that carries a broker call's attribution. A header, so an older broker, which
+/// forwards the body as sent, never passes it upstream.
+const ATTRIBUTION_HEADER: &str = "x-decision-attribution";
+
+/// Asks the provider. `key` is the caller's credential. A broker route needs none; with one
+/// (the team's own OpenRouter key) the broker uses it instead of the platform key, and the call
+/// is not charged to the instance. A broker call also carries `attribution` (organization,
+/// project, channel, tier), which the broker puts on the instance's billing receipt and never
+/// sends upstream. Errors carry the status and the provider's message, never the key or the URL.
 pub async fn decide(
     provider: &dyn DecisionProvider,
     key: Option<&str>,
@@ -163,10 +170,7 @@ pub async fn decide(
     questions: &[Question],
     attribution: Value,
 ) -> Result<Decision, String> {
-    let mut request = provider.request(state, questions)?;
-    if matches!(request.route, Route::Broker { .. }) {
-        request.body["attribution"] = attribution;
-    }
+    let request = provider.request(state, questions)?;
     let builder = match request.route {
         Route::Direct { url, auth } => {
             let key = key
@@ -179,9 +183,17 @@ pub async fn decide(
                 Auth::Header(name) => builder.header(name, key),
             }
         }
-        Route::Broker { path } => crate::model_access::sessions::broker(path)
-            .map_err(|_| "not_configured: no broker authority")?
-            .timeout(TIMEOUT),
+        Route::Broker { path } => {
+            // ponytail: chat ids are ASCII; a non-ASCII tag fails the call (silence), not the bill.
+            let builder = crate::model_access::sessions::broker(path)
+                .map_err(|_| "not_configured: no broker authority")?
+                .timeout(TIMEOUT)
+                .header(ATTRIBUTION_HEADER, attribution.to_string());
+            match key.map(str::trim).filter(|k| !k.is_empty()) {
+                Some(key) => builder.header(TEAM_KEY_HEADER, key),
+                None => builder,
+            }
+        }
     };
     let response = builder
         .json(&request.body)

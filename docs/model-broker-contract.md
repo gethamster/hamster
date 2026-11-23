@@ -275,12 +275,18 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a
   moving alias, is `400 invalid_request`. The broker forwards only `model`, `state` and
   `questions`, with the model as OpenRouter names it.
-- The body may also carry `attribution`: `organization`, `project`, `channel` and `tier`,
-  each a string of 1 to 128 bytes or null. Studio sends the organization and project ids,
-  the chat channel and the tier (`addressee` or `ambient_engagement`). Any other key or
-  value is `400 invalid_request`. Attribution goes on the billing receipt only, never
-  upstream. A call without it is billed with null tags.
-- Credits: before anything goes upstream, the broker runs the same read-only check as a
+- Attribution: the request header `x-decision-attribution` carries a JSON object with
+  `organization`, `project`, `channel` and `tier`, each a string of 1 to 512 bytes or null.
+  Studio sends the organization and project ids, the chat channel and the tier (`addressee`
+  or `ambient_engagement`). Any other key or value is `400 invalid_request`. Attribution
+  goes on the billing receipt only, never upstream. It is a header so that a broker from
+  before attribution, which forwards the body as sent, never passes it on. A call without
+  it is billed with null tags.
+- A team's own key: the request header `x-openrouter-key` carries the team's OpenRouter key
+  (16 to 512 visible ASCII bytes, else `400 invalid_request`). The broker uses it instead of
+  the platform key, with no credit check and no receipt: the team pays OpenRouter. Studio
+  sends it when an organization stores a key for Jev.
+- Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
   Vertex session (`/api/internal/billing/model-session` for the tenant). No credits (a
   refusal) is `402 payment_required`. No billing authority, or one that does not answer,
   is `503 billing_unavailable`. Neither is sent upstream or charged; Studio treats both as
@@ -296,7 +302,7 @@ no tenant holds the platform key, and each call is billed to the calling instanc
 - It returns the upstream's status and JSON body, at most 256 KiB, with
   `cache-control: no-store` and `x-decision-upstream: openrouter`. OpenRouter's body
   carries `usage.cost` (USD).
-- Billing: after an answered call, the broker stores a receipt for the calling instance and
+- Billing: after an answered call on the platform key, the broker stores a receipt for the calling instance and
   returns its id in `x-billing-event-id`. The receipt is the billing authority's usage
   record: `resourceId` (the tenant id), `eventId` (a new UUID), `meter: decision`,
   `connectionOwnership: platform`, `units` (the cost in billionths of a USD: OpenRouter's

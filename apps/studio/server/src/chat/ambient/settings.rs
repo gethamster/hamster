@@ -1,10 +1,11 @@
 //! Which decision model an organization's channels use (feature note §12.1): the stored choice,
 //! the admin API, and building the provider from them. The default, with no row, is Jev through
-//! the model broker, which holds the platform key. A row picks one decision provider with its
-//! model, thresholds and, for another provider's bring-your-own key, a reference into the secret
-//! store (as the chat app
-//! tokens do). There is no fallback: a row that cannot be built or read fails the decision, and
-//! the channel stays silent. It never falls back to Jev.
+//! the model broker on the platform OpenRouter key, billed to the instance's credits. A row picks
+//! one decision provider with its model, thresholds and, for a bring-your-own key, a reference
+//! into the secret store (as the chat app tokens do). Jev's own key is the team's OpenRouter key,
+//! which the broker uses instead of the platform key; the team pays OpenRouter. There is no
+//! fallback: a row that cannot be built or read fails the decision, and the channel stays
+//! silent. It never falls back to Jev.
 use super::decide::Thresholds;
 use super::provider::{
     DecisionProvider, Kind, foundry,
@@ -125,7 +126,7 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
         ));
     }
     Ok(match kind {
-        // Jev runs only through the model broker; a key stored before that is never used.
+        // Jev runs only through the model broker, with the team's OpenRouter key when stored.
         Kind::Typesafe => Box::new(Jev {
             model: row.model.clone(),
             thresholds,
@@ -220,7 +221,6 @@ pub(crate) async fn resolve(
     let provider = build_provider(&row).map_err(failed)?;
     let key = match &row.secret_reference {
         None if row.provider == Kind::Typesafe.as_str() => None,
-        Some(_) if row.provider == Kind::Typesafe.as_str() => None,
         Some(reference) => Some(Zeroizing::new(
             secret_store::read(row.id, reference)
                 .await
@@ -350,19 +350,13 @@ async fn save(
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty());
-    if key.is_some() && input.provider == Kind::Typesafe.as_str() {
-        return Err(invalid(
-            "Jev runs on Hamster's key through the model broker, so it takes no API key.",
-        ));
-    }
     if key.is_some_and(|k| k.len() > 8192) {
         return Err(invalid("The API key is too long."));
     }
-    // A key already stored stays when the provider is the same and no new key comes. Jev keeps
-    // none: a key stored before Jev moved to the broker is revoked on this save.
+    // A key already stored stays when the provider is the same and no new key comes.
     let kept = existing
         .as_ref()
-        .filter(|r| r.provider == input.provider && r.provider != Kind::Typesafe.as_str())
+        .filter(|r| r.provider == input.provider)
         .and_then(|r| r.secret_reference.clone());
     let candidate = Choice {
         id,
@@ -605,7 +599,7 @@ mod tests {
             route,
             super::super::provider::Route::Broker { .. }
         ));
-        // A key stored before Jev moved to the broker is never used.
+        // With the team's own OpenRouter key, Jev still goes through the broker.
         let own = build_provider(&row("typesafe", "jev-1.14.0")).unwrap();
         assert!(matches!(
             own.request("s", &[]).unwrap().route,

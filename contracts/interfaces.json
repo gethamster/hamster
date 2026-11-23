@@ -62,7 +62,7 @@
       "consumers": {}
     },
     "model-decisions": {
-      "summary": "Studio posts pinned Jev decision calls to the broker (/sessions/typesafe); the broker checks credits, adds the platform key and calls OpenRouter (ZDR, no fallback). Level 2: OpenRouter model ids; optional attribution tags billed on the receipt, never sent upstream; 402/503 billing errors; x-decision-upstream and x-billing-event-id headers; usage.cost. Level 1 brokers ignore what they don't know.",
+      "summary": "Studio posts pinned Jev calls to the broker (/sessions/typesafe), which calls OpenRouter (ZDR, no fallback). Level 2: OpenRouter ids; on the platform key a credit check (402/503) and a cost receipt tagged from the x-decision-attribution header; x-openrouter-key uses a team key, unbilled; x-decision-upstream, x-billing-event-id, usage.cost. Level 1 forwards only the body, so headers never leak.",
       "provider": "model-broker",
       "serves": {"min": 1, "max": 2},
       "consumers": {}
