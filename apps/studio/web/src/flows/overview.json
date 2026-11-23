@@ -517,6 +517,17 @@
             "file": "21-media.json",
             "step": "the-change-is-raised-with-evidence"
           }
+        },
+        {
+          "id": "D37",
+          "label": "A thread is a thread",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-thread-is-a-thread"
+          }
         }
       ]
     },

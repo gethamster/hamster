@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
+import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
 import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
@@ -37,6 +37,7 @@ import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
+import { ThreadInbox } from "./ThreadInbox";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
@@ -96,6 +97,16 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** A headless machine's Git sign-in, loaded by its code; Allow and Deny go to the loader, which isn't here. */
   "git-device": data => <GitDeviceForm view={data as GitDeviceView} busy={false} error="" onDecide={nothing} />,
   "git-device-done": data => <GitDeviceDone outcome={data as Parameters<typeof GitDeviceDone>[0]["outcome"]} />,
+  /** Studio's threads page with the rows `data.rows` lists: its search, Status filter and grouping, every thread the
+   * same way. Nothing here filters, groups or opens. */
+  "thread-list": data => {
+    const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
+      <section className="thread-list-group">
+        {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
+      </section>
+    </ThreadInbox>;
+  },
   /** The thread page's Artifacts list and Who is involved, for a loaded thread; Open and Start delivery do nothing. */
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;

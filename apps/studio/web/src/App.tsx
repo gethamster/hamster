@@ -11,7 +11,7 @@ import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-sha
 import { THREAD_SLOT } from "./thread-shapes";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
-import { ListPanel } from "./components/ListPanel";
+import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { FirstProject } from "./FirstProject";
@@ -24,8 +24,6 @@ import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
-import { ListDisplay } from "./components/ListDisplay";
-import { SearchInput } from "./components/SearchInput";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
@@ -484,27 +482,7 @@ function WorkspaceApp() {
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && !nativeRecordId && (
-          <ListPanel
-            className="thread-inbox"
-            title="Threads"
-            actions={<><Button variant="ghost" size="icon" aria-label="Ask Chief" title="Ask Chief" onClick={openChief}><MessageCircle size={18} /></Button></>}
-            search={
-              <SearchInput
-                label="Search threads"
-                value={query}
-                onChange={setQuery}
-              />
-            }
-            filters={[
-              { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: setFilter,
-                options: ["Needs you", "Pinned", "Working", "Done"].map(value => ({ value, label: value })) }
-            ]}
-            toolbarActions={
-              <ListDisplay group={group} onGroup={setGroup}
-                groups={["None", "Status"].map(value => ({ value, label: value }))} />
-            }
-          >
-            <div className="thread-list">
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} onAskChief={openChief}>
               {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
               {rows.map(t => {
@@ -536,8 +514,7 @@ function WorkspaceApp() {
               {loaded && !listFailure && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
-            </div>
-          </ListPanel>
+          </ThreadInbox>
         )}
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
