@@ -266,4 +266,6 @@ captions with Studio links that need sign-in, and a direct message adds the link
 link. Build step 11 adds media on disk: Chief syncs the media of every thread and change the
 member can read into `/workspace/media` (index, item files and metadata, per-target
 listings), looks at a screenshot before describing it, and loses the files of a thread
-once the member loses access to it. Each media build step adds its own steps here.
+once the member loses access to it. Every step's recorded run also notes the combined run of
+all steps on one cargo dev stack with sandboxes (maxtuzz/media at e8267534). Each media build step
+adds its own steps here.

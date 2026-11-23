@@ -1041,7 +1041,7 @@ try {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
       if (screen.chat) await rendered.locator('.mcp-index-chat').getByText(shownLine(screen.chat[0].text)).first().waitFor();
-      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).waitFor();
+      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).first().waitFor();
       if (screen.wireframe) await (screen.wireframe.title
         ? rendered.locator('.mcp-index-wireframe strong', { hasText: screen.wireframe.title })
         : rendered.locator('.mcp-index-wireframe').getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();

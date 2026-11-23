@@ -1328,8 +1328,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system fd09cef5"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): create media and curl --upload-file made a ready 1280x720 item; a retry a second later gave the same item and a fresh link; the used and retried links answered 409 \"This item is already uploaded.\""
       },
       {
         "step": "a-screenshot-shows-to-thread-readers-only",
@@ -1363,8 +1364,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 74bd7019"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a teammate with no access to the project got 404 for every original and preview with a session, and not_found over MCP."
       },
       {
         "step": "a-chat-only-bot-sends-a-small-image",
@@ -1397,8 +1399,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system fd09cef5"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a 689-byte inline PNG was ready at once with no link; an inline image over 1 MiB was refused."
       },
       {
         "step": "evidence-goes-on-the-change",
@@ -1433,8 +1436,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system fd09cef5"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the item went on a raised Our Git change with head 6524563 recorded and showed on the thread and the change."
       },
       {
         "step": "bad-uploads-are-refused",
@@ -1471,9 +1475,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system fd09cef5"
+          "build": "oss-system e8267534"
         },
-        "note": "On oss-system a921d751 the teammate's create media targeting his thread answered forbidden with a reconnect hint; fd09cef5 answers not_found."
+        "note": "On oss-system a921d751 the teammate's create media targeting his thread answered forbidden with a reconnect hint; fd09cef5 answers not_found. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): 11 MiB, image/svg+xml, SVG bytes as PNG, a wrong digest, a body larger than declared, an 8100 px image, a PDF, a changed token (404) and an expired token were all refused."
       },
       {
         "step": "add-evidence-on-the-change-review",
@@ -1507,8 +1511,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system a8ace869"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): Add evidence put a Before and an After side by side above the files; after a new commit and re-raise every earlier item read \"taken at 6524563\"."
       },
       {
         "step": "evidence-on-a-release-build",
@@ -1540,8 +1545,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system a8ace869"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): with a local Releases host and one seeded build, Add evidence showed the item on the build; MCP attach to release:<build> worked; the teammate got 404 for the list and not_found over MCP."
       },
       {
         "step": "a-teammates-bot-opens-the-screenshot-by-link",
@@ -1590,8 +1596,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 48052b41"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate's own thread read gave links that answered 200 byte for byte with no session, with inline, CSP sandbox, nosniff, no-referrer and private caching; each fetch was logged under the teammate."
       },
       {
         "step": "a-link-stops-when-access-ends",
@@ -1644,9 +1651,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 48052b41"
+          "build": "oss-system e8267534"
         },
-        "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
+        "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the link answered 404 at once after the role was removed (200 again when restored), after the connection was revoked in Settings, after the item's last attachment was removed, and one second after a 60-second link expired; the same signature on another item, rendition or expiry answered 404. The 60-second link was minted with the slot secret, as Studio's issue_for would."
       },
       {
         "step": "chief-answers-from-the-media-on-disk",
@@ -1682,8 +1689,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 55745146"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate's Chief described the grey Before and blue After buttons from /workspace/media (index.md, 54 items, six thread and two change files)."
       },
       {
         "step": "media-leaves-the-disk-when-access-ends",
@@ -1717,8 +1725,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 55745146"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): after the thread stopped inheriting project access, the teammate's next conversation synced a tree without the thread's file or items."
       },
       {
         "step": "a-slack-answer-names-the-media",
@@ -1752,8 +1761,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 494a5433"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): with the Slack Web API recorded, a real Chief answer in channel C0MEDIA listed captions with sign-in links (401 without a session), no member link, no unfurl and no files.* call. Ran before main's markdown_text posting change was merged."
       },
       {
         "step": "a-private-slack-message-adds-her-own-link",
@@ -1785,8 +1795,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 494a5433"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the DM answer added \"your link\" per item; each answered 200 with no session (video/webm, video/mp4, image/png)."
       },
       {
         "step": "a-delivery-walkthrough-is-media",
@@ -1832,13 +1843,13 @@
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness; the delivery ran in a real delivery sandbox with the founder's Codex sign-in",
-        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions. With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media.",
+        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions. With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): four real Codex deliveries on a test repository stored Before/After/390 px walkthroughs as media with generation, index, side and pair; the thread page showed one Walkthrough card from media; submitting the thread's change attached its walkthrough with head 0bc31322. A retake was not reproduced: on this build a steered delivery posts screenshots only when the session ends, so round 1 posted none and round 2's replaced nothing (the store test covers the retake).",
         "departs": null,
         "setup": "The third thread's open change was written into the slot database before its screenshots arrived, because a delivery's change is raised only after it finishes, and the steer was sent by the harness, not typed by a person.",
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 131dc681"
+          "build": "oss-system e8267534"
         }
       },
       {
@@ -1893,8 +1904,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system 131dc681"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): four pre-media records with real stored PNGs, seeded in the old shape, moved on the loop's next pass under their old ids and times; the replaced take stayed a record; the thread read's screenshots were identical before and after."
       },
       {
         "step": "media-shows-on-the-timeline",
@@ -1942,8 +1954,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system d49afcfa"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): uploads two minutes apart showed a single card, a group card, a side-by-side pair and a video card; the WebM played in place, an image opened full size (780x1688), light, dark and 390 px fit with no horizontal scroll."
       },
       {
         "step": "share-images-from-the-composer",
@@ -1977,8 +1990,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system d49afcfa"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate added a PNG and an MP4 with +; both became composer media on the thread and the real Chief answered from the PNG (the sign-in button is blue). The MP4 had no poster, so Chief said it could not see it."
       },
       {
         "step": "a-bot-reads-the-thread-with-its-media",
@@ -2014,8 +2028,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system f30878a5"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a thread read carried 7 image blocks in a 92,532-character result; the change read listed its evidence with headSha and member links."
       },
       {
         "step": "the-card-shows-media-and-plays-video",
@@ -2048,8 +2063,9 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "test instance",
-          "build": "oss-system f30878a5"
-        }
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the real card (view v2) in the reference MCP Apps host from a Claude-pinned connection rendered inline and fullscreen, light and dark, 900 and 390 px; both videos played from member links (readyState 4) with no CSP violation."
       }
     ]
   }
