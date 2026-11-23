@@ -1987,8 +1987,9 @@ pub(crate) async fn delegate(
         Some(id) => id,
         None => {
             let project = context.project_id.ok_or(AppError::Forbidden)?;
-            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now()")
-                .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
+            // The incident hand-off's connection is Studio's, never a client to delegate under.
+            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now() AND client_id<>$4")
+                .bind(context.actor_id).bind(context.organization_id).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_all(&state.pool).await?;
             match grants.as_slice() {
                 [only] => *only,
                 [] => {

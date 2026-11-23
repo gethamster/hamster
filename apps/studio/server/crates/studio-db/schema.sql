@@ -823,6 +823,28 @@ CREATE TABLE public.business_units (
 );
 
 --
+-- Name: chat_ambient_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ambient_messages (
+    install_id uuid NOT NULL,
+    event_id text NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    message_id text NOT NULL,
+    external_user_id text NOT NULL,
+    text text NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_at timestamp with time zone,
+    CONSTRAINT chat_ambient_messages_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_message_id_check CHECK (((char_length(message_id) >= 1) AND (char_length(message_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_text_check CHECK ((char_length(text) <= 40000)),
+    CONSTRAINT chat_ambient_messages_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
 -- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -841,6 +863,95 @@ CREATE TABLE public.chat_asks (
     CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
     CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
+-- Name: chat_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channels (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    ambient text DEFAULT 'off'::text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channels_ambient_check CHECK ((ambient = ANY (ARRAY['off'::text, 'shadow'::text]))),
+    CONSTRAINT chat_channels_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
+);
+
+--
+-- Name: chat_decision_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decision_labels (
+    decision_id uuid NOT NULL,
+    label text NOT NULL,
+    note text,
+    labelled_by uuid,
+    labelled_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decision_labels_label_check CHECK ((label = ANY (ARRAY['helpful'::text, 'not_helpful'::text, 'should_have_posted'::text, 'correct_silence'::text]))),
+    CONSTRAINT chat_decision_labels_note_check CHECK ((char_length(note) <= 1000))
+);
+
+--
+-- Name: chat_decision_providers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decision_providers (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid,
+    provider text NOT NULL,
+    model text NOT NULL,
+    endpoint text,
+    secret_reference text,
+    engage_threshold double precision,
+    reply_threshold double precision,
+    addressee_threshold double precision,
+    updated_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decision_providers_addressee_threshold_check CHECK (((addressee_threshold >= (0)::double precision) AND (addressee_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_check CHECK (((provider = 'typesafe'::text) OR ((engage_threshold IS NOT NULL) AND (reply_threshold IS NOT NULL) AND (addressee_threshold IS NOT NULL)))),
+    CONSTRAINT chat_decision_providers_endpoint_check CHECK (((char_length(endpoint) >= 1) AND (char_length(endpoint) <= 512))),
+    CONSTRAINT chat_decision_providers_engage_threshold_check CHECK (((engage_threshold >= (0)::double precision) AND (engage_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_model_check CHECK (((char_length(model) >= 1) AND (char_length(model) <= 256))),
+    CONSTRAINT chat_decision_providers_provider_check CHECK ((provider = ANY (ARRAY['typesafe'::text, 'gemini'::text, 'openai'::text, 'azure_foundry'::text]))),
+    CONSTRAINT chat_decision_providers_reply_threshold_check CHECK (((reply_threshold >= (0)::double precision) AND (reply_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_secret_reference_check CHECK (((char_length(secret_reference) >= 1) AND (char_length(secret_reference) <= 256)))
+);
+
+--
+-- Name: chat_decisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decisions (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    last_event_id text NOT NULL,
+    kind text NOT NULL,
+    outcome text NOT NULL,
+    should_engage boolean DEFAULT false NOT NULL,
+    suggested_mode text,
+    posted boolean DEFAULT false NOT NULL,
+    provider text,
+    model text,
+    latency_ms bigint,
+    input_tokens bigint,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    excerpt text,
+    failure text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decisions_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_decisions_excerpt_check CHECK ((char_length(excerpt) <= 8000)),
+    CONSTRAINT chat_decisions_failure_check CHECK ((char_length(failure) <= 512)),
+    CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
+    CONSTRAINT chat_decisions_model_check CHECK ((char_length(model) <= 256)),
+    CONSTRAINT chat_decisions_outcome_check CHECK ((outcome = ANY (ARRAY['vetoed'::text, 'decided'::text, 'failed'::text]))),
+    CONSTRAINT chat_decisions_provider_check CHECK ((char_length(provider) <= 256)),
+    CONSTRAINT chat_decisions_suggested_mode_check CHECK ((suggested_mode = ANY (ARRAY['reply'::text, 'react'::text, 'stay_silent'::text]))),
+    CONSTRAINT chat_decisions_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
 
 --
@@ -4067,11 +4178,53 @@ ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_ambient_messages chat_ambient_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_messages
+    ADD CONSTRAINT chat_ambient_messages_pkey PRIMARY KEY (install_id, event_id);
+
+--
 -- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_channels chat_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channels
+    ADD CONSTRAINT chat_channels_pkey PRIMARY KEY (install_id, conversation_id);
+
+--
+-- Name: chat_decision_labels chat_decision_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_pkey PRIMARY KEY (decision_id);
+
+--
+-- Name: chat_decision_providers chat_decision_providers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
+
+--
+-- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decisions
+    ADD CONSTRAINT chat_decisions_pkey PRIMARY KEY (id);
 
 --
 -- Name: chat_events chat_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5895,10 +6048,40 @@ CREATE INDEX browser_sessions_expiry ON public.browser_sessions USING btree (exp
 CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_id);
 
 --
+-- Name: chat_ambient_messages_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_ambient_messages_open ON public.chat_ambient_messages USING btree (install_id, conversation_id, thread_id, received_at) WHERE (decided_at IS NULL);
+
+--
 -- Name: chat_asks_due; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
+
+--
+-- Name: chat_decision_providers_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decision_providers_org ON public.chat_decision_providers USING btree (org_id) WHERE (project_id IS NULL);
+
+--
+-- Name: chat_decision_providers_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decision_providers_project ON public.chat_decision_providers USING btree (org_id, project_id) WHERE (project_id IS NOT NULL);
+
+--
+-- Name: chat_decisions_channel; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_decisions_channel ON public.chat_decisions USING btree (install_id, conversation_id, created_at);
+
+--
+-- Name: chat_decisions_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decisions_once ON public.chat_decisions USING btree (install_id, last_event_id);
 
 --
 -- Name: chat_events_due; Type: INDEX; Schema: public; Owner: -
@@ -6869,6 +7052,13 @@ ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_org_id_parent_id_fkey FOREIGN KEY (org_id, parent_id) REFERENCES public.business_units(org_id, id);
 
 --
+-- Name: chat_ambient_messages chat_ambient_messages_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_messages
+    ADD CONSTRAINT chat_ambient_messages_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
 -- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6881,6 +7071,48 @@ ALTER TABLE ONLY public.chat_asks
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.chat_links(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channels chat_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channels
+    ADD CONSTRAINT chat_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_decision_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.chat_decisions(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_labelled_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_labelled_by_fkey FOREIGN KEY (labelled_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_decision_providers chat_decision_providers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_providers chat_decision_providers_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decisions chat_decisions_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decisions
+    ADD CONSTRAINT chat_decisions_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_events chat_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

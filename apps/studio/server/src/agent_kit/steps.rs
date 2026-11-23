@@ -74,7 +74,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     // One standard-library command: no curl, shasum or deletes, which some clients' approval
     // checks refuse (Codex refused `rm -rf`).
     let fetch = format!(
-        "python3 -c \"import hashlib,io,os,sys,tarfile,urllib.request as r; d=r.urlopen(sys.argv[1]).read(); sys.exit('The download does not match the kit this instance serves.') if hashlib.sha256(d).hexdigest()!=sys.argv[2] else 0; t=os.path.expanduser(sys.argv[3]); os.makedirs(t,exist_ok=True); k={{'filter':'data'}} if hasattr(tarfile,'data_filter') else {{}}; tarfile.open(fileobj=io.BytesIO(d)).extractall(t,**k)\" '{url}' {sha} '{folder}'",
+        "python3 -c \"import hashlib,io,os,sys,tarfile,urllib.request as r; d=r.urlopen(r.Request(sys.argv[1],headers={{'User-Agent':'hamster-oss-agent-kit'}})).read(); sys.exit('The download does not match the kit this instance serves.') if hashlib.sha256(d).hexdigest()!=sys.argv[2] else 0; t=os.path.expanduser(sys.argv[3]); os.makedirs(t,exist_ok=True); k={{'filter':'data'}} if hasattr(tarfile,'data_filter') else {{}}; tarfile.open(fileobj=io.BytesIO(d)).extractall(t,**k)\" '{url}' {sha} '{folder}'",
         url = kit.bundle_url(),
         sha = kit.sha256,
     );

@@ -77,6 +77,11 @@ DELIVERY_MARKERS = (
 )
 
 
+# A named client: Cloudflare in front of hosted instances refuses Python's default
+# User-Agent (error 1010), so every request the kit makes names itself.
+USER_AGENT = {"User-Agent": "hamster-oss-agent-kit"}
+
+
 # ---------------------------------------------------------------- environment
 
 
@@ -581,7 +586,8 @@ def repositories_stale(entry, now):
 def fetch_manifest(origin, timeout=2):
     """The instance's kit manifest, or None on any failure."""
     try:
-        with urllib.request.urlopen(f"{origin}/agent-kit/manifest.json", timeout=timeout) as reply:
+        request = urllib.request.Request(f"{origin}/agent-kit/manifest.json", headers=USER_AGENT)
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
             value = json.loads(reply.read().decode())
     except Exception:  # noqa: BLE001 - an update check never breaks a session
         return None

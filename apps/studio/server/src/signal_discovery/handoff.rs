@@ -1,8 +1,8 @@
-//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyses each new
-//! Signals incident of the project through that member's own agent connection, as the
-//! operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the projects it names. It
-//! records each incident on its issue's thread. With Start work on, an incident Chief
-//! suggests work for also starts work on that thread (`record_incident`); the
+//! The incident hand-off a member turns on in Settings > Telemetry: Chief analyzes each new
+//! Signals incident of the project as that member, through a connection Studio holds for
+//! them (`CLIENT`), as the operator's `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON` does for the
+//! projects it names. It records each incident on its issue's thread. With Start work on, an
+//! incident Chief suggests work for also starts work on that thread (`record_incident`); the
 //! operator's projects never do.
 use super::{private, worker};
 use crate::{
@@ -19,12 +19,22 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::time::Duration;
 use uuid::Uuid;
 
 const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
 
 const SIGNALS_READ: Duration = Duration::from_secs(3);
+
+/// The connection Studio holds for the member a hand-off runs as: it lists and revokes in
+/// Settings > Agents like any connection, and no client ever holds its token.
+pub(crate) const CLIENT: &str = "incident-handoff";
+const LABEL: &str = "Incident hand-off";
+
+/// A connection lasts 30 days and never renews, so the worker replaces the hand-off's once it
+/// has less than this left.
+const RENEW_WITHIN: &str = "15 days";
 
 fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
     Ok(worker::configured()
@@ -33,10 +43,44 @@ fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
         .copied())
 }
 
-/// Why a hand-off cannot run now, by the first checks of each worker pass: its agent
-/// connection still reaches the project, and Signals answers the project's event head. A
-/// slow or failed read means it is not running; it never fails the page.
-async fn stopped(state: &AppState, org: Uuid, project: Uuid, grant: Uuid) -> Option<&'static str> {
+/// Whether the member is active and may still run the hand-off: read the project, create its
+/// threads and run its agents. A hand-off connection is only made or replaced then. A failed
+/// read is an error, never a refusal.
+async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> AppResult<bool> {
+    let active: Option<bool> = sqlx::query_scalar("SELECT active FROM users WHERE id=$1")
+        .bind(member)
+        .fetch_optional(&state.pool)
+        .await?;
+    if active != Some(true) {
+        return Ok(false);
+    }
+    for action in ["read", "create", "execute"] {
+        match state.authz.check(member, org, project, action).await {
+            Ok(()) => {}
+            Err(AppError::Forbidden) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+/// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
+/// still reaches the project, and Signals answers the project's event head. A member's
+/// hand-off whose member lost the access it needs says so, even while its connection still
+/// works; when that cannot be read, the connection is checked as before. A slow or failed read
+/// means it is not running; it never fails the page.
+async fn stopped(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    grant: Uuid,
+    member: Option<Uuid>,
+) -> Option<&'static str> {
+    if let Some(member) = member
+        && matches!(may_run(state, org, project, member).await, Ok(false))
+    {
+        return Some("access");
+    }
     if agent_access::active_grant(state, grant, project)
         .await
         .is_err()
@@ -72,57 +116,90 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
         .await
         .is_ok();
     if let Some(grant) = operator_set(project)? {
-        let stopped = stopped(state, org, project, grant).await;
+        let stopped = stopped(state, org, project, grant, None).await;
         return Ok(json!({
             "on":true,"operator":true,"canManage":false,"active":stopped.is_none(),"stopped":stopped,
         }));
     }
-    type Row = (
-        Uuid,
-        String,
-        DateTime<Utc>,
-        Uuid,
-        String,
-        DateTime<Utc>,
-        bool,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT c.id,c.label,c.expires_at,s.updated_by,u.name,s.updated_at,s.start_work
-         FROM signals_discovery_settings s
-         JOIN agent_connections c ON c.id=s.grant_id JOIN users u ON u.id=s.updated_by
+    let row: Option<(Uuid, Uuid, String, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT s.grant_id,s.updated_by,u.name,s.updated_at,s.start_work
+         FROM signals_discovery_settings s JOIN users u ON u.id=s.updated_by
          WHERE s.project_id=$1 AND s.org_id=$2",
     )
     .bind(project)
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((connection, label, expires_at, by, name, at, start_work)) = row else {
+    let Some((grant, by, name, at, start_work)) = row else {
         return Ok(json!({"on":false,"canManage":can_manage}));
     };
-    let stopped = stopped(state, org, project, connection).await;
+    let stopped = stopped(state, org, project, grant, Some(by)).await;
     Ok(json!({
         "on":true,"operator":false,"canManage":can_manage,"active":stopped.is_none(),
         "stopped":stopped,"startWork":start_work,
         "canStartWork":can_manage && by == actor,
         "turnedOnBy":{"id":by,"name":name,"at":at},
-        "connection":{"id":connection,"label":label,"expiresAt":expires_at},
     }))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct TurnOn {
-    connection_id: Uuid,
+/// Moves the cursor and the incidents not yet ended of the project's hand-off from one
+/// connection to the next. An analysis already asked through the old connection is asked
+/// again through the new one, which cannot read the old connection's conversation.
+async fn carry(tx: &mut PgConnection, project: Uuid, from: Uuid, to: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE signals_discovery_cursors SET grant_id=$3,enabled_at=now() WHERE project_id=$1 AND grant_id=$2",
+    )
+    .bind(project)
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE signals_discovery_jobs SET grant_id=$3,
+         conversation_id=CASE WHEN state='pending' THEN NULL ELSE conversation_id END,
+         dispatched_at=CASE WHEN state='pending' THEN NULL ELSE dispatched_at END
+         WHERE project_id=$1 AND grant_id=$2 AND state IN ('pending','thread_pending')",
+    )
+    .bind(project)
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await?;
+    used(tx, to).await
 }
 
-/// Turns the hand-off on with one of the caller's own live agent connections that reaches
-/// the project. The caller manages the project's access, may create its threads and run its
-/// agents, and the project has telemetry. Another member's save takes the hand-off over.
+/// The hand-off runs on this connection from now on, so Settings > Agents lists it as
+/// connected rather than waiting for a client.
+async fn used(tx: &mut PgConnection, connection: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE agent_connections SET last_used_at=now() WHERE id=$1")
+        .bind(connection)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// Ends a hand-off connection the hand-off no longer runs on. Thread work started under it
+/// keeps it until it lapses: deliveries, a retry and a completed thread's previews all re-read
+/// the starter's grant.
+async fn release(tx: &mut PgConnection, connection: Uuid) -> AppResult<()> {
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE grant_id=$1)")
+        .bind(connection)
+        .fetch_one(&mut *tx)
+        .await?;
+    if held {
+        return Ok(());
+    }
+    agent_access::end_internal(tx, connection, CLIENT).await
+}
+
+/// Turns the hand-off on as the caller, who manages the project's access, may create its
+/// threads and run its agents, and whose project has telemetry. Studio holds the connection it
+/// runs on: the caller's current one when it still works, else a new one. Another member's
+/// save takes the hand-off over.
 pub(super) async fn turn_on(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
-    Json(input): Json<TurnOn>,
 ) -> AppResult<Response> {
     let actor = user.user_id;
     crate::telemetry::scope(&state, actor, org, project, true).await?;
@@ -132,72 +209,159 @@ pub(super) async fn turn_on(
     if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
-    let owner: Option<Uuid> =
-        sqlx::query_scalar("SELECT actor_id FROM agent_connections WHERE id=$1 AND org_id=$2")
-            .bind(input.connection_id)
-            .bind(org)
-            .fetch_optional(&state.pool)
-            .await?;
-    if owner != Some(actor) {
-        return Err(AppError::Invalid(
-            "Choose one of your own agent connections.".into(),
-        ));
-    }
-    let grant = agent_access::active_grant(&state, input.connection_id, project)
-        .await
-        .map_err(|_| {
-            AppError::Invalid(
-                "That agent connection has ended or does not reach this project. Choose another."
-                    .into(),
-            )
-        })?;
-    let mut tx = state.pool.begin().await?;
-    let previous: Option<Uuid> = sqlx::query_scalar(
-        "SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1 FOR UPDATE",
+    let held: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.grant_id FROM signals_discovery_settings s
+         JOIN agent_connections c ON c.id=s.grant_id
+         WHERE s.project_id=$1 AND c.actor_id=$2 AND c.client_id=$3",
     )
     .bind(project)
-    .fetch_optional(&mut *tx)
+    .bind(actor)
+    .bind(CLIENT)
+    .fetch_optional(&state.pool)
     .await?;
-    sqlx::query(
-        "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
+    let (grant, made) = match held {
+        Some(id)
+            if agent_access::active_grant(&state, id, project)
+                .await
+                .is_ok() =>
+        {
+            (id, false)
+        }
+        _ => (
+            agent_access::create_internal(&state, actor, project, CLIENT, LABEL)
+                .await?
+                .id,
+            true,
+        ),
+    };
+    let saved = async {
+        let mut tx = state.pool.begin().await?;
+        let previous: Option<Uuid> = sqlx::query_scalar(
+            "SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1 FOR UPDATE",
+        )
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
          VALUES($1,$2,$3,$4)
          ON CONFLICT (project_id) DO UPDATE
          SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now(),
              start_work=signals_discovery_settings.start_work
                  AND signals_discovery_settings.updated_by=EXCLUDED.updated_by",
-    )
-    .bind(project)
-    .bind(org)
-    .bind(grant.id)
-    .bind(actor)
-    .execute(&mut *tx)
-    .await?;
-    // A takeover reads on from the hand-off's cursor with the incidents it has not ended, as
-    // a reconnect does. An analysis already asked through the previous connection is asked
-    // again through this one, which cannot read the other connection's conversation.
-    if let Some(previous) = previous.filter(|previous| *previous != grant.id) {
-        sqlx::query(
-            "UPDATE signals_discovery_cursors SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
         )
         .bind(project)
-        .bind(previous)
-        .bind(grant.id)
+        .bind(org)
+        .bind(grant)
+        .bind(actor)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE signals_discovery_jobs SET grant_id=$3,
-             conversation_id=CASE WHEN state='pending' THEN NULL ELSE conversation_id END,
-             dispatched_at=CASE WHEN state='pending' THEN NULL ELSE dispatched_at END
-             WHERE project_id=$1 AND grant_id=$2 AND state IN ('pending','thread_pending')",
-        )
-        .bind(project)
-        .bind(previous)
-        .bind(grant.id)
-        .execute(&mut *tx)
-        .await?;
+        // A takeover reads on from the hand-off's cursor with the incidents it has not ended.
+        match previous {
+            Some(previous) if previous != grant => {
+                carry(&mut tx, project, previous, grant).await?;
+                release(&mut tx, previous).await?;
+            }
+            _ => used(&mut tx, grant).await?,
+        }
+        tx.commit().await?;
+        AppResult::Ok(())
     }
-    tx.commit().await?;
+    .await;
+    if let Err(error) = saved {
+        if made {
+            let ended = async {
+                agent_access::end_internal(&mut *state.pool.acquire().await?, grant, CLIENT).await
+            };
+            if let Err(error) = ended.await {
+                tracing::warn!(%project, %error, "Signals Discovery could not end an unused hand-off connection");
+            }
+        }
+        return Err(error);
+    }
     Ok(private(view(&state, actor, org, project).await?))
+}
+
+/// Gives each member's hand-off a new connection Studio holds for the member when its
+/// connection has under `RENEW_WITHIN` left, or is still one of the member's own agent
+/// connections from before hand-offs ran as their member (that connection stays the
+/// member's; this stays because an installation may skip releases). Only while the member
+/// may still run the hand-off: `active_grant` re-reads their role, then `may_run`. The new
+/// connection takes the hand-off, its cursor and the incidents it has not ended, and Start
+/// work stays. Without that access nothing is replaced: a member who is deactivated or can
+/// no longer read the project, create its threads or run its agents stops the hand-off on the
+/// next pass, and the card says it stopped for access.
+/// A hand-off whose member had one made in the last 5 minutes waits, so a replacement whose
+/// move keeps failing tries once per 5 minutes and stays clear of the member's connection
+/// limit. One that cannot be made at all, because the member is at that limit, is tried each
+/// pass until the connection lapses.
+/// The worker calls this before each pass.
+pub(super) async fn renew(state: &AppState) -> AppResult<()> {
+    let operator = worker::configured().map_err(AppError::Internal)?;
+    let due: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.org_id,s.project_id,s.grant_id,s.updated_by FROM signals_discovery_settings s
+         JOIN agent_connections c ON c.id=s.grant_id AND c.actor_id=s.updated_by
+         WHERE c.revoked_at IS NULL AND c.expires_at>now()
+           AND (c.client_id<>$1 OR c.expires_at<now()+$2::interval)
+           AND NOT EXISTS(SELECT 1 FROM agent_connections n WHERE n.actor_id=s.updated_by
+               AND n.project_id=s.project_id AND n.client_id=$1 AND n.id<>s.grant_id
+               AND n.created_at>now()-interval '5 minutes')",
+    )
+    .bind(CLIENT)
+    .bind(RENEW_WITHIN)
+    .fetch_all(&state.pool)
+    .await?;
+    for (org, project, grant, member) in due {
+        if operator.contains_key(&project)
+            || agent_access::active_grant(state, grant, project)
+                .await
+                .is_err()
+            || !matches!(may_run(state, org, project, member).await, Ok(true))
+        {
+            continue;
+        }
+        let next = match agent_access::create_internal(state, member, project, CLIENT, LABEL).await
+        {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!(%project, %error, "Signals Discovery could not replace a hand-off's connection");
+                continue;
+            }
+        };
+        let renewed = async {
+            let mut tx = state.pool.begin().await?;
+            let kept = sqlx::query(
+                "UPDATE signals_discovery_settings SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
+            )
+            .bind(project)
+            .bind(grant)
+            .bind(next.id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            // Turned off or taken over meanwhile: the new connection is not needed.
+            if kept {
+                carry(&mut tx, project, grant, next.id).await?;
+                release(&mut tx, grant).await?;
+            } else {
+                release(&mut tx, next.id).await?;
+            }
+            tx.commit().await?;
+            AppResult::Ok(())
+        };
+        if let Err(error) = renewed.await {
+            tracing::warn!(%project, %error, "Signals Discovery could not replace a hand-off's connection");
+            // Not installed, so it ends rather than wait for a pass that makes another.
+            let ended = async {
+                agent_access::end_internal(&mut *state.pool.acquire().await?, next.id, CLIENT).await
+            };
+            if let Err(error) = ended.await {
+                tracing::warn!(%project, %error, "Signals Discovery could not end an unused hand-off connection");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -248,8 +412,9 @@ pub(super) async fn set_start_work(
     Ok(private(view(&state, actor, org, project).await?))
 }
 
-/// Turns the hand-off off. Its cursor goes, so turning it on again starts at the current
-/// Signals event, and incidents still waiting for analysis or a thread end with it.
+/// Turns the hand-off off, ending its connection unless thread work was started under it
+/// (`release`). Its cursor goes, so turning it on again starts at the current Signals event,
+/// and incidents still waiting for analysis or a thread end with it.
 pub(super) async fn turn_off(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -264,14 +429,15 @@ pub(super) async fn turn_off(
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
     let mut tx = state.pool.begin().await?;
-    let removed =
-        sqlx::query("DELETE FROM signals_discovery_settings WHERE project_id=$1 AND org_id=$2")
-            .bind(project)
-            .bind(org)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-    if removed > 0 {
+    let removed: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM signals_discovery_settings WHERE project_id=$1 AND org_id=$2 RETURNING grant_id",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(grant) = removed {
+        release(&mut tx, grant).await?;
         sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")
             .bind(project)
             .execute(&mut *tx)
