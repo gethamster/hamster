@@ -1400,7 +1400,7 @@
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness; the delivery ran in a real delivery sandbox with the founder's Codex sign-in",
-        "note": "The thread page served each image from media; the card here draws the recorded captions over stand-in images.",
+        "note": "The thread page served each image from media; the card here draws the recorded captions over stand-in images. With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media.",
         "departs": null,
         "setup": "The third thread's open change was written into the slot database before its screenshots arrived, because a delivery's change is raised only after it finishes, and the steer was sent by the harness, not typed by a person.",
         "recorded": {
