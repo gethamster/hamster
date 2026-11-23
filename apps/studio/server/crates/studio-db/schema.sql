@@ -1225,6 +1225,64 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: git_authorization_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_authorization_codes (
+    code_hash text NOT NULL,
+    connection_id uuid NOT NULL,
+    client_id text NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+);
+
+--
+-- Name: git_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_connections (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    label text NOT NULL,
+    ceiling text NOT NULL,
+    issued_by text NOT NULL,
+    client_id text,
+    token_hash text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    last_used_at timestamp with time zone,
+    last_used_address text,
+    revoked_at timestamp with time zone,
+    CONSTRAINT git_connections_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT git_connections_issued_by_check CHECK ((issued_by = ANY (ARRAY['browser'::text, 'device'::text, 'settings'::text]))),
+    CONSTRAINT git_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
+);
+
+--
+-- Name: git_device_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_device_codes (
+    device_code_hash text NOT NULL,
+    user_code_hash text NOT NULL,
+    client_id text NOT NULL,
+    ceiling text NOT NULL,
+    label text,
+    requested_address text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
+    interval_seconds integer DEFAULT 5 NOT NULL,
+    polled_at timestamp with time zone,
+    connection_id uuid,
+    denied_at timestamp with time zone,
+    CONSTRAINT git_device_codes_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT git_device_codes_check CHECK (((connection_id IS NULL) OR (denied_at IS NULL))),
+    CONSTRAINT git_device_codes_interval_seconds_check CHECK (((interval_seconds >= 5) AND (interval_seconds <= 60))),
+    CONSTRAINT git_device_codes_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
+);
+
+--
 -- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4226,6 +4284,41 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: git_authorization_codes git_authorization_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_authorization_codes
+    ADD CONSTRAINT git_authorization_codes_pkey PRIMARY KEY (code_hash);
+
+--
+-- Name: git_connections git_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_pkey PRIMARY KEY (id);
+
+--
+-- Name: git_connections git_connections_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_token_hash_key UNIQUE (token_hash);
+
+--
+-- Name: git_device_codes git_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_pkey PRIMARY KEY (device_code_hash);
+
+--
+-- Name: git_device_codes git_device_codes_user_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_user_code_hash_key UNIQUE (user_code_hash);
+
+--
 -- Name: github_device_codes github_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5892,6 +5985,24 @@ CREATE INDEX external_decision_challenges_respondent ON public.external_decision
 CREATE INDEX federation_handoffs_expiry ON public.federation_handoffs USING btree (expires_at);
 
 --
+-- Name: git_authorization_codes_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_authorization_codes_expiry ON public.git_authorization_codes USING btree (expires_at);
+
+--
+-- Name: git_connections_actor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_connections_actor ON public.git_connections USING btree (actor_id, created_at DESC);
+
+--
+-- Name: git_device_codes_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_device_codes_expiry ON public.git_device_codes USING btree (expires_at);
+
+--
 -- Name: intelligence_channel_threads_resource; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7029,6 +7140,27 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: git_authorization_codes git_authorization_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_authorization_codes
+    ADD CONSTRAINT git_authorization_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.git_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: git_connections git_connections_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: git_device_codes git_device_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.git_connections(id) ON DELETE CASCADE;
 
 --
 -- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -761,6 +761,26 @@ async fn postgres_root_says_nothing_about_github_for_our_git() -> anyhow::Result
     .await
 }
 
+/// `read source` gives an Our Git repository the address a member clones and pushes it from.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_read_source_gives_our_git_clone_url() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_source_clone_url", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let jay = member(&state, "Jay").await?;
+        on_our_git(&pool, &jay).await?;
+        let read = call(&state, &jay, "read", json!({"path": "source"})).await?;
+        assert_eq!(read["isError"], false, "{read}");
+        let repository = &read["structuredContent"]["repositories"][0];
+        assert_eq!(repository["fullName"], "team/app", "{read}");
+        let expected = format!("{}/git/team/app.git", state.config.origin());
+        assert_eq!(repository["cloneUrl"], expected.as_str(), "{read}");
+        assert!(repository["repositoryId"].is_string(), "{read}");
+        Ok(())
+    })
+    .await
+}
+
 /// Each admin-only entry comes from the check its refusal runs: without it the action is
 /// refused (`forbidden`) and the entry is listed; with it the entry is gone and the action
 /// gets past that check. `manage_org` across the organization allows every action, so it

@@ -302,9 +302,12 @@ def repository_keys(instance_url, repository):
         return {(host or "github.com", full)}
     if host:
         return {(host, full)}
-    # Our Git: the instance's own host, at /git/<owner>/<name>.
+    # Our Git: the `cloneUrl` read source gives, else the instance's own host at
+    # /git/<owner>/<name> (an instance from before cloneUrl).
     own = instance_host(instance_url)
-    return {(own, f"git/{full}"), (own, full)}
+    keys = {(own, f"git/{full}"), (own, full)}
+    clone = remote_key(str(repository.get("cloneUrl") or ""))
+    return keys | {clone} if clone else keys
 
 
 def remotes(root):
@@ -486,7 +489,9 @@ def save_repositories(url, source, home, now, add=False):
         if not isinstance(item, dict) or not item.get("fullName"):
             continue
         entry = {"fullName": item["fullName"], "provider": item.get("provider") or provider}
-        for extra in ("host", "remote"):
+        # `cloneUrl` is where an Our Git repository is cloned and pushed; `repositoryId`
+        # is what raising a pushed branch on a thread names.
+        for extra in ("host", "remote", "cloneUrl", "repositoryId"):
             if item.get(extra):
                 entry[extra] = item[extra]
         repositories.append({k: v for k, v in entry.items() if v})

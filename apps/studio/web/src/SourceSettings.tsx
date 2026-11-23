@@ -10,7 +10,8 @@ import {PillPicker} from './components/PillPicker';
 import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
-import {SettingsStatus} from './components/SettingsSection';
+import {SettingsRow,SettingsStatus} from './components/SettingsSection';
+import {CopyValue} from './components/CopyValue';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
@@ -21,7 +22,7 @@ import {SourceExports,kindLabel,kinds,type ExportKind,type SourceExportState} fr
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
 type Connected = {repositoryId:string;fullName:string;displayName?:string;baseBranch:string};
-type Source = {exportAvailable?:boolean;exports?:SourceExportState[];provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string}[]};
+type Source = {exportAvailable?:boolean;exports?:SourceExportState[];provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string;cloneUrl?:string}[]};
 type Available = {repositories:{fullName:string}[]};
 const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Our Git'};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
@@ -130,6 +131,7 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
+  {!editing&&<CloneAddresses repositories={current}/>}
   {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
   {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
   <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}</div>
@@ -149,4 +151,14 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></div>
   </form>}
  </div>;
+}
+
+/** Where members clone and push each selected repository, with the credential they use for it. */
+function CloneAddresses({repositories}:{repositories:Source['repositories']}) {
+ const listed=repositories.filter(repo=>repo.cloneUrl);
+ if(!listed.length)return null;
+ return <section className="grid gap-2" aria-label="Clone addresses"><h3 className="text-sm font-medium">Clone address</h3>
+  <DividedList card>{listed.map(repo=><SettingsRow key={repo.repositoryId} label={repositoryLabel(repo.fullName)} control={<CopyValue value={repo.cloneUrl!} label="Clone address" toastId="source:copy-clone"/>}/>)}</DividedList>
+  <p className="text-sm text-muted-foreground">Use your Hamster agent kit, or create a Git credential in <a className="underline underline-offset-2" href="#settings/agents">Settings → Agents</a>.</p>
+ </section>;
 }

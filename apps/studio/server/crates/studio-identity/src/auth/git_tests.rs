@@ -194,6 +194,8 @@ async fn verifier_with_repos(
             services: HashSet::new(),
             merge_services: HashSet::new(),
             merge_authorization: None,
+            read_authorization: None,
+            member_authorization: None,
             organization: None,
         },
         task,
@@ -213,7 +215,7 @@ async fn service_bypass_still_requires_verified_identity_and_write_capability() 
         HeaderValue::from_static("administrator"),
     );
     assert!(
-        authorize_request(&state, &request, &config, None)
+        authorize_request(&state, &request, &config, None, None)
             .await
             .is_ok()
     );
@@ -222,6 +224,7 @@ async fn service_bypass_still_requires_verified_identity_and_write_capability() 
             &state,
             &headers("POST", "/git/team/app.git/git-receive-pack"),
             &config,
+            None,
             None
         )
         .await,
@@ -232,7 +235,7 @@ async fn service_bypass_still_requires_verified_identity_and_write_capability() 
         HeaderValue::from_static("Bearer forged"),
     );
     assert_eq!(
-        authorize_request(&state, &request, &config, None).await,
+        authorize_request(&state, &request, &config, None, None).await,
         Err(StatusCode::UNAUTHORIZED)
     );
     task.abort();
@@ -255,7 +258,7 @@ async fn general_route_refuses_every_receive_pack_form() -> anyhow::Result<()> {
         "/git/team/app.git/api/git-receive-pack",
     ] {
         assert_eq!(
-            authorize_request(&state, &headers("POST", path), &config, None).await,
+            authorize_request(&state, &headers("POST", path), &config, None, None).await,
             Err(StatusCode::FORBIDDEN),
             "{path}"
         );
@@ -265,6 +268,7 @@ async fn general_route_refuses_every_receive_pack_form() -> anyhow::Result<()> {
             &state,
             &headers("GET", "/git/team/app/info/refs?service=git-receive-pack"),
             &config,
+            None,
             None
         )
         .await
@@ -326,28 +330,28 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         let grant = Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git test reader',ARRAY['git_read'])").bind(role).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(grant).bind(org).bind(project).bind(user).bind(role).execute(&pool).await?;
-        assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &read, &config, Some(&identity), None).await.is_ok());
         assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(true));
-        assert_eq!(authorize_request(&state, &write, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &write, &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("UPDATE authz_roles SET actions=ARRAY['git_read','git_write'] WHERE id=$1").bind(role).execute(&pool).await?;
-        assert!(authorize_request(&state, &write, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &write, &config, Some(&identity), None).await.is_ok());
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(grant).execute(&pool).await?;
         assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(false));
-        assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &read, &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(grant).bind(org).bind(project).bind(user).bind(role).execute(&pool).await?;
-        assert_eq!(authorize_request(&state, &headers("GET", "/git/team/unknown.git/info/refs"), &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
-        assert_eq!(authorize_request(&state, &headers("PUT", "/git/team/app/api/policy"), &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &headers("GET", "/git/team/unknown.git/info/refs"), &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &headers("PUT", "/git/team/app/api/policy"), &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         // Listing names is allowed only when every advertised repository is bound and readable.
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','manual')").bind(Uuid::new_v4()).bind(org).bind(user).bind(role).execute(&pool).await?;
         let listing = headers("GET", "/git/api/v1/owners");
-        assert!(authorize_request(&state, &listing, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &listing, &config, Some(&identity), None).await.is_ok());
         let denied = Uuid::new_v4();
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'deny','manual')").bind(denied).bind(org).bind(project).bind(user).bind(role).execute(&pool).await?;
-        assert_eq!(authorize_request(&state, &listing, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &listing, &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(denied).execute(&pool).await?;
         let (mut unbound_config, unbound_task) = verifier_with_repos(true, vec!["app".into(), "unregistered".into()]).await;
         unbound_config.organization = Some(org);
-        assert_eq!(authorize_request(&state, &listing, &unbound_config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &listing, &unbound_config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         unbound_task.abort();
         // Connecting the same repository to another project keeps every connecting
         // project's members able to reach it, and grants nothing to anyone else.
@@ -358,14 +362,14 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'git-test','our-git','token','git-test-shared','organization',$2,$3,'Git','git-provider-shared','git-profile-shared','{}','active')").bind(shared).bind(org).bind(user).execute(&pool).await?;
         sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'team/app','main')").bind(shared).bind(other).execute(&pool).await?;
         sqlx::query("DELETE FROM authz_grants WHERE resource_id=$1 AND subject_id=$2 AND effect='allow' AND id<>$3").bind(org).bind(user).bind(grant).execute(&pool).await?;
-        assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
-        assert!(authorize_request(&state, &write, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &read, &config, Some(&identity), None).await.is_ok());
+        assert!(authorize_request(&state, &write, &config, Some(&identity), None).await.is_ok());
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(grant).execute(&pool).await?;
-        assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &read, &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(Uuid::new_v4()).bind(org).bind(other).bind(user).bind(role).execute(&pool).await?;
-        assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &read, &config, Some(&identity), None).await.is_ok());
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
-        assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize_request(&state, &read, &config, Some(&identity), None).await, Err(StatusCode::FORBIDDEN));
         verifier_task.abort();
         provider_task.abort();
         Ok(())

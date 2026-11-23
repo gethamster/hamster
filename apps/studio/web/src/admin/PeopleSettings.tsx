@@ -16,6 +16,7 @@ import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
 import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
+import { revokeMemberGitConnections } from '@/git-connections';
 import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 
@@ -64,6 +65,7 @@ export function PeopleSettings({
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [changingRole, setChangingRole] = useState<string | null>(null);
+  const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
   const recoveryId = useId();
 
@@ -190,19 +192,26 @@ export function PeopleSettings({
           meta={<>{person.email && <span>{person.email} · </span>}{person.active ? person.kind === 'guest' ? 'Guest' : roleSummary(person, tiers) : 'Suspended'}{identity?.recovery && ' · Recovery account'}{person.id === session.user.id && ' · You'}</>}
           children={details.length > 0 && <p className="text-sm text-muted-foreground">{details.join(' · ')}</p>}
           actions={<>
-            {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); }}>Change role</Button>}
+            {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</Button>}
             {manageIdentity && identity?.subject && person.active && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setPrivateLink(null); void act(async () => {
                 const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
                 setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
               }, { toastId: 'identity:recovery-link' });
             }}>Issue recovery link</Button>}
+            {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Revoke Git connections of ${person.name}`} aria-expanded={confirmGit === person.id} onClick={() => { setConfirmGit(confirmGit === person.id ? null : person.id); setConfirmSuspend(null); setChangingRole(null); }}>Revoke Git</Button>}
             {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
-              if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); setChangingRole(null); return; }
+              if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); setChangingRole(null); setConfirmGit(null); return; }
               void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
             }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
           </>}
-          panel={changingRole === person.id ? <MemberRole person={person} tiers={tiers} projects={organization.projects} orgId={orgId} base={organizationBase} busy={busy} mutate={mutate} onDone={() => setChangingRole(null)} />
+          panel={confirmGit === person.id ? <ConfirmInline label={`Revoke Git connections of ${person.name}`} message={`Revoke every Git connection of ${person.name}? Git stops accepting their tokens at once. They can create new ones while they have access.`} confirmLabel="Revoke Git connections" busy={busy}
+            onConfirm={() => void act(async () => {
+              const { revoked } = await revokeMemberGitConnections(person.id);
+              setConfirmGit(null);
+              return revoked === 1 ? `Revoked 1 Git connection of ${person.name}.` : `Revoked ${revoked} Git connections of ${person.name}.`;
+            }, { toastId: 'admin:revoke-git' })} onCancel={() => setConfirmGit(null)} />
+            : changingRole === person.id ? <MemberRole person={person} tiers={tiers} projects={organization.projects} orgId={orgId} base={organizationBase} busy={busy} mutate={mutate} onDone={() => setChangingRole(null)} />
             : confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
             onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { toastId: 'admin:suspend-member' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>

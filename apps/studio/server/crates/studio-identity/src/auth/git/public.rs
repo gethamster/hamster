@@ -54,6 +54,8 @@ async fn serve_request(
     config: &Config,
     identity: Option<&ZitadelClient>,
 ) -> Result<Response, StatusCode> {
+    let address = studio_core::http::client_address(&request).map(|ip| ip.to_string());
+    let address = address.as_deref();
     let (parts, body) = request.into_parts();
     let original = parts
         .uri
@@ -72,9 +74,9 @@ async fn serve_request(
         HeaderValue::from_str(parts.method.as_str()).map_err(|_| StatusCode::FORBIDDEN)?,
     );
     if target(&headers)?.access == Access::Receive {
-        return receive::receive_request(state, &headers, body, config, identity).await;
+        return receive::receive_request(state, &headers, body, config, identity, address).await;
     }
-    authorize_request(state, &headers, config, identity).await?;
+    let headers = authorize_request(state, &headers, config, identity, address).await?;
     let url = upstream(config, original)?;
     let mut upstream = streaming_transport()?.request(parts.method.clone(), url);
     // A read sends no body, so it must not announce one.

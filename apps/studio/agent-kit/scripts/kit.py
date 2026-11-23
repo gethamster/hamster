@@ -205,6 +205,9 @@ def doctor(client, home, now, cwd=None):
         instances.append({
             "url": url,
             "repositories": len(entry.get("repositories") or []),
+            # Where each Our Git repository is cloned and pushed.
+            "cloneUrls": [r["cloneUrl"] for r in entry.get("repositories") or []
+                          if isinstance(r, dict) and r.get("cloneUrl")],
             "refreshedAt": entry.get("refreshedAt"),
             "repositoriesStale": hooks.repositories_stale(entry, now),
         })

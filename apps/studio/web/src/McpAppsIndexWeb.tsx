@@ -35,6 +35,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { AccessView } from "./admin/AccessPage";
 import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
+import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
@@ -92,6 +93,9 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
   /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
   "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
+  /** A headless machine's Git sign-in, loaded by its code; Allow and Deny go to the loader, which isn't here. */
+  "git-device": data => <GitDeviceForm view={data as GitDeviceView} busy={false} error="" onDecide={nothing} />,
+  "git-device-done": data => <GitDeviceDone outcome={data as Parameters<typeof GitDeviceDone>[0]["outcome"]} />,
   /** The thread page's Artifacts list and Who is involved, for a loaded thread; Open and Start delivery do nothing. */
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;

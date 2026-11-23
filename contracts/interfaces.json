@@ -21,6 +21,18 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-our-git-clone-url": {
+      "summary": "Studio gives each Our Git repository a cloneUrl (<origin>/git/<owner>/<name>.git) in System MCP read source and read source/repositories, readable by a member with Read Git, and serves Git there with a member's Git connection. The agent kit and the account MCP read it instead of building the address from fullName.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-git-device-sign-in": {
+      "summary": "Studio serves the OAuth 2.0 device authorization grant (RFC 8628) for the hamster-git client: POST /oauth/device_authorization (scope git:read or git:write, resource <origin>/git, optional label) returns device_code, user_code, verification_uri <origin>/device and interval 5; POST /oauth/token with grant_type urn:ietf:params:oauth:grant-type:device_code answers authorization_pending, slow_down, access_denied or expired_token until the member approves, then a hog_ Git token. Metadata names device_authorization_endpoint. The agent kit's Git helper uses it on a machine with no browser.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "build-connection": {
       "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection.",
       "provider": "studio",

@@ -2,10 +2,18 @@
 mod client_metadata;
 mod connections;
 mod consent;
+mod git_connections;
+mod git_device;
+mod git_oauth;
 mod guard;
 mod oauth;
 mod registration;
 pub use connections::{cover_created, create_internal};
+#[cfg(test)]
+pub(crate) use git_connections::new_token as new_git_token;
+pub use git_connections::{
+    Ceiling, GitMember, TOKEN_PREFIX as GIT_TOKEN_PREFIX, authenticate_git_token, is_git_token,
+};
 use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
@@ -120,6 +128,31 @@ pub fn router() -> Router<AppState> {
             "/api/v1/agent-connections/{id}/projects",
             axum::routing::put(connections::set_projects),
         )
+        .route(
+            "/api/v1/git-connections",
+            get(git_connections::list)
+                .post(git_connections::create)
+                .delete(git_connections::revoke_member),
+        )
+        .route(
+            "/api/v1/git-connections/{id}",
+            delete(git_connections::revoke),
+        )
+        .route(
+            "/oauth/device_authorization",
+            post(git_device::authorization)
+                .layer(axum::middleware::from_fn(crate::auth::limits::device))
+                .options(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route("/device", get(git_device::page))
+        .route(
+            "/api/v1/git-device",
+            get(git_device::show).post(git_device::decide),
+        )
+        .route(
+            "/oauth/revoke",
+            post(oauth::revoke).options(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
         .route("/internal/agent-access/authenticate", post(authenticate))
         .route(
             "/.well-known/oauth-authorization-server",
@@ -150,7 +183,13 @@ async fn no_store(
 ) -> axum::response::Response {
     let metadata_endpoint = request.uri().path() == "/.well-known/oauth-authorization-server";
     // Browser-based MCP clients call these cross-origin, without credentials.
-    let token_endpoint = ["/oauth/token", "/oauth/register"].contains(&request.uri().path());
+    let token_endpoint = [
+        "/oauth/token",
+        "/oauth/register",
+        "/oauth/revoke",
+        "/oauth/device_authorization",
+    ]
+    .contains(&request.uri().path());
     let mut response = next.run(request).await;
     if token_endpoint || metadata_endpoint {
         response

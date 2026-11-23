@@ -19,7 +19,8 @@ NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
 URL = "https://foundry.tryhamster.dev/mcp"
 OUR_GIT = "https://foundry.tryhamster.dev/git/gethamster/oss-system.git"
 SOURCE = {"provider": "our_git", "repositories": [
-    {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main"}]}
+    {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main",
+     "cloneUrl": OUR_GIT}]}
 CLEARED = ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV", "HAMSTER_OSS_MCP_URL",
            "SUPABUILD_MCP_URL", "HAMSTER_OSS_HOME", "IS_SANDBOX", "SYSTEM_AGENT_ROLE",
            "CLAUDE_CONFIG_DIR")
@@ -194,6 +195,16 @@ class RepositoriesTest(Base):
         self.assertEqual(sorted(r["fullName"] for r in entry["repositories"]),
                          ["acme/web", "gethamster/oss-system"])
         self.assertEqual(entry["repositories"][0]["provider"], "github")
+
+    def test_repos_keeps_the_clone_address_and_matches_on_it(self):
+        hooks.main(["repos", "--url", URL], io.StringIO(json.dumps(SOURCE)), self.home, NOW)
+        saved = hooks.load_instances(self.home)[URL]["repositories"][0]
+        self.assertEqual((saved["cloneUrl"], saved["repositoryId"]), (OUR_GIT, "r1"))
+        # An instance on its own port (a local one) still matches through cloneUrl.
+        local = {"fullName": "a/b", "provider": "our_git",
+                 "cloneUrl": "http://localhost:36765/git/a/b.git"}
+        self.assertIn(("localhost:36765", "git/a/b"),
+                      hooks.repository_keys("http://127.0.0.1:9/mcp", local))
 
     def test_a_stale_list_asks_for_a_refresh_only_when_not_matched_by_it(self):
         self.connect_claude()
