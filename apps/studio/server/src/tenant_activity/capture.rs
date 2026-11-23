@@ -32,6 +32,7 @@ pub(super) fn meaningful(operation: &str) -> bool {
                 | "source.get"
                 | "webhook.get"
                 | "help.get"
+                | "agent_kit.get"
                 | "knowledge.list"
                 | "messages.list"
                 | "messages.get"

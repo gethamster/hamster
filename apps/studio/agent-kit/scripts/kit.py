@@ -47,6 +47,8 @@ def _active(root, home):
     if root.parent != base.resolve() and root.parent != base:
         return root
     current = base / "current"
+    before = current.resolve().name if current.is_symlink() else None
+    _prune(base, keep={root.name, before})
     if current.is_symlink() or current.exists():
         if current.is_symlink() or current.is_file():
             current.unlink()
@@ -54,6 +56,14 @@ def _active(root, home):
             shutil.rmtree(current)
     current.symlink_to(root.name)
     return current
+
+
+def _prune(base, keep):
+    """Remove kit versions other than this one and the one before it."""
+    for path in base.iterdir():
+        if path.is_dir() and not path.is_symlink() and path.name not in keep \
+                and (path / "manifest.json").is_file():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _register(root, home, version, client):

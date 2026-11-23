@@ -90,7 +90,6 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
   Coding subscriptions are per member.
-  Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
@@ -759,6 +758,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
+| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
 Keep knowledge and planning moving while a required connection waits. Account signup and
@@ -935,6 +935,22 @@ attempt.
 | update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
+## agent-kit
+
+Sets up Claude Code or Codex on the person's computer. The agent kit is the skill and session
+hooks that connect a person's own coding agent to this instance, served by this instance.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `agent-kit[?client=claude-code\|codex]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+
+When the person asks to set up the Hamster agent kit, or for their coding agent to work with
+this instance, read it with their client and follow its `steps` one at a time, from a client
+with a shell on their computer. In a chat app without one, say they can ask for it later from
+Claude Code or Codex. Ask the person once before anything is written. The kit holds no
+secret: only this instance's public MCP address. The same manifest is served without sign-in
+at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
 
 ## models
 

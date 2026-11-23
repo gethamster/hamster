@@ -4,6 +4,7 @@ pub use studio_core::{error, http};
 pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
+pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
 pub mod cli;
@@ -203,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .merge(system_updates::router())
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
+        .merge(agent_kit::router())
         .merge(system_mcp::hosted_feedback::router())
         .merge(chat::router())
         .merge(system_mcp::events::settings::router())

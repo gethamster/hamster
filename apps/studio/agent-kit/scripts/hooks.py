@@ -502,10 +502,16 @@ def fetch_manifest(origin, timeout=2):
     return value if isinstance(value, dict) else None
 
 
-def update_line(url, home, now, fetch=fetch_manifest):
-    """One sentence when the instance serves a newer kit than the one installed."""
+def kit_content(version):
+    """The content hash of a kit version (`<release>+<hash>`): what changes when the kit does."""
+    return str(version or "").rsplit("+", 1)[-1]
+
+
+def update_line(url, home, now, fetch=fetch_manifest, client=None):
+    """One sentence, said once per version, when the instance serves a different kit than the
+    one installed. A new Studio release with the same kit files is not an update."""
     installed = installed_clients(home)
-    version = next(iter(installed.values()), None) if installed else None
+    version = installed.get(client) or next(iter(installed.values()), None) if installed else None
     if not version:
         return None
     path = instances_path(home)
@@ -526,16 +532,21 @@ def update_line(url, home, now, fetch=fetch_manifest):
         kit["checkedAt"] = now.isoformat()
         if manifest and isinstance(manifest.get("version"), str):
             kit["latest"] = manifest["version"]
+    latest = kit.get("latest")
+    line = None
+    if latest and kit_content(latest) != kit_content(version) and kit.get("offered") != latest:
+        kit["offered"] = latest
+        line = (f"Your Hamster instance serves a newer agent kit ({latest}; this machine has "
+                f"{version}). Offer the update to the developer once, in one plain line, and "
+                f"follow the update steps of read agent-kit for {client_label(client)} only if "
+                "they say yes.")
+    if due or line:
         entry["kit"] = kit
         try:
             _write_json(path, {**cache, url: entry})
         except OSError:
             pass
-    latest = kit.get("latest")
-    if latest and latest != version:
-        return (f"Your Hamster instance serves a newer agent kit ({latest}; this machine has "
-                f"{version}). Offer the update once: read agent-kit and follow its steps.")
-    return None
+    return line
 
 
 # -------------------------------------------------------------------- start
@@ -580,7 +591,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
             "day: read source and save it by passing that result as JSON on stdin to "
             f"`python3 {Path(__file__).resolve()} repos --url {normal_url(url)}`."
         )
-    update = update_line(normal_url(url), home, now, fetch)
+    update = update_line(normal_url(url), home, now, fetch, client)
     if update:
         lines.append(update)
     lines.append(work_context(root))

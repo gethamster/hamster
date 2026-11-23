@@ -200,8 +200,25 @@ class UpdateTest(Base):
 
         self.assertIn("newer agent kit (r2+bbbb", self.context(fetch=fetch))
         self.assertEqual(calls, ["https://foundry.tryhamster.dev"])
-        self.assertIn("newer agent kit", self.context(fetch=fetch))
+        # Said once per version, and checked at most once a day.
+        self.assertNotIn("newer agent kit", self.context(fetch=fetch))
         self.assertEqual(len(calls), 1)
+
+    def test_a_new_release_with_the_same_kit_files_is_not_an_update(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        self.assertNotIn("newer", self.context(fetch=lambda origin: {"version": "r2+aaaa"}))
+
+    def test_the_next_version_is_offered_again(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        self.assertIn("newer", self.context(fetch=lambda origin: {"version": "r2+bbbb"}))
+        cache = hooks._load_json(hooks.instances_path(self.home))
+        cache[URL]["kit"]["checkedAt"] = "2020-01-01T00:00:00+00:00"
+        hooks._write_json(hooks.instances_path(self.home), cache)
+        self.assertIn("(r3+cccc", self.context(fetch=lambda origin: {"version": "r3+cccc"}))
 
     def test_a_failed_check_is_silent(self):
         self.connect_claude()
@@ -415,6 +432,18 @@ class KitTest(Base):
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(config, mine)
         self.assertFalse((self.home / ".agents" / "skills" / "hamster-oss").exists())
+
+    def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
+        base = hooks.kit_home(self.home)
+        dirs = []
+        for release in ("r1", "r2", "r3"):
+            out = base / "pending"
+            result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
+            out.rename(base / result["version"])
+            dirs.append(base / result["version"])
+            self.kit_command(dirs[-1], "install", "--client", "codex")
+        self.assertEqual([d.exists() for d in dirs], [False, True, True])
+        self.assertEqual((base / "current").resolve(), dirs[-1].resolve())
 
     def test_install_refuses_the_unbuilt_source(self):
         done = subprocess.run(

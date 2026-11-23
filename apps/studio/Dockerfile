@@ -62,6 +62,7 @@ COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
 COPY apps/studio/server/src ./src
 COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-version
+COPY apps/studio/agent-kit /src/apps/studio/agent-kit
 # Source snapshots can preserve mtimes older than the shared Cargo target cache.
 # Refresh copied inputs when this layer runs so Cargo recompiles the current source.
 # Each architecture shares Cargo home, including its download and mutation locks,

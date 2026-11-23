@@ -25,8 +25,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ("hooks.py", "kit.py")
-CLIENTS = ["claude-code", "codex"]
-MINIMUM_CLIENT = {"claudeCode": "2.1.0", "codex": "0.163.0"}
+# The clients and their minimum versions: shared with Studio, which serves the kit.
+_SETTINGS = json.loads((ROOT / "kit.json").read_text())
+CLIENTS = _SETTINGS["clients"]
+MINIMUM_CLIENT = _SETTINGS["minimumClient"]
 
 
 def source_files():

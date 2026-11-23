@@ -57,14 +57,23 @@ the skill to `~/.agents/skills/hamster-oss` and merges the hooks into
 `~/.codex/hooks.json`, keeping the person's own hooks. Codex asks the person to approve
 new hooks in `/hooks` once.
 
-## Serving it (agent-kit step 2)
+## How Studio serves it
 
-Studio serves `GET /agent-kit/manifest.json` and `GET /agent-kit/<version>/agent-kit.tar.gz`
-and answers System MCP `read agent-kit` with the manifest and the install steps. The
-bundle is exactly what `build_kit.py` writes for the instance's public MCP address:
-the source files above, the plugin with the skill and scripts copied in and its version
-set, `instance.json`, and `manifest.json` with every file's sha256. Until then, a hook's
-daily update check finds no manifest and stays silent.
+Studio embeds these files at build time (`apps/studio/server/src/agent_kit.rs`, which lists
+them; a Studio test fails when a file here is missing from that list) and serves, without
+sign-in:
+
+- `GET /agent-kit/manifest.json`: `version`, `instance` (`name`, `mcpUrl`, `origin`),
+  `bundle` (`url`, `sha256`, `bytes`), `clients` and `minimumClient`, with an `ETag`.
+- `GET /agent-kit/<version>/agent-kit.tar.gz`: the bundle, immutable.
+
+The bundle is what `build_kit.py` writes for the instance's public MCP address. The version
+is `<Studio source revision, 12 characters>+<first 8 hex of the hash over the source
+files>`; `kit.json` holds the clients and minimum versions both read. System MCP
+`read agent-kit[?client=claude-code|codex]` returns the manifest with the `install`,
+`update`, `uninstall` and `doctor` steps, and the `agent-kit` MCP prompt runs them. The
+session-start hook checks the manifest at most once a day and offers an update once per new
+version; a new Studio release with the same kit files is not an update.
 
 ## Test
 

@@ -616,6 +616,9 @@ impl SystemMcp {
                 }
                 result
             }
+            Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
+                tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
                 tools::outcome(&call, self.invitations(&access.grant).await)
             }

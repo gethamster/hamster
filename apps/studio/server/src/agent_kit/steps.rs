@@ -1,0 +1,173 @@
+//! `read agent-kit[?client=claude-code|codex]`: the manifest plus the steps a person's own agent
+//! runs to install, update, remove and check the kit for one client. The steps live here, on the
+//! instance that serves the kit, so they always describe the kit this instance serves; the
+//! account MCP only decides when to offer them.
+
+use serde_json::{Value, json};
+
+use super::Kit;
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+
+pub const READ: &str = "agent_kit.get";
+const HOME: &str = "~/.hamster-oss/agent-kit";
+
+pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
+    let kit = super::kit(state);
+    let client = match args["client"].as_str().map(str::trim) {
+        None | Some("") => None,
+        Some(client @ ("claude-code" | "codex")) => Some(client),
+        Some(_) => {
+            return Err(AppError::Invalid(
+                "Use client claude-code or codex, as in read agent-kit?client=claude-code.".into(),
+            ));
+        }
+    };
+    Ok(result(kit, client))
+}
+
+pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
+    let mut out = kit.manifest();
+    let steps = match client {
+        Some(client) => client_steps(kit, client),
+        None => json!({
+            "claude-code": client_steps(kit, "claude-code"),
+            "codex": client_steps(kit, "codex"),
+        }),
+    };
+    out["client"] = json!(client);
+    out["folder"] = json!(format!("{HOME}/{}", kit.version));
+    out["steps"] = steps;
+    out["guidance"] = json!(
+        "Run one step at a time and tell the person what each step does in plain words. \
+         Ask the person once before anything is written, and write nothing before a yes. \
+         Use install on a machine without the kit, update when the kit is older than version, \
+         uninstall to remove it, and doctor to check it. When one step fails, say what failed \
+         and the one thing the person can do, then stop for that client."
+    );
+    out
+}
+
+/// `claude-code` → (the hooks' `--client`, the label, the version command, the minimum key).
+fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    if client == "codex" {
+        ("codex", "Codex", "codex --version", "codex")
+    } else {
+        ("claude", "Claude Code", "claude --version", "claudeCode")
+    }
+}
+
+fn client_steps(kit: &Kit, client: &str) -> Value {
+    let (flag, label, version_command, minimum_key) = client_parts(client);
+    let manifest = kit.manifest();
+    let minimum = manifest["minimumClient"][minimum_key]
+        .as_str()
+        .unwrap_or("0")
+        .to_owned();
+    let version = &kit.version;
+    let folder = format!("{HOME}/{version}");
+    let mcp_url = &kit.instance.mcp_url;
+    let server = format!("supabuild-{}", kit.instance.name);
+    let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
+    let fetch = format!(
+        "mkdir -p {HOME} && cd {HOME} && curl -fsSL '{url}' -o agent-kit.tar.gz && \
+         python3 -c \"import hashlib,sys; d=hashlib.sha256(open('agent-kit.tar.gz','rb').read()).hexdigest(); sys.exit(0 if d=='{sha}' else 'The download does not match the kit this instance serves.')\" && \
+         rm -rf '{version}' && mkdir '{version}' && tar -xzf agent-kit.tar.gz -C '{version}' && rm agent-kit.tar.gz",
+        url = kit.bundle_url(),
+        sha = kit.sha256,
+    );
+    let install = format!("python3 '{folder}/scripts/hooks.py' install --client {flag}");
+    let writes = if flag == "codex" {
+        format!(
+            "{HOME}, ~/.agents/skills/hamster-oss and the two Hamster OSS hooks in ~/.codex/hooks.json"
+        )
+    } else {
+        format!("{HOME} and the Claude Code plugin hamster-oss")
+    };
+    let mcp = if flag == "codex" {
+        format!(
+            "When `codex mcp list` has no server with {mcp_url}, run `codex mcp add {server} --url {mcp_url}` and then `codex mcp login {server}`; the person signs in in the browser."
+        )
+    } else {
+        format!(
+            "When `claude mcp list` has no server with {mcp_url}, run `claude mcp add --scope user --transport http {server} {mcp_url}`; the person then signs in from /mcp in Claude Code."
+        )
+    };
+    let session = if flag == "codex" {
+        "codex exec \"Read my Hamster instance root and tell me how many teammate messages wait.\""
+    } else {
+        "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\""
+    };
+    let restart = if flag == "codex" {
+        "Ask the person to start a new Codex session and approve the two Hamster OSS hooks in /hooks once."
+    } else {
+        "Ask the person to start a new Claude Code session, so the plugin loads."
+    };
+    let check = step(
+        "Check the client",
+        Some(version_command),
+        &format!(
+            "{label} must be version {minimum} or newer. When it is missing or older, say so and stop for {label}."
+        ),
+    );
+    json!({
+        "install": [
+            check,
+            step("Confirm with the person", None, &format!(
+                "Ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes."
+            )),
+            step("Download and check the kit", Some(&fetch), &format!(
+                "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
+            )),
+            step("Install it", Some(&install), &format!(
+                "Points {HOME}/current at this version and installs the skill and the two session hooks for {label}. The result is JSON; it must have no failed step."
+            )),
+            step("Connect this instance", None, &mcp),
+            step("Save the repository list", Some(&format!("{hooks} repos --url {mcp_url}")), &format!(
+                "Call read source, and pass that result as JSON on stdin to this command. Then run `{hooks} signed-in --url {mcp_url}`. The hooks speak only in these repositories."
+            )),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on."),
+            step("Try one session", Some(session), &format!(
+                "Run it in a checkout of one of the project's repositories. It passes when the answer gives the message count. {restart}"
+            )),
+            step("Report", None, &format!(
+                "Tell the person in one message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall."
+            )),
+        ],
+        "update": [
+            check,
+            step("Confirm with the person", None, &format!(
+                "Ask once: update the Hamster OSS agent kit for {label} to {version}. Write nothing before a yes."
+            )),
+            step("Download and check the kit", Some(&fetch), &format!(
+                "Unpacks kit {version} next to the installed one, in {folder}."
+            )),
+            step("Install it", Some(&install), &format!(
+                "Moves {HOME}/current to {version} and updates the skill and hooks for {label}. It keeps the version before and removes older ones."
+            )),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!("Its kit version must be {version}. {restart}")),
+        ],
+        "uninstall": [
+            step("Confirm with the person", None, &format!(
+                "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
+            )),
+            step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
+                "Removes the skill and the two hooks from {label}. When no other client uses the kit, also remove {HOME}."
+            )),
+        ],
+        "doctor": [
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!(
+                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, and whether the current checkout is switched on. When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
+            )),
+        ],
+    })
+}
+
+fn step(name: &str, run: Option<&str>, detail: &str) -> Value {
+    match run {
+        Some(run) => json!({"step": name, "run": run, "detail": detail}),
+        None => json!({"step": name, "detail": detail}),
+    }
+}
