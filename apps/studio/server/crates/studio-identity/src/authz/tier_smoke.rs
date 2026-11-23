@@ -981,7 +981,10 @@ async fn postgres_a_duplicate_role_name_is_a_conflict() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK, "{created}");
         let (status, body_again) = f.send(f.owner, Method::POST, &roles, body).await?;
         assert_eq!(status, StatusCode::CONFLICT, "{body_again}");
-        assert!(body_again.to_string().contains("already exists"), "{body_again}");
+        assert!(
+            body_again.to_string().contains("already exists"),
+            "{body_again}"
+        );
         let other = json!({"name": "Other", "actions": ["read"]});
         let (_, other) = f.send(f.owner, Method::POST, &roles, other).await?;
         let id = other["id"].as_str().unwrap();
