@@ -30,11 +30,8 @@ try {
     return page;
   }
   const line = page => page.locator('.detail-pane p.thread-uncertain[role="alert"]');
-  const decide = async page => {
-    const disclosure = page.getByText('Review decision: guide.md');
-    if (!await page.getByRole('button', { name: 'Accept this exact revision' }).isVisible()) await disclosure.click();
-    await page.getByRole('button', { name: 'Accept this exact revision' }).click();
-  };
+  // A proposal's Accept sits on its row, in the thread's work under the timeline or in the side panel.
+  const decide = page => page.getByRole('group', { name: 'Decide on guide.md' }).getByRole('button', { name: 'Accept', exact: true }).click();
   const addTeammate = async page => {
     await page.getByRole('button', { name: 'Add person' }).click();
     await page.getByRole('option', { name: /Teammate/ }).click();
@@ -56,8 +53,8 @@ try {
     await decide(page);
     await gone(page, decisionFailure);
 
+    // The side panel is the thread's work, People included, and its one copy while open.
     await page.getByRole('button', { name: 'Open work panel' }).click();
-    await page.getByRole('button', { name: 'People', exact: true }).click();
     const addFailure = 'Teammate is not in this organization.';
     fixture.command(snapshot(), { status: 422, error: { error: addFailure } });
     await addTeammate(page);
@@ -70,8 +67,8 @@ try {
     await until(() => fixture.commands.at(-1)?.action === 'accept_knowledge', 'A good decision was sent');
     await settle(page);
     await liveToastWith(page, addFailure);
+    // The side panel is the thread's work, People included, and its one copy while open.
     await page.getByRole('button', { name: 'Open work panel' }).click();
-    await page.getByRole('button', { name: 'People', exact: true }).click();
     fixture.command(snapshot({}, { members: [{ id: 'owner', name: 'Owner', role: 'owner' }, { id: 'teammate', name: 'Teammate', role: 'member' }] }));
     await addTeammate(page);
     await gone(page, addFailure);

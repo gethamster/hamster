@@ -19,6 +19,15 @@ const STANDING_LABELS = {
   retired: 'Retired', reference: 'Reference',
 };
 
+/** The dot beside a standing: a proposal still waits for a decision, accepted guidance is settled. */
+const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended', superseded: 'ended', retired: 'ended' };
+
+/** The dot beside a change's state: open ones wait for a person, held ones need attention, merged ones landed. */
+const CHANGE_TONES = {
+  available: 'waiting', pending: 'waiting', approved: 'waiting', merging: 'waiting', draft: 'waiting',
+  held: 'attention', merged: 'done', rejected: 'ended', closed: 'ended',
+};
+
 /** A document's standing from its OKF frontmatter (`supabuild.status`), or `fallback` without one. */
 function standingOf(content, fallback) {
   const status = splitFrontmatter(content).meta.find(([key]) => key === 'supabuild.status')?.[1];
@@ -53,7 +62,7 @@ function knowledge(thread) {
       const type = knowledgeKind(artifact.content, artifact.path);
       return {
         kind: 'knowledge', key: `artifact:${artifact.id}`, title: artifact.title || titleOf(artifact.content, artifact.path),
-        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: STANDING_LABELS[standing],
+        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: STANDING_LABELS[standing], tone: STANDING_TONES[standing] ?? null,
         // A decided proposal offers no decision; its standing says how it was decided.
         artifactId: artifact.id, href: null, proposal: standing === 'proposed' ? proposal : null,
       };
@@ -65,12 +74,17 @@ function knowledge(thread) {
       return {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,
         title: titleOf(proposal.file?.content, proposal.file?.path), path: proposal.file?.path ?? null,
-        type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], artifactId: null,
+        type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], tone: STANDING_TONES[standing] ?? null, artifactId: null,
         href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null,
         proposal: standing === 'proposed' ? proposal : null,
       };
     }),
   ];
+}
+
+/** Who merged a merged change, when the change says so. */
+function decidedBy(change) {
+  return change.state === 'merged' && typeof change.approvedBy === 'string' && change.approvedBy ? `Merged by ${change.approvedBy}` : null;
 }
 
 function changes(thread) {
@@ -79,7 +93,8 @@ function changes(thread) {
     const origin = changeOrigin(change);
     return {
       kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title),
-      meta: changeMeta(change), state: change.state, label: changeLabels[change.state] ?? change.state, origin,
+      meta: [changeMeta(change), decidedBy(change)].filter(Boolean).join(' · '), state: change.state,
+      label: changeLabels[change.state] ?? change.state, tone: CHANGE_TONES[change.state] ?? null, open: !SETTLED.has(change.state), origin,
       href: `#releases?${new URLSearchParams({ project: thread.projectId, change: change.id })}`,
     };
   });
