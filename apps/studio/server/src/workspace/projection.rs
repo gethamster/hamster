@@ -96,6 +96,56 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["status"] = json!(status);
                 doc["revision"] = json!(row.get::<i32, _>("revision"));
                 doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
+                // Who put it on the thread (`knowledge_files/thread.rs`) and its latest
+                // acceptance, for the thread page's timeline.
+                let story = sqlx::query("SELECT t.name AS attached_by,t.created_at AS attached_at,t.data->>'publishedAt' AS published_at,t.data->>'publishedBy' AS published_by,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT tu.name,e.created_at,e.data FROM audit_events e JOIN users tu ON tu.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=$2 AND e.action=$3 AND e.data->>'threadId'=$4 ORDER BY e.id LIMIT 1) t ON true LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE file_id=$2 AND action='accept' ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+                    .bind(org)
+                    .bind(doc_id)
+                    .bind(crate::knowledge_files::thread::ATTACHED)
+                    .bind(id.to_string())
+                    .fetch_one(&state.pool)
+                    .await?;
+                doc["attachedBy"] = json!(story.get::<Option<String>, _>("attached_by"));
+                // A document put on the thread is dated by its own history: when and by whom it
+                // was first published, and separately when it was put here (`attachedAt`). The
+                // audit event keeps the first; one put here before it did reads the history.
+                let attached_at =
+                    story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("attached_at");
+                if let Some(attached_at) = attached_at {
+                    let kept = story
+                        .get::<Option<String>, _>("published_at")
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+                        .map(|at| {
+                            (
+                                at.with_timezone(&chrono::Utc),
+                                story
+                                    .get::<Option<String>, _>("published_by")
+                                    .unwrap_or_default(),
+                            )
+                        });
+                    let first = match (kept, row.get::<Option<Uuid>, _>("project_id")) {
+                        (Some(kept), _) => Some(kept),
+                        (None, Some(project)) => crate::knowledge_files::thread::first_publication(state, project, doc_id)
+                            .await
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%doc_id, %error, "A thread document's first publication could not be read");
+                                None
+                            }),
+                        (None, None) => None,
+                    };
+                    doc["attachedAt"] = json!(attached_at);
+                    if let Some((at, by)) = first {
+                        doc["publishedAt"] = json!(at);
+                        doc["publishedBy"] = if by.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(by)
+                        };
+                    }
+                }
+                doc["acceptedAt"] =
+                    json!(story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accepted_at"));
+                doc["acceptedBy"] = json!(story.get::<Option<String>, _>("accepted_by"));
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
                 doc["producer"] = json!("Studio");
                 doc["pinned"] = json!(pins.contains(&doc_id));
@@ -148,6 +198,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     result["discussions"] = json!(discussions);
     // Who is working on it from a local session (`join.rs`), beside `members`.
     result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
+    // Where the thread started: the conversation with Chief that opened it.
+    result["origin"] = origin(state, actor, org, id).await?;
     let data: Value = row.get("data");
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
@@ -709,6 +761,32 @@ pub(crate) fn lifecycle<'a>(
             },
         },
     }
+}
+
+/// The conversation with Chief that opened thread `thread`, when it was opened from one:
+/// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
+/// audit event (`team_work.rs` `record_only`). Gives when, by whom, and the conversation's id
+/// only when `actor` may read it: a conversation with Chief is its member's own.
+async fn origin(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid) -> AppResult<Value> {
+    let row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let conversation: Uuid = row.get("conversation_id");
+    let readable = state
+        .authz
+        .check(actor, org, conversation, "read")
+        .await
+        .is_ok();
+    Ok(json!({
+        "conversationId": readable.then_some(conversation),
+        "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        "by": row.get::<Option<String>, _>("name"),
+    }))
 }
 
 #[cfg(test)]

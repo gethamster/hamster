@@ -330,7 +330,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 105] = [
+pub(super) static ROUTES: [Route; 106] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -461,6 +461,17 @@ pub(super) static ROUTES: [Route; 105] = [
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("participants")],
             "threads.join",
+        )
+    },
+    // Puts a published document on a thread the member can read, as one of its artifacts.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("document", "documentId")],
+        requires: Some("document"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("knowledge")],
+            "knowledge.attach",
         )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
@@ -764,10 +775,12 @@ pub(super) static ROUTES: [Route; 105] = [
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
     // Changing an existing document still goes through Chief.
+    // `thread` puts the new document on a thread the member can read (`knowledge_files/thread.rs`).
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("content"),
+        query: &[Query::Text("thread", "threadId")],
         ..base(
             &[
                 Seg::Lit("knowledge"),

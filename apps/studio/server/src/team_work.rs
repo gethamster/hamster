@@ -5,6 +5,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::conversations,
     intelligence::ExecutionContext,
+    knowledge_files::acceptance::Channel,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -71,6 +72,21 @@ fn ended(state: &str) -> bool {
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
  (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
+
+/// Whether `thread`'s work has ended with its change merged (`CHANGE_MERGED`), as its
+/// status reads it. False for a thread with no work.
+pub(crate) async fn change_merged(
+    conn: impl sqlx::PgExecutor<'_>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let merged: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT w.state IN {ENDED} AND {CHANGE_MERGED} FROM team_work w WHERE w.thread_id=$1"
+    ))
+    .bind(thread)
+    .fetch_optional(conn)
+    .await?;
+    Ok(merged.unwrap_or(false))
+}
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -373,10 +389,34 @@ pub(crate) async fn status_with(
         .fetch_optional(&state.pool)
         .await?
         .unwrap_or(false);
+    let knowledge = knowledge(state, actor, org, thread).await?;
     Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
     )
 }
+/// The knowledge documents on the thread that `actor` can read, oldest first: what it
+/// published and what members put on it (`knowledge_files/thread.rs`).
+async fn knowledge(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query("SELECT a.document_id,a.kind,a.created_at,r.data->>'title' AS title,r.data->>'path' AS path FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$2 AND r.kind='document' AND r.data->>'format'='okf' AND r.data->>'deleted'<>'true' WHERE a.thread_id=$1 ORDER BY a.created_at,a.document_id LIMIT 128")
+        .bind(thread)
+        .bind(org)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.get("document_id");
+        if state.authz.check(actor, org, id, "read").await.is_ok() {
+            documents.push(json!({"documentId":id,"title":row.get::<Option<String>,_>("title"),"path":row.get::<Option<String>,_>("path"),"kind":crate::knowledge_files::artifacts::kind_of(&row.get::<String,_>("kind")),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}));
+        }
+    }
+    Ok(documents)
+}
+
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change or pull request could not be read this time.
@@ -491,11 +531,16 @@ struct Submitter {
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The change's own summary, kept with its file counts (`our_git::kept_stats`).
+    subject: Option<String>,
+    raised_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    rejected_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -506,6 +551,10 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
+            subject: row.get("subject"),
+            raised_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+            rejected_at: row.get("rejected_at"),
         })
         .collect())
 }
@@ -528,8 +577,20 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         if let Some(name) = &submission.approved_by {
             change["approvedBy"] = json!(name);
         }
-        if let Some(at) = submission.approved_at {
-            change["approvedAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        let at = |at: chrono::DateTime<chrono::Utc>| {
+            json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        if let Some(approved) = submission.approved_at {
+            change["approvedAt"] = at(approved);
+        }
+        // When the change was raised and last moved, for the thread page's timeline.
+        change["raisedAt"] = at(submission.raised_at);
+        change["updatedAt"] = at(submission.updated_at);
+        if let Some(rejected) = submission.rejected_at {
+            change["rejectedAt"] = at(rejected);
+        }
+        if let Some(subject) = &submission.subject {
+            change["subject"] = json!(subject);
         }
     }
 }
@@ -1575,7 +1636,8 @@ pub(crate) async fn native(
                 ));
             }
         }
-        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision});
+        // observedAt: when this phase was reported, which the thread page's timeline shows.
+        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision,"observedAt":chrono::Utc::now()});
         sqlx::query(
             "UPDATE team_work SET workspace_observation=$2,state=CASE WHEN state='ready' AND $2->>'phase'='active' THEN 'running' ELSE state END,updated_at=now() WHERE thread_id=$1",
         )
@@ -1897,44 +1959,19 @@ pub(crate) async fn delegate(
         return receipt(state, row.get("thread_id"), true).await;
     }
     if !start_delivery {
-        return record_only(state, &grant, op, title).await;
+        return record_only(state, &grant, conversation, op, title).await;
     }
-    // A small, clear request is its own scope: System publishes it as the
-    // member's proposal and accepts it with their approve authority, keeping the
-    // accepted-scope record delivery binds to. Replays reuse the same document.
-    // `lead` opens the minion's task. A request that became its own scope document is
-    // named by its title only: the document on disk already carries the message, and the
-    // minion reads it there instead of a second, possibly drifting, copy.
-    let (scope, request, lead) = match scope {
-        Some(scope) => {
-            crate::knowledge_files::request_scope::accept_authored(
-                state,
-                &grant,
-                scope,
-                &format!("{conversation}:{op}"),
-            )
-            .await?;
-            (scope, format!("{title}\n{message}"), message.to_owned())
-        }
-        None => (
-            crate::knowledge_files::request_scope::accepted(
-                state,
-                &grant,
-                &format!("{conversation}:{op}"),
-                title,
-                message,
-            )
-            .await?,
-            // The scope document already carries the message.
-            title.to_owned(),
-            title.to_owned(),
-        ),
-    };
-    let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
-    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
-        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
-    binding["references"] =
-        json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
+    let (binding, work) = scoped_work(
+        state,
+        &grant,
+        &format!("{conversation}:{op}"),
+        title,
+        message,
+        scope,
+        &references,
+        Channel::Studio,
+    )
+    .await?;
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -1953,6 +1990,66 @@ pub(crate) async fn delegate(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
+    external(
+        state,
+        &grant,
+        "team.start",
+        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&binding)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    receipt(state, thread, false).await
+}
+
+/// The accepted scope's knowledge binding and the delivery task bound to it: the steps
+/// Chief's delegation and a Signals incident's start share. `key` identifies the request.
+#[allow(clippy::too_many_arguments)]
+async fn scoped_work(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    title: &str,
+    message: &str,
+    scope: Option<Uuid>,
+    references: &[Uuid],
+    channel: Channel,
+) -> AppResult<(Value, String)> {
+    // A small, clear request is its own scope: System publishes it as the
+    // member's proposal and accepts it with their approve authority, recorded under
+    // `channel`, keeping the accepted-scope record delivery binds to. Replays reuse the
+    // same document.
+    // `lead` opens the minion's task. A request that became its own scope document is
+    // named by its title only: the document on disk already carries the message, and the
+    // minion reads it there instead of a second, possibly drifting, copy.
+    let (scope, request, lead) = match scope {
+        Some(scope) => {
+            crate::knowledge_files::request_scope::accept_authored(state, grant, scope, key)
+                .await?;
+            (scope, format!("{title}\n{message}"), message.to_owned())
+        }
+        None => (
+            crate::knowledge_files::request_scope::accepted(
+                state, grant, key, title, message, channel,
+            )
+            .await?,
+            // The scope document already carries the message.
+            title.to_owned(),
+            title.to_owned(),
+        ),
+    };
+    let mut binding = crate::knowledge_files::context::bind(state, grant, scope, &request).await?;
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
+        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
+    binding["references"] =
+        json!(knowledge_bundle::pin(state, grant.project_id, revision, references).await?);
     let pins = |key: &str| {
         binding[key]
             .as_array()
@@ -1989,31 +2086,108 @@ pub(crate) async fn delegate(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
-    external(
+    Ok((binding, work))
+}
+
+/// What [`start_in_thread`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ThreadStart {
+    Started,
+    /// The thread already has work, which a thread holds at most one of.
+    AlreadyHasWork,
+    /// The grant's member lacks this permission on the project, which drafting (`edit`) or
+    /// accepting (`approve`) the scope needs.
+    MemberLacks(&'static str),
+}
+
+/// Starts work in an existing thread with the steps Chief's delegation uses in a new one: a
+/// scope drafted from the request and accepted with the grant's member's approve, recorded
+/// as the system's acceptance because nobody is present, the knowledge bound to it, then
+/// `team.start`. `operation` keys both the drafted scope and the start.
+pub(crate) async fn start_in_thread(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    operation: &str,
+    title: &str,
+    message: &str,
+) -> AppResult<ThreadStart> {
+    // An advisory lock, because `team.start` takes the thread's row lock in its own
+    // transaction while this one is held.
+    let mut lock = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("team-start:{thread}"))
+        .execute(&mut *lock)
+        .await?;
+    // This operation's own start whose binding was lost (the pass ended after `team.start`
+    // committed) only needs its binding; any other work means the thread is taken.
+    let existing: Option<(String, bool)> = sqlx::query_as(
+        "SELECT start_operation,scope_binding IS NULL FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *lock)
+    .await?;
+    let unbound = match existing {
+        Some((started, true)) if started == operation => true,
+        Some(_) => return Ok(ThreadStart::AlreadyHasWork),
+        None => false,
+    };
+    // Checked first, so a refusal leaves no scope draft waiting for acceptance.
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "edit")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Ok(ThreadStart::MemberLacks("edit"));
+        }
+        Err(error) => return Err(error),
+    }
+    if crate::knowledge_files::acceptance::member_may(state, grant, "approve")
+        .await?
+        .is_none()
+    {
+        return Ok(ThreadStart::MemberLacks("approve"));
+    }
+    let (binding, work) = scoped_work(
         state,
-        &grant,
-        "team.start",
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        grant,
+        operation,
+        title,
+        message,
+        None,
+        &[],
+        Channel::System,
     )
     .await?;
-    let mut tx = state.pool.begin().await?;
+    if !unbound {
+        external(
+            state,
+            grant,
+            "team.start",
+            &json!({"threadId":thread,"operationId":operation,"message":work}),
+        )
+        .await?;
+    }
     sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
         .bind(thread)
         .bind(&binding)
-        .execute(&mut *tx)
+        .execute(&mut *lock)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
-    receipt(state, thread, false).await
+    lock.commit().await?;
+    Ok(ThreadStart::Started)
 }
 
 /// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the
 /// member's own client would. `team_delegations` names delivery work, so nothing is recorded
 /// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
+/// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
+/// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
 async fn record_only(
     state: &AppState,
     grant: &agent_access::Grant,
+    conversation: Uuid,
     op: &str,
     title: &str,
 ) -> AppResult<Value> {
@@ -2035,6 +2209,14 @@ async fn record_only(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
+    // Once per thread: a retry returns the same thread and records nothing more.
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(thread)
+        .bind(json!({"conversationId": conversation}))
+        .execute(&state.pool)
+        .await?;
     receipt(state, thread, false).await
 }
 
@@ -2832,12 +3014,20 @@ mod tests {
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
+                subject: None,
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
             },
             Submitter {
                 head: "6f795290".into(),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
+                subject: Some("feat(studio): name who merged".into()),
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
             },
         ];
         let mut changes = vec![
@@ -2848,6 +3038,9 @@ mod tests {
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
+        // The thread page's timeline places and names the change by these.
+        assert_eq!(changes[0]["raisedAt"], "2026-11-11T00:54:00Z");
+        assert_eq!(changes[0]["subject"], "feat(studio): name who merged");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
     }

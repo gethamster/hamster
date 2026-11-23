@@ -8,7 +8,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
 const connection = { id: 'connection-1', label: 'Incidents', projectId: 'project-1', alsoProjects: [], status: 'connected', expiresAt: '2026-12-21T00:00:00Z' };
-const on = { on: true, operator: false, canManage: true, active: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' }, connection };
+const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' }, connection };
 
 // The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
 async function open(handoff, canManageAccess = true) {
@@ -31,6 +31,11 @@ async function open(handoff, canManageAccess = true) {
     if (method === 'DELETE') return reply(route, { on: false, canManage: true });
     return reply(route, handoff);
   });
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry/handoff/start-work', route => {
+    const body = JSON.parse(route.request().postData());
+    sent.push({ method: 'PUT start-work', body });
+    return reply(route, { ...on, startWork: body.on });
+  });
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, sent, section: page.getByRole('region', { name: 'Incident hand-off', exact: true }) };
@@ -49,16 +54,45 @@ try {
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
-  const operator = await open({ on: true, operator: true, canManage: false });
+  const starting = await open({ ...on, startWork: false });
+  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
+  await starting.section.getByText(/^On\. When Chief recommends work/).waitFor();
+  await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
+  await starting.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
+  assert.deepEqual(starting.errors, []);
+  await starting.page.close();
+
+  const another = await open({ ...on, canStartWork: false });
+  await another.section.getByText(/^Off\. Incidents are recorded/).waitFor();
+  assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, "Only the hand-off's own member changes Start work");
+  await another.page.close();
+
+  const operator = await open({ on: true, operator: true, canManage: false, active: true, stopped: null });
   await operator.section.getByText(/operator set it/).waitFor();
   assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
-  const reader = await open({ ...on, canManage: false }, false);
+  // A hand-off that cannot run says so, and why, instead of On.
+  for (const [handoff, why] of [
+    [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
+    [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project/],
+    [{ on: true, operator: true, canManage: false, active: false, stopped: 'connection' }, /^Stopped: the agent connection this installation's operator set has ended/],
+    [{ ...on, active: false, stopped: 'connection' }, /^Stopped: its agent connection has ended/],
+  ]) {
+    const stopped = await open(handoff);
+    await stopped.section.getByText(why).waitFor();
+    assert.equal(await stopped.section.getByText(/^On\./).count(), 0, 'A hand-off that cannot run is not shown as On');
+    assert.deepEqual(stopped.errors, []);
+    await stopped.page.close();
+  }
+
+  const reader = await open({ ...on, canManage: false, canStartWork: false }, false);
   await reader.section.getByText(/^On\./).waitFor();
   assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
-  console.log('PASS A member who manages access turns the incident hand-off on with their own connection and off; others only read it.');
+  console.log('PASS A member who manages access turns the incident hand-off and its Start work on and off; others only read it.');
 } finally {
   await browser.close();
   await server.close();

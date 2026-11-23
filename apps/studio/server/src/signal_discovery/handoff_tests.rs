@@ -22,6 +22,29 @@ async fn body(response: Response) -> anyhow::Result<Value> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Result<()> {
+    use axum::{http::StatusCode, response::IntoResponse as _};
+    use std::{future::IntoFuture, time::Duration};
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // Signals answers the project's event head while "up", fails while "down", and holds
+    // the read past the page's bound while "slow".
+    let signals = Arc::new(std::sync::Mutex::new("up"));
+    let mode = signals.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = axum::Router::new().fallback(move || {
+        let mode = *mode.lock().unwrap();
+        async move {
+            match mode {
+                "up" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    StatusCode::OK.into_response()
+                }
+                _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+    });
+    tokio::spawn(axum::serve(listener, routes).into_future());
     studio_db::test_util::isolated("signals_handoff", |pool| async move {
         let state = AppState {
             authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -71,9 +94,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         insert.execute(&mut *tx).await?;
         let (theirs, insert) = connect(member);
         insert.execute(&mut *tx).await?;
+        let (another, insert) = connect(owner);
+        insert.execute(&mut *tx).await?;
         tx.commit().await?;
         // SAFETY: database tests run one per process (scripts/database_tests.py).
         unsafe {
+            std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "handoff-test-secret-of-32-bytes!!");
             std::env::set_var(
                 "STUDIO_BACKEND_CREDENTIALS_JSON",
                 json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
@@ -88,6 +116,13 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             let input = serde_json::from_value(json!({"connectionId": connection_id})).unwrap();
             handoff::turn_on(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
         };
+        let start_work = |user_id, on: bool| {
+            let input = serde_json::from_value(json!({"on": on})).unwrap();
+            handoff::set_start_work(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
+        };
+        let starts_work = || async {
+            anyhow::Ok(body(read(owner).await?).await?["startWork"].clone())
+        };
 
         assert_eq!(body(read(owner).await?).await?, json!({"on":false,"canManage":true}));
         assert!(worker::grants(&state).await?.is_empty());
@@ -100,6 +135,37 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["connection"]["id"], json!(own));
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
+        assert_eq!(on["stopped"], Value::Null);
+
+        // A hand-off whose read from Signals fails or hangs is not running, and the page
+        // still answers within its bound.
+        for down in ["down", "slow"] {
+            *signals.lock().unwrap() = down;
+            let started = std::time::Instant::now();
+            let shown = body(read(owner).await?).await?;
+            assert_eq!((shown["active"].clone(), shown["stopped"].clone()), (json!(false), json!("signals")), "{down}: {shown}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{down}");
+        }
+        *signals.lock().unwrap() = "up";
+
+        // Start work is off until the member who may manage the hand-off turns it on, stays
+        // with that member's hand-off, and goes when the hand-off goes or changes hands.
+        assert_eq!((on["startWork"].clone(), on["canStartWork"].clone()), (json!(false), json!(true)));
+        assert!(matches!(start_work(member, true).await, Err(AppError::Forbidden)));
+        assert_eq!(body(start_work(owner, true).await?).await?["startWork"], json!(true));
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(true), "turning it on again as the same member keeps it");
+        sqlx::query("UPDATE signals_discovery_settings SET updated_by=$2 WHERE project_id=$1")
+            .bind(project).bind(member).execute(&state.pool).await?;
+        assert!(matches!(start_work(owner, false).await, Err(AppError::Conflict(_))), "only the hand-off's member changes it");
+        assert_eq!(body(read(owner).await?).await?["canStartWork"], json!(false));
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(false), "another member's take-over starts with it off");
+        start_work(owner, true).await?;
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "no hand-off, no Start work");
+        turn_on(owner, own).await?;
+        assert_eq!(starts_work().await?, json!(false), "turning the hand-off off and on again leaves it off");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&own), "the worker reads it on its next pass");
         let shown = body(read(member).await?).await?;
         assert_eq!((shown["on"].clone(), shown["canManage"].clone()), (json!(true), json!(false)));
@@ -117,6 +183,37 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(project).fetch_one(&state.pool).await?;
         assert_eq!(cursors, 0, "turning it on again starts at the current event");
 
+        // Turning it on leaves another connection's cursor alone, such as one an operator's
+        // removed setting left behind: reading starts at the current event.
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,'stale')")
+            .bind(project).bind(theirs).execute(&state.pool).await?;
+        turn_on(owner, own).await?;
+        let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, (theirs, "stale".to_owned()));
+
+        // Taking the hand-off over with another connection reads on from the same cursor
+        // with the incidents it has not ended, as a reconnect does.
+        sqlx::query("UPDATE signals_discovery_cursors SET grant_id=$2,cursor='last-read' WHERE project_id=$1")
+            .bind(project).bind(own).execute(&state.pool).await?;
+        for (key, job_state) in [("incident:waiting", "pending"), ("incident:analysed", "thread_pending"), ("incident:recorded", "suggested")] {
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,grant_id,dispatched_at) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5,$6,now())")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(key).bind(job_state).bind(own)
+                .execute(&state.pool).await?;
+        }
+        turn_on(owner, another).await?;
+        let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, (another, "last-read".to_owned()), "no incident opened since the last read is skipped");
+        let jobs: Vec<(String, Option<Uuid>, bool)> = sqlx::query_as("SELECT source_key,grant_id,dispatched_at IS NULL FROM signals_discovery_jobs WHERE project_id=$1 ORDER BY source_key")
+            .bind(project).fetch_all(&state.pool).await?;
+        assert_eq!(jobs, vec![
+            ("incident:analysed".to_owned(), Some(another), false),
+            ("incident:recorded".to_owned(), Some(own), false),
+            ("incident:waiting".to_owned(), Some(another), true),
+        ], "the new connection records the analysed incident and asks again about the waiting one; ended ones keep theirs");
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+
         // The operator's setting for a project wins and cannot be changed from Settings.
         // SAFETY: as above.
         unsafe {
@@ -125,9 +222,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                 json!([{"project_id": project, "grant_id": theirs}]).to_string(),
             );
         }
-        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false}));
+        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false,"active":true,"stopped":null}));
         assert!(matches!(turn_on(owner, own).await, Err(AppError::Conflict(_))));
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
+        // The operator's hand-off is not running once its connection has ended.
+        sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1")
+            .bind(theirs).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("connection"));
         Ok(())
     })
     .await

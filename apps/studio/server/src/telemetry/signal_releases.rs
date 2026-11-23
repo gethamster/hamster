@@ -246,6 +246,42 @@ pub(super) async fn shipping_change(
     }))
 }
 
+/// When `thread`'s newest approved Our Git merge landed, if each of `revisions` is a merge
+/// recorded earlier on that merge's repository and branch, so none of them carries it.
+pub(super) async fn merged_before_fix(
+    state: &AppState,
+    project: Uuid,
+    thread: Uuid,
+    revisions: &[String],
+) -> AppResult<Option<chrono::DateTime<chrono::Utc>>> {
+    if revisions.is_empty()
+        || !revisions
+            .iter()
+            .all(|revision| is_source_revision(revision))
+    {
+        return Ok(None);
+    }
+    let mut revisions = revisions.to_vec();
+    revisions.sort();
+    revisions.dedup();
+    Ok(sqlx::query_scalar(&format!(
+        "WITH fix AS (
+           SELECT r.repository_id,r.branch_ref,r.merged_at FROM {APPROVED_OUR_GIT}
+           WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND s.thread_id=$2
+           ORDER BY r.merged_at DESC,r.id LIMIT 1)
+         SELECT fix.merged_at FROM fix WHERE (
+           SELECT count(DISTINCT m.commit_sha) FROM source_merged_revisions m
+           WHERE m.project_id=$1 AND m.repository_id=fix.repository_id
+             AND m.branch_ref=fix.branch_ref AND m.merged_at<fix.merged_at
+             AND m.commit_sha=ANY($3)) = cardinality($3::text[])"
+    ))
+    .bind(project)
+    .bind(thread)
+    .bind(&revisions)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
 /// A full Git object name, SHA-1 or SHA-256 hex. Release names and other labels are not.
 pub(crate) fn is_source_revision(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())

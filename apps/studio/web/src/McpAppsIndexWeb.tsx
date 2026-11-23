@@ -43,6 +43,8 @@ import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
+import { TimelineEventLine } from "./TimelineEventLine";
+import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 
@@ -65,6 +67,24 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;
     return <><ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} /><WhoIsInvolved thread={thread} /></>;
+  },
+  /** The thread page's timeline: its messages with what happened around them by time, then its Artifacts list and
+   * Who is involved, for a loaded thread. Nothing here opens or sends. */
+  "thread-timeline": data => {
+    const thread = data as ThreadDetail;
+    const messages = shownMessages(thread, thread.messages ?? []);
+    const placed = timelinePlacements(messages, timelineEvents(thread));
+    const at = (index: number) => placed.filter(entry => entry.index === index)
+      .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />);
+    return <>
+      {messages.map((message, index) => <div key={message.id}>
+        {at(index)}
+        <MessageBubble author={message.author}>{message.text}</MessageBubble>
+      </div>)}
+      {at(messages.length)}
+      <ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} />
+      <WhoIsInvolved thread={thread} />
+    </>;
   },
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {

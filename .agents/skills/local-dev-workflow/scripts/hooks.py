@@ -348,7 +348,7 @@ def start_context(client, root, home, now):
             lines.append(
                 f"Resume the work file {WORK_DIR}/{WORK_FILE} (thread: {fields['thread']}; "
                 f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
-                "since the last session."
+                "since the last session. " + on_thread(fields["thread"])
             )
         elif fields.get("claim") and fields["claim"] != "none":
             lines.append(
@@ -363,6 +363,25 @@ def start_context(client, root, home, now):
                 "the idea's thread and offer to join it (skill step 1)."
             )
     return " ".join(lines)
+
+
+def thread_id(thread):
+    """The thread's ID from its link (`…#thread=<id>`) or the bare ID, else None."""
+    match = re.search(r"(?:thread=)?([0-9a-fA-F-]{36})\s*$", thread.strip())
+    return match.group(1) if match else None
+
+
+def on_thread(thread):
+    """What a session on a thread publishes onto it, and how it asks Chief about it."""
+    found = thread_id(thread)
+    where = f"&thread={found}" if found else "&thread=<the thread's ID>"
+    return (
+        "Publish every lesson, result note and decision proposal with the thread "
+        f"(create knowledge/<path>?key=<key>{where}), so it shows on the thread. "
+        "Name the thread in every Discovery ask from this session, then put each "
+        "document the ask published on it (create threads/<threadId>/knowledge?"
+        "key=<key>&document=<documentId>)."
+    )
 
 
 def client_label(client):
@@ -397,10 +416,16 @@ def stop_reasons(client, root, home, now):
     reasons = []
     unsaved = open_items(work, "lessons")
     if unsaved:
+        thread = work["fields"].get("thread")
+        onto = (
+            f" on the thread (&thread={thread_id(thread)})"
+            if thread and thread != "none" and thread_id(thread)
+            else ""
+        )
         reasons.append((
             "unsaved-lessons:" + digest(unsaved),
             f"{len(unsaved)} lesson(s) are not saved yet: check for duplicates and "
-            "publish each as its own note, or drop the ones that turned out wrong.",
+            f"publish each as its own note{onto}, or drop the ones that turned out wrong.",
         ))
     closing = open_items(work, "close-out")
     if closing and pushed(root):

@@ -1,0 +1,44 @@
+/* A line of the thread's timeline among its messages: an icon, one sentence in body type and
+   secondary ink, its time at the end, and any more below it. Quieter than a message bubble. */
+.timeline-event {
+  display: flex;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+.timeline-event-icon { flex-shrink: 0; margin-top: 2px; }
+/* A quiet line (a document put on the thread after it was published) reads in meta type. */
+.timeline-event[data-quiet="true"] { margin-top: calc(-1 * var(--space-1)); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.timeline-event-body { display: grid; flex: 1; gap: var(--space-2); min-width: 0; }
+.timeline-event-line { margin: 0; overflow-wrap: anywhere; }
+.timeline-event-line a,
+.timeline-event-link {
+  color: var(--text-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.timeline-event-link { padding: 0; border: 0; background: none; text-align: start; }
+.timeline-event-line a:is(:hover, :focus-visible),
+.timeline-event-link:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+.timeline-event-time { margin-inline-start: var(--space-2); font-size: var(--text-meta); white-space: nowrap; }
+.timeline-event-detail { margin: 0; font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
+/* A question and its answer read as quoted text, in primary ink like the conversation. */
+.timeline-event-quote {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--border);
+  color: var(--text-primary);
+}
+.timeline-event-list { display: grid; gap: var(--space-1); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.timeline-event-list code, .sandbox-repositories code { font-size: var(--text-meta); }
+.timeline-event-transcript { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; color: var(--text-primary); }
+.timeline-event-author { display: block; color: var(--text-secondary); font-size: var(--text-label); font-weight: var(--text-label--font-weight); letter-spacing: var(--text-label--letter-spacing); text-transform: uppercase; }
+/* The delivery sandbox entry in the artifacts list: its plain summary in primary ink. */
+.sandbox-summary { margin: 0; color: var(--text-primary); }
+.sandbox-repositories { display: grid; gap: var(--space-1); margin: var(--space-2) 0; padding: 0; list-style: none; }

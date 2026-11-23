@@ -19,7 +19,8 @@ struct Signals {
     /// The starter can run a coding session: the hosted model is available, or they have a
     /// coding subscription.
     can_code: bool,
-    /// Knowledge files brought to this thread and still awaiting a decision, by ID.
+    /// Knowledge files brought to this thread and still awaiting a decision, by ID: a proposal
+    /// decided away from the thread keeps its row but waits for nobody (`PROPOSAL_DECIDED`).
     proposals: Vec<Uuid>,
     environment: Option<String>,
     lost_reason: Option<String>,
@@ -47,10 +48,11 @@ struct Delivery {
 }
 
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use crate::knowledge_files::acceptance::PROPOSAL_DECIDED as DECIDED;
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
- ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
+ ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
@@ -177,7 +179,16 @@ pub(crate) async fn projections_in_tx(
 )> {
     let facts = signals(conn, threads).await?;
     let now = chrono::Utc::now();
-    Ok(facts
+    let without_work: Vec<Uuid> = threads
+        .iter()
+        .copied()
+        .filter(|thread| !facts.contains_key(thread))
+        .collect();
+    let outside = outside_attention::outside(conn, &without_work).await?;
+    let (mut attention, activity): (
+        std::collections::HashMap<Uuid, Value>,
+        std::collections::HashMap<Uuid, Value>,
+    ) = facts
         .into_iter()
         .map(|(thread, facts)| {
             (
@@ -185,7 +196,13 @@ pub(crate) async fn projections_in_tx(
                 (thread, derive_activity(&facts, now)),
             )
         })
-        .unzip())
+        .unzip();
+    // A thread with no delegated work reads as its outside changes and knowledge; it has no
+    // activity of its own.
+    attention.extend(outside.into_iter().filter_map(|(thread, outside)| {
+        outside_attention::derive_outside(&outside, viewer).map(|value| (thread, value))
+    }));
+    Ok((attention, activity))
 }
 
 /// Backend outcomes and required execution questions participate in the same precedence.
@@ -478,6 +495,9 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
         text
     }
 }
+
+#[path = "outside_attention.rs"]
+mod outside_attention;
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

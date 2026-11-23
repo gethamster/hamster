@@ -1,5 +1,5 @@
 // The real App's thread page is built around what the thread produced: the idea and its
-// conversation, then one artifacts list (knowledge, changes, delivery sandboxes), then who is
+// conversation, then its Changes, then its Artifacts (knowledge, delivery sandboxes), then who is
 // involved. Four threads: nothing produced, one delivery sandbox with its change, knowledge only,
 // and a change raised from a person's branch with a local session working on it.
 // Screenshots of each, in light and dark, with `--evidence-dir=<dir>`.
@@ -25,6 +25,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   const detail = page.locator('.detail-pane');
   const artifacts = detail.getByRole('region', { name: 'Artifacts' });
+  const changes = detail.getByRole('region', { name: 'Changes' });
   const involved = detail.getByRole('region', { name: 'Who is involved' });
   /** Opens the thread fresh on `snapshot` and waits for its idea. */
   async function open(snapshot) {
@@ -33,7 +34,7 @@ try {
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await detail.getByText(idea[0].text).first().waitFor();
-    await artifacts.waitFor();
+    await detail.getByRole('region', { name: /^(Artifacts|Changes)$/ }).first().waitFor();
   }
   /** The section headings in page order. */
   const order = () => detail.locator('section[aria-label]').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')));
@@ -62,7 +63,7 @@ try {
     console.log('PASS zero: the empty list offers Start delivery, which fills the composer; who is involved lists the members.');
   }
 
-  // One delivery sandbox: its progress, its own change, and its question at the thread level.
+  // One delivery sandbox: its status and summary, its own change, and its question in the timeline.
   {
     await open(thread({ stage: 'Execution in progress', progress: 'Editing files', workspace: { phase: 'running', generation: 1 } }, {
       teamWork: {
@@ -72,20 +73,23 @@ try {
       },
     }));
     const rows = artifacts.getByRole('listitem');
-    assert.equal(await rows.count(), 2, 'The change and the sandbox');
-    const change = rows.filter({ hasText: 'shop' });
+    assert.equal(await rows.count(), 1, 'The sandbox; its change is under Changes');
+    assert.equal(await changes.getByRole('listitem').count(), 1, 'The change');
+    const change = changes.getByRole('listitem').filter({ hasText: 'shop' });
     await change.getByText('Awaiting approval', { exact: true }).waitFor();
-    await change.getByText('From the delivery sandbox', { exact: true }).waitFor();
+    await change.getByText('shop · From the delivery sandbox', { exact: true }).waitFor();
     assert.equal(await change.locator('a', { hasText: 'Open' }).getAttribute('href'), '#releases?project=project&change=submission%3A1');
     const sandbox = rows.filter({ has: page.getByText('Delivery sandbox', { exact: true }) });
-    await sandbox.getByText('Execution in progress · Editing files · Delivery sandbox available', { exact: true }).waitFor();
-    // The question is the thread's, not inside the sandbox's row.
-    const questions = detail.getByRole('region', { name: 'Questions' });
-    await questions.getByText('Which payment errors are worth a retry?').waitFor();
+    await sandbox.getByText('Working', { exact: true }).waitFor();
+    await sandbox.getByText('Editing files', { exact: true }).waitFor();
+    // The question is the thread's, in its timeline, not inside the sandbox's row.
+    const question = detail.locator('.timeline-event[data-kind="question"]');
+    await question.getByText('Which payment errors are worth a retry?').waitFor();
+    await question.getByText('Waiting for Owner').waitFor();
     assert.equal(await sandbox.getByText('Which payment errors are worth a retry?').count(), 0, 'Questions show at the thread level');
     assert.equal(await artifacts.getByText('Nothing produced yet.').count(), 0);
     await capture('one-sandbox');
-    console.log('PASS one sandbox: the change says it came from the delivery sandbox; the sandbox shows its progress; its question is at the thread level.');
+    console.log('PASS one sandbox: the change says it came from the delivery sandbox; the sandbox shows its status and summary; its question is in the timeline.');
   }
 
   // Knowledge only: its standing and a way to read it, with no sandbox and no change.
@@ -118,15 +122,16 @@ try {
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:2', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'held', branch: 'grace/retry-payments', requestedBy: 'Grace Hopper' }] },
       localSessions: [{ memberId: 'grace', name: 'Grace Hopper', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'grace/retry-payments' }],
     }));
-    const change = artifacts.getByRole('listitem').filter({ hasText: 'shop' });
+    const change = changes.getByRole('listitem').filter({ hasText: 'Retry payments' });
     await change.getByText('Needs attention', { exact: true }).waitFor();
-    await change.getByText('Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
-    assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'An outside change needs no sandbox');
+    await change.getByText('shop · Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
+    // With only a change, there is no Artifacts section to say nothing was produced.
+    assert.equal(await artifacts.count(), 0, 'An outside change needs no sandbox, and no empty Artifacts');
     await involved.getByText('Participant · Working from a local session on shop grace/retry-payments', { exact: true }).waitFor();
     await capture('outside-change');
     // At phone width the rows wrap within the page: nothing scrolls sideways.
     await page.setViewportSize({ width: 390, height: 844 });
-    await artifacts.scrollIntoViewIfNeeded();
+    await changes.scrollIntoViewIfNeeded();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
     await capture('outside-change-narrow');
     console.log('PASS outside change: it names who raised it and from which branch; who is involved shows the local session.');

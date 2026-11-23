@@ -152,3 +152,52 @@ export function metricSegments(points, stepSeconds) {
   }
   return segments;
 }
+
+/**
+ * How an incident's value stands against its threshold, from the operator of the rule that
+ * opened it: gt "Above", gte "At or above", lt "Below", lte "At or below", any other "".
+ * @param {string | undefined} operator
+ */
+export function thresholdComparison(operator) {
+  return { gt: "Above", gte: "At or above", lt: "Below", lte: "At or below" }[operator ?? ""] ?? "";
+}
+
+/** @param {number} share */
+const percent = share => `${Math.round(share * 1000) / 10}%`;
+
+/**
+ * A product incident's failure as a sentence: "4 of 40 requests failed (10%), at or above 5%"
+ * for a route, "3 error logs, at or above 1" for error logs.
+ * @param {{ value: number, threshold: number, operator?: string, product: { requests?: number } }} evidence
+ */
+export function productFailure(evidence) {
+  const comparison = thresholdComparison(evidence.operator).toLowerCase() || "against";
+  const requests = evidence.product.requests;
+  if (requests) {
+    const failed = Math.round(evidence.value * requests);
+    return `${failed} of ${requests} requests failed (${percent(evidence.value)}), ${comparison} ${percent(evidence.threshold)}`;
+  }
+  const logs = evidence.value === 1 ? "error log" : "error logs";
+  return `${evidence.value} ${logs}, ${comparison} ${evidence.threshold}`;
+}
+
+/**
+ * What an incident or issue without a summary is called: a product incident's service and
+ * route or exception type, or a metric incident's metric name.
+ * @param {{ service?: string, evidence?: { name?: string, product?: { route?: string, errors?: { error_type?: string }[] } } }} item
+ */
+export function evidenceTitle(item) {
+  const product = item.evidence?.product;
+  if (!product) return item.evidence?.name || "";
+  const target = product.route || product.errors?.find(error => error.error_type)?.error_type;
+  return [item.service, target].filter(Boolean).join(": ");
+}
+
+/**
+ * One row of a product incident's error groups. Signals' `group_id` leaves out the release
+ * and revision, so one exception type on two revisions is two rows with one `group_id`.
+ * @param {{ group_id: string, release?: string, source_revision?: string }} group
+ */
+export function errorRowKey(group) {
+  return [group.group_id, group.release ?? "", group.source_revision ?? ""].join("|");
+}

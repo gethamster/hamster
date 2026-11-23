@@ -221,9 +221,9 @@ pub(crate) async fn create_thread_in_tx(
     actor: Uuid,
     input: CreateThread,
     parent: Option<Uuid>,
-    feedback_title: Option<&str>,
+    title: Option<&str>,
 ) -> AppResult<Uuid> {
-    if feedback_title.is_none() {
+    if title.is_none() {
         validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
     }
     attachments::check_ids(&input.attachment_ids)?;
@@ -253,7 +253,7 @@ pub(crate) async fn create_thread_in_tx(
         .check_in_tx(tx, actor, input.org_id, scope, "create")
         .await?;
     let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea,"threadKind":input.thread_kind,"parentThreadIds":input.parent_thread_ids});
-    if let Some(title) = feedback_title {
+    if let Some(title) = title {
         request["title"] = json!(title);
     }
     if let Some(parent) = parent {
@@ -279,7 +279,7 @@ pub(crate) async fn create_thread_in_tx(
     sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,$2,$3,$4)")
         .bind(id)
         .bind(&input.thread_kind)
-        .bind(feedback_title.map_or_else(
+        .bind(title.map_or_else(
             || input.idea.trim().chars().take(85).collect::<String>(),
             str::to_owned,
         ))

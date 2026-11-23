@@ -21,7 +21,7 @@ const scope = "product";
 const environment = "qa";
 const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, scope, environment, attributes: { "http.response.status_code": "503" } };
 const incident = { id: "incident-1", issue_id: "issue-1", status: "open", opened_at: timestamp, summary: "Queue errors", scope, environment };
-const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA." };
+const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA.\n\nHypotheses\n\n- A slow consumer\n- A smaller pool" };
 let proposal;
 const traceRequests = [];
 const metricRequests = [];
@@ -337,6 +337,7 @@ try {
   await firstSuggestions;
   await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
   assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
+  assert.match(await detailPanel.locator(".signal-suggestion p").filter({ hasText: "p95 increased in QA." }).innerText(), /Hypotheses\n\n- A slow consumer\n- A smaller pool$/, "a suggestion keeps the lines of its analysis");
   failSuggestions = 0;
   // A Start Thread whose outcome is not known says so in the suggestion, never in a toast; the next start clears it.
   uncertainStart = true;

@@ -107,9 +107,20 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
         }
     };
     match operation {
-        "knowledge.create" | "knowledge.revise" => {
+        "knowledge.create" | "knowledge.revise" | "knowledge.attach" => {
             if let Some(id) = uuid(&result["documentId"]) {
                 result["studioUrl"] = json!(document(origin, project, &id, revision.as_deref()));
+            }
+            // The thread a document was put on (`knowledge_files/thread.rs`).
+            let on = if operation == "knowledge.attach" {
+                Some(&mut *result)
+            } else {
+                result.get_mut("thread")
+            };
+            if let Some(on) = on
+                && let Some(id) = uuid(&on["threadId"])
+            {
+                on["threadUrl"] = json!(thread(origin, &id));
             }
         }
         "knowledge.get" => {
@@ -132,6 +143,11 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 return;
             };
             result["studioUrl"] = json!(thread(origin, &id));
+            for item in result["knowledge"].as_array_mut().into_iter().flatten() {
+                if let Some(document_id) = uuid(&item["documentId"]) {
+                    item["studioUrl"] = json!(document(origin, project, &document_id, None));
+                }
+            }
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
                 result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
             }

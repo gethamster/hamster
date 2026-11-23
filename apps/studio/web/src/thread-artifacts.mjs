@@ -6,8 +6,12 @@ import { splitFrontmatter } from './markdown.mjs';
 import { changeLabels } from './change-labels.mjs';
 import { knowledgeHash } from './knowledge.mjs';
 import { repositoryLabel } from './repository-label.mjs';
-import { workSummaryText, workspaceLine } from './work-summary-text.mjs';
 import { previewLine } from './preview-line.mjs';
+import { changeMeta, changeOrigin, changeTitle } from './change-title.mjs';
+import { sandboxStatus, sandboxSummary } from './sandbox-summary.mjs';
+import { kindLabel, knowledgeKind } from './knowledge-kind.mjs';
+
+export { changeOrigin };
 
 /** A knowledge document's standing in the words the thread page shows. */
 const STANDING_LABELS = {
@@ -15,13 +19,15 @@ const STANDING_LABELS = {
   retired: 'Retired', reference: 'Reference',
 };
 
-/** The branch a sandbox's own change comes from: `threads/<threadId>`. */
-const SANDBOX_BRANCH = /^threads\//;
-
 /** A document's standing from its OKF frontmatter (`supabuild.status`), or `fallback` without one. */
 function standingOf(content, fallback) {
   const status = splitFrontmatter(content).meta.find(([key]) => key === 'supabuild.status')?.[1];
   return status && STANDING_LABELS[status] ? status : fallback;
+}
+
+/** What kind of knowledge it is, then where it lives: "Lesson · notes/lessons/x.md". */
+function metaOf(type, path) {
+  return [kindLabel(type), path].filter(Boolean).join(' · ');
 }
 
 function titleOf(content, path) {
@@ -42,40 +48,29 @@ function knowledge(thread) {
   const shown = new Set(artifacts.map(artifact => artifact.fileId).filter(Boolean));
   return [
     ...artifacts.map(artifact => {
-      const standing = standingOf(artifact.content, proposed.has(artifact.fileId) ? 'proposed' : 'reference');
+      const proposal = (artifact.fileId && proposals.find(proposal => proposal.fileId === artifact.fileId)) || null;
+      const standing = proposal?.acceptedAt ? 'accepted' : standingOf(artifact.content, proposed.has(artifact.fileId) ? 'proposed' : 'reference');
+      const type = knowledgeKind(artifact.content, artifact.path);
       return {
         kind: 'knowledge', key: `artifact:${artifact.id}`, title: artifact.title || titleOf(artifact.content, artifact.path),
-        path: artifact.path ?? null, standing, label: STANDING_LABELS[standing], artifactId: artifact.id, href: null,
-        proposal: (artifact.fileId && proposals.find(proposal => proposal.fileId === artifact.fileId)) || null,
+        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: STANDING_LABELS[standing],
+        // A decided proposal offers no decision; its standing says how it was decided.
+        artifactId: artifact.id, href: null, proposal: standing === 'proposed' ? proposal : null,
       };
     }),
     ...proposals.filter(proposal => !shown.has(proposal.fileId)).map(proposal => {
-      const standing = standingOf(proposal.file?.content, 'proposed');
+      // A proposal accepted at its revision is accepted, though its file still says proposed.
+      const standing = proposal.acceptedAt ? 'accepted' : standingOf(proposal.file?.content, 'proposed');
+      const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
       return {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,
         title: titleOf(proposal.file?.content, proposal.file?.path), path: proposal.file?.path ?? null,
-        standing, label: STANDING_LABELS[standing], artifactId: null,
+        type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], artifactId: null,
         href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null,
-        proposal,
+        proposal: standing === 'proposed' ? proposal : null,
       };
     }),
   ];
-}
-
-/**
- * Where a change came from. A change raised from a person's branch names that branch
- * (`sourceBranch`, else a `branch` that is not the sandbox's own `threads/<threadId>`) and who
- * raised it (`raisedBy`, else who asked for its review). Without a branch name, as before
- * outside changes exist, every change comes from the delivery sandbox.
- */
-export function changeOrigin(change) {
-  const branch = [change.sourceBranch, change.branch].find(name => typeof name === 'string' && name && !SANDBOX_BRANCH.test(name));
-  if (!branch) return { from: 'sandbox', branch: null, raisedBy: null, words: 'From the delivery sandbox' };
-  const raisedBy = change.raisedBy || change.requestedBy || null;
-  return {
-    from: 'branch', branch, raisedBy,
-    words: raisedBy ? `Raised by ${raisedBy} from ${branch}` : `Raised from ${branch}`,
-  };
 }
 
 function changes(thread) {
@@ -83,16 +78,17 @@ function changes(thread) {
   return (thread.teamWork?.sourceChanges ?? []).map(change => {
     const origin = changeOrigin(change);
     return {
-      kind: 'change', key: `change:${change.id}`, title: repositoryLabel(change.repository) || 'Change',
-      state: change.state, label: changeLabels[change.state] ?? change.state, origin,
+      kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title),
+      meta: changeMeta(change), state: change.state, label: changeLabels[change.state] ?? change.state, origin,
       href: `#releases?${new URLSearchParams({ project: thread.projectId, change: change.id })}`,
     };
   });
 }
 
 /**
- * The thread's delivery sandbox, when delegated work started one: its progress and, while the
- * viewer can open it, its live app preview. Work that never started has no sandbox.
+ * The thread's delivery sandbox, when delegated work started one: a short status, a plain
+ * summary, the full report for its details and, while the viewer can open it, its live app
+ * preview. Work that never started has no sandbox.
  */
 function sandboxes(thread) {
   const work = thread.teamWork;
@@ -101,14 +97,27 @@ function sandboxes(thread) {
   const open = previews.find(line => line.href) ?? null;
   return [{
     kind: 'sandbox', key: `sandbox:${work.workspace?.generation ?? work.recovery?.generation ?? 0}`,
-    title: 'Delivery sandbox', progress: workSummaryText(work).headline || null, workspace: workspaceLine(work),
+    title: 'Delivery sandbox', status: sandboxStatus(work), ...sandboxSummary(work),
     href: open?.href ?? null, linkLabel: open ? 'Open preview' : null,
   }];
 }
 
-/** The thread's artifacts as one list: knowledge, changes, then delivery sandboxes, newest first. */
+/** What the thread produced: its knowledge, then its delivery sandboxes. Changes are listed apart (`threadChanges`). */
 export function threadArtifacts(thread) {
-  return [...knowledge(thread), ...changes(thread), ...sandboxes(thread)];
+  return [...knowledge(thread), ...sandboxes(thread)];
+}
+
+/** Changes still waiting for a person or a merge come first; merged, rejected and closed ones after. */
+const SETTLED = new Set(['merged', 'rejected', 'closed']);
+
+/**
+ * The changes raised on the thread, as Releases → Changes lists them: open ones (waiting for
+ * approval, held or available to submit) first, then those already merged or rejected, each
+ * group in the order the thread reads them.
+ */
+export function threadChanges(thread) {
+  const all = changes(thread);
+  return [...all.filter(change => !SETTLED.has(change.state)), ...all.filter(change => SETTLED.has(change.state))];
 }
 
 const ROLE_WORDS = { owner: 'Thread owner', reviewer: 'Release reviewer' };
