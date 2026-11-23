@@ -138,6 +138,11 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         }
         let install = one["steps"]["install"].to_string();
         assert!(install.contains(&kit.sha256), "{install}");
+        // Cloudflare refuses Python's default User-Agent on hosted instances (error 1010).
+        assert!(
+            install.contains("'User-Agent':'hamster-oss-agent-kit'"),
+            "{install}"
+        );
         assert!(install.contains(&kit.bundle_url()), "{install}");
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
     }
