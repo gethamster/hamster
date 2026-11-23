@@ -7,8 +7,8 @@ pub(crate) fn base() -> String {
     studio_core::env::var("STUDIO_SLACK_API_URL").unwrap_or_else(|_| "https://slack.com/api".into())
 }
 
-/// Slack's `markdown` block holds at most this many characters; a longer answer is sent as plain text.
-const MARKDOWN_BLOCK_MAX: usize = adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
+/// Slack's `markdown_text` holds at most this many characters; a longer answer goes as `text`.
+const MARKDOWN_TEXT_MAX: usize = adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
 /// Slack refuses a longer message text; long answers are cut, leaving room for the note.
 const MAX_TEXT: usize = adam_channel_slack::limits::SLACK_MESSAGE_TEXT_MAX_LENGTH - 1_000;
 
@@ -99,6 +99,22 @@ fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
     AppError::Unavailable(format!("Slack refused {method} ({error})."))
 }
 
+/// Studio's messages are Markdown. As adam does, Slack's `markdown_text` renders them as
+/// written. A longer message goes as `text`, converted to Slack's own markup by adam and cut to
+/// fit (the bot has no `files:write` scope for adam's long-answer upload).
+fn set_markdown(
+    options: &mut adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions,
+    text: &str,
+) {
+    if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+        options.markdown_text = Some(text.to_owned());
+    } else {
+        options.text = Some(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
+            text,
+        )));
+    }
+}
+
 /// A message in `channel`, in the thread `thread_ts` when given.
 pub(crate) async fn post(
     token: &str,
@@ -109,12 +125,7 @@ pub(crate) async fn post(
     use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
     options.thread_ts = thread_ts.map(str::to_owned);
-    options.text = Some(bounded(text));
-    // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
-    // so a `markdown` block renders them as written; `text` stays as the notification fallback.
-    if text.chars().count() <= MARKDOWN_BLOCK_MAX {
-        options.blocks = Some(vec![json!({"type": "markdown", "text": text})]);
-    }
+    set_markdown(&mut options, text);
     post_slack_message(&options)
         .await
         .map(drop)
@@ -133,7 +144,7 @@ pub(crate) async fn post_private(
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
     options.user = Some(user.to_owned());
     options.thread_ts = thread_ts.map(str::to_owned);
-    options.text = Some(text.to_owned());
+    set_markdown(&mut options, text);
     post_slack_ephemeral(&options)
         .await
         .map(drop)
@@ -149,5 +160,27 @@ mod tests {
         assert!(cut.chars().count() < 40_000);
         assert!(cut.ends_with("read the rest._"));
         assert_eq!(super::bounded("short"), "short");
+    }
+
+    #[test]
+    fn markdown_goes_as_markdown_text_and_long_markdown_as_converted_text() {
+        use adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions;
+        let mut short = SlackMessageOptions::new(super::adam_api("xoxb-test"), "C1");
+        super::set_markdown(
+            &mut short,
+            "**Done.** See [the thread](https://example.test).",
+        );
+        assert_eq!(
+            short.markdown_text.as_deref(),
+            Some("**Done.** See [the thread](https://example.test).")
+        );
+        assert!(short.text.is_none() && short.blocks.is_none());
+
+        let long_answer = format!("**Done.**\n{}", "a".repeat(super::MARKDOWN_TEXT_MAX));
+        let mut long = SlackMessageOptions::new(super::adam_api("xoxb-test"), "C1");
+        super::set_markdown(&mut long, &long_answer);
+        assert!(long.markdown_text.is_none());
+        let text = long.text.unwrap();
+        assert!(text.starts_with("*Done.*\n"), "{}", &text[..20]);
     }
 }
