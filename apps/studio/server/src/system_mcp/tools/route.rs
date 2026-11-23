@@ -124,7 +124,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
             Seg::Lit("repositories"),
         ],
         None,
-        "create with path source/our-git/repositories?key=<key> and the repository name as body",
+        "create with path source/our-git/repositories?key=<key> and the repository name as body; add &branch=<branch> only when the person names a base branch other than main",
     ),
     // A secret's value never passes through this connection: the person adds it in Supabuild.
     (
@@ -868,11 +868,12 @@ pub(super) static ROUTES: [Route; 106] = [
         ..base(&[Seg::Lit("source")], "source.get")
     },
     // Our Git: the repository's name is the body, and the key names the creation so a retry
-    // applies once.
+    // applies once. The base branch is main unless `&branch` names another.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[Query::Text("branch", "branch")],
         ..base(
             &[
                 Seg::Lit("source"),
