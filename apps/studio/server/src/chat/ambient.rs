@@ -578,6 +578,7 @@ mod tests {
         let cite = Candidate {
             label: "K1".into(),
             id: "doc-1".into(),
+            source: Source::Knowledge,
             title: "t".into(),
             kind: String::new(),
             standing: String::new(),
