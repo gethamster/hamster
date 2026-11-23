@@ -119,37 +119,56 @@
     "browser": [
       {
         "step": "install-the-kit-at-user-level",
-        "title": "The kit built for the instance installs into a clean profile for Claude Code and Codex; doctor reports it ready",
-        "given": "A clean user profile on a Mac (a fresh HOME with only the login keychain linked), with Claude Code and Codex installed; the kit built from the branch for the instance, because the instance does not serve it yet",
-        "when": "the kit's install command runs for Claude Code, then for Codex",
-        "then": "Claude Code added the hamster-oss marketplace from the kit folder and installed hamster-oss@hamster-oss at user scope, enabled; Codex got the skill in the user skills folder and two kit hooks merged into its user hooks file; doctor answered ok for both, with 10 project repositories saved from the instance's read source and the test checkout switched on as a project repository",
+        "title": "Claude Code and Codex install the kit their instance serves by following read agent-kit",
+        "who": "Priya",
+        "given": "A fresh HOME on this Mac (only the login keychain linked, Codex's sign-in copied) with Claude Code 2.1.330 and Codex 0.163, each with the instance's MCP server configured; a cargo dev stack (slot 9) on this branch serving the kit; a checkout whose origin is the project repository acme/kit-demo and an unrelated one",
+        "when": "each client's own agent is asked to set up the Hamster OSS agent kit through read agent-kit, with the person's yes given up front",
+        "then": "each read agent-kit, downloaded the bundle from the instance and checked its sha256, installed (Claude Code: plugin hamster-oss@hamster-oss dev+20ad2578, enabled; Codex: skill and two user hooks), saved the repository list from read source, doctor answered ok with the checkout on as a project repository, and the test session answered 0 teammate messages waiting",
         "screens": [
           {
             "wireframe": {
               "page": "Terminal",
               "by": "Claude Code",
-              "title": "Install the agent kit",
+              "title": "Install from read agent-kit",
               "elements": [
-                "build_kit.py --mcp-url https://tessera.tryhamster.dev/mcp → version live+3d75f08a, 20 files",
-                "install --client claude → Successfully added marketplace: hamster-oss; Successfully installed plugin: hamster-oss@hamster-oss (scope: user)",
-                "claude plugin list → hamster-oss@hamster-oss, Version live+3d75f08a, Status enabled",
-                "install --client codex → skill in the user skills folder; 2 hooks in the user hooks file",
-                "doctor → ok: true, instances: 1 with 10 repositories, here: on (project), MCP server tessera"
+                "MCP read agent-kit?client=claude-code → dev+20ad2578, bundle 43,251 bytes, sha256 1b73af70…",
+                "download and check → sha256 matches, unpacked to ~/.hamster-oss/agent-kit/dev+20ad2578",
+                "hooks.py install --client claude → marketplace hamster-oss added; hamster-oss@hamster-oss installed (scope: user)",
+                "MCP read source → acme/kit-demo; hooks.py repos and signed-in",
+                "doctor → ok: true, here: on (project), MCP server supabuild-localhost",
+                "claude -p … → 0 teammate messages waiting"
               ],
               "actions": [
-                "hooks.py install",
-                "hooks.py doctor"
+                "read agent-kit",
+                "hooks.py install"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "Codex",
+              "title": "Install from read agent-kit",
+              "elements": [
+                "MCP read agent-kit?client=codex → same version and bundle",
+                "python3 download, check and unpack → ok",
+                "hooks.py install --client codex → skill in ~/.agents/skills, two hooks in ~/.codex/hooks.json",
+                "doctor → ok; codex exec … → 0 teammate messages waiting"
+              ],
+              "actions": [
+                "read agent-kit",
+                "hooks.py install"
               ]
             }
           }
         ],
-        "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
-        "departs": "The kit was built locally and installed by its own command instead of fetched from the instance through read agent-kit, which is not built yet.",
-        "setup": "The instance's repository list was saved from an earlier read source result instead of by the installing agent.",
-        "who": "Priya",
+        "ranBy": "The local stack's seeded founder standing in for Priya, from a local session on a clean profile",
+        "departs": "The test session needed the read tool allowed on the command line (a session without a person cannot approve it), and Codex's first attempt stopped because its approval review refused the rm -rf in the download step; both steps were changed and the Codex run repeated.",
+        "setup": "The project's repository acme/kit-demo was added to the stack's database directly (creating an Our Git repository needs sandbox access, which this stack ran without), and each client's MCP entry used the stack's scripted sign-in token instead of a browser sign-in.",
+        "fix": "read agent-kit now downloads, checks and unpacks with one standard-library python3 command, and the test session allows the instance's read tool.",
         "recorded": {
           "at": "2026-11-23",
-          "on": "hosted"
+          "on": "test instance"
         }
       },
       {
@@ -192,7 +211,7 @@
         ],
         "ranBy": "The instance owner standing in for Priya, from a local session on a clean profile",
         "departs": null,
-        "note": "Codex's model answered NO HOOK CONTEXT to the same question although its transcript shows the hook's context as a developer message; Codex hooks ran with --dangerously-bypass-hook-trust standing in for the person's approval in /hooks.",
+        "note": "Repeated on 2026-11-23 against a local test instance serving the kit itself (installed through read agent-kit): the Claude Code hook answered \"Hamster instance 'localhost' is configured for this session (MCP server 'supabuild-localhost').\" and Codex's transcript held the same context.",
         "who": "Priya",
         "recorded": {
           "at": "2026-11-23",
@@ -227,7 +246,8 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "hosted"
-        }
+        },
+        "note": "Repeated on 2026-11-23 against a local test instance serving the kit itself: in an unrelated checkout the Claude Code hook printed nothing (NO HOOK CONTEXT) and Codex's transcript held no kit context."
       },
       {
         "step": "hooks-stay-silent-in-delivery",
@@ -291,6 +311,39 @@
         "recorded": {
           "at": "2026-11-23",
           "on": "hosted"
+        }
+      },
+      {
+        "step": "a-newer-kit-is-offered-once",
+        "title": "The instance serves a newer kit: each client is told once and Claude Code updates it",
+        "who": "Priya",
+        "given": "The clean profile with kit dev+20ad2578 installed for Claude Code and Codex, after the stack was restarted with changed kit files so the instance serves dev+88f387ef",
+        "when": "she starts sessions in the acme/kit-demo checkout",
+        "then": "the first Claude Code session got one line that the instance serves a newer agent kit (dev+88f387ef; this machine has dev+20ad2578) and the second got none; Claude Code then followed the update steps of read agent-kit and its plugin reads dev+88f387ef with the version before kept; Codex, still at the older version, was told once and not again",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Session start",
+              "elements": [
+                "Session 1 hook: Your Hamster instance serves a newer agent kit (dev+88f387ef; this machine has dev+20ad2578). Offer the update to the developer once…",
+                "Session 2 hook: no kit notice",
+                "Update: read agent-kit → download and check → hooks.py install → doctor ok",
+                "claude plugin list → hamster-oss@hamster-oss dev+88f387ef, enabled; folders dev+20ad2578 (kept) and dev+88f387ef"
+              ],
+              "actions": [
+                "Update the kit"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The local stack's seeded founder standing in for Priya, from a local session on a clean profile",
+        "departs": null,
+        "setup": "The machine's last kit check was moved back a day in its cache instead of waiting a day, and the person's yes to the update was given up front.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
         }
       }
     ]
