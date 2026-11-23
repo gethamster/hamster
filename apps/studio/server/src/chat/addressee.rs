@@ -3,20 +3,25 @@
 //! In a thread that holds an ask, a reply that does not mention the app used to run a Chief
 //! turn. When several people talk in the thread, or the speaker did not start the ask, the
 //! decision model first answers one question: is the newest message for the app or for another
-//! person? The app takes part only at P(addressed to the app) >= [`T_ADDRESSED`] (D10, Jev 1.14).
+//! person? The app takes part only at P(addressed to the app) >= the provider's addressee
+//! threshold (0.70 for Jev 1.14, D10).
 //! Any error or timeout is silence (fail closed). The asker's own follow-up with nobody else in
 //! the thread keeps the old behaviour and makes no model call. Mentions and DMs are never checked.
 //!
 //! Every judged reply is one `chat_decisions` row of kind `addressee`. The provider only reads
 //! its event into a `Message`; the rules and the model call live here.
-use super::{Install, Message, ambient::jev};
+use super::{
+    Install, Message,
+    ambient::{
+        decide::{Answer, Answers, Question},
+        provider, settings,
+    },
+};
 use crate::{AppState, error::AppResult};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Instant;
 use uuid::Uuid;
 
-/// The app takes part at or above this chance that the message is for it (D10, Jev 1.14).
-pub const T_ADDRESSED: f64 = 0.70;
 /// The question's key in the model's answers.
 const QUESTION: &str = "addressed_to_bot";
 /// How many of the thread's messages are read.
@@ -149,25 +154,23 @@ The \"Asker\" started the thread by asking the team assistant (the bot) a questi
 }
 
 /// The one question, answered by the model as a probability.
-pub fn questions() -> Value {
-    json!({
-        QUESTION: {
-            "type": "noul",
-            "instructions": "Is the newest message addressed to the team assistant (the bot), rather than to another person in the thread?",
-            "criteria": {
-                "true": "It asks the bot something, gives the bot an instruction, or answers the bot's last reply.",
-                "false": "It talks to another person, or comments to the room without asking the bot for anything."
-            }
-        }
-    })
+pub fn questions() -> Vec<Question> {
+    vec![Question::YesNo {
+        key: QUESTION.into(),
+        instructions: "Is the newest message addressed to the team assistant (the bot), rather than to another person in the thread?".into(),
+        criteria: Some((
+            "It asks the bot something, gives the bot an instruction, or answers the bot's last reply.".into(),
+            "It talks to another person, or comments to the room without asking the bot for anything.".into(),
+        )),
+    }]
 }
 
 /// P(addressed to the bot) from the model's answers. A missing or malformed answer is 0.
-pub fn addressed_p(answers: &Value) -> f64 {
-    answers[QUESTION]["noul"]
-        .as_f64()
-        .filter(|p| p.is_finite())
-        .unwrap_or(0.0)
+pub fn addressed_p(answers: &Answers) -> f64 {
+    match answers.get(QUESTION) {
+        Some(Answer::YesNo(p)) if p.is_finite() => *p,
+        _ => 0.0,
+    }
 }
 
 /// Whether a decision-model error means no model is configured (as opposed to a failed call).
@@ -176,8 +179,8 @@ pub fn is_unconfigured(error: &str) -> bool {
 }
 
 /// Whether the app takes part.
-pub fn engages(p: f64) -> bool {
-    p >= T_ADDRESSED
+pub fn engages(p: f64, threshold: f64) -> bool {
+    p >= threshold
 }
 
 /// Worker: whether an unmentioned reply in an ask thread runs a turn. `starter` is the provider
@@ -207,30 +210,59 @@ pub(crate) async fn engages_reply(
         return Ok(true);
     }
     let transcript = transcript(&turns, starter);
+    // The organization's (or project's) chosen provider, as for ambient engagement. No provider
+    // set up means Tier 1 cannot run, so the reply behaves as before it.
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1")
+        .bind(install.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let resolved = match settings::resolve(&state.pool, org, install.project_id).await {
+        Ok(resolved) => Ok(resolved),
+        Err(failure) if is_unconfigured(&failure.message) => return Ok(true),
+        Err(failure) => Err(failure),
+    };
+    let detail = json!({"starter": own, "people": people});
     let started = Instant::now();
-    let result = jev::decide(&self::state(&transcript), &questions()).await;
+    let (who, result) = match &resolved {
+        Ok(r) => (
+            (
+                r.provider.kind().as_str().to_owned(),
+                r.provider.model().to_owned(),
+            ),
+            provider::decide(
+                r.provider.as_ref(),
+                r.key.as_ref().map(|k| k.as_str()),
+                &self::state(&transcript),
+                &questions(),
+            )
+            .await
+            .map(|d| (d, r.provider.thresholds().addressee)),
+        ),
+        Err(f) => (
+            (
+                f.provider.clone().unwrap_or_default(),
+                f.model.clone().unwrap_or_default(),
+            ),
+            Err(f.message.clone()),
+        ),
+    };
     let latency = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    let detail = json!({
-        "starter": own,
-        "people": people,
-        "threshold": T_ADDRESSED,
-    });
     let (outcome, engage, p, tokens, failure, detail) = match result {
-        Ok(response) => {
-            let p = addressed_p(&response["answers"]);
+        Ok((decision, threshold)) => {
+            let p = addressed_p(&decision.answers);
             let mut detail = detail;
-            detail["answers"] = response["answers"].clone();
+            detail["answers"] = super::ambient::decide::answers_json(&decision.answers);
             detail["addressed_p"] = json!(p);
+            detail["threshold"] = json!(threshold);
             (
                 "decided",
-                engages(p),
+                engages(p, threshold),
                 Some(p),
-                response["usage"]["input_tokens"].as_i64(),
+                decision.input_tokens,
                 None,
                 detail,
             )
         }
-        // No decision model is set up: Tier 1 cannot run, so the reply behaves as before it.
         Err(error) if is_unconfigured(&error) => return Ok(true),
         Err(error) => {
             tracing::warn!(install = %install.id, %error, "addressee check failed; no turn");
@@ -257,8 +289,8 @@ pub(crate) async fn engages_reply(
     .bind(outcome)
     .bind(engage)
     .bind(if engage { "reply" } else { "stay_silent" })
-    .bind(jev::PROVIDER)
-    .bind(jev::MODEL)
+    .bind(&who.0)
+    .bind(&who.1)
     .bind(latency)
     .bind(tokens)
     .bind(&detail)
@@ -376,8 +408,8 @@ mod tests {
     #[test]
     fn asks_one_question_about_the_bot() {
         let q = questions();
-        assert_eq!(q.as_object().unwrap().len(), 1);
-        assert_eq!(q[QUESTION]["type"], "noul");
+        assert_eq!(q.len(), 1);
+        assert!(matches!(&q[0], Question::YesNo { key, criteria: Some(_), .. } if key == QUESTION));
     }
 
     #[test]
@@ -397,23 +429,21 @@ mod tests {
 
     #[test]
     fn engages_at_the_threshold_and_above() {
-        let p = |v: f64| addressed_p(&json!({"addressed_to_bot": {"noul": v}}));
-        assert!(engages(p(0.70)));
-        assert!(engages(p(0.95)));
-        assert!(!engages(p(0.69)));
-        assert!(!engages(p(0.0)));
+        let p = |v: f64| addressed_p(&Answers::from([(QUESTION.into(), Answer::YesNo(v))]));
+        assert!(engages(p(0.70), 0.70));
+        assert!(engages(p(0.95), 0.70));
+        assert!(!engages(p(0.69), 0.70));
+        assert!(!engages(p(0.0), 0.70));
     }
 
     #[test]
     fn a_missing_or_malformed_answer_fails_closed() {
         for answers in [
-            json!({}),
-            json!({"addressed_to_bot": {}}),
-            json!({"addressed_to_bot": {"noul": "high"}}),
-            json!({"addressed_to_bot": null}),
-            Value::Null,
+            Answers::new(),
+            Answers::from([(QUESTION.into(), Answer::YesNo(f64::NAN))]),
+            Answers::from([(QUESTION.into(), Answer::Score(vec![1.0]))]),
         ] {
-            assert!(!engages(addressed_p(&answers)), "{answers}");
+            assert!(!engages(addressed_p(&answers), 0.70), "{answers:?}");
         }
     }
 }
