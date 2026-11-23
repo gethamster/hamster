@@ -263,7 +263,7 @@
         "title": "Create one by hand: the token shown once, then clone, push and revoke with it",
         "who": "Priya",
         "given": "The founder signed in to Studio with no Git connections",
-        "when": "she chose Create one by hand, named it Max laptop, kept Read and push and 30 days, and chose Create token; then, in a throwaway HOME with the page's username line and the token in Git's credential store, she cloned the clone address and pushed max/clone-check, and finally revoked Max laptop in Settings",
+        "when": "she chose Create one by hand, named it Max laptop, kept Read and push and 30 days, and chose Create token; then, in a throwaway HOME with the page's username line (scoped to <origin>/git) and the token in Git's credential store, she cloned the clone address and pushed max/clone-check, and finally revoked Max laptop in Settings",
         "then": "a hog_ token (48 characters) showed masked with a copy button, the two Git lines for this instance and its expiry date (Dec 23, 2026); Copy put the token on the clipboard; the list showed Max laptop, Read and push, created and expiry dates, Not used yet. The clone succeeded, the push printed \"walgit: … — push by member\", and Settings showed \"Last used 11/23/2026, 9:06:32 PM\"; as an Admin the founder could also push main (\"push by source\"), as Max decided. After the revoke the list showed No Git connections; git fetch failed with \"Authentication failed\" and Git erased the stored token, the next push asked for a password, and a direct request with the token got 401",
         "screens": [
           {
@@ -274,7 +274,7 @@
               "elements": [
                 "Token ••••••••••••  [copy]",
                 "Copy the token now. Studio shows the token only one time.",
-                "git config --global credential.http://localhost:36765.username hamster-oss",
+                "git config --global credential.http://localhost:36765/git.username hamster-oss",
                 "git clone http://localhost:36765/git/<owner>/<repository>.git",
                 "Max laptop · Read and push · Created Nov 23, 2026 · Expires Dec 23, 2026 · Not used yet"
               ],
