@@ -321,6 +321,9 @@ export function Detail({
   const stacked = useStackedPanes();
   // Stacked panes show one at a time: the work page then covers the chat, its header included.
   const pageCoversChat = stacked && view !== "conversation";
+  const panelRecordId = view === "artifacts" && !artifactBrowsing
+    ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : undefined)
+    : undefined;
   usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
@@ -524,8 +527,9 @@ export function Detail({
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">
               {inbox}
-              {conversation.handoff && (
-                <p className="thread-handoff">{conversation.handoff}</p>
+              {conversation.handoff && (conversation.object?.kind !== "artifact"
+                ? <p className="thread-handoff">{conversation.handoff}</p>
+                : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} content={conversation.handoff} />
               )}
               {displayedConversation.messages.map(
                 (m, index) => {
@@ -841,11 +845,7 @@ export function Detail({
               toolbar={artifactToolbar}
               thread={thread}
               browsing={artifactBrowsing}
-              selectedRecordId={
-                !artifactBrowsing
-                  ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : undefined)
-                  : undefined
-              }
+              selectedRecordId={panelRecordId}
               onOpenRecord={(id) => {
                 setArtifactBrowsing(false);
                 setRecordId(id);

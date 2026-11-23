@@ -63,6 +63,26 @@ try {
     console.log('PASS zero: the empty list offers Start delivery, which fills the composer; who is involved lists the members.');
   }
 
+  // A document's own conversation: the panel shows the document, so the conversation does not repeat
+  // its body; with the panel closed the body is the one copy and reads as Markdown, not as its source.
+  {
+    const body = '## Why\n\nA failed payment is retried once with `retryOnce`.\n';
+    await open(thread({ delegated: false, stage: 'Idea', state: null }, {
+      records: { artifacts: [{ ...artifact, body }], prototypes: [], releases: [], approvals: [] },
+    }));
+    await page.goto(`${fixture.base}#thread=${encodeURIComponent(`conversation:${JSON.stringify([threadId, 'artifact', 'decision'])}`)}`);
+    const conversation = detail.getByRole('region', { name: 'Conversation' });
+    await page.getByText('A failed payment is retried once.').first().waitFor();
+    await capture('document-panel-open');
+    assert.equal(await conversation.getByText('A failed payment is retried once with').count(), 0, 'The panel is the one copy of the body');
+    await page.getByRole('button', { name: 'Close page' }).click();
+    await conversation.getByRole('heading', { name: 'Why' }).waitFor();
+    await capture('document-panel-closed');
+    assert.equal(await conversation.locator('code', { hasText: 'retryOnce' }).count(), 1, 'Code spans render as code');
+    assert.equal(await conversation.getByText('## Why').count(), 0, 'No Markdown source shows');
+    console.log('PASS document: the panel shows the document alone; closed, the conversation renders its body as Markdown.');
+  }
+
   // One delivery sandbox: its status and summary, its own change, and its question in the timeline.
   {
     await open(thread({ stage: 'Execution in progress', progress: 'Editing files', workspace: { phase: 'running', generation: 1 } }, {
