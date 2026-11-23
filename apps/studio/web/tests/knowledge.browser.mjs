@@ -149,7 +149,10 @@ try{
   await page.getByText('1 document',{exact:true}).waitFor();
   assert.equal(calls.filter(url=>url.pathname.endsWith('/search')).length,before+1);
   await page.getByRole('button',{name:/Make project handoffs easier/}).click();
-  await page.getByRole('button',{name:'Review proposal',exact:true}).click();
+  // The decision sits on the Document tab under the one copy of the body, with no second tab to read it again on.
+  await page.getByRole('button',{name:'Use as guidance',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Review proposal',exact:true}).count(),0,'no separate tab re-renders the document to decide on');
+  assert.equal(await page.locator('.knowledge-document').getByText('A consistent handoff with the outcome, evidence, and remaining work.').count(),1,'the body shows once');
   // A reason over the limit is reported at the Reason field.
   const reason=page.getByRole('textbox',{name:'Reason (optional)'});
   assert.deepEqual(await touchFieldSizes('.document-review-note textarea'),['16px'],'the decision note is 16px on a touch screen');
@@ -175,7 +178,7 @@ try{
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
-  await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Stop using as guidance',exact:true}).waitFor();
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
@@ -184,7 +187,6 @@ try{
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
   listStatus=503;docStatus=500;
-  await page.getByRole('button',{name:'Guidance',exact:true}).click();
   const failedDocumentReload=page.waitForResponse(response=>response.url().endsWith(id(3))&&response.status()===500);
   const failedListReload=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
   await page.getByRole('button',{name:'Stop using as guidance',exact:true}).click();

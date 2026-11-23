@@ -245,7 +245,6 @@ try {
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   await page.getByRole("button", { name: "Latency guidance", exact: true }).click();
   await page.getByRole("textbox", { name: "Search knowledge" }).fill("guidance");
-  await page.getByRole("button", { name: "Review proposal", exact: true }).click();
   await page.getByRole("button", { name: "Use as guidance", exact: true }).click();
   const decision = page.waitForResponse(response => response.url().endsWith("/knowledge/decisions"));
   await page.getByRole("button", { name: "Signals", exact: true }).click();
