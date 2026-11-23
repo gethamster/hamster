@@ -127,6 +127,16 @@ export function messageMediaCard(message, media) {
   return items.length ? card(`message:${message.id ?? ids[0]}`, items) : null;
 }
 
+/** The walkthrough screenshots (`teamWork.screenshots`) that are not also in the thread's
+ * `media`. A delivery walkthrough item is a media item under the screenshot's own id (build step
+ * 4), so it shows through `media` once; `screenshots` stays for clients, and only an item still
+ * recorded the older way (not moved into media yet) shows from it. */
+export function screenshotsOutsideMedia(screenshots, media) {
+  if (!Array.isArray(screenshots)) return [];
+  const inMedia = new Set((Array.isArray(media) ? media : []).map(item => item?.id).filter(Boolean));
+  return screenshots.filter(shot => !inMedia.has(shot?.id));
+}
+
 /** A walkthrough from the older record (`walkthroughs` in walkthrough-line.mjs) as a card. */
 export function walkthroughCard(walkthrough) {
   return {

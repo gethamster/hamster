@@ -12,7 +12,7 @@ import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
 import { walkthroughs } from "./walkthrough-line.mjs";
 import { MediaCard } from "./MediaCard";
-import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard } from "./media-card.mjs";
+import { mediaCards, messageMediaCard, referencedMedia, screenshotsOutsideMedia, walkthroughCard } from "./media-card.mjs";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { pendingBubbles, reservationName } from "./message-outbox.mjs";
@@ -174,10 +174,11 @@ export function Detail({
   const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
     .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
   // The thread's media sit at their attach time, one card per person's burst or walkthrough generation; items a
-  // message refers to show under that message. Walkthroughs from the older record show the same way.
+  // message refers to show under that message. Walkthrough screenshots not moved into media yet show the same way.
   const timedMessages = timed ? displayedConversation.messages : [];
   const media = conversation.id === thread.id ? [
-    ...walkthroughs(thread.id, timedMessages, thread.teamWork?.screenshots)
+    // A walkthrough item already in `media` shows from there; `screenshots` would show it again.
+    ...walkthroughs(thread.id, timedMessages, screenshotsOutsideMedia(thread.teamWork?.screenshots, thread.media))
       .map(placed => ({ index: placed.index, card: walkthroughCard(placed.walkthrough) })),
     ...mediaCards(timedMessages, thread.media, referencedMedia(displayedConversation.messages)),
   ] : [];

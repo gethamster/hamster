@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard } from './media-card.mjs';
+import { mediaCards, messageMediaCard, referencedMedia, screenshotsOutsideMedia, walkthroughCard } from './media-card.mjs';
 
 const at = (m, s = 0) => `2026-01-01T00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}Z`;
 const max = 'u-max';
@@ -71,4 +71,17 @@ test('items a message refers to show under that message, not on their own card',
 test('an older walkthrough record draws as the same card', () => {
   const card = walkthroughCard({ key: '2', rows: [[{ index: 0, name: 'A', src: '/s/a' }]] });
   assert.deepEqual(card, { key: 'screenshots:2', label: 'Walkthrough', by: null, count: 1, rows: [[{ key: '0', kind: 'image', name: 'A', src: '/s/a' }]] });
+});
+
+test('a walkthrough screenshot that is a media item shows once, from media; one not moved yet shows from screenshots', () => {
+  const shot = (id, index) => ({ id, index, caption: `Shot ${id}`, generation: 1, at: at(index) });
+  const screenshots = [shot('w0', 0), shot('w1', 1), shot('old', 2)];
+  const media = [item('w0', 0, { source: 'walkthrough', generation: 1, index: 0 }), item('w1', 1, { source: 'walkthrough', generation: 1, index: 1 })];
+  assert.deepEqual(screenshotsOutsideMedia(screenshots, media).map(shot => shot.id), ['old']);
+  assert.deepEqual(screenshotsOutsideMedia(screenshots, undefined).map(shot => shot.id), ['w0', 'w1', 'old'], 'no media read: all of them');
+  assert.deepEqual(screenshotsOutsideMedia(undefined, media), []);
+  const cards = mediaCards([{ at: at(0) }], media);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].card.label, 'Walkthrough');
+  assert.deepEqual(names(cards[0]).flat(), ['Shot w0', 'Shot w1']);
 });

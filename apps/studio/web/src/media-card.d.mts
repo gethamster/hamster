@@ -27,4 +27,5 @@ export function mediaRows(tiles: { side?: "Before" | "After"; pair?: string; ima
 export function mediaCards(messages: { at?: string }[], media: ThreadMedia[] | null | undefined, shownWith?: ReadonlySet<string>): { index: number; card: MediaCardModel }[];
 export function referencedMedia(messages: readonly { mediaIds?: string[] }[] | null | undefined): Set<string>;
 export function messageMediaCard(message: { id?: string; mediaIds?: string[] }, media: ThreadMedia[] | null | undefined): MediaCardModel | null;
+export function screenshotsOutsideMedia<T extends { id?: string }>(screenshots: T[] | null | undefined, media: ThreadMedia[] | null | undefined): T[];
 export function walkthroughCard(walkthrough: Walkthrough): MediaCardModel;
