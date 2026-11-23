@@ -44,11 +44,18 @@ import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
 import { TimelineEventLine } from "./TimelineEventLine";
+import { MediaCard } from "./MediaCard";
+import { mediaCards, messageMediaCard, referencedMedia, type MediaCardModel } from "./media-card.mjs";
 import { timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 
 const nothing = () => {};
+/** A flow's media have no stored file: each tile shows a drawn stand-in with its caption, so the card's layout is real. */
+const standIn = (name: string, video: boolean) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#e7ecf5"/><rect x="80" y="80" width="1120" height="560" rx="24" fill="#fff" stroke="#c4cddc" stroke-width="4"/>${video ? '<path d="M600 300v120l100-60z" fill="#7b879c"/>' : ""}<text x="640" y="${video ? 500 : 370}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="#4a5568">${name.replace(/[<>&"]/g, "")}</text></svg>`)}`;
+const drawn = (card: MediaCardModel): MediaCardModel => ({ ...card, rows: card.rows.map(row => row.map(tile => ({
+  ...tile, src: tile.kind === "video" ? tile.src : standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}),
+}))) });
 /** Thread actions that do nothing: the thread page's rows are shown, never acted on. */
 const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, stopSurface: null, confirmingStop: false,
   requestStop: nothing, cancelStop: nothing, stop: async () => {}, decide: async () => {} };
@@ -74,12 +81,20 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const thread = data as ThreadDetail;
     const messages = thread.messages ?? [];
     const placed = timelinePlacements(messages, timelineEvents(thread));
-    const at = (index: number) => placed.filter(entry => entry.index === index)
-      .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />);
+    const media = mediaCards(messages, thread.media, referencedMedia(messages));
+    const at = (index: number) => [
+      ...placed.filter(entry => entry.index === index)
+        .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />),
+      ...media.filter(entry => entry.index === index).map(entry => <MediaCard key={entry.card.key} card={drawn(entry.card)} />),
+    ];
+    const own = (message: (typeof messages)[number]) => {
+      const card = messageMediaCard(message, thread.media);
+      return card ? <MediaCard card={drawn(card)} bare /> : undefined;
+    };
     return <>
       {messages.map((message, index) => <div key={message.id}>
         {at(index)}
-        <MessageBubble author={message.author}>{message.text}</MessageBubble>
+        <MessageBubble author={message.author} attachments={own(message)}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
       <ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} />

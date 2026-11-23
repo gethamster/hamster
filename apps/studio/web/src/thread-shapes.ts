@@ -9,6 +9,7 @@ import type { UndeliveredMessage } from "./api";
 import type { StartImage } from "./start-image.mjs";
 import type { ThreadPreview } from "./preview-line.mjs";
 import type { ThreadScreenshot } from "./walkthrough-line.mjs";
+import type { ThreadMedia } from "./media-card.mjs";
 
 export type ThreadKind = "goal" | "initiative" | "work";
 export type ThreadPhase = "discovery" | "building" | "prototype" | "review" | "released";
@@ -28,6 +29,8 @@ export interface ThreadMessage {
   destinationId?: string;
   deliveryId?: string;
   attachments?: MessageAttachment[];
+  /** The images and videos sent with it (`media/composer.rs`); they show under it, from the thread's `media`. */
+  mediaIds?: string[];
   /** Stored in the thread, but Chief did not receive it: the command to resend. */
   undelivered?: UndeliveredMessage;
 }
@@ -346,6 +349,8 @@ export interface ThreadDetail extends ThreadFields {
   acceptedKnowledge?: AcceptedKnowledge[];
   /** The local sessions working on the thread, from joining it; absent where Studio does not record them. */
   localSessions?: LocalSession[];
+  /** The images and videos on its timeline, oldest first (`media/composer.rs::thread_media`). */
+  media?: ThreadMedia[];
   /** The conversation with Chief that opened the thread (`projection.rs` `origin`); its id only
    * for a reader who may read it. Absent or null for a thread not opened from one. */
   origin?: { conversationId: string | null; at: string; by: string | null } | null;

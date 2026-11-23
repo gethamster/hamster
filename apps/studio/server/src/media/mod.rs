@@ -57,10 +57,15 @@
 //! poster's preview. Responses carry the stored type, `nosniff`, `Content-Disposition:
 //! inline` and `Content-Security-Policy: sandbox`; Studio's API boundary makes them
 //! `no-store`. Single byte ranges are served, so video can seek.
+//!
+//! `POST /api/v1/media` creates an item for Studio's composer under the signed-in session and
+//! returns its upload link; a message that refers to the item (`mediaIds`) attaches it to the
+//! thread, and the thread detail lists the thread's media for its timeline (see `composer`).
 // Build steps 2–11 call the internal API; until they land only the routes, the sweeper and
 // the tests do.
 #![allow(dead_code, unused_imports)]
 mod access;
+mod composer;
 mod kind;
 mod read;
 mod store;
@@ -72,6 +77,9 @@ mod upload;
 pub(crate) use access::{
     Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
     attachment_media, attachments, detach,
+};
+pub(crate) use composer::{
+    MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, payload_ids, thread_media,
 };
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use read::{Rendition, Served, read, readable};
@@ -90,7 +98,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
-    read::routes().merge(upload::routes())
+    read::routes()
+        .merge(upload::routes())
+        .merge(composer::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

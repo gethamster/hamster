@@ -64,6 +64,24 @@ export async function uploadAttachment(target: AttachmentTarget, file: File): Pr
     throw error;
   }
 }
+/** A media item made for the composer, with the one-time link its file goes to. */
+export type ComposerMedia = { media: { id: string; mediaType: string; size: number; caption: string }; uploadUrl: string; expiresAt: string };
+/** Hex SHA-256 of a file's bytes, which the media upload link is bound to. */
+async function sha256(file: Blob) {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+/** Uploads an image or video as a media item of the thread (`media/composer.rs`): the item is made under the
+ * signed-in session, then its file goes to the upload link. It shows on the thread once a message refers to it. */
+export async function uploadMedia(threadId: string, file: File): Promise<ComposerMedia["media"]> {
+  const made = await post<ComposerMedia>("/api/v1/media", {
+    threadId, mediaType: file.type, size: file.size, sha256: await sha256(file), caption: file.name,
+  });
+  const uploaded = await request<{ media: ComposerMedia["media"] }>(made.uploadUrl, {
+    method: "PUT", body: file, headers: { "Content-Type": file.type || "application/octet-stream" },
+  });
+  return uploaded.media;
+}
 const pendingCommands = new Map<string,{operationId:string;expectedVersion?:number;action:string;payload:Record<string,unknown>}>();
 export async function command(id: string, version: number | undefined, action: string, payload: Record<string, unknown> = {}) {
   const key=JSON.stringify([session?.user.id,id,action,payload]);
