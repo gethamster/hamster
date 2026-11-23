@@ -165,7 +165,7 @@ export function Detail({
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} />);
+    .map(placed => <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} />);
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -619,7 +619,7 @@ export function Detail({
               <FailedTurn message={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
-              {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} />}
+              {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               {/* The thread's own page: the idea and its conversation, then what it produced, then who is involved. */}
               {ownConversation && <>
