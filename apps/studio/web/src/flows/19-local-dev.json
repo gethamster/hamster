@@ -569,6 +569,21 @@
       "falsifier": "The page shows only the opening message, a change is named by its repository, or the sandbox entry shows repository ids or full commits outside Details"
     },
     {
+      "id": "a-screenshot-shows-to-thread-readers-only",
+      "label": "Share a screenshot",
+      "title": "A screenshot on the thread shows to its readers and no one else",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The media card on the thread timeline (build step 5) and the upload link her coding agent asks for (build step 2). Step 1 stores the item and serves it from Studio."
+        }
+      ],
+      "given": "Priya's coding agent took a screenshot of a working state and stored it as a media item attached to the idea's thread",
+      "when": "a teammate who can read the thread opens the item, and a member who cannot read it tries the same link",
+      "then": "the reader gets the image and a preview of at most 1,600 px; the other member gets 404; an item nobody attached opens only for Priya; when the last attachment is removed the item is gone at once and its stored files are deleted within 24 hours",
+      "falsifier": "A member who cannot read the thread gets the image, an unattached item opens for someone else, or a removed item still opens or keeps its stored files"
+    },
+    {
       "id": "knowledge-goes-on-the-thread",
       "label": "Thread knowledge",
       "title": "What the session publishes shows on the idea's thread",
@@ -1508,6 +1523,41 @@
           "at": "2026-11-20",
           "on": "test instance",
           "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "a-screenshot-shows-to-thread-readers-only",
+        "title": "A stored screenshot is served to thread readers, 404 to others, and swept once its last attachment goes",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with two threads, one in a project the teammate can read and one she cannot; a 2560×1600 PNG stored three times through Studio's internal media API: on each thread and once unattached",
+        "when": "the founder and the teammate, each signed in to Studio, open GET /api/v1/media/<id> and /preview, then the item on the shared thread is detached",
+        "then": "the teammate got the original byte for byte and a 1600×1000 JPEG preview from the shared thread's item, and a byte range answered 206; she got 404 on the other thread's item, which the founder read; the unattached item opened only for the founder; every response carried image type, inline, Content-Security-Policy sandbox, nosniff and no-store; after the detach the item was 404 for both at once, and the restarted Studio's sweeper logged purged=1 and left no version or delete marker of its two stored files",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio media route",
+              "by": "live-eval sign-in and a scripted HTTP client",
+              "title": "GET /api/v1/media/<id>",
+              "elements": [
+                "teammate, shared thread: 200 image/png 68,691 bytes; /preview 200 image/jpeg 1600×1000; Range bytes=0-7: 206",
+                "teammate, founder-only thread: 404 {\"error\":\"The requested item was not found.\"}",
+                "unattached item: founder 200, teammate 404",
+                "after detach: 404 for both; Media sweep expired=0 purged=1"
+              ],
+              "actions": [
+                "GET /api/v1/media/<id>",
+                "GET /api/v1/media/<id>/preview"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder and teammate accounts through Studio's sign-in; items were created through a scratch test that called the internal media API against the stack's database and object store, because the upload route is build step 2",
+        "departs": "No upload route or timeline card exists yet (build steps 2 and 5), so the items were not uploaded by a coding agent and nothing shows on the thread page.",
+        "setup": "Threads were created by the same scratch caller through the workspace path Chief uses.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 74bd7019"
         }
       }
     ]
