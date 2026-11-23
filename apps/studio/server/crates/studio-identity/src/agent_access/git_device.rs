@@ -133,7 +133,11 @@ async fn authorization_inner(state: &AppState, request: Request) -> AppResult<Re
 }
 
 /// `/oauth/token` with the device grant: pending, too fast, denied, expired, or the token.
-pub(super) async fn token(state: &AppState, client_id: &str, device_code: &str) -> AppResult<Response> {
+pub(super) async fn token(
+    state: &AppState,
+    client_id: &str,
+    device_code: &str,
+) -> AppResult<Response> {
     if client_id != registration::GIT_CLIENT_ID {
         return Ok(oauth_error("invalid_client"));
     }
@@ -200,7 +204,11 @@ pub(super) async fn page(
     user: Result<CurrentUser, AppError>,
     Query(query): Query<PageQuery>,
 ) -> AppResult<Response> {
-    let code = query.user_code.as_deref().and_then(normalize).map(|c| display(&c));
+    let code = query
+        .user_code
+        .as_deref()
+        .and_then(normalize)
+        .map(|c| display(&c));
     match user {
         Ok(_) => {}
         Err(AppError::Unauthorized) => {
@@ -217,6 +225,9 @@ pub(super) async fn page(
     let fragment = code.map_or_else(String::new, |code| format!("#user_code={code}"));
     Ok(Redirect::to(&format!("/git-device{fragment}")).into_response())
 }
+
+/// An open request as the approval page reads it: ceiling, machine, address, age, time left.
+type OpenRequest = (String, Option<String>, Option<String>, i64, i64);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,7 +249,7 @@ pub(super) async fn show(
         ));
     }
     let code = normalize(&input.user_code).ok_or_else(|| AppError::Invalid(NOT_FOUND.into()))?;
-    let row: Option<(String, Option<String>, Option<String>, i64, i64)> = sqlx::query_as("SELECT ceiling,label,requested_address,floor(extract(epoch FROM now()-created_at))::bigint,floor(extract(epoch FROM expires_at-now()))::bigint FROM git_device_codes WHERE user_code_hash=$1 AND expires_at>now() AND connection_id IS NULL AND denied_at IS NULL")
+    let row: Option<OpenRequest> = sqlx::query_as("SELECT ceiling,label,requested_address,floor(extract(epoch FROM now()-created_at))::bigint,floor(extract(epoch FROM expires_at-now()))::bigint FROM git_device_codes WHERE user_code_hash=$1 AND expires_at>now() AND connection_id IS NULL AND denied_at IS NULL")
         .bind(hash(&code)).fetch_optional(&state.pool).await?;
     let Some((ceiling, label, address, age, remaining)) = row else {
         return Err(AppError::Invalid(NOT_FOUND.into()));
@@ -349,7 +360,11 @@ mod tests {
         body(authorization(State(state.clone()), request).await).await
     }
     async fn poll(state: &AppState, device_code: &str) -> anyhow::Result<Value> {
-        Ok(body(token(state, registration::GIT_CLIENT_ID, device_code).await?).await?.1)
+        Ok(
+            body(token(state, registration::GIT_CLIENT_ID, device_code).await?)
+                .await?
+                .1,
+        )
     }
 
     #[tokio::test]
@@ -393,9 +408,9 @@ mod tests {
 
             // The member types the code in lower case with spaces; approving makes the connection.
             let typed = shown.to_lowercase().replace('-', " ");
-            let decided = decide(State(state.clone()), user.clone(), Json(Decision { user_code: typed, approve: true })).await?.0;
+            let decided = decide(State(state.clone()), user, Json(Decision { user_code: typed, approve: true })).await?.0;
             assert_eq!(decided, json!({"status":"approved","label":"Git on build-box"}));
-            let again = decide(State(state.clone()), user.clone(), Json(Decision { user_code: shown.clone(), approve: true })).await;
+            let again = decide(State(state.clone()), user, Json(Decision { user_code: shown.clone(), approve: true })).await;
             assert!(matches!(again, Err(AppError::Invalid(_))), "a code is approved once");
 
             let granted = poll(&state, &device_code).await?;
@@ -413,14 +428,14 @@ mod tests {
             // A denied request ends with access_denied; an expired one with expired_token.
             let (_, denied) = ask(&state, "client_id=hamster-git&scope=git:read").await?;
             let denied_code = denied["device_code"].as_str().unwrap().to_owned();
-            let outcome = decide(State(state.clone()), user.clone(), Json(Decision { user_code: denied["user_code"].as_str().unwrap().into(), approve: false })).await?.0;
+            let outcome = decide(State(state.clone()), user, Json(Decision { user_code: denied["user_code"].as_str().unwrap().into(), approve: false })).await?.0;
             assert_eq!(outcome["status"], "denied");
             assert_eq!(poll(&state, &denied_code).await?["error"], "access_denied");
             let (_, late) = ask(&state, "client_id=hamster-git").await?;
             sqlx::query("UPDATE git_device_codes SET expires_at=now()-interval '1 second'").execute(&pool).await?;
             assert_eq!(poll(&state, late["device_code"].as_str().unwrap()).await?["error"], "expired_token");
             assert!(matches!(
-                decide(State(state.clone()), user.clone(), Json(Decision { user_code: late["user_code"].as_str().unwrap().into(), approve: true })).await,
+                decide(State(state.clone()), user, Json(Decision { user_code: late["user_code"].as_str().unwrap().into(), approve: true })).await,
                 Err(AppError::Invalid(_))
             ));
             // Someone with no Read Git anywhere cannot approve a machine.

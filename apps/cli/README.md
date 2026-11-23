@@ -188,6 +188,10 @@ repository IDs and history. External provider connections are not rewritten.
 Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+Add `STUDIO_GIT_AUTH_URL` (that host's loopback `/_auth/me`), the two
+`STUDIO_GIT_*SERVICE_PRINCIPALS_JSON` lists and `STUDIO_OUR_GIT_MEMBER_TOKEN` for
+Studio to serve `/git/` in front of it, as an install that runs its own Git service
+does.
 A stack that ran the earlier `supabuild-dev-our-git` container starts with no
 repositories: that container is removed and its data volume is kept, not moved.
 Docker must reach the published address; check firewall rules if threads cannot clone.

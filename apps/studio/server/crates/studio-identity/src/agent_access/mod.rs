@@ -183,13 +183,13 @@ async fn no_store(
 ) -> axum::response::Response {
     let metadata_endpoint = request.uri().path() == "/.well-known/oauth-authorization-server";
     // Browser-based MCP clients call these cross-origin, without credentials.
-    let token_endpoint =
-        [
+    let token_endpoint = [
         "/oauth/token",
         "/oauth/register",
         "/oauth/revoke",
         "/oauth/device_authorization",
-    ].contains(&request.uri().path());
+    ]
+    .contains(&request.uri().path());
     let mut response = next.run(request).await;
     if token_endpoint || metadata_endpoint {
         response

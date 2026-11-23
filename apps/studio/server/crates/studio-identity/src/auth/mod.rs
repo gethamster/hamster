@@ -238,8 +238,7 @@ pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
 /// The Git device sign-in page, with or without the code the machine printed.
 fn device_return(path: &str) -> Option<&str> {
     let code = |c: &str| c.len() == 9 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'-');
-    (path == "/device" || path.strip_prefix("/device?user_code=").is_some_and(code))
-        .then_some(path)
+    (path == "/device" || path.strip_prefix("/device?user_code=").is_some_and(code)).then_some(path)
 }
 /// An agent's pending consent on this origin.
 pub(crate) fn consent_return(path: &str) -> Option<&str> {
@@ -727,6 +726,17 @@ pub(crate) mod identity_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_sign_in_returns_only_to_the_device_page() {
+        let ok = |path: &str| super::sign_in_return(path).is_some();
+        assert!(ok("/device"));
+        assert!(ok("/device?user_code=BCDF-GHJK"));
+        assert!(!ok("/device?user_code=BCDF-GHJK&next=//evil.example"));
+        assert!(!ok("/device?next=/"));
+        assert!(!ok("/devices"));
+        assert!(!ok("//evil.example/device"));
+    }
+
     #[test]
     fn consent_returns_only_to_authorize_on_this_origin() {
         let ok = |path: &str| super::consent_return(path).is_some();

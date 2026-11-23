@@ -150,7 +150,11 @@ pub(crate) async fn device(request: Request, next: Next) -> Response {
 }
 /// Whether the member may try one more user code on the device approval page now.
 pub(crate) fn admit_device_lookup(user: uuid::Uuid) -> bool {
-    admit(&DEVICE_LOOKUP_LIMITS, &DEVICE_LOOKUP, format!("user:{user}"))
+    admit(
+        &DEVICE_LOOKUP_LIMITS,
+        &DEVICE_LOOKUP,
+        format!("user:{user}"),
+    )
 }
 /// Whether Studio may fetch one more client metadata document from `host` now.
 pub(crate) fn admit_document_fetch(host: &str) -> bool {

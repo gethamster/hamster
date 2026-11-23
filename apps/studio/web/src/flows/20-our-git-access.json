@@ -62,6 +62,42 @@
       "falsifier": "Git gets a credential without her approval, the credential lasts longer than 30 days, works as an MCP token, or does not show in her list"
     },
     {
+      "id": "sign-git-in-on-a-headless-machine",
+      "label": "Headless sign-in",
+      "title": "A machine with no browser signs Git in with a code",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "git-device",
+          "data": {
+            "userCode": "BCDF-GHJK",
+            "userName": "Priya Sharma",
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "build-box",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            },
+            "requestedFrom": "203.0.113.24",
+            "requestedSecondsAgo": 40,
+            "expiresInSeconds": 560
+          }
+        },
+        {
+          "web": "git-device-done",
+          "data": {
+            "status": "approved",
+            "label": "Git on build-box"
+          }
+        }
+      ],
+      "given": "Priya works on an SSH box with no browser and no Git credential for the instance",
+      "when": "her first git clone there asks the Git helper for a credential, which prints a short code and <origin>/device, and she approves it in the browser on her laptop",
+      "then": "the page shows the same code, the machine, the address it asked from and the access; after she allows it the machine's next poll receives a personal hog_ Git credential for 30 days and the clone continues",
+      "falsifier": "the machine gets a credential without her approval, the page hides which machine asked, a code works twice or after 10 minutes, or codes can be guessed by trying"
+    },
+    {
       "id": "create-a-git-connection-by-hand",
       "label": "Create by hand",
       "title": "She creates a Git connection by hand and sees its token once",
@@ -180,6 +216,21 @@
       "when": "Studio starts",
       "then": "its policy gains system-source-threads, so Our Git itself refuses a member's push to threads/ even if a Studio check were wrong",
       "falsifier": "the rule is missing after a start, or an operator's changed policy is overwritten"
+    },
+    {
+      "id": "an-edge-routed-install-moves-to-member-connections",
+      "label": "Edge-routed install",
+      "title": "An install whose Git service has its own sign-in moves to member Git connections",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Studio serves /git/ on that install too: a member's hog_ credential and the Git service's older personal tokens both clone and push through Studio's checks, and the edge's own check refuses a hog_ credential with 403 instead of asking Git to sign in again."
+        }
+      ],
+      "given": "Lena runs an install whose edge routes /git/ to a Git service that signs people in itself, and members hold that service's personal tokens",
+      "when": "she gives the Git service the member principal and routes /git/ to Studio",
+      "then": "members' existing tokens keep working, Git connections from the kit or Settings clone and push, and the base branch and threads/ stay refused; she retires the old sign-in once nobody uses it",
+      "falsifier": "anyone loses Git access during the move, a member's credential only works on some installs, or a hog_ credential reaches the Git service"
     }
   ],
   "observed": {
@@ -534,6 +585,90 @@
           "on": "test instance",
           "build": "oss-system e82d9002"
         }
+      },
+      {
+        "step": "sign-git-in-on-a-headless-machine",
+        "title": "git clone from an empty HOME printed a code, the teammate allowed it in the browser, and the clone and a branch push went through",
+        "who": "Priya",
+        "given": "A fresh Our Git repository app in the founder's project, its enrollment marked active in the slot database because the quick stack cannot store its credential; the teammate made Contributor on the project with create grants",
+        "when": "git clone of the repository's clone address asked the device-only helper for a credential",
+        "then": "the helper printed \"To sign Git in, open http://localhost:37765/device on any device and enter GBVV-MZVP\"; /device sent the signed-out browser through sign-in to the approval page, which showed GBVV-MZVP, the Mac's host name, \"asked just now\", write access and 30 days; after Allow Git access the next poll returned a hog_ credential (git:write) and the clone finished; a branch push landed as principal member, and main and threads/x were refused with their reasons; Settings listed the connection as issued by device. A second code was denied on the page (\"Git access denied\") and its poll got access_denied, then invalid_grant; polling twice at once gave authorization_pending then slow_down; a wrong code typed on the page said it was wrong or expired; the eleventh code asked for in a minute got 429; the metadata named device_authorization_endpoint. No address showed on the page, because the stack's web server forwards from loopback",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git clone on a machine with no browser",
+              "elements": [
+                "Cloning into 'app'...",
+                "To sign Git in, open http://localhost:37765/device on any device and enter GBVV-MZVP",
+                "Git signed in (git:write, 29 days)."
+              ],
+              "actions": [
+                "git clone"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "/git-device",
+              "by": "Studio",
+              "title": "Allow Git access",
+              "elements": [
+                "Signed in as Demo teammate.",
+                "GBVV-MZVP",
+                "Check that this is the code Git shows on that machine.",
+                "<the Mac's host name> asked just now for Git access to your projects on http://localhost:37765, as you, for 30 days.",
+                "Git can clone and push branches in every project where you have Git access. Only a change moves the base branch, and branches under threads/ stay with delivery."
+              ],
+              "actions": [
+                "Allow Git access",
+                "Deny"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 9, Our Git on, no sandboxes) on oss-system maxtuzz/ourgit-45 (steps 1 and 2 with main), the git command line in an empty HOME with a scratch credential helper that knows only the device grant and opens no browser, and a real browser signed in as the stack's teammate (Contributor on the project) for Priya",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
+      {
+        "step": "an-edge-routed-install-moves-to-member-connections",
+        "title": "With the edge's own Git files a member credential got 403; with Studio's /git/ route both the old personal token and the member credential cloned and pushed",
+        "who": "Lena",
+        "given": "The same stack restarted the way an install that runs its own Git service is set up: no Git child of Studio, a Git service started by hand with Foundry-style principals (source-sync, source-contributor, source-admin, source-merge, source-read), a token for principal teammate@example.com standing in for that service's personal access token, and member, with STUDIO_OUR_GIT_MEMBER_TOKEN given to Studio; an nginx edge carrying a copy of that install's /git/ and receive-pack locations",
+        "when": "the teammate cloned and pushed a branch with the personal token and with the hog_ credential from the device sign-in, first through the edge as it is, then with the Standalone release's /git/ location added",
+        "then": "as it is: the personal token cloned and pushed (push by teammate@example.com) and the hog_ credential got 403 without a new sign-in; with the release's location: both cloned and pushed, the member's push landing as principal member, and main was refused for both with the base-branch reason",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin after-member (through the edge with Studio's /git/ route)",
+              "elements": [
+                "== before / member token: clone",
+                "fatal: unable to access 'http://192.168.1.4:37692/git/system-2dce…/app-03cd58ae….git/': The requested URL returned error: 403",
+                "== after / member token: clone",
+                "clone ok",
+                "remote: * walgit: system-2dce…/app-03cd58ae… — push by member",
+                " ! [remote rejected] HEAD -> main (The base branch changes only through a change. Push another branch, then raise it as a change on its thread.)"
+              ],
+              "actions": [
+                "git clone",
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The same local stack, restarted with its Our Git settings in the shell (cargo dev's pass-through for an external Git service), a hand-started Git service and an nginx container in front of it",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
       }
     ]
   }
