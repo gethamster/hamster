@@ -10482,6 +10482,22 @@
         "findings": [],
         "otherPaths": []
       },
+      "D39": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread page places each screenshot at the time it was shared, among the lines around it, and lists a lesson as reference knowledge with no decision.",
+            "id": "move-1",
+            "references": [
+              {"kind": "journey", "file": "21-media.json", "step": "media-sit-among-what-happened"}
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D24": {
         "moves": [
           {

@@ -158,3 +158,16 @@ test('a change says who merged it and whether it still waits, and each state and
   ] } }).map(artifact => artifact.tone);
   assert.deepEqual(tones, ['done', 'ended', null]);
 });
+
+test('a lesson brought to the thread as a proposal reads as reference, by its kind, with no decision', () => {
+  const lesson = '---\ntype: note\ntitle: Cookies clear at sign-out\n---\nKeep carts on the account.\n';
+  const decision = '---\ntype: decision\ntitle: Refresh prices\nsupabuild:\n  status: proposed\n---\n';
+  const proposal = (fileId, path, content) => ({ fileId, revision: 'r', current: true, headRevision: 'r', applicability: '', file: { id: fileId, path, content } });
+  const [onThread, alone, real] = threadArtifacts({ id: 't', projectId: 'p', teamWork: {},
+    records: { artifacts: [{ id: 'a', fileId: 'l', path: 'notes/lessons/cookies.md', content: lesson }] },
+    knowledgeProposals: [proposal('l', 'notes/lessons/cookies.md', lesson), proposal('r1', 'notes/results/x.md', '---\ntype: note\ntitle: Result\n---\n'), proposal('d', 'decisions/prices.md', decision)] });
+  assert.deepEqual([onThread.label, onThread.meta.split(' · ')[0], onThread.proposal], ['Reference', 'Lesson', null]);
+  assert.deepEqual([alone.label, alone.meta.split(' · ')[0], alone.proposal], ['Reference', 'Result', null]);
+  assert.equal(real.label, 'Proposed');
+  assert.ok(real.proposal, 'a real proposal keeps its decision');
+});

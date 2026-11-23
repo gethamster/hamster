@@ -231,6 +231,9 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Our Git repositories Studio created gain the host rules creation now
     // sets (`system-source-threads`); the task stops once none is left to check.
     tokio::spawn(studio::source::converge_policies(state.clone()));
+    // As `studio serve`: lessons and other reference documents brought to a thread as proposals
+    // become its artifacts.
+    tokio::spawn(studio::knowledge_files::thread::place_reference_proposals(state.clone()));
     // As `studio serve`: organizations created before migration 0156 get the access tier roles.
     tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
