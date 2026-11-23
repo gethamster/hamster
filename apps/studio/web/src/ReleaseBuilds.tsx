@@ -1,4 +1,6 @@
 import { BuildConnection } from "./Infrastructure";
+import { EvidenceSection } from './EvidenceSection';
+import { buildTarget } from './evidence.mjs';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -222,6 +224,7 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
     ...Object.values(detail.build.configuration?.artifact_inputs ?? {}).flatMap(input => (input.artifacts ?? []).map(artifact => artifact.name)),
   ];
   return <div className="release-build-result">
+    {buildTarget(detail.build.id) && <EvidenceSection key={detail.build.id} orgId={orgId} projectId={projectId} target={buildTarget(detail.build.id)!} of="build" />}
     {!!detail.build.change?.files?.length && <section aria-label="Changed files" className="grid gap-2"><h3 className="text-sm font-medium">Changed files</h3>{detail.build.change.files.map(file => <p className="text-sm break-all" key={file}>{file}</p>)}</section>}
     {!!inputs.length && <section aria-label="Build inputs" className="grid gap-2"><h3 className="text-sm font-medium">Inputs</h3>{inputs.map(input => <p className="text-sm" key={input}>{input}</p>)}</section>}
     <section aria-label="Build source" className="grid gap-2"><h3 className="text-sm font-medium">Source</h3><code className="text-xs break-all">{detail.build.source.commit_sha}</code></section>

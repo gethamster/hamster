@@ -43,6 +43,8 @@
 //! 5. [`read`] an item's original or preview bytes ([`Rendition`]) for a member who can
 //!    read at least one target (or the uploader of an unattached item); [`readable`] for
 //!    the record alone, [`attachments`] for where it shows.
+//! 6. [`on_target`] lists a target's ready items with their attachment, for a member who can
+//!    read the target (otherwise `NotFound`); [`can_add`] says whether they may add more.
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -57,12 +59,18 @@
 //! poster's preview. Responses carry the stored type, `nosniff`, `Content-Disposition:
 //! inline` and `Content-Security-Policy: sandbox`; Studio's API boundary makes them
 //! `no-store`. Single byte ranges are served, so video can seek.
+//!
+//! `GET` and `POST /api/v1/admin/organizations/{org}/projects/{project}/media` list a
+//! target's items (`?target=`) and create one for a target with its upload link, for the
+//! Evidence sections on the change review screen and a Releases build ([`session`]).
 // Build steps 2–11 call the internal API; until they land only the routes, the sweeper and
 // the tests do.
 #![allow(dead_code, unused_imports)]
 mod access;
 mod kind;
+mod listing;
 mod read;
+mod session;
 mod store;
 mod sweep;
 #[cfg(test)]
@@ -74,6 +82,7 @@ pub(crate) use access::{
     attachment_media, attachments, detach,
 };
 pub(crate) use kind::{Kind, MediaType};
+pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use read::{Rendition, Served, read, readable};
 pub(crate) use store::{NewMedia, create, create_with_id, finish};
 pub use sweep::run;
@@ -90,7 +99,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
-    read::routes().merge(upload::routes())
+    read::routes()
+        .merge(upload::routes())
+        .merge(session::routes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
