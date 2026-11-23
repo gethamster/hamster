@@ -188,7 +188,7 @@ pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResul
 
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
-    let response = api::read(token, "users.info", &[("user", user)]).await?;
+    let response = api::request(token, "users.info", json!({ "user": user })).await?;
     let profile = &response["user"]["profile"];
     Ok(["display_name", "real_name"]
         .iter()
