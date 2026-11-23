@@ -81,7 +81,8 @@ pub(super) fn named(segments: &[&str]) -> bool {
 /// Keeps a Product read to this project's records. A read of one record answers not found
 /// unless the record is this project's; a list keeps only this project's records. A read of
 /// something that belongs to one record (`…/resolutions`) has read that record
-/// through this gate first (`Clients::signals_read_query`), so its rows pass.
+/// through this gate first (`Clients::signals_read_query`), and keeps only the rows that
+/// name this project.
 pub(super) fn response(
     mut data: Value,
     segments: &[&str],
@@ -243,7 +244,8 @@ mod tests {
         }
     }
 
-    /// Refused, or filtered down to nothing.
+    /// Whether the record is still shown: false when it is refused or filtered down to
+    /// nothing.
     fn kept(segments: &[&str], record: Value) -> bool {
         let Ok(shown) = response(shaped(segments, record), segments, "t", "p") else {
             return false;

@@ -186,6 +186,28 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
 /// incident's work did not start, or that its fix's hold ran out. Its detail is the notice.
 pub(crate) const SIGNALS_HANDOFF: &str = "signalsHandoff";
 
+/// Posts a hand-off notice only to the member's agent connections in the hand-off's own
+/// organization: the incident is that organization's, so no other one hears of it.
+pub(crate) async fn notify_signals_handoff(
+    state: &AppState,
+    member: Uuid,
+    org: Uuid,
+    notice: &str,
+) {
+    let summary = summary(SIGNALS_HANDOFF, false, notice);
+    notify_in_organization(
+        state,
+        member,
+        Some(org),
+        SIGNALS_HANDOFF,
+        false,
+        notice,
+        &summary,
+        None,
+    )
+    .await;
+}
+
 pub(crate) async fn notify_github(
     state: &AppState,
     member: Uuid,

@@ -631,19 +631,13 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     result
 }
 
-/// Tells the hand-off member, through their agent connections' webhooks, what happened to an
-/// incident's work. Sent on its own task: a slow receiver must not hold the worker's pass.
+/// Tells the hand-off member, through their agent connections' webhooks in the hand-off's
+/// organization, what happened to an incident's work. Sent on its own task: a slow receiver
+/// must not hold the worker's pass.
 fn tell_member(state: &AppState, grant: &agent_access::Grant, notice: String) {
-    let (state, member) = (state.clone(), grant.actor_id);
+    let (state, member, org) = (state.clone(), grant.actor_id, grant.org_id);
     tokio::spawn(async move {
-        crate::system_mcp::setup::notify(
-            &state,
-            member,
-            crate::system_mcp::setup::SIGNALS_HANDOFF,
-            false,
-            &notice,
-        )
-        .await;
+        crate::system_mcp::setup::notify_signals_handoff(&state, member, org, &notice).await;
     });
 }
 
