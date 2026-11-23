@@ -1,8 +1,6 @@
 import { useProjectSelection } from "./components/useProjectSelection";
-import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
 import { toast } from "./components/ui/sonner";
-import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
@@ -13,7 +11,7 @@ import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-sha
 import { THREAD_SLOT } from "./thread-shapes";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
-import { ListPanel } from "./components/ListPanel";
+import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { FirstProject } from "./FirstProject";
@@ -26,8 +24,6 @@ import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
-import { ListDisplay } from "./components/ListDisplay";
-import { SearchInput } from "./components/SearchInput";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
@@ -36,7 +32,6 @@ import { filterThreads } from "./threads.mjs";
 import { ApiError, request, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
-import { preferenceSaved } from "./run-action";
 import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type UncertainScope } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
@@ -196,13 +191,6 @@ function WorkspaceApp() {
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
-  const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
-  const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
-
-  function changeListPreference(patch:{type?:string | string[]}) {
-    const next={...listPreference,...patch};setListPreference(next);
-    preferenceSaved(saveThreadListPreference(()=>userStorage,next), "prefs:list-display", "Display preferences could not be saved.");
-  }
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
   useEffect(()=>{
@@ -314,7 +302,7 @@ function WorkspaceApp() {
   if(linesThread!==openId){setLinesThread(openId);uncertain.onThread(openId);}
   // A link to a thread beyond the loaded pages, a search or a filter loads further pages, so
   // each covers every thread as one whole list did.
-  const narrowed=!!query.trim()||filter.length>0||listPreference.type!=="all"&&!(Array.isArray(listPreference.type)&&!listPreference.type.length);
+  const narrowed=!!query.trim()||filter.length>0;
   useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
@@ -341,8 +329,6 @@ function WorkspaceApp() {
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
   const visibleNativeRecords=intelligence.records.filter(record=>{
-    const types = Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type];
-    if(types.length && !types.some((type: string) => type === "goal" ? ["goal","measure"].includes(record.kind) : type === "initiative" && record.kind === "initiative")) return false;
     const state = record.data?.state;
     if(filter.length && !filter.some(value => value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
     return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
@@ -355,7 +341,6 @@ function WorkspaceApp() {
     if(owner){const artifact=owner.records.artifacts.find(record=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
     else window.location.hash=new URLSearchParams({document:id}).toString();
   }
-  const navigationNodes=hierarchyNavigation(conversations,items);
   const pins:PinTarget[]=items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
@@ -421,13 +406,13 @@ function WorkspaceApp() {
   const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
-  const visible:ListItem[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:{row:ListItem})=>entry.row);
-  const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
-  // Goals and initiatives join the chosen groups (their type, or their status); otherwise they follow the threads.
-  const recordGroup=group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
+  const visible:ListItem[]=listItems.filter(row=>matchingIds.has(row.id));
+  const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
+  // Goal and initiative records join the status groups; otherwise they follow the threads.
+  const recordGroup=group==="Status"?recordStatusGroup:null;
   const statusRanking=new Map<string,{state?:string}[]>(grouped);
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
-  const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
+  const groupLabels=group==="Status"?statusGroupOrder(statusRanking):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   function openChief(){window.location.hash="system";setSection("System");setSelected(null);setNativeRecordId(null);setRecordTarget(null);}
@@ -497,30 +482,7 @@ function WorkspaceApp() {
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && !nativeRecordId && (
-          <ListPanel
-            className="thread-inbox"
-            title="Threads"
-            actions={<><Button variant="ghost" size="icon" aria-label="Ask Chief" title="Ask Chief" onClick={openChief}><MessageCircle size={18} /></Button></>}
-            search={
-              <SearchInput
-                label="Search threads"
-                value={query}
-                onChange={setQuery}
-              />
-            }
-            filters={[
-              { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: setFilter,
-                options: ["Needs you", "Pinned", "Working", "Done"].map(value => ({ value, label: value })) },
-              { ariaLabel: "Filter thread type", singularLabel: "Type", pluralLabel: "Types",
-                values: Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type],
-                onChange: type => changeListPreference({type}), options: [{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}] }
-            ]}
-            toolbarActions={
-              <ListDisplay group={group} onGroup={setGroup}
-                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
-            }
-          >
-            <div className="thread-list">
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} onAskChief={openChief}>
               {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
               {rows.map(t => {
@@ -550,10 +512,9 @@ function WorkspaceApp() {
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !listFailure && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
-                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
+                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
-            </div>
-          </ListPanel>
+          </ThreadInbox>
         )}
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
@@ -598,7 +559,7 @@ function WorkspaceApp() {
                 navigationKey={navigationKey}
                 conversation={conversation!}
                 conversations={conversations}
-                navigationNodes={navigationNodes}
+                navigationNodes={conversations}
                 onOpenThread={openThread}
                 onOpenRecord={(kind, id) =>
                   openRecord(thread.id, kind, id)

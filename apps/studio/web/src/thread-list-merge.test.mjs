@@ -41,7 +41,7 @@ test('an older thread response does not replace the newer thread the page holds'
 // A command's response: the thread's detail, refreshed live, so its statuses can differ from the list's.
 const message = (id, text) => ({ id, authorId: 'u1', author: 'Ada', text, at: '2026-11-07T10:00:00Z' });
 const detail = {
-  id: 't1', orgId: 'o1', projectId: null, project: 'Workspace', version: 5, runId: 'run', threadKind: 'work', parentThreadIds: [], title: 'Calculator',
+  id: 't1', orgId: 'o1', projectId: null, project: 'Workspace', version: 5, runId: 'run', title: 'Calculator',
   summary: 'Sums', brief: 'Sums', phase: 'review', revision: 2, stage: 'Release review', state: 'Needs you', pinned: true, viewerId: 'u1',
   approvedRevision: null, feedback: '', age: '', members: [], permissions: {}, messages: [message('m1', 'First'), message('m2', 'Latest')],
   teamWork: { attention: { stage: 'Execution complete', state: 'Done', waitingFor: null }, results: [] },

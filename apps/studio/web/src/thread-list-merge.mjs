@@ -56,9 +56,9 @@ export function mergeThreadList(previous, incoming, createdSince = []) {
  * @param {ThreadSummary} [listed]
  * @returns {ThreadSummary} */
 export function summaryOf(detail, listed) {
-  const { id, orgId, projectId, project, version, runId, threadKind, parentThreadIds, title, summary, brief, revision, pinned, viewerId } = detail;
+  const { id, orgId, projectId, project, version, runId, title, summary, brief, revision, pinned, viewerId } = detail;
   return {
-    id, orgId, projectId, project, version, runId, threadKind, parentThreadIds, title, summary, brief, revision, pinned, viewerId,
+    id, orgId, projectId, project, version, runId, title, summary, brief, revision, pinned, viewerId,
     phase: listed ? listed.phase : detail.phase,
     stage: listed ? listed.stage : detail.stage,
     state: listed ? listed.state : detail.state,

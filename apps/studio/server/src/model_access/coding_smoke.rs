@@ -73,8 +73,10 @@ async fn delivery(pool: &PgPool, actor: Uuid, org: Uuid) -> anyhow::Result<Value
         .bind(project).bind(org).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Coding','Contract')")
-        .bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Coding','Contract')")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$7,'system-agent')")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).bind(&session).execute(pool).await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Coding',$5,now()+interval '1 hour')")

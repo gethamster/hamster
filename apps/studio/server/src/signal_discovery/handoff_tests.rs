@@ -245,7 +245,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&state.pool).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Incident','Fix')")
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Incident','Fix')")
             .bind(thread).execute(&state.pool).await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$6,'system-agent')")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&state.pool).await?;

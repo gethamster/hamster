@@ -218,8 +218,6 @@ async fn create(
             org_id: org,
             project_id: Some(project),
             idea: "Telemetry investigations".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: format!("telemetry-diagnostics:{project}"),
             attachment_ids: vec![],
         },

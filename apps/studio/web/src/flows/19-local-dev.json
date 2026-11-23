@@ -351,6 +351,43 @@
       "falsifier": "A thread is created outside Chief, the refusal gives no way forward, or a New thread control remains"
     },
     {
+      "id": "a-thread-is-a-thread",
+      "label": "No thread types",
+      "title": "A thread is a thread: no types, no type filter",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Saved carts keep one cart per member",
+                "description": "Let a customer save a cart for later",
+                "status": "Needs your input"
+              },
+              {
+                "id": "t2",
+                "title": "Frankfurt label on the home page",
+                "description": "Show the Frankfurt region on the home page",
+                "status": "In progress"
+              },
+              {
+                "id": "t3",
+                "title": "Grow checkout conversion this quarter",
+                "description": "Stored as a goal before thread types were removed",
+                "status": "No action needed"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed",
+      "when": "Priya opens Studio's threads page and her bot reads the threads",
+      "then": "every thread is listed the same way, with no type label, Type filter or Type grouping; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
+      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a read still carries a type or parents, or a thread stored with a type fails to open"
+    },
+    {
       "id": "the-thread-shows-what-it-produced",
       "label": "Thread artifacts",
       "title": "The idea's thread shows what it produced",
@@ -1845,6 +1882,42 @@
           "at": "2026-11-20",
           "on": "test instance",
           "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "a-thread-is-a-thread",
+        "title": "Threads list, read and search with no type or parents; the threads page has only the Status filter and Status grouping",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0183 (then numbered 0182), with three threads seeded through Studio's own create path by the operator command",
+        "when": "the harness reads the threads over MCP and the founder opens Studio's threads page",
+        "then": "read threads, read threads/<id> for each thread and read threads?q=checkout conversion returned no threadKind or parentThreadIds, and the search found only the matching thread; the page listed the three threads the same way with search, a Status filter and a Display menu of None and Status; grouping by Status and opening a thread worked. Before the change, the team instance's read threads still returned threadKind \"work\" and parentThreadIds [] on every row.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Threads without a type",
+              "elements": [
+                "read threads → 3 rows, no threadKind, no parentThreadIds",
+                "read threads/<id> ×3 → no threadKind, no parentThreadIds",
+                "read threads?q=checkout conversion → only that thread"
+              ],
+              "actions": [
+                "read threads",
+                "read threads/<id>",
+                "read threads?q="
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through the repository's live-eval MCP harness and agent-browser on a local cargo dev stack",
+        "departs": null,
+        "setup": "The stack started fresh, so no thread on it was ever stored as a goal or initiative; that upgrade is covered by the database upgrade test, which migrates a retained thread through 0183 and reads it back.",
+        "note": "Captures are media on the work's thread on the team instance: light media 12ce58fc-8233-8ad9-ae51-8e1bdc719f91, dark media 7a62de52-328b-8ecc-bf4b-d4c05b87f181, phone media 16026803-c7da-807d-9d38-5735ff3251ac, Display menu media d048807e-70ff-8e1f-956e-c8305b84aa14, grouped by Status media cd20391f-3ccc-8e1c-805d-c6402a8685c0.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system ca1e3214"
         }
       }
     ]

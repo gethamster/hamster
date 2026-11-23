@@ -17,8 +17,13 @@ async fn delivery(pool: &sqlx::PgPool, org: Uuid, project: Uuid, actor: Uuid) ->
     let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
         .bind(conversation).bind(org).bind(project).bind(actor).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Login flow','Record it')")
-        .bind(thread).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Login flow','Record it')",
+    )
+    .bind(thread)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$7,'system-agent')")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).bind(Uuid::new_v4().to_string())
         .execute(pool).await.unwrap();

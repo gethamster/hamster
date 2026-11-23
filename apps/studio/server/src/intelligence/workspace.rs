@@ -121,8 +121,8 @@ pub async fn execute(
                 if audience_read(state, context, resource).await.is_err() {
                     continue;
                 }
-                let row=sqlx::query("SELECT t.title,t.thread_kind,t.phase,r.version,r.project_id FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1").bind(resource).fetch_one(&state.pool).await?;
-                work.push(json!({"id":resource,"title":row.get::<String,_>("title"),"kind":row.get::<String,_>("thread_kind"),"phase":row.get::<String,_>("phase"),"version":row.get::<i64,_>("version"),"projectId":row.get::<Option<Uuid>,_>("project_id")}));
+                let row=sqlx::query("SELECT t.title,t.phase,r.version,r.project_id FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1").bind(resource).fetch_one(&state.pool).await?;
+                work.push(json!({"id":resource,"title":row.get::<String,_>("title"),"phase":row.get::<String,_>("phase"),"version":row.get::<i64,_>("version"),"projectId":row.get::<Option<Uuid>,_>("project_id")}));
             }
             Ok(json!({"context":context,"work":work}))
         }
@@ -237,7 +237,6 @@ pub async fn execute(
                 "withdraw_review",
                 "release",
                 "release_policy",
-                "membership",
                 "participants",
                 "message",
                 "forward_message",
@@ -304,7 +303,6 @@ fn thread_summary(thread: &Value) -> Value {
     for key in [
         "id",
         "title",
-        "threadKind",
         "phase",
         "state",
         "stage",
@@ -353,7 +351,6 @@ mod summary_tests {
         let thread = json!({
             "id": "b5dd5985-6709-4b2d-8404-8c2228f6af56",
             "title": "Bind checkout",
-            "threadKind": "work",
             "phase": "discovery",
             "state": "Done",
             "stage": "Execution complete",

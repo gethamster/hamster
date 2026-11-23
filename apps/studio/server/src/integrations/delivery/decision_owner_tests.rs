@@ -167,7 +167,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3),($4,$2,$1,$1,'thread',$3)").bind(project).bind(org).bind(actor).bind(thread).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,release_policy) VALUES($1,'work','Recovery','Recover exact committed proof','auto')").bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief,release_policy) VALUES($1,'Recovery','Recover exact committed proof','auto')").bind(thread).execute(&pool).await?;
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Recovery owner',ARRAY['read','approve','release'])").bind(role).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$3,'user',$4,$5,'allow',true)").bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(role).execute(&pool).await?;
     let state = AppState {

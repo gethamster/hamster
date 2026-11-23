@@ -25,15 +25,13 @@ test('preserves exact pending command, decision and operation identities', () =>
 test('preserves drafts, view state and global and user preferences', () => {
   const entries = [['previous:draft:["user","thread"]', 'Unsent text'], ['previous.appearance', 'dark'],
     ['previous-sidebar', 'collapsed'], ['previous:panels:v1:thread', '["a","b"]'],
-    ['previous-thread-view:' + user + ':thread', '{"view":"notes","draft":"Unsent","scroll":42}'],
-    ['previous:' + user + ':previous.thread-list', '{"view":"tree","type":"goal"}']];
+    ['previous-thread-view:' + user + ':thread', '{"view":"notes","draft":"Unsent","scroll":42}']];
   const storage = memory(entries); migrateStorage(storage);
   assert.equal(storage.getItem('studio:draft:["user","thread"]'), 'Unsent text');
   assert.equal(storage.getItem('studio.appearance'), 'dark');
   assert.equal(storage.getItem('studio-sidebar'), 'collapsed');
   assert.equal(storage.getItem('studio:panels:v1:thread'), '["a","b"]');
   assert.equal(storage.getItem(`studio-thread-view:${user}:thread`), entries[4][1]);
-  assert.equal(storage.getItem(`studio:${user}:studio.thread-list`), entries[5][1]);
 });
 test('does not overwrite newer canonical values or consume unrelated records', () => {
   const storage = memory([['previous.appearance', 'light'], ['studio.appearance', 'dark'], ['other:pending:x', '{}'], ['previous:draft:not-json', 'text']]);

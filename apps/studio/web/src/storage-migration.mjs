@@ -5,7 +5,6 @@ import { validResponseOperation } from './decision-request.mjs';
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
-const preference = value => object(value) && ['list', 'tree'].includes(value.view) && ['all', 'goal', 'initiative', 'work'].includes(value.type);
 const operation = value => object(value) && uuid(value.operationId);
 const parse = raw => { try { return JSON.parse(raw); } catch { return undefined; } };
 
@@ -16,8 +15,7 @@ export function canonicalStorageKey(key, raw) {
   const value = parse(raw);
   if (suffix === '.appearance' && ['system', 'light', 'dark'].includes(raw)
       || suffix === '.artifact-layout' && ['grid', 'list', 'cloud'].includes(raw)
-      || suffix === '-sidebar' && ['collapsed', 'expanded'].includes(raw)
-      || suffix === '.thread-list' && preference(value)) return `studio${suffix}`;
+      || suffix === '-sidebar' && ['collapsed', 'expanded'].includes(raw)) return `studio${suffix}`;
   if (suffix.startsWith(':draft:') && strings(parse(suffix.slice(7)))) return `studio${suffix}`;
   if (/^:panels:v1:.+/.test(suffix) && strings(value)
       || /^:panels:v2:.+/.test(suffix) && object(value) && strings(value.order)
@@ -33,10 +31,6 @@ export function canonicalStorageKey(key, raw) {
         || tail.startsWith('operation:') && operation(value) && 'value' in value
         || tail.startsWith('decision:') && object(value) && validResponseOperation(value.operationId) && ['approve', 'decline'].includes(value.decision)
         || tail.endsWith(':chief') && uuid(raw)) return `studio${suffix}`;
-    // User-scoped list preferences contain both the outer and inner namespace.
-    if (/^[a-z][a-z0-9-]*\.thread-list$/.test(tail) && preference(value)) {
-      return `studio:${scoped[1]}:studio.thread-list`;
-    }
   }
   if (/^:outbound:[^:]+:[^:]+:revoke$/.test(suffix) && uuid(raw)) return `studio${suffix}`;
   return null;

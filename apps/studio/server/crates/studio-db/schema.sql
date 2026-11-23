@@ -3871,22 +3871,11 @@ CREATE TABLE public.workspace_thread_members (
 );
 
 --
--- Name: workspace_thread_parents; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.workspace_thread_parents (
-    child_id uuid NOT NULL,
-    parent_id uuid NOT NULL,
-    CONSTRAINT workspace_thread_parents_check CHECK ((child_id <> parent_id))
-);
-
---
 -- Name: workspace_threads; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.workspace_threads (
     id uuid NOT NULL,
-    thread_kind text NOT NULL,
     title text NOT NULL,
     brief text NOT NULL,
     phase text DEFAULT 'discovery'::text NOT NULL,
@@ -3894,8 +3883,7 @@ CREATE TABLE public.workspace_threads (
     run_id text,
     release_policy text DEFAULT 'auto'::text NOT NULL,
     build_config jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text]))),
-    CONSTRAINT workspace_threads_thread_kind_check CHECK ((thread_kind = ANY (ARRAY['goal'::text, 'initiative'::text, 'work'::text])))
+    CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text])))
 );
 
 --
@@ -5964,13 +5952,6 @@ ALTER TABLE ONLY public.workspace_thread_members
     ADD CONSTRAINT workspace_thread_members_pkey PRIMARY KEY (thread_id, user_id);
 
 --
--- Name: workspace_thread_parents workspace_thread_parents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_pkey PRIMARY KEY (child_id, parent_id);
-
---
 -- Name: workspace_threads workspace_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6666,12 +6647,6 @@ CREATE INDEX workspace_messages_thread ON public.workspace_messages USING btree 
 --
 
 CREATE INDEX workspace_reviews_document ON public.workspace_reviews USING btree (document_id, document_version, created_at);
-
---
--- Name: workspace_thread_parents_parent; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX workspace_thread_parents_parent ON public.workspace_thread_parents USING btree (parent_id, child_id);
 
 --
 -- Name: business_units business_units_security_parent_guard; Type: TRIGGER; Schema: public; Owner: -
@@ -9469,20 +9444,6 @@ ALTER TABLE ONLY public.workspace_thread_members
 
 ALTER TABLE ONLY public.workspace_thread_members
     ADD CONSTRAINT workspace_thread_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
---
--- Name: workspace_thread_parents workspace_thread_parents_child_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_child_id_fkey FOREIGN KEY (child_id) REFERENCES public.workspace_threads(id);
-
---
--- Name: workspace_thread_parents workspace_thread_parents_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES public.workspace_threads(id);
 
 --
 -- Name: workspace_threads workspace_threads_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
