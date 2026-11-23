@@ -132,6 +132,46 @@ pub(crate) async fn post(
         .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
+/// `conversations.replies`: the thread's last `limit` messages, oldest first, as
+/// (user, text, from a bot). Needs `channels:history` or `groups:history`.
+pub(crate) async fn replies(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    limit: u32,
+) -> AppResult<Vec<(String, String, bool)>> {
+    let response = call(
+        token,
+        "conversations.replies",
+        json!({"channel": channel, "ts": thread_ts, "limit": 200}),
+    )
+    .await?;
+    Ok(reply_lines(&response, limit))
+}
+
+fn reply_lines(response: &Value, limit: u32) -> Vec<(String, String, bool)> {
+    let lines: Vec<(String, String, bool)> = response["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m.get("subtype")
+                .is_none_or(|v| v.is_null() || v == "bot_message")
+        })
+        .map(|m| {
+            let bot = m.get("bot_id").is_some_and(|v| !v.is_null());
+            let user = m["user"]
+                .as_str()
+                .or(m["bot_id"].as_str())
+                .unwrap_or_default();
+            let text = super::unescape(super::strip_footer(m["text"].as_str().unwrap_or_default()));
+            (user.to_owned(), text.trim().to_owned(), bot)
+        })
+        .collect();
+    let skip = lines.len().saturating_sub(limit as usize);
+    lines.into_iter().skip(skip).collect()
+}
+
 /// One reaction on the message `timestamp` in `channel`. `emoji` is a Slack name without
 /// colons. A message that already has the reaction counts as done. An app installed before
 /// `reactions:write` was added gets a plain message that names the step to take.

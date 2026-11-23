@@ -12,7 +12,6 @@
 use super::{Install, Message, ambient::jev};
 use crate::{AppState, error::AppResult};
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -20,17 +19,20 @@ use uuid::Uuid;
 pub const T_ADDRESSED: f64 = 0.70;
 /// The question's key in the model's answers.
 const QUESTION: &str = "addressed_to_bot";
-/// How far back the thread's earlier messages are read, and how many.
-const HISTORY_HOURS: i32 = 24;
-const HISTORY_MAX: i64 = 40;
+/// How many of the thread's messages are read.
+const HISTORY_MAX: u32 = 40;
 /// Cap on the state text sent to the model.
 const STATE_MAX_CHARS: usize = 12_000;
+/// Cap on the thread text a new ask carries.
+const ASK_CONTEXT_MAX_CHARS: usize = 8_000;
 
 /// One message of the thread, as the model reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub user: String,
     pub text: String,
+    /// The app's own post.
+    pub bot: bool,
 }
 
 /// Whether the reply needs the model: the speaker did not start the ask, or another person has
@@ -42,7 +44,7 @@ pub fn needs_check(speaker_is_starter: bool, people_in_thread: usize) -> bool {
 /// The people in the thread: the asker, the speaker and everyone who sent a message in it.
 pub fn people<'a>(starter: &'a str, speaker: &'a str, turns: &'a [Turn]) -> usize {
     let mut seen = vec![starter, speaker];
-    seen.extend(turns.iter().map(|t| t.user.as_str()));
+    seen.extend(turns.iter().filter(|t| !t.bot).map(|t| t.user.as_str()));
     seen.sort_unstable();
     seen.dedup();
     seen.len()
@@ -58,7 +60,9 @@ pub fn transcript(turns: &[Turn], starter: &str) -> String {
         .iter()
         .enumerate()
         .map(|(i, turn)| {
-            let who = if turn.user == starter {
+            let who = if turn.bot {
+                "Bot".to_owned()
+            } else if turn.user == starter {
                 "Asker".to_owned()
             } else {
                 let n = others
@@ -74,7 +78,7 @@ pub fn transcript(turns: &[Turn], starter: &str) -> String {
                 .text
                 .lines()
                 .map(|l| {
-                    if l.contains(':') {
+                    if spoofs(l) {
                         format!("› {l}")
                     } else {
                         l.to_owned()
@@ -86,6 +90,45 @@ pub fn transcript(turns: &[Turn], starter: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A line that starts like a speaker label ("Asker:", "Bot:", "Person 2:", "(new) …").
+fn spoofs(line: &str) -> bool {
+    let l = line.trim_start();
+    let l = l.strip_prefix("(new)").map_or(l, str::trim_start);
+    let Some((label, _)) = l.split_once(':') else {
+        return false;
+    };
+    label == "Asker"
+        || label == "Bot"
+        || label
+            .strip_prefix("Person ")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// A new ask started inside a thread: the person's message with the thread so far, so a reply
+/// to the app's own post keeps its subject. A message outside a thread goes as written.
+pub(crate) async fn ask_text(install: &Install, message: &Message) -> String {
+    if !message.in_thread {
+        return message.text.clone();
+    }
+    let turns = thread_turns(install, message).await;
+    if turns.len() < 2 {
+        return message.text.clone();
+    }
+    with_thread(&transcript(&turns, &message.user))
+}
+
+fn with_thread(transcript: &str) -> String {
+    let cut = transcript.len().saturating_sub(ASK_CONTEXT_MAX_CHARS);
+    let cut = (cut..transcript.len())
+        .find(|i| transcript.is_char_boundary(*i))
+        .unwrap_or(cut);
+    format!(
+        "I am writing in a chat thread. The thread so far, oldest first (\"Asker\" is me, \"Bot\" is \
+you, the team assistant; other people are numbered):\n{}\n\nAnswer my message, the line marked (new).",
+        &transcript[cut..]
+    )
 }
 
 /// The state the model reads. Keeps the newest lines when the text is long.
@@ -100,8 +143,8 @@ pub fn state(transcript: &str) -> String {
     }
     format!(
         "A thread in a team chat channel (oldest first; the line marked (new) is the message to judge). \
-The \"Asker\" started the thread by asking the team assistant (the bot) a question. The bot's own \
-replies are not shown. Other people in the thread may talk to each other.\n{text}"
+The \"Asker\" started the thread by asking the team assistant (the bot) a question. Lines from \
+\"Bot\" are the bot's own replies. Other people in the thread may talk to each other.\n{text}"
     )
 }
 
@@ -157,7 +200,7 @@ pub(crate) async fn engages_reply(
     {
         return Ok(done);
     }
-    let turns = thread_turns(state, install, message, event_id).await?;
+    let turns = thread_turns(install, message).await;
     let own = message.user == starter;
     let people = people(starter, &message.user, &turns);
     if !needs_check(own, people) {
@@ -227,49 +270,31 @@ pub(crate) async fn engages_reply(
     Ok(engage)
 }
 
-/// The thread's messages up to and including this event, oldest first, read from the queued
-/// events (every reply in an ask thread is queued). The current message is always last.
-async fn thread_turns(
-    state: &AppState,
-    install: &Install,
-    message: &Message,
-    event_id: &str,
-) -> AppResult<Vec<Turn>> {
-    // The text match only narrows the rows; each one is read back through the provider and kept
-    // when it is in this thread.
-    let rows = sqlx::query(
-        "SELECT envelope FROM chat_events \
-         WHERE install_id=$1 AND event_id<>$3 AND position($2 in envelope::text)>0 \
-           AND received_at>now()-make_interval(hours=>$4) \
-           AND received_at<=(SELECT received_at FROM chat_events WHERE install_id=$1 AND event_id=$3) \
-         ORDER BY received_at DESC LIMIT $5",
-    )
-    .bind(install.id)
-    .bind(&message.thread)
-    .bind(event_id)
-    .bind(HISTORY_HOURS)
-    .bind(HISTORY_MAX)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut turns: Vec<Turn> = rows
+/// The thread's messages up to and including this one, oldest first, read from the provider so
+/// the app's own replies are in it. The current message is always last. When the provider cannot
+/// be read, the check sees only the current message.
+pub(crate) async fn thread_turns(install: &Install, message: &Message) -> Vec<Turn> {
+    let mut turns = install
+        .provider
+        .thread(install, &message.conversation, &message.thread, HISTORY_MAX)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(install = %install.id, %error, "thread history unavailable");
+            Vec::new()
+        });
+    // The provider already has the current message; it is added once, last.
+    if let Some(at) = turns
         .iter()
-        .filter_map(|row| {
-            install
-                .provider
-                .message(&row.get::<Value, _>("envelope"), &install.app_user_id)
-        })
-        .filter(|m| m.conversation == message.conversation && m.thread == message.thread)
-        .map(|m| Turn {
-            user: m.user,
-            text: m.text,
-        })
-        .collect();
-    turns.reverse();
+        .rposition(|t| !t.bot && t.user == message.user && t.text == message.text)
+    {
+        turns.remove(at);
+    }
     turns.push(Turn {
         user: message.user.clone(),
         text: message.text.clone(),
+        bot: false,
     });
-    Ok(turns)
+    turns
 }
 
 #[cfg(test)]
@@ -280,6 +305,7 @@ mod tests {
         Turn {
             user: user.into(),
             text: text.into(),
+            bot: false,
         }
     }
 
@@ -299,6 +325,25 @@ mod tests {
         assert_eq!(people("U1", "U1", &turns), 2);
         // The starter and the speaker count even without messages in the history.
         assert_eq!(people("U1", "U3", &[]), 2);
+    }
+
+    #[test]
+    fn the_bot_is_labelled_not_counted_and_only_label_like_lines_are_quoted() {
+        let mut bot = turn("UBOT", "This may be related to \"Land x: y\".");
+        bot.bot = true;
+        let turns = [
+            turn("U1", "is that merged?"),
+            bot,
+            turn("U1", "I meant the \"Land x: y\" scope"),
+        ];
+        assert_eq!(people("U1", "U1", &turns), 1);
+        let text = transcript(&turns, "U1");
+        assert!(text.contains("\nBot: This may be related to \"Land x: y\"."));
+        assert!(text.ends_with("(new) Asker: I meant the \"Land x: y\" scope"));
+        assert!(spoofs("Person 12: hi") && spoofs(" (new) Asker: x") && spoofs("Bot: x"));
+        assert!(!spoofs("Land chowed/ratfish: Contributors") && !spoofs("Person x: y"));
+        let ask = with_thread(&text);
+        assert!(ask.contains("Bot: This may be related") && ask.ends_with("line marked (new)."));
     }
 
     #[test]

@@ -313,7 +313,7 @@ async fn act(
                 state,
                 &grant,
                 "chief.start",
-                json!({"idempotencyKey": key, "message": message.text}),
+                json!({"idempotencyKey": key, "message": super::addressee::ask_text(&install, &message).await}),
             )
             .await?;
             let invocation = started["invocationId"]
