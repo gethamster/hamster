@@ -10442,6 +10442,46 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "D35": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your coding agent asks once, then puts each working state on the idea's thread with create media and curl --upload-file, and lists it in its work file.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-skill-shares-screenshots-as-it-goes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D36": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "At close-out the agent raises the change with a title and attaches the before and after already on the thread to it; the stop hook reminds it once when a UI change has no evidence.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "the-change-is-raised-with-evidence"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

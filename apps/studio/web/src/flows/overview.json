@@ -363,6 +363,28 @@
             "file": "21-media.json",
             "step": "evidence-on-a-release-build"
           }
+        },
+        {
+          "id": "D35",
+          "label": "Your agent shares screenshots as it goes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-skill-shares-screenshots-as-it-goes"
+          }
+        },
+        {
+          "id": "D36",
+          "label": "Your change is raised with evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-change-is-raised-with-evidence"
+          }
         }
       ]
     },

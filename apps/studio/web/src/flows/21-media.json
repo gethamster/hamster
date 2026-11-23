@@ -326,6 +326,93 @@
       "when": "she opens the build and uses Add evidence to upload a screenshot of the release candidate",
       "then": "the build's Evidence section shows it with its caption; a teammate who cannot manage the organization has no Builds tab, and reading the build's media directly answers not found",
       "falsifier": "The build shows no Evidence section to Priya, the upload does not appear on the build, or a teammate without organization management can list or add build evidence"
+    },
+    {
+      "id": "the-skill-shares-screenshots-as-it-goes",
+      "label": "Share screenshots",
+      "title": "Priya's coding agent asks once, then shares each working state on the idea's thread as it goes",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The media card on the thread timeline (build step 5): the agent's before and after screenshots sit side by side among the thread's messages, each with its caption."
+        }
+      ],
+      "given": "Priya works on a local branch joined to the idea's thread, with the local-dev skill and its session hooks",
+      "when": "her coding agent takes a screenshot before a UI change and one after it, with her one yes to sharing screenshots on the thread",
+      "then": "the agent asks once and records the answer; for each working state it creates the item on the thread with a one-line caption, uploads the file to the one-time link with curl and lists the item in its work file; both show on the thread as a before and after pair",
+      "falsifier": "The agent uploads without asking, asks again later in the session, uploads every frame or a failed attempt, or a screenshot it shared is missing from the thread"
+    },
+    {
+      "id": "the-change-is-raised-with-evidence",
+      "label": "Raise with evidence",
+      "title": "At close-out the agent raises the change with a title and attaches the before and after to it; the stop hook reminds it once if it forgets",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Show the saved count on the cart button",
+            "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "before",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart button before: no saved count",
+                    "width": 900,
+                    "height": 520,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T05:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-before",
+                    "mediaId": "before",
+                    "target": "change:submission:1",
+                    "side": "before",
+                    "pair": "cart-count",
+                    "source": "upload",
+                    "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T05:02:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "after",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart button after: shows 3 saved items",
+                    "width": 900,
+                    "height": 520,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T05:02:01Z"
+                  },
+                  "attachment": {
+                    "id": "a-after",
+                    "mediaId": "after",
+                    "target": "change:submission:1",
+                    "side": "after",
+                    "pair": "cart-count",
+                    "source": "upload",
+                    "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T05:02:01Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch changes what people see, its screenshots are on the thread, and she pushes it",
+      "when": "her agent raises the branch as a change on the thread and closes out",
+      "then": "the change is raised with a one-line title where the instance takes one (without it, under a new key, where it does not); the agent attaches the before and after already on the thread to the change, uploading nothing again, and ticks \"Evidence attached to the change\"; until it does, the session's stop hook reminds it once; the change review shows the pair above the files",
+      "falsifier": "A UI change is raised with no evidence and nothing reminds the agent, the reminder repeats in the same session, the evidence is uploaded twice, or the change review does not show it"
     }
   ],
   "observed": {
@@ -696,6 +783,78 @@
           "at": "2026-11-23",
           "on": "test instance",
           "build": "oss-system a8ace869"
+        }
+      },
+      {
+        "step": "the-skill-shares-screenshots-as-it-goes",
+        "title": "The session start asks once; two screenshots go on the thread as a before and after pair with curl",
+        "given": "A local cargo dev stack (no sandboxes) with a seeded thread, the carts repository's main pushed to Our Git, and a work file on the thread with no media answer yet",
+        "when": "the session-start hook runs, the agent joins the thread, then for a 900×520 PNG before the change and one after it runs the skill's media.py describe, create media?key=<key>&type=image/png&size=<bytes>&sha256=<hex>&target=thread:<threadId>&side=before|after&pair=cart-count with the caption as body, and curl --fail --upload-file to the returned link",
+        "then": "the start context asked to share screenshots on the thread once and to record the answer; both creates returned an uploading item with a one-time link, both uploads answered 200 with the item ready, the used link was refused, and the thread timeline showed one card \"Local founder shared 2 images\" with Before and After side by side in light, dark and at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread",
+              "by": "Studio",
+              "title": "Show the saved count on the cart button",
+              "elements": [
+                "Local founder joined from a local session on carts priya/cart-count",
+                "Local founder raised a change · Show the saved count on the cart button",
+                "Local founder shared 2 images",
+                "Before · Cart button before: no saved count",
+                "After · Cart button after: shows 3 saved items"
+              ],
+              "actions": [
+                "Open the change"
+              ]
+            }
+          }
+        ],
+        "who": "Priya",
+        "ranBy": "A scripted local session (the repository's live-eval harness) following the local-dev skill's media steps on a small carts repository, as the seeded founder standing in for Priya, with the skill's session hooks run on that checkout; Studio's pages checked signed in, in a real browser (agent-browser)",
+        "setup": "The thread was seeded with `studio threads create`; the carts repository's connection was marked active and selected in the slot (its credential store needs sandboxes); the stack ran from a local branch at 05a27afb that also merged build step 5 (the timeline card) on top of steps 3 and 7.",
+        "departs": "The stack's Our Git edge was bound to a stale network address, so the repository's remote was pointed at Studio's own local Git route in the slot database before the raise.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 05a27afb"
+        }
+      },
+      {
+        "step": "the-change-is-raised-with-evidence",
+        "title": "The raise refuses a title on this build, the stop hook reminds once, and the pair goes on the change at its head",
+        "given": "The same stack and thread, the branch priya/cart-count pushed with a change to index.html and style.css, and the work file listing both items",
+        "when": "the agent raises the branch with &title=, records the change, ends a turn twice, attaches both items to change:<changeId> with side and pair, ends a turn in a new session, and reads the after item",
+        "then": "this build refused title as invalid_input (\"?title is not one of them\") and took the raise without it under a new key as a pending change; the first stop answered block with \"no evidence is attached to it\", the second nothing; both attachments recorded the raised head 8d4ab67; the same key again returned the same attachment; the next stop said nothing; the item listed the thread and the change; the change review showed Evidence with Before and After above the files in light, dark and at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · change",
+              "by": "Studio",
+              "title": "Show the saved count on the cart button · Awaiting approval",
+              "elements": [
+                "carts priya/cart-count → main · 8d4ab6723954",
+                "Evidence · Add evidence",
+                "Before · Cart button before: no saved count",
+                "After · Cart button after: shows 3 saved items",
+                "index.html +1 −1 · style.css +1 −0"
+              ],
+              "actions": [
+                "Approve and merge",
+                "Reject",
+                "Open thread"
+              ]
+            }
+          }
+        ],
+        "who": "Priya",
+        "ranBy": "A scripted local session (the repository's live-eval harness) following the local-dev skill's media steps on a small carts repository, as the seeded founder standing in for Priya, with the skill's session hooks run on that checkout; Studio's pages checked signed in, in a real browser (agent-browser)",
+        "setup": "The thread was seeded with `studio threads create`; the carts repository's connection was marked active and selected in the slot (its credential store needs sandboxes); the stack ran from a local branch at 05a27afb that also merged build step 5 (the timeline card) on top of steps 3 and 7.",
+        "departs": "The stack's Our Git edge was bound to a stale network address, so the repository's remote was pointed at Studio's own local Git route in the slot database before the raise.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 05a27afb"
         }
       }
     ]
