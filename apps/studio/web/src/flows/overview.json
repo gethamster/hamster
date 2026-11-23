@@ -319,6 +319,28 @@
             "file": "21-media.json",
             "step": "evidence-goes-on-the-change"
           }
+        },
+        {
+          "id": "D19",
+          "label": "A teammate's bot opens it by link",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-teammates-bot-opens-the-screenshot-by-link"
+          }
+        },
+        {
+          "id": "D20",
+          "label": "The link ends with access",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-link-stops-when-access-ends"
+          }
         }
       ]
     },

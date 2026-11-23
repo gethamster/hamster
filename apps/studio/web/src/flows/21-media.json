@@ -83,6 +83,36 @@
       "when": "a file does not match what was declared, is too large or is an SVG, the link expired or was already used, or Marcus tries to read, attach or detach Priya's item or add media to her thread",
       "then": "each is refused with one sentence and the step to take, nothing is stored, and Marcus learns nothing about the item or thread",
       "falsifier": "A mismatched, oversized, SVG, expired or reused upload is stored, or Marcus can see, attach or detach the item or add to the thread"
+    },
+    {
+      "id": "a-teammates-bot-opens-the-screenshot-by-link",
+      "label": "Member link",
+      "title": "A teammate's bot opens the screenshot through a link that acts only as him",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Links in Marcus's bot's thread and change reads (build step 6). Studio issues each link to one file, for him and his bot's connection only, for at most 24 hours."
+        }
+      ],
+      "given": "Marcus can read the idea's thread, his bot is connected to Supabuild, and Priya's screenshot is on the thread",
+      "when": "his bot gets a link to the screenshot through his connection and fetches it with no Studio session",
+      "then": "it gets that file with its own type, shown inline, sandboxed and cached privately for no longer than the link lasts; the link names neither Marcus nor his connection; the fetch is logged under Marcus and that connection",
+      "falsifier": "The link needs a Studio session, is issued to someone who cannot read the thread, lasts more than 24 hours, carries the member or connection, or a fetch is not logged under them"
+    },
+    {
+      "id": "a-link-stops-when-access-ends",
+      "label": "Link ends",
+      "title": "A link stops at once when access, the connection or the item ends, or it expires, and a forwarded link opens only its one file",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing to show: every refusal is a bare 404 that names no item, thread or member."
+        }
+      ],
+      "given": "Marcus's bot holds a link to Priya's screenshot, and he forwarded it to someone else",
+      "when": "his access to the thread is removed, his bot's connection is revoked, the screenshot is removed from its last place, or the link expires; or whoever holds the link changes the item, rendition or expiry in it",
+      "then": "every fetch after that answers 404 with an empty body, and each refusal of his link is logged under Marcus and the connection with its reason; restored access brings the link back until it expires; the forwarded link opens only that one file, never another item, the thread or a Studio page",
+      "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
     }
   ],
   "observed": {
@@ -281,6 +311,111 @@
           "build": "oss-system fd09cef5"
         },
         "note": "On oss-system a921d751 the teammate's create media targeting his thread answered forbidden with a reconnect hint; fd09cef5 answers not_found."
+      },
+      {
+        "step": "a-teammates-bot-opens-the-screenshot-by-link",
+        "title": "A link issued to the teammate's OAuth connection serves the screenshot byte for byte with no session",
+        "who": "Marcus",
+        "given": "A local cargo dev stack (no sandboxes) with a thread in the teammate's project and two PNG screenshots of Studio pages (32,696 and 38,526 bytes, taken with agent-browser) on it; the teammate connected his bot over OAuth",
+        "when": "links for both items were issued to the teammate's connection and curl fetched the first with no cookie or token",
+        "then": "the link read /m/<mediaId>/original/<expires>/<signature> on the Studio origin, with no member or connection id in it; it answered 200 with the uploaded bytes exactly, Content-Type image/png, Content-Disposition inline, Content-Security-Policy sandbox, nosniff, Referrer-Policy no-referrer and Cache-Control private, max-age=86363 (its remaining life); the preview link answered 200 image/jpeg; Range bytes=0-7 answered 206; a cookie-less Chrome showed the image as a sandboxed document that could not read cookies; every fetch was logged as media.link_fetch under the teammate and that connection",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "curl",
+              "title": "curl -D - <link>",
+              "elements": [
+                "HTTP/1.1 200 OK · 32,696 bytes, identical to the upload",
+                "content-type: image/png · content-disposition: inline",
+                "content-security-policy: sandbox · x-content-type-options: nosniff",
+                "cache-control: private, max-age=86363 · referrer-policy: no-referrer",
+                "preview link: 200 image/jpeg · Range bytes=0-7: 206"
+              ],
+              "actions": [
+                "GET /m/<mediaId>/original/<expires>/<signature>",
+                "GET /m/<mediaId>/preview/<expires>/<signature>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio audit log",
+              "by": "the slot's Postgres",
+              "title": "media.link_fetch",
+              "elements": [
+                "Demo teammate · original · connection 26fe1fc7 · served",
+                "Demo teammate · preview · connection 26fe1fc7 · served"
+              ],
+              "actions": [
+                "audit_events where action = media.link_fetch"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus, connected over OAuth with the repository's live-eval harness; links were fetched with curl and a cookie-less browser on a local cargo dev stack",
+        "departs": "The links were issued through Studio's internal function by a scratch caller, because thread and change reads give links only from build step 6; the teammate's bot did not read them from a thread.",
+        "setup": "The thread was created and the screenshots stored by the same scratch caller through Studio's internal APIs.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 48052b41"
+        }
+      },
+      {
+        "step": "a-link-stops-when-access-ends",
+        "title": "Removed access, a revoked connection, a deleted item and expiry each turn the link into a bare 404; a forwarded link opens nothing else",
+        "who": "Marcus",
+        "given": "The same stack, thread and items; the teammate's link from his OAuth connection answered 200, and a second live connection of his held links too",
+        "when": "the founder removed the teammate's project role through his own connection with update grants/<grantId>/removal",
+        "then": "the link answered 404 with an empty body at once; create grants restored the role and the same link answered 200 again; the same signature with the other item, the preview rendition or a later expiry answered 404, and /api/v1/media/<id> and /api/v1/threads/<id> answered 401 without a session; the teammate then revoked the connection in Settings → Agents (Revoke, then Revoke access) and the link answered 404; on his other connection a link answered 200 until the founder removed the item's last attachment, then 404; a link issued for 60 seconds answered 200, then 404 one second after its expiry; the audit log held each refusal under the teammate and the connection, with access, connection and expired as reasons",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "curl and the live-eval harness",
+              "title": "the teammate's link, as each thing ends",
+              "elements": [
+                "update grants/<grantId>/removal → { removed: true } · link: 404, 0 bytes",
+                "create grants (role restored) → link: 200",
+                "same signature: other item 404 · preview rendition 404 · later expiry 404",
+                "/api/v1/media/<id>: 401 · /api/v1/threads/<id>: 401 · POST to the link: 405",
+                "item's last attachment removed → 404 · 60-second link: 200, then 404 at expiry + 1 s",
+                "audit media.link_fetch, Demo teammate: refused access, connection, access, expired"
+              ],
+              "actions": [
+                "update grants/<grantId>/removal",
+                "create grants",
+                "GET /m/<mediaId>/<rendition>/<expires>/<signature>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio Settings → Agents",
+              "by": "agent-browser, signed in as the teammate",
+              "title": "Agents",
+              "elements": [
+                "live-eval · Connected · knowledge",
+                "Revoke live-eval? It loses access to knowledge. The token stops working and Studio stops sending events. You cannot undo this.",
+                "after Revoke access → link: 404"
+              ],
+              "actions": [
+                "Revoke",
+                "Revoke access"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus, connected over OAuth with the repository's live-eval harness; links were fetched with curl and a cookie-less browser on a local cargo dev stack; the founder's own connection removed and restored the role, and the teammate revoked his connection in Studio",
+        "departs": null,
+        "setup": "The links were issued and the item's last attachment removed by a scratch caller through Studio's internal functions, because MCP reads give links only from build step 6.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 48052b41"
+        },
+        "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
       }
     ]
   }

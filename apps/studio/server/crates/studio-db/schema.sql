@@ -2095,6 +2095,26 @@ CREATE TABLE public.media_attachments (
 );
 
 --
+-- Name: media_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_links (
+    id uuid NOT NULL,
+    signature_sha256 text NOT NULL,
+    media_id uuid NOT NULL,
+    rendition text NOT NULL,
+    member_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    key_version bigint NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT media_links_check CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '24:00:00'::interval)))),
+    CONSTRAINT media_links_key_version_check CHECK ((key_version >= 1)),
+    CONSTRAINT media_links_rendition_check CHECK ((rendition = ANY (ARRAY['original'::text, 'preview'::text]))),
+    CONSTRAINT media_links_signature_sha256_check CHECK ((signature_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4699,6 +4719,20 @@ ALTER TABLE ONLY public.media_attachments
     ADD CONSTRAINT media_attachments_pkey PRIMARY KEY (id);
 
 --
+-- Name: media_links media_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_links media_links_signature_sha256_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_signature_sha256_key UNIQUE (signature_sha256);
+
+--
 -- Name: media media_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5953,6 +5987,12 @@ CREATE INDEX media_attachments_target ON public.media_attachments USING btree (t
 --
 
 CREATE INDEX media_expiry ON public.media USING btree (expires_at) WHERE ((expires_at IS NOT NULL) AND (state <> 'deleted'::text));
+
+--
+-- Name: media_links_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
 
 --
 -- Name: media_unswept; Type: INDEX; Schema: public; Owner: -
@@ -7673,6 +7713,27 @@ ALTER TABLE ONLY public.media_attachments
 
 ALTER TABLE ONLY public.media_attachments
     ADD CONSTRAINT media_attachments_removed_by_fkey FOREIGN KEY (removed_by) REFERENCES public.users(id);
+
+--
+-- Name: media_links media_links_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: media_links media_links_media_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_media_id_fkey FOREIGN KEY (media_id) REFERENCES public.media(id) ON DELETE CASCADE;
+
+--
+-- Name: media_links media_links_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id);
 
 --
 -- Name: media media_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

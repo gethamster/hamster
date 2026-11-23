@@ -307,6 +307,7 @@ async fn live_grant(
 }
 
 /// A link's record.
+#[derive(sqlx::FromRow)]
 struct Record {
     id: Uuid,
     media: Uuid,
@@ -423,23 +424,12 @@ async fn serve(
 
 /// The record a signature names.
 async fn find(state: &AppState, signature: &str) -> AppResult<Option<Record>> {
-    let row: Option<(Uuid, Uuid, String, Uuid, Uuid, i64, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id,media_id,rendition,member_id,grant_id,key_version,expires_at FROM media_links WHERE signature_sha256=$1",
+    Ok(sqlx::query_as(
+        "SELECT id,media_id AS media,rendition,member_id AS member,grant_id AS grant,key_version AS version,expires_at AS expires FROM media_links WHERE signature_sha256=$1",
     )
     .bind(fingerprint(signature))
     .fetch_optional(&state.pool)
-    .await?;
-    Ok(row.map(
-        |(id, media, rendition, member, grant, version, expires)| Record {
-            id,
-            media,
-            rendition,
-            member,
-            grant,
-            version,
-            expires,
-        },
-    ))
+    .await?)
 }
 
 /// The checks every fetch makes, after the signature: the record's expiry, the grant, the
