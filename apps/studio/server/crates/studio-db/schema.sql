@@ -1272,7 +1272,7 @@ CREATE TABLE public.git_device_codes (
     requested_address text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
-    interval_seconds integer DEFAULT 5 NOT NULL,
+    interval_seconds bigint DEFAULT 5 NOT NULL,
     polled_at timestamp with time zone,
     connection_id uuid,
     denied_at timestamp with time zone,

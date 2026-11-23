@@ -43,7 +43,7 @@ CREATE TABLE git_device_codes (
     requested_address text,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
-    interval_seconds integer NOT NULL DEFAULT 5 CHECK (interval_seconds BETWEEN 5 AND 60),
+    interval_seconds bigint NOT NULL DEFAULT 5 CHECK (interval_seconds BETWEEN 5 AND 60),
     polled_at timestamptz,
     connection_id uuid REFERENCES git_connections(id) ON DELETE CASCADE,
     denied_at timestamptz,

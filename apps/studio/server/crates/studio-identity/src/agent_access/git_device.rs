@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 pub(super) const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// How long a code waits for the member, and the least time between two polls.
 const LIFE_SECONDS: i64 = 600;
-const INTERVAL_SECONDS: i32 = 5;
+const INTERVAL_SECONDS: i64 = 5;
 /// Consonants only, so a code spells no word and reads the same in any case (RFC 8628 §6.1).
 const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 const USER_CODE_LENGTH: usize = 8;
@@ -403,7 +403,7 @@ mod tests {
             // Waiting, then polling too fast, which adds five seconds to the interval.
             assert_eq!(poll(&state, &device_code).await?["error"], "authorization_pending");
             assert_eq!(poll(&state, &device_code).await?["error"], "slow_down");
-            let interval: i32 = sqlx::query_scalar("SELECT interval_seconds FROM git_device_codes").fetch_one(&pool).await?;
+            let interval: i64 = sqlx::query_scalar("SELECT interval_seconds FROM git_device_codes").fetch_one(&pool).await?;
             assert_eq!(interval, 10);
 
             // The member types the code in lower case with spaces; approving makes the connection.
