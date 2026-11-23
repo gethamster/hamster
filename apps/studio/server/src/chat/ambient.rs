@@ -489,15 +489,24 @@ fn note(cite: &Candidate, url: &str) -> String {
         "" | "reference" => String::new(),
         s => format!("{s} "),
     };
-    let gist: String = cite
+    // The item's own words, without Markdown marks or list numbers. Dropped when it only
+    // repeats the title or quotes a status line that may be stale.
+    let words: Vec<&str> = cite
         .snippet
         .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim_matches(|c: char| c == '#' || c == '-' || c == '*' || c.is_whitespace())
-        .chars()
-        .take(220)
+        .map(|w| w.trim_matches(|c: char| matches!(c, '*' | '`' | '#' | '_' | '-')))
+        .filter(|w| {
+            !w.is_empty()
+                && !w
+                    .strip_suffix('.')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
         .collect();
+    let mut gist: String = words.join(" ").chars().take(220).collect();
+    let lower = gist.to_lowercase();
+    if lower.starts_with("status:") || lower.starts_with(&cite.title.to_lowercase()) {
+        gist.clear();
+    }
     let mut text = format!(
         "This looks related to the {standing}{kind} \"{}\".",
         cite.title
@@ -572,12 +581,22 @@ mod tests {
             score: 9.0,
         };
         let text = note(&cite, "https://studio.test/#knowledge&doc=doc-1");
-        assert!(text.starts_with("This looks related to the accepted decision \"Every chat app goes through one Studio flow\". Decision 1. Studio's"), "{text}");
+        assert!(text.starts_with("This looks related to the accepted decision \"Every chat app goes through one Studio flow\". Decision Studio's chat core runs"), "{text}");
         assert!(
             text.ends_with("… https://studio.test/#knowledge&doc=doc-1"),
             "{text}"
         );
         assert!(!text.contains('\n') && text.chars().count() < 400, "{text}");
+        for snippet in [
+            "**Every chat app goes through one Studio flow** and more",
+            "Status: **proposed**. Nothing here is built.",
+        ] {
+            let quiet = Candidate {
+                snippet: snippet.into(),
+                ..cite.clone()
+            };
+            assert!(note(&quiet, "u").ends_with("Studio flow\". u"), "{snippet}");
+        }
         let bare = Candidate {
             standing: "reference".into(),
             kind: String::new(),
