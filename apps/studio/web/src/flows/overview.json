@@ -473,6 +473,50 @@
             "file": "21-media.json",
             "step": "a-private-slack-message-adds-her-own-link"
           }
+        },
+        {
+          "id": "D33",
+          "label": "The delivery sends a recording and a full-size image",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-delivery-sends-video-and-a-large-image"
+          }
+        },
+        {
+          "id": "D34",
+          "label": "A steered delivery sees new media",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "a-steered-delivery-sees-new-media"
+          }
+        },
+        {
+          "id": "D35",
+          "label": "Your agent shares screenshots as it goes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-skill-shares-screenshots-as-it-goes"
+          }
+        },
+        {
+          "id": "D36",
+          "label": "Your change is raised with evidence",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "21-media.json",
+            "step": "the-change-is-raised-with-evidence"
+          }
         }
       ]
     },

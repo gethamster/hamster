@@ -1276,6 +1276,329 @@
       "when": "she asks the app in a direct message and the agent's answer names her thread",
       "then": "next to each caption's sign-in link the answer adds a member-scoped link issued to Priya's own Slack connection, which opens that one file without a Studio session for at most 24 hours and stops when her access or connection ends; a channel answer never carries one",
       "falsifier": "A member-scoped link appears in a channel or group conversation, is issued to anyone but the linked member, or opens after her access ends"
+    },
+    {
+      "id": "a-delivery-sends-video-and-a-large-image",
+      "label": "Delivery sends video",
+      "title": "The delivery sandbox sends a screen recording and a full-size image to the thread in parts",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9741de84-1319-449f-a6a9-a6ad1bed847e",
+            "projectId": "tessera",
+            "title": "Saved carts page footer and item count badges",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Footer says \"Saved carts · 3 lists\", item counts as badges. Record a short video and a full-size screenshot as evidence.",
+                "at": "2026-11-23T08:56:57Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "I just added a footer mockup image to this thread. Use its footer text exactly.",
+                "at": "2026-11-23T08:57:49Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T08:56:57Z",
+              "by": "Priya"
+            },
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-mock",
+                "attachmentId": "at-md-mock",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Footer mockup: the exact footer text to use",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T08:57:45Z"
+              },
+              {
+                "id": "md-png",
+                "attachmentId": "at-md-png",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts page with the updated footer and item count badges",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T09:01:10Z"
+              },
+              {
+                "id": "md-vid",
+                "attachmentId": "at-md-vid",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Updated Saved carts page with scrolling and hovering over its lists and Cart button",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T09:01:12Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya asked Chief for a delivery and asked its coding session for a short recording and a full-size screenshot as evidence",
+      "when": "the coding session saves a WebM recording and a PNG of several MiB in /sandbox/.coding/screenshots and lists them in its report's media",
+      "then": "the delivery sends each file to the thread with team.media in parts of at most 1 MiB over the agent-to-Studio channel, Studio joins and checks each one like any upload, and both are ready on the thread for everyone who can read it; the sandbox needs no new network host and no Studio credential",
+      "falsifier": "A file is lost or altered, the sandbox reaches Studio another way, or an item that was not sent is not named in the summary"
+    },
+    {
+      "id": "a-steered-delivery-sees-new-media",
+      "label": "Steer sees media",
+      "title": "A delivery finds the thread's media in /sandbox/media, including an item attached while it works",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9741de84-1319-449f-a6a9-a6ad1bed847e",
+            "projectId": "tessera",
+            "title": "Saved carts page footer and item count badges",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Footer says \"Saved carts · 3 lists\", item counts as badges. Record a short video and a full-size screenshot as evidence.",
+                "at": "2026-11-23T08:56:57Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "I just added a footer mockup image to this thread. Use its footer text exactly.",
+                "at": "2026-11-23T08:57:49Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T08:56:57Z",
+              "by": "Priya"
+            },
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-mock",
+                "attachmentId": "at-md-mock",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Footer mockup: the exact footer text to use",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T08:57:45Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A delivery is under way on Priya's thread, and its sandbox holds the thread's media read-only at /sandbox/media from its boot",
+      "when": "Priya attaches a mockup to the thread and tells the thread to follow it",
+      "then": "before the session takes her message, /sandbox/media is refreshed and the message names the new file; the session reads the mockup there and follows it; the next generation's boot places the same item from the start",
+      "falsifier": "The session cannot find the mockup, the directory is writable, or it holds media of another thread"
+    },
+    {
+      "id": "the-skill-shares-screenshots-as-it-goes",
+      "label": "Share screenshots",
+      "title": "Priya's coding agent asks once, then shares each working state on the idea's thread as it goes",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9741de84-1319-449f-a6a9-a6ad1bed847e",
+            "projectId": "tessera",
+            "title": "Saved carts page footer and item count badges",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Footer says \"Saved carts · 3 lists\", item counts as badges. Record a short video and a full-size screenshot as evidence.",
+                "at": "2026-11-23T08:56:57Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T08:56:57Z",
+              "by": "Priya"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts-app",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T08:58:10Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-before",
+                "attachmentId": "at-md-before",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart button before: no saved count",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T08:58:40Z",
+                "side": "before",
+                "pair": "cart-count"
+              },
+              {
+                "id": "md-after",
+                "attachmentId": "at-md-after",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart button after: shows 3 saved lists",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T08:59:20Z",
+                "side": "after",
+                "pair": "cart-count"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya works on a local branch joined to the idea's thread, with the hamster-oss skill and its session hooks",
+      "when": "her coding agent takes a screenshot before a UI change and one after it, with her one yes to sharing screenshots on the thread",
+      "then": "the agent asks once and records the answer; for each working state it creates the item on the thread with a one-line caption, uploads the file to the one-time link with curl and lists the item in its work file; both show on the thread as a before and after pair",
+      "falsifier": "The agent uploads without asking, asks again later in the session, uploads every frame or a failed attempt, or a screenshot it shared is missing from the thread"
+    },
+    {
+      "id": "the-change-is-raised-with-evidence",
+      "label": "Raise with evidence",
+      "title": "At close-out the agent raises the change with a title and attaches the before and after to it; the stop hook reminds it once if it forgets",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Show the saved count on the cart button",
+            "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "before",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart button before: no saved count",
+                    "width": 900,
+                    "height": 520,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T05:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-before",
+                    "mediaId": "before",
+                    "target": "change:submission:1",
+                    "side": "before",
+                    "pair": "cart-count",
+                    "source": "upload",
+                    "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T05:02:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "after",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart button after: shows 3 saved items",
+                    "width": 900,
+                    "height": 520,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T05:02:01Z"
+                  },
+                  "attachment": {
+                    "id": "a-after",
+                    "mediaId": "after",
+                    "target": "change:submission:1",
+                    "side": "after",
+                    "pair": "cart-count",
+                    "source": "upload",
+                    "headSha": "8d4ab6723954ddc6f53ad7634c8d0236d1e6b986",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T05:02:01Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch changes what people see, its screenshots are on the thread, and she pushes it",
+      "when": "her agent raises the branch as a change on the thread and closes out",
+      "then": "the change is raised with a one-line title where the instance takes one (without it, under a new key, where it does not); the agent attaches the before and after already on the thread to the change, uploading nothing again, and ticks \"Evidence attached to the change\"; until it does, the session's stop hook reminds it once; the change review shows the pair above the files",
+      "falsifier": "A UI change is raised with no evidence and nothing reminds the agent, the reminder repeats in the same session, the evidence is uploaded twice, or the change review does not show it"
     }
   ],
   "observed": {
@@ -2066,6 +2389,155 @@
           "build": "oss-system e8267534"
         },
         "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the real card (view v2) in the reference MCP Apps host from a Claude-pinned connection rendered inline and fullscreen, light and dark, 900 and 390 px; both videos played from member links (readyState 4) with no CSP violation."
+      },
+      {
+        "step": "a-delivery-sends-video-and-a-large-image",
+        "title": "A real delivery sent a 8,236,830-byte WebM in 8 parts and a 4,815,906-byte PNG in 5 parts; both are ready on the thread",
+        "who": "Priya",
+        "given": "A thread Chief started for a footer change on the sandbox's local app, with the request that the coding session record a video with agent-browser and save a full-size PNG; after its first report the founder asked for a 2 to 9 MiB noise image and a recording over 1 MiB",
+        "when": "the coding session recorded noise.webm with agent-browser record, saved noise.png at 1600 by 1000 and footer.png, and listed all three in the report's media",
+        "then": "the thread completed delivered with no unattached line; Studio recorded media.part events 8, 5 and 1 for the three items, made each ready (the PNGs 1600x1000 and 3840x2400 with previews, the video video/webm 8,236,830 bytes), attached each to the thread with source upload, and read media/<id> over MCP returned them ready on the thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "docker exec in the delivery sandbox and psql on the slot's database",
+              "title": "team.media from the delivery sandbox",
+              "elements": [
+                "report media: footer.png · noise.png (4,815,906 B) · noise.webm (8,236,830 B)",
+                "media.part: 75c0f2cb… × 8 · 73e94cda… × 5 · e1264d77… × 1",
+                "media: video/webm ready · image/png 1600×1000 ready · image/png 3840×2400 ready",
+                "attachments: thread:69335892… · source upload",
+                "read media/75c0f2cb… → ready, thread:69335892…"
+              ],
+              "actions": [
+                "team.media begin",
+                "team.media part",
+                "team.media finish"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the repository's live-eval harness (MCP over OAuth), curl and docker exec on a local cargo dev stack with sandboxes; the coding session was Codex on an imported local sign-in",
+        "departs": "The fixture app's three reviewer-settings tests failed before the change, so the first report was blocked and the founder's answer asked for the fix and the larger files; Studio's timeline card is build step 5, so the items were read over MCP and from the database.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 365afde6"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media-followup at 365afde6 on main with media core and the agent kit, one cargo dev stack with sandboxes, Codex on an imported sign-in): a real delivery on a carts app recorded a WebM and saved a 1600x1000 PNG in /sandbox/.coding/screenshots; team.media sent the PNG (4,802,654 bytes) in 5 parts and the WebM (2,377,672 bytes) in 3 parts (media.part audit events), both ready on the thread with their captions, and the thread page showed the image and a playable video card."
+      },
+      {
+        "step": "a-steered-delivery-sees-new-media",
+        "title": "The steer refreshed /sandbox/media with the founder's mockup, the session used its footer text, and the next boot placed it too",
+        "who": "Priya",
+        "given": "The same thread; generation 1 booted with /sandbox/media holding only index.md (no media yet), read-only",
+        "when": "the founder uploaded a 1000x400 mockup with the footer text Thanks for visiting to the thread with create media and curl, and messaged the thread to make the footer match the mockup",
+        "then": "the delivery refreshed /sandbox/media before the steered turn (items/<id>.png, .preview.jpg and .json, byte for byte the upload), the session's footer reads \"Thanks for visiting\" and its summary says the text is from the mockup; after the thread's question woke it, generation 2's boot placed the same three files and threads/<threadId>.md through thread_media (owner event media_placed, items 2), every file 0444 and directory 0555",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "docker exec in the delivery sandbox and the owner's journal",
+              "title": "/sandbox/media",
+              "elements": [
+                "generation 1 boot: index.md only · media_placed items 0",
+                "after the steer: items/be9263b5….png · .preview.jpg · .json",
+                "generation 2 boot: media_placed items 2 · threads/69335892….md",
+                "dr-xr-xr-x /sandbox/media · -r--r--r-- items/*",
+                "report: footer reads Thanks for visiting, from the mockup"
+              ],
+              "actions": [
+                "create media",
+                "message threads/<threadId>",
+                "team.media layout",
+                "team.media read"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the repository's live-eval harness (MCP over OAuth), curl and docker exec on a local cargo dev stack with sandboxes; the coding session was Codex on an imported local sign-in",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 365afde6"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media-followup at 365afde6, same stack): generation 1's boot placed /sandbox/media with no items (owner event media_placed, items 0); the founder uploaded a footer mockup 30 seconds later and steered the thread; the directory was then refreshed read-only (0555/0444) with the mockup's image, preview and metadata, and the session's footer reads the mockup's text \"Saved carts · 3 lists · synced just now\". No second generation booted in this run, so a boot that places items is shown by the earlier run only."
+      },
+      {
+        "step": "the-skill-shares-screenshots-as-it-goes",
+        "title": "The session start asks once; two screenshots go on the thread as a before and after pair with curl",
+        "given": "A local cargo dev stack (no sandboxes) with a seeded thread, the carts repository's main pushed to Our Git, and a work file on the thread with no media answer yet",
+        "when": "the session-start hook runs, the agent joins the thread, then for a 900×520 PNG before the change and one after it runs the skill's media.py describe, create media?key=<key>&type=image/png&size=<bytes>&sha256=<hex>&target=thread:<threadId>&side=before|after&pair=cart-count with the caption as body, and curl --fail --upload-file to the returned link",
+        "then": "the start context asked to share screenshots on the thread once and to record the answer; both creates returned an uploading item with a one-time link, both uploads answered 200 with the item ready, the used link was refused, and the thread timeline showed one card \"Local founder shared 2 images\" with Before and After side by side in light, dark and at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread",
+              "by": "Studio",
+              "title": "Show the saved count on the cart button",
+              "elements": [
+                "Local founder joined from a local session on carts priya/cart-count",
+                "Local founder raised a change · Show the saved count on the cart button",
+                "Local founder shared 2 images",
+                "Before · Cart button before: no saved count",
+                "After · Cart button after: shows 3 saved items"
+              ],
+              "actions": [
+                "Open the change"
+              ]
+            }
+          }
+        ],
+        "who": "Priya",
+        "ranBy": "A scripted local session (the repository's live-eval harness) following the hamster-oss skill's media steps on a small carts repository, as the seeded founder standing in for Priya, with the skill's session hooks run on that checkout; Studio's pages checked signed in, in a real browser (agent-browser)",
+        "setup": "The thread was seeded with `studio threads create`; the carts repository's connection was marked active and selected in the slot (its credential store needs sandboxes); the stack ran from a local branch at 05a27afb that also merged build step 5 (the timeline card) on top of steps 3 and 7.",
+        "departs": "The stack's Our Git edge was bound to a stale network address, so the repository's remote was pointed at Studio's own local Git route in the slot database before the raise.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 365afde6"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media-followup at 365afde6, same stack with sandboxes): the same steps on a carts-app checkout joined to the delivery's thread, with the in-repo hamster-oss hooks and with the agent kit fetched from the stack and installed for Codex in a scratch home; both start hooks asked once and then carried the recorded yes; the before and after (900x520) were described with the skill's media.py, created on the thread and uploaded with curl (a reused link answered 409), and the thread page showed them side by side."
+      },
+      {
+        "step": "the-change-is-raised-with-evidence",
+        "title": "The raise refuses a title on this build, the stop hook reminds once, and the pair goes on the change at its head",
+        "given": "The same stack and thread, the branch priya/cart-count pushed with a change to index.html and style.css, and the work file listing both items",
+        "when": "the agent raises the branch with &title=, records the change, ends a turn twice, attaches both items to change:<changeId> with side and pair, ends a turn in a new session, and reads the after item",
+        "then": "this build refused title as invalid_input (\"?title is not one of them\") and took the raise without it under a new key as a pending change; the first stop answered block with \"no evidence is attached to it\", the second nothing; both attachments recorded the raised head 8d4ab67; the same key again returned the same attachment; the next stop said nothing; the item listed the thread and the change; the change review showed Evidence with Before and After above the files in light, dark and at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · change",
+              "by": "Studio",
+              "title": "Show the saved count on the cart button · Awaiting approval",
+              "elements": [
+                "carts priya/cart-count → main · 8d4ab6723954",
+                "Evidence · Add evidence",
+                "Before · Cart button before: no saved count",
+                "After · Cart button after: shows 3 saved items",
+                "index.html +1 −1 · style.css +1 −0"
+              ],
+              "actions": [
+                "Approve and merge",
+                "Reject",
+                "Open thread"
+              ]
+            }
+          }
+        ],
+        "who": "Priya",
+        "ranBy": "A scripted local session (the repository's live-eval harness) following the hamster-oss skill's media steps on a small carts repository, as the seeded founder standing in for Priya, with the skill's session hooks run on that checkout; Studio's pages checked signed in, in a real browser (agent-browser)",
+        "setup": "The thread was seeded with `studio threads create`; the carts repository's connection was marked active and selected in the slot (its credential store needs sandboxes); the stack ran from a local branch at 05a27afb that also merged build step 5 (the timeline card) on top of steps 3 and 7.",
+        "departs": "The stack's Our Git edge was bound to a stale network address, so the repository's remote was pointed at Studio's own local Git route in the slot database before the raise.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 365afde6"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media-followup at 365afde6, same stack): the raise with &title=Show the saved count on the cart button was accepted as a pending change and the thread page and its Changes list show that title (the MCP change read and the review header still give the thread's title); the in-repo stop hook and the kit-installed stop hook (its own session) each blocked once with \"no evidence is attached to it\" and then said nothing; both items went on the change at head 892edcd without a new upload; a new session's stop said nothing; the change review showed Before and After as Evidence above the files. No database edits were needed: the Git edge was current."
       }
     ]
   }

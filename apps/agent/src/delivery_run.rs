@@ -64,8 +64,7 @@ const EARLIER: &str = "An earlier coding session worked on this thread and stopp
 const SUMMARY_BYTES: usize = 4000;
 /// The longest title Studio accepts on completion (`completion.rs` `delivered`).
 const TITLE_CHARS: usize = 120;
-const UNATTACHED: &str =
-    "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
+const UNATTACHED: &str = "\n\nScreenshots and media that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
 /// The largest screenshot Studio stores.
@@ -192,6 +191,10 @@ pub(crate) struct Report {
     /// so no screenshot problem rejects the report: `attach` names each one instead.
     #[serde(default)]
     screenshots: Value,
+    /// Larger images and short videos, sent to the thread in parts after the screenshots
+    /// (`media::attach`). Kept as written, like `screenshots`.
+    #[serde(default)]
+    media: Value,
     /// The app to open as the thread's preview, when the project asks for one. Kept as the
     /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
     #[serde(default)]
@@ -308,6 +311,15 @@ pub(crate) trait Effects: Send + Sync {
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
     /// Sends one screenshot to the thread (`team.delivery_screenshot`).
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
+    /// One `team.media` call: a step of an upload in parts.
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox sends no media")
+    }
+    /// Brings `/sandbox/media` to the thread's media now; returns the items that are new.
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        Ok(Vec::new())
+    }
     /// Starts the app unless it already answers, then declares it (`team.preview`).
     async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
@@ -1069,11 +1081,16 @@ fn single_slashes(line: &str) -> String {
 /// Why a screenshot was not attached, in words for a member: Studio's own reason when Studio
 /// refused it, without the text the client adds for a caller.
 fn unattached_reason(error: &anyhow::Error) -> String {
+    refused_because(error, "screenshots")
+}
+
+/// [`unattached_reason`] for `what` the session listed: screenshots or media.
+fn refused_because(error: &anyhow::Error, what: &str) -> String {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         // Studio refuses an operation it does not permit before it reads the arguments: a
-        // Studio from before `team.delivery_screenshot` answers every screenshot this way.
+        // Studio from before `team.delivery_screenshot` (or `team.media`) answers this way.
         Some(refused) if refused.status == reqwest::StatusCode::FORBIDDEN => {
-            "this Studio version does not take screenshots from delivery yet".into()
+            format!("this Studio version does not take {what} from delivery yet")
         }
         Some(refused) => refused.message.clone(),
         None => format!("{error:#}"),
@@ -1086,6 +1103,11 @@ fn unattached_reason(error: &anyhow::Error) -> String {
 /// the sandbox, so this keeps a device or pipe from filling memory or holding the call; it is
 /// not a boundary against the session.
 fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
+    file(dir, path, SCREENSHOT_BYTES)
+}
+
+/// A file a session saved at `path` under `dir`, at most `limit` bytes, read as [`png`] reads.
+fn file(dir: &Path, path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let resolved = path
@@ -1105,16 +1127,18 @@ fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "it is not a regular file");
     ensure!(
-        metadata.len() <= SCREENSHOT_BYTES,
-        "it is larger than 1 MiB"
+        metadata.len() <= limit,
+        "it is larger than {} MiB",
+        limit >> 20
     );
     let mut png = Vec::with_capacity(metadata.len() as usize);
-    file.take(SCREENSHOT_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut png)
         .with_context(|| format!("could not read {}", path.display()))?;
     ensure!(
-        png.len() as u64 <= SCREENSHOT_BYTES,
-        "it is larger than 1 MiB"
+        png.len() as u64 <= limit,
+        "it is larger than {} MiB",
+        limit >> 20
     );
     Ok(png)
 }
@@ -1501,7 +1525,11 @@ async fn after<E: Effects>(
     // attempt composed, whatever its uploads would do this time.
     let unattached = match progress.unattached.take() {
         Some((turn, unattached)) if turn == progress.turns => unattached,
-        _ => attach(effects, input, progress, &report).await,
+        _ => {
+            let mut unattached = attach(effects, input, progress, &report).await;
+            unattached.extend(media::attach(effects, input, progress, &report).await);
+            unattached
+        }
     };
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
@@ -1623,6 +1651,12 @@ pub(crate) async fn run<E: Effects>(
     let mut latest = None;
     if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
         effects.say("The coding session is working.").await;
+        // A member's message to the thread's session: the media it refers to may have
+        // arrived since the boot placed /sandbox/media.
+        let fresh = match (&progress.attempt_id, &input.message) {
+            (Some(_), Some(_)) => media::refresh(effects, &status).await,
+            _ => None,
+        };
         let follow_up = if progress.attempt_id.is_some() {
             input.message.as_deref().map(|message| {
                 format!(
@@ -1632,6 +1666,10 @@ pub(crate) async fn run<E: Effects>(
             })
         } else {
             replaces.then(|| EARLIER.to_owned())
+        };
+        let follow_up = match (follow_up, fresh) {
+            (Some(follow_up), Some(fresh)) => Some(format!("{follow_up}\n\n{fresh}")),
+            (follow_up, fresh) => follow_up.or(fresh),
         };
         latest = Some(
             turn(
@@ -1841,6 +1879,14 @@ impl Effects for Sandbox {
         self.client.execute("team.complete", arguments).await
     }
 
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.media", arguments).await
+    }
+
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        media::refresh_tree(&self.client).await
+    }
+
     async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value> {
         crate::preview_runtime::serve(open.port, &open.start).await?;
         crate::preview::declare(&self.client, &open).await
@@ -1884,5 +1930,6 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
     run(&Sandbox { client, root }, &input, CALL_LIMIT).await
 }
 
+mod media;
 #[cfg(test)]
 mod tests;

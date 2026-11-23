@@ -55,6 +55,10 @@ struct Fake {
     preview_refusal: Option<&'static str>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
+    /// Parts Studio already holds when an upload begins (a retried upload).
+    held_parts: Vec<u64>,
+    /// What a refresh of /sandbox/media finds new.
+    fresh_media: Vec<crate::sandbox_media::NewItem>,
 }
 
 impl Fake {
@@ -295,6 +299,43 @@ impl Effects for Fake {
             ));
         }
         Ok(json!({"screenshot":{"index":arguments["index"]}}))
+    }
+
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        let action = arguments["action"].as_str().unwrap();
+        match action {
+            "begin" => {
+                self.log(format!(
+                    "media:begin:{}:{}:{}:{}",
+                    arguments["operationId"].as_str().unwrap(),
+                    arguments["mediaType"].as_str().unwrap(),
+                    arguments["size"],
+                    arguments["caption"].as_str().unwrap_or("-"),
+                ));
+                Ok(
+                    json!({"mediaId":"m-1","state":"uploading","partBytes":1 << 20,
+                    "received": self.held_parts}),
+                )
+            }
+            "part" => {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(arguments["data"].as_str().unwrap())
+                    .unwrap();
+                self.log(format!("media:part:{}:{}", arguments["index"], bytes.len()));
+                Ok(json!({"mediaId":"m-1","state":"uploading"}))
+            }
+            "finish" => {
+                self.log("media:finish");
+                Ok(json!({"mediaId":"m-1","state":"ready"}))
+            }
+            other => anyhow::bail!("unexpected team.media action {other}"),
+        }
+    }
+
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        self.log("media:refresh");
+        Ok(self.fresh_media.clone())
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
@@ -2091,7 +2132,7 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     let before = dir.path().join("before.png");
     let after = dir.path().join("after.png");
     for needle in [
-        "Screenshots that were not attached to the thread (the files stay in the sandbox):"
+        "Screenshots and media that were not attached to the thread (the files stay in the sandbox):"
             .to_owned(),
         format!(
             "- {}: Caption the item with one line of plain text, at most 200 characters.\n",
@@ -2988,4 +3029,96 @@ fn the_summary_carries_the_whole_commit_at_both_lengths() {
             "{text}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_video_in_the_report_reaches_the_thread_in_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut video = b"\0\0\0\x20ftypisom".to_vec();
+    video.resize((5 << 20) / 2, 7);
+    std::fs::write(dir.path().join("flow.mp4"), &video).unwrap();
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"The login flow works.",
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "media":[
+                {"path":dir.path().join("flow.mp4"),"caption":"Signing in, start to end"},
+                {"path":dir.path().join("missing.webm"),"caption":"Not saved"}]})
+        .to_string(),
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        // A retried upload: Studio already holds the first part.
+        held_parts: vec![0],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![report])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Record the flow.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let media: Vec<&String> = calls.iter().filter(|c| c.starts_with("media:")).collect();
+    assert_eq!(
+        media,
+        [
+            &format!(
+                "media:begin:round-1:media:1:0:video/mp4:{}:Signing in, start to end",
+                video.len()
+            ),
+            &format!("media:part:1:{}", 1 << 20),
+            &format!("media:part:2:{}", video.len() - (2 << 20)),
+            "media:finish",
+        ],
+        "{calls:?}"
+    );
+    let summary = result["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("Screenshots and media that were not attached"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("missing.webm: could not read"),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_tells_the_session_about_new_media() {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        fresh_media: vec![crate::sandbox_media::NewItem {
+            media_id: uuid::Uuid::nil(),
+            kind: "video".into(),
+            caption: "The bug, recorded".into(),
+            path: Some("/sandbox/media/items/00000000-0000-0000-0000-000000000000.mp4".into()),
+        }],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        turns: 1,
+        ..Progress::default()
+    };
+    let result = run(&fake, &input("round-2", Some("See the recording.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let steer = calls.iter().find(|c| c.starts_with("steer:")).unwrap();
+    assert!(steer.contains("See the recording."), "{steer}");
+    assert!(
+        steer.contains("New media on this thread is in /sandbox/media"),
+        "{steer}"
+    );
+    assert!(
+        steer.contains(r#"video "The bug, recorded": /sandbox/media/items/"#),
+        "{steer}"
+    );
 }

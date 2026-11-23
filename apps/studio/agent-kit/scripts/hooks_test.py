@@ -355,6 +355,64 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
 
+    def raised_work_file(self, evidence="- [ ] Evidence attached to the change\n", media=""):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        return self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={thread}\n"
+            f"change: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n{media}\n"
+            "## Close-out\n- [x] Branch pushed and raised as a change on the thread\n"
+            f"{evidence}- [ ] Lessons saved\n",
+        )
+
+    def test_stop_nags_once_for_a_raised_ui_change_without_evidence(self):
+        self.raised_work_file()
+        self.write("web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("no evidence is attached", reason)
+        self.assertIn("target=change:<changeId>", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNotNone(self.run_hook("stop", session="s2"))
+
+    def test_evidence_nag_needs_a_ui_file_a_raise_and_no_evidence(self):
+        self.raised_work_file()
+        self.write("server/src/lib.rs")
+        self.write("web/src/Page.test.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+        self.raised_work_file(evidence="- [x] Evidence attached to the change\n")
+        self.write("web/src/Page.tsx")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s3"))
+
+    def test_evidence_nag_replaces_the_close_out_line_for_it(self):
+        self.raised_work_file()
+        self.write("web/src/Page.tsx")
+        remote = Path(self.tmp.name) / "remote.git"
+        sh(self.tmp.name, "git", "init", "-q", "--bare", str(remote))
+        sh(self.repo, "git", "add", "web")
+        sh(self.repo, "git", "commit", "-q", "-m", "ui")
+        sh(self.repo, "git", "remote", "add", "bare", str(remote))
+        sh(self.repo, "git", "push", "-q", "-u", "bare", "feature")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("no evidence is attached", reason)
+        self.assertIn("close-out is open: Lessons saved.", reason)
+
+    def test_start_on_a_thread_asks_once_about_media_and_reads_teammates_media(self):
+        self.raised_work_file()
+        text = self.context()
+        self.assertIn("share screenshots on the thread", text)
+        self.assertNotIn("what teammates already showed", text)
+        self.write(".hamster-oss/media/threads/3895028e-3801-4054-a8bb-3fd5f60b5761.md", "# Media\n")
+        self.raised_work_file(media="media: yes")
+        text = self.context()
+        self.assertIn(".hamster-oss/media/threads/3895028e-3801-4054-a8bb-3fd5f60b5761.md", text)
+        self.assertIn("upload it with curl", text)
+        self.raised_work_file(media="media: no")
+        self.assertNotIn("screenshot", self.context())
+        self.raised_work_file(media="media: unavailable")
+        self.assertNotIn("screenshot", self.context())
+
     def test_start_resumes_a_fallback_claim(self):
         self.work_file("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1")
         text = self.context()

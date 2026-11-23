@@ -15,7 +15,7 @@ that adds the repository's own rules) and runs these hooks from its own
 
 | Path | What it is |
 |---|---|
-| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims) and `agents/openai.yaml`. No repository, instance or oss-system path. |
+| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media), `scripts/media.py` (describes a screenshot before it is shared) and `agents/openai.yaml`. No repository, instance or oss-system path. |
 | `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`. Standard-library Python 3.9+. |
 | `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
 | `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
