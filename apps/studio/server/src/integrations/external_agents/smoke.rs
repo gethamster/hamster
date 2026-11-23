@@ -151,7 +151,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let private = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) VALUES($1,$2,$3,$3,'thread',$4,true)").bind(private).bind(org).bind(project).bind(stranger).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Private thread','Private brief')",
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private thread','Private brief')",
     )
     .bind(private)
     .execute(&mut *tx)
@@ -210,8 +210,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             org_id: org,
             project_id: Some(project),
             idea: "Build the shared prototype".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: "create-work".into(),
             attachment_ids: vec![],
         },

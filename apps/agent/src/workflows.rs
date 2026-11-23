@@ -133,25 +133,6 @@ impl WorkspaceCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateThread {
-    pub operation_id: String,
-    pub idea: String,
-    pub thread_kind: ThreadKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(default)]
-    pub parent_thread_ids: Vec<String>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadKind {
-    Work,
-    Goal,
-    Initiative,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContextQuery {
     Projects {},

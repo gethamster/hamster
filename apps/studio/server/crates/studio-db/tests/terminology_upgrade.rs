@@ -121,8 +121,12 @@ const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[
     ("memberships", "suspended_at"),
 ];
 
-/// Columns the upgrade changes on purpose, left out of the row JSON and asserted separately.
-const CHANGED_BY_UPGRADE: &[(&str, &str)] = &[("organizations", "auth_revision")];
+/// Columns the upgrade changes or removes on purpose, left out of the row JSON; a changed one
+/// is asserted separately. 0182 drops the thread type: a thread is a thread.
+const CHANGED_BY_UPGRADE: &[(&str, &str)] = &[
+    ("organizations", "auth_revision"),
+    ("workspace_threads", "thread_kind"),
+];
 
 async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(String, String)>> {
     let mut records = Vec::new();

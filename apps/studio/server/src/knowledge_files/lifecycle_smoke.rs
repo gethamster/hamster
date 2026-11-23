@@ -1068,8 +1068,12 @@ async fn linked_document_permissions(
     let mut tx = w.state.pool.begin().await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
         .bind(public_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Public review','Review fixture')")
-        .bind(public_thread).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Public review','Review fixture')",
+    )
+    .bind(public_thread)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
         .bind(private_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")

@@ -24,8 +24,10 @@ async fn working(
     );
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
         .bind(thread).bind(org).bind(project).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Fix login','Fix login')")
-        .bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Fix login','Fix login')")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
         .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'race-'||$3::text)")

@@ -135,8 +135,6 @@ async fn create_thread(
             org_id: org.parse()?,
             project_id: Some(project.parse()?),
             idea: idea.into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: operation.into(),
             attachment_ids: vec![],
         },
