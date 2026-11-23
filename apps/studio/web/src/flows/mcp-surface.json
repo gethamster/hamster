@@ -10222,6 +10222,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D21": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio keeps each walkthrough screenshot the delivery sandbox sends as a media item on the thread and its change; a retake removes the item it replaces.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-delivery-walkthrough-is-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D22": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio moves walkthrough screenshots recorded before media into media under their old ids, so the thread shows them unchanged.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "older-walkthroughs-move-into-media"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {
