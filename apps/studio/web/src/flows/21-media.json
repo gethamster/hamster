@@ -646,8 +646,7 @@
       "given": "Priya asked Chief for a page change with walkthrough screenshots, and a delivery sandbox works on the thread",
       "when": "the delivery sandbox sends a before and after pair and a phone-width screenshot, retakes them when Priya steers it, and the thread's change is raised",
       "then": "the thread shows the retaken screenshots as before, the pair side by side, and its read lists them in the same shape; each is a media item on the thread with its sandbox generation, index, side and pair, and on the thread's change with the change's head; the items the retake replaced are removed at once",
-      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough",
-      "note": " With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media."
+      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough"
     },
     {
       "id": "older-walkthroughs-move-into-media",
@@ -1833,7 +1832,7 @@
           }
         ],
         "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness; the delivery ran in a real delivery sandbox with the founder's Codex sign-in",
-        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions.",
+        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions. With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media.",
         "departs": null,
         "setup": "The third thread's open change was written into the slot database before its screenshots arrived, because a delivery's change is raised only after it finishes, and the steer was sent by the harness, not typed by a person.",
         "recorded": {

@@ -70,7 +70,12 @@ impl Session {
         (status, headers, body.to_vec())
     }
 
-    async fn send(&self, method: &str, uri: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
         let request = Request::builder()
             .method(method)
             .uri(uri)
@@ -82,7 +87,9 @@ impl Session {
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 64 << 20).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 64 << 20)
+            .await
+            .unwrap();
         (status, serde_json::from_slice(&body).unwrap_or_default())
     }
 
@@ -376,7 +383,12 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
 async fn postgres_evidence_lists_a_targets_media_for_its_readers() -> anyhow::Result<()> {
     if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
         // SAFETY: database tests run one per process, before any other thread reads it.
-        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "a-test-service-secret-of-32-chars-or-more") };
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "a-test-service-secret-of-32-chars-or-more",
+            )
+        };
     }
     studio_db::test_util::isolated("media_evidence", |pool| async move {
         let (owner, reader, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

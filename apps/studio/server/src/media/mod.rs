@@ -85,8 +85,8 @@ mod access;
 mod composer;
 mod kind;
 pub(crate) mod layout;
-mod member_link;
 mod listing;
+mod member_link;
 mod read;
 mod session;
 mod store;
@@ -104,11 +104,11 @@ pub(crate) use composer::{
     thread_media,
 };
 pub(crate) use kind::{Kind, MediaType};
+pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use member_link::{
     LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
     issue_for as issue_member_links_for,
 };
-pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use read::{Rendition, Served, read, readable};
 pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
 pub use sweep::run;
