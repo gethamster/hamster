@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { request } from './api';
+import { apiSession, request } from './api';
 import { loadAgentConnections, type AgentConnection } from './agent-connections';
 import { SettingsRow, SettingsSection } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
@@ -61,12 +61,15 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   }
   const member = handoff?.on && !handoff.operator ? handoff : null;
   const connectionName = member && `${member.connection.label.replace(/\s+connection$/i, '')} connection`;
+  const you = !!member && member.turnedOnBy.id === apiSession()?.user.id;
+  const actor = you ? 'you' : member?.turnedOnBy.name;
+  const their = you ? 'your' : 'their';
   const state = !handoff ? '' : !handoff.on ? 'New incidents wait on the Signals page until a member starts work.'
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
     : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
       : 'Stopped: this installation’s agent connection expired or no longer reaches this project. Ask your instance operator.')
-    : handoff.active ? `Running as ${handoff.turnedOnBy.name} until their ${connectionName} expires on ${date(handoff.connection.expiresAt)}.`
-    : `Stopped: ${handoff.turnedOnBy.name}’s ${connectionName} expired or no longer reaches this project.`;
+    : handoff.active ? `Running as ${actor} until ${their} ${connectionName} expires on ${date(handoff.connection.expiresAt)}.`
+    : `Stopped: ${you ? 'your' : `${handoff.turnedOnBy.name}’s`} ${connectionName} expired or no longer reaches this project.`;
   return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}
     description="Chief analyzes each new incident and records it on its issue’s thread, as the member who turns this on. It starts work only with Start work on.">
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -88,7 +91,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         </form>}
       </SettingsRow>
       {member && <SettingsRow label="Start work" description={member.startWork
-        ? `When Chief recommends work on an incident and its thread has none, work starts there as ${member.turnedOnBy.name}, with their edit and approve permission. A person still approves and merges the change.`
+        ? `When Chief recommends work on an incident and its thread has none, work starts there as ${actor}, with ${their} edit and approve permission. A person still approves and merges the change.`
         : 'Incidents wait for a member to start work.'}
         control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy} aria-pressed={member.startWork}
           aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}

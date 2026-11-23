@@ -9,6 +9,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECU
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
 const connection = { id: 'connection-1', label: 'Incidents', projectId: 'project-1', alsoProjects: [], status: 'connected', expiresAt: '2026-12-21T00:00:00Z' };
 const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' }, connection };
+const other = { id: 'user-2', name: 'Other', at: '2026-11-22T00:00:00Z' };
 
 // The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
 async function open(handoff, canManageAccess = true) {
@@ -51,7 +52,7 @@ try {
   assert.equal(await off.page.getByRole('option', { name: 'Elsewhere' }).count(), 0, 'Only connections that reach this project are offered');
   await off.page.getByRole('option', { name: 'Incidents' }).click();
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
-  await off.section.getByText(/^Running as Member until their Incidents connection expires on December/).waitFor();
+  await off.section.getByText(/^Running as you until your Incidents connection expires on December/).waitFor();
   assert.equal(await off.section.getByRole('combobox', { name: 'Agent connection' }).count(), 0, 'The picker closes once the hand-off is on');
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => JSON.parse(request.body)), [{ connectionId: 'connection-1' }]);
   await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
@@ -75,7 +76,7 @@ try {
   const starting = await open({ ...on, startWork: false });
   await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
-  await starting.section.getByText(/^When Chief recommends work .* as Member, with their edit and approve permission\./).waitFor();
+  await starting.section.getByText(/^When Chief recommends work .* as you, with your edit and approve permission\./).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
   await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
@@ -97,8 +98,9 @@ try {
     [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],
     [{ on: true, operator: true, canManage: false, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],
     [{ on: true, operator: true, canManage: false, active: false, stopped: 'connection' }, /^Stopped: this installation’s agent connection expired or no longer reaches this project\. Ask your instance operator\.$/],
-    [{ ...on, active: false, stopped: 'connection' }, /^Stopped: Member’s Incidents connection expired or no longer reaches this project\.$/],
-    [{ ...on, active: false, stopped: 'connection', connection: { ...connection, label: 'Incidents connection' } }, /^Stopped: Member’s Incidents connection expired/],
+    [{ ...on, active: false, stopped: 'connection' }, /^Stopped: your Incidents connection expired or no longer reaches this project\.$/],
+    [{ ...on, turnedOnBy: other, active: false, stopped: 'connection' }, /^Stopped: Other’s Incidents connection expired or no longer reaches this project\.$/],
+    [{ ...on, turnedOnBy: other, active: false, stopped: 'connection', connection: { ...connection, label: 'Incidents connection' } }, /^Stopped: Other’s Incidents connection expired/],
   ]) {
     const stopped = await open(handoff);
     await stopped.section.getByText(why).waitFor();
@@ -107,8 +109,9 @@ try {
     await stopped.page.close();
   }
 
-  const reader = await open({ ...on, canManage: false, canStartWork: false }, false);
-  await reader.section.getByText(/^Running as Member until/).waitFor();
+  const reader = await open({ ...on, turnedOnBy: other, canManage: false, canStartWork: false, startWork: true }, false);
+  await reader.section.getByText(/^Running as Other until their Incidents connection expires on December/).waitFor();
+  await reader.section.getByText(/^When Chief recommends work .* as Other, with their edit and approve permission\./).waitFor();
   assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
   console.log('PASS A member who manages access turns the incident hand-off and its Start work on and off; others only read it.');
