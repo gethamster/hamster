@@ -845,6 +845,18 @@ CREATE TABLE public.chat_ambient_messages (
 );
 
 --
+-- Name: chat_ambient_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ambient_settings (
+    org_id uuid NOT NULL,
+    cooldown_minutes integer NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ambient_settings_cooldown_minutes_check CHECK (((cooldown_minutes >= 0) AND (cooldown_minutes <= 1440)))
+);
+
+--
 -- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -947,7 +959,6 @@ CREATE TABLE public.chat_decisions (
     CONSTRAINT chat_decisions_failure_check CHECK ((char_length(failure) <= 512)),
     CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_decisions_model_check CHECK ((char_length(model) <= 256)),
-    CONSTRAINT chat_decisions_outcome_check CHECK ((outcome = ANY (ARRAY['vetoed'::text, 'decided'::text, 'failed'::text]))),
     CONSTRAINT chat_decisions_provider_check CHECK ((char_length(provider) <= 256)),
     CONSTRAINT chat_decisions_suggested_mode_check CHECK ((suggested_mode = ANY (ARRAY['reply'::text, 'react'::text, 'stay_silent'::text]))),
     CONSTRAINT chat_decisions_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
@@ -4188,6 +4199,13 @@ ALTER TABLE ONLY public.chat_ambient_messages
     ADD CONSTRAINT chat_ambient_messages_pkey PRIMARY KEY (install_id, event_id);
 
 --
+-- Name: chat_ambient_settings chat_ambient_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_settings
+    ADD CONSTRAINT chat_ambient_settings_pkey PRIMARY KEY (org_id);
+
+--
 -- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4228,6 +4246,13 @@ ALTER TABLE ONLY public.chat_decision_providers
 
 ALTER TABLE public.chat_decisions
     ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
+
+--
+-- Name: chat_decisions chat_decisions_outcome_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_outcome_check CHECK ((outcome = ANY (ARRAY['vetoed'::text, 'decided'::text, 'failed'::text, 'cooldown'::text]))) NOT VALID;
 
 --
 -- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7061,6 +7086,13 @@ ALTER TABLE ONLY public.business_units
 
 ALTER TABLE ONLY public.chat_ambient_messages
     ADD CONSTRAINT chat_ambient_messages_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ambient_settings chat_ambient_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_settings
+    ADD CONSTRAINT chat_ambient_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

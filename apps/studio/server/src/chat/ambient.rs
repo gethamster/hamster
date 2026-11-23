@@ -17,6 +17,10 @@
 //! (`react_to_last`), recorded the same way. A thread the bot has
 //! posted in is never decided again: one contribution per conversation.
 //!
+//! After an unprompted post or reaction, the channel stays quiet for the organization's cooldown
+//! (30 minutes unless set; `settings::cooldown_minutes`). A burst inside it is recorded with
+//! outcome `cooldown` and never reaches the decision model.
+//!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
@@ -335,9 +339,44 @@ pub fn router() -> Router<AppState> {
     settings::router()
 }
 
+/// Whether the bot already posted or reacted unprompted in this channel within the
+/// organization's cooldown. Checked before retrieval and the decision model, so a skipped burst costs
+/// two cheap queries.
+async fn in_cooldown(pool: &sqlx::PgPool, burst: &Burst) -> AppResult<Option<i32>> {
+    let minutes = settings::cooldown_minutes(pool, burst.org).await?;
+    if minutes == 0 {
+        return Ok(None);
+    }
+    let recent: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM chat_decisions WHERE install_id=$1 AND conversation_id=$2 AND kind='ambient_engagement' AND posted AND created_at>now()-make_interval(mins=>$3))",
+    )
+    .bind(burst.install)
+    .bind(&burst.conversation)
+    .bind(minutes)
+    .fetch_one(pool)
+    .await?;
+    Ok(recent.then_some(minutes))
+}
+
 async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     if burst.burst_text.split_whitespace().count() < MIN_WORDS {
         return Decided::vetoed("too_short", json!({}));
+    }
+    match in_cooldown(&state.pool, burst).await {
+        Ok(Some(minutes)) => {
+            return Decided {
+                outcome: "cooldown",
+                ..Decided::vetoed("channel_cooldown", json!({"cooldown_minutes": minutes}))
+            };
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient cooldown check failed");
+            return Decided {
+                failure: Some(format!("cooldown: {error}").chars().take(500).collect()),
+                ..Decided::vetoed("cooldown_check_failed", json!({}))
+            };
+        }
     }
     let Some(project) = burst.project else {
         return Decided::vetoed("no_project", json!({}));
@@ -755,6 +794,64 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    fn burst_in(org: Uuid, install: Uuid, conversation: &str) -> Burst {
+        Burst {
+            install,
+            org,
+            project: None,
+            conversation: conversation.into(),
+            thread: "9.9".into(),
+            last_event: "EvX".into(),
+            last_message: "9.9".into(),
+            lines: vec!["Person 1: hi".into()],
+            burst_text: "hi".into(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_posted_channel_cools_down_per_organization_setting() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_cooldown", |pool| async move {
+            let (org, install) = super::super::worker::tests::install(&pool).await?;
+            let a = burst_in(org, install, "C1");
+            // Nothing posted yet.
+            assert_eq!(in_cooldown(&pool, &a).await?, None);
+            // A post 10 minutes ago: blocked under the default of 30 minutes, in that channel only.
+            sqlx::query("INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,posted,created_at) VALUES($1,$2,'C1','1.1','Ev1','ambient_engagement','decided',true,true,now()-interval '10 minutes')")
+                .bind(Uuid::new_v4()).bind(install).execute(&pool).await?;
+            assert_eq!(settings::cooldown_minutes(&pool, org).await?, 30);
+            assert_eq!(in_cooldown(&pool, &a).await?, Some(30));
+            assert_eq!(in_cooldown(&pool, &burst_in(org, install, "C2")).await?, None);
+            // A decision that did not post does not start a cooldown.
+            sqlx::query("UPDATE chat_decisions SET posted=false WHERE install_id=$1").bind(install).execute(&pool).await?;
+            assert_eq!(in_cooldown(&pool, &a).await?, None);
+            sqlx::query("UPDATE chat_decisions SET posted=true WHERE install_id=$1").bind(install).execute(&pool).await?;
+            // 5 minutes: the 10-minute-old post is outside it. 0: off.
+            for (minutes, expected) in [(5, None), (60, Some(60)), (0, None)] {
+                sqlx::query("INSERT INTO chat_ambient_settings(org_id,cooldown_minutes,updated_by) VALUES($1,$2,$3) ON CONFLICT (org_id) DO UPDATE SET cooldown_minutes=$2")
+                    .bind(org).bind(minutes).bind(Uuid::new_v4()).execute(&pool).await?;
+                assert_eq!(in_cooldown(&pool, &a).await?, expected, "{minutes}");
+            }
+            // The skipped burst is recorded as 'cooldown', not posted.
+            let skipped = Decided { outcome: "cooldown", ..Decided::vetoed("channel_cooldown", json!({"cooldown_minutes": 30})) };
+            assert!(record(&pool, &a, skipped).await?.is_some());
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_decisions WHERE install_id=$1 AND outcome='cooldown' AND NOT posted")
+                .bind(install).fetch_one(&pool).await?;
+            assert_eq!(rows, 1);
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn mentions_and_dms_never_become_ambient_messages() {
+        let event = |text: &str, channel_type: &str| json!({"event": {"type": "message", "channel_type": channel_type, "channel": "C1", "user": "U1", "text": text, "ts": "1.1"}});
+        let ambient = |e: Value| super::super::slack::ambient_message(&e, "UBOT");
+        assert!(ambient(event("some channel talk", "channel")).is_some());
+        assert!(ambient(event("<@UBOT> what do you think", "channel")).is_none());
+        assert!(ambient(event("hello", "im")).is_none());
     }
 
     #[test]
