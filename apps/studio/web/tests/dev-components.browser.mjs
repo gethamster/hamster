@@ -208,7 +208,8 @@ try {
   const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
-    separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
+    // A box off the path is set apart by a gap; one that breaks the path starts a new line of its strip.
+    separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0 || getComputedStyle(item).gridColumnStart === '1',
   }))), overviewRows.flatMap(row => row.map((box, index) => {
     const next = row[index + 1];
     return {
@@ -425,7 +426,8 @@ try {
       screen.conversation ? flatScreens(screen.conversation.screens) : [screen]);
     const authoredScreens = flatScreens(screens);
     const turns = authoredScreens.flatMap(screen => screen.chat ?? []);
-    const bubbles = panel.locator('.chat-message');
+    // A Studio page drawn as a web screen (the thread timeline) has its own messages.
+    const bubbles = panel.locator('.chat-message:not(.mcp-index-web-screen .chat-message)');
     assert.equal(await bubbles.count(), turns.length, `${context}: no invented or dropped authored bubbles`);
     const plainInline = text => text.replace(/\*\*([^]+?)\*\*|`([^`]+)`|\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g,
       (_, bold, code, link) => bold ?? code ?? link);
@@ -722,15 +724,29 @@ try {
     assert.equal(await matrix.locator('[data-call-mark="potential"]').count(), JOURNEY_FLOW.matrix.rows.reduce((count, row) => count + Object.values(row.cells).filter(cell => cell.potentialRefs.length > 0).length, 0), 'every potential crossing is visible, including mixed cells');
     assert.deepEqual(await overview.locator('.overview-catches li').allTextContents(), OVERVIEW.catches, 'matrix retains the same catches once');
     const coreIds = OVERVIEW.strips.filter(strip => !strip.optional).flatMap(strip => strip.boxes.map(box => box.id));
+    // The matrix grows with every action and call, so it scrolls inside the artboard instead of fitting the view: the
+    // action column and the column labels stay in place, and the last core row and last column can be reached.
     const matrixGeometry = await matrix.evaluate((table, coreIds) => {
       const scroll = table.closest('.overview-matrix-scroll');
-      const viewport = table.closest('.journey-canvas-viewport').getBoundingClientRect();
+      const artboard = table.closest('.journey-artboard').getBoundingClientRect();
+      const within = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
       const coreRows = [...table.querySelectorAll('[data-matrix-row]')].filter(row => coreIds.includes(row.dataset.matrixRow));
-      return { noHorizontalScroll: scroll.scrollWidth <= scroll.clientWidth + 1,
-        allColumnsFit: table.getBoundingClientRect().right <= viewport.right + 1,
-        coreRowsFit: coreRows.every(row => row.getBoundingClientRect().bottom <= Math.min(viewport.bottom, scroll.getBoundingClientRect().bottom) + 1) };
+      const lastRow = coreRows.at(-1);
+      const scrollInArtboard = scroll.getBoundingClientRect().right <= artboard.right + 1;
+      scroll.scrollTo({ left: scroll.scrollWidth, top: scroll.scrollHeight });
+      const box = scroll.getBoundingClientRect();
+      const result = {
+        scrollInArtboard,
+        actionColumnStays: Math.abs(lastRow.querySelector('th').getBoundingClientRect().left - box.left) <= 1,
+        labelsStay: Math.abs(table.querySelector('thead th:last-child').getBoundingClientRect().top - box.top) <= 1,
+        lastCoreRowReachable: lastRow.getBoundingClientRect().bottom <= box.bottom + 1,
+        lastColumnReachable: within(table.querySelector('thead th:last-child').getBoundingClientRect(), box),
+      };
+      scroll.scrollTo({ left: 0, top: 0 });
+      return result;
     }, coreIds);
-    assert.deepEqual(matrixGeometry, { noHorizontalScroll: true, allColumnsFit: true, coreRowsFit: true }, `${theme}: core rows and all columns fit at default 1568×1000 zoom`);
+    assert.deepEqual(matrixGeometry, { scrollInArtboard: true, actionColumnStays: true, labelsStay: true, lastCoreRowReachable: true, lastColumnReachable: true },
+      `${theme}: the matrix scrolls inside the artboard with its action column and column labels in place`);
     const newTab = page.context().waitForEvent('page');
     await matrixRow('C1').click({ button: 'middle' });
     const modifiedPage = await newTab;
