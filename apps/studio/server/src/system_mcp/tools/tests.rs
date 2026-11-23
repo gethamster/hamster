@@ -330,6 +330,7 @@ fn effect(operation: &str) -> Effect {
         | "memory.recall"
         | "memory.search"
         | "help.get"
+        | "agent_kit.get"
         | "invitations.help"
         | "source.get"
         | "source.repositories"
@@ -1482,6 +1483,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":D,"operationId":"raise-1","repositoryId":D,"branch":"max/topic","headSha":HEAD}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
+        (
+            Verb::Read,
+            "agent-kit?client=codex".into(),
+            None,
+            "agent_kit.get",
+            json!({"client":"codex"}),
+        ),
         (Verb::Read, "source".into(), None, "source.get", json!({})),
         (
             Verb::Read,
@@ -3544,4 +3552,79 @@ fn the_root_says_when_the_sign_in_ends() {
             .unwrap()
             .starts_with("This sign-in ends today ")
     );
+}
+
+/// The agent kit this instance serves names only calls this instance's System MCP takes: every
+/// backticked `<verb> <path>` in its Markdown routes, with sample values for its placeholders.
+#[test]
+fn the_agent_kit_names_only_paths_the_ontology_serves() {
+    let verbs = [
+        ("create", Verb::Create),
+        ("read", Verb::Read),
+        ("update", Verb::Update),
+        ("search", Verb::Search),
+        ("message", Verb::Message),
+    ];
+    let mut checked = 0;
+    for (name, data) in crate::agent_kit::SOURCE {
+        if !name.ends_with(".md") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(data);
+        for quoted in text.split('`').skip(1).step_by(2) {
+            let Some((word, path)) = quoted.split_once(' ') else {
+                continue;
+            };
+            let Some((_, verb)) = verbs.iter().find(|(w, _)| *w == word) else {
+                continue;
+            };
+            if path.contains(' ') && !path.contains('<') {
+                continue;
+            }
+            let sample = sample_path(path);
+            // A shortened mention (`create threads/<threadId>/participants`) names the path
+            // without its query values; a wrong path, verb or query name is still refused.
+            let routed = [None, Some("x")].into_iter().any(|body| {
+                match route(*verb, &args(&sample, body)) {
+                    Ok(_) => true,
+                    Err(refused) => refused["structuredContent"]["error"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains(" needs ?")),
+                }
+            });
+            assert!(
+                routed,
+                "{name}: `{quoted}` ({sample}) is not a System MCP call"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "{checked}");
+}
+
+/// A placeholder path with sample values: IDs as UUIDs, a document path, other words as `x`.
+fn sample_path(path: &str) -> String {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let end = rest[start..]
+            .find('>')
+            .map_or(rest.len(), |e| start + e + 1);
+        let placeholder = &rest[start..end];
+        out.push_str(match placeholder {
+            "<headSha>" => HEAD,
+            "<path>" => "notes/sample.md",
+            "<revision>" => D,
+            p if p.ends_with("Id>") => T,
+            _ => "x",
+        });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    // An empty `q=` names the query; give it words.
+    if out.ends_with("q=") {
+        out.push('x');
+    }
+    out.replace("q=&", "q=x&")
 }

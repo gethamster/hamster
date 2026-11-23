@@ -8,8 +8,11 @@ use rmcp::{
 };
 
 pub const SETUP: &str = "setup";
+pub const AGENT_KIT: &str = "agent-kit";
 
 const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it includes ## Connections for coding work, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
+
+const AGENT_KIT_TEXT: &str = "Set up the Hamster OSS agent kit on this computer: call read with path agent-kit?client=<your client: claude-code or codex> and follow its steps, one at a time. Ask me once before anything is written. If I already have the kit, follow its update or doctor steps instead.";
 
 /// `prompts/list`.
 pub fn list() -> Vec<Prompt> {
@@ -20,6 +23,12 @@ pub fn list() -> Vec<Prompt> {
             None,
         )
         .with_title("Set up this instance"),
+        Prompt::new(
+            AGENT_KIT,
+            Some("Set up Claude Code or Codex on your computer to work with this instance: the hamster-oss skill and session hooks, guided by read agent-kit."),
+            None,
+        )
+        .with_title("Set up the agent kit"),
     ]
 }
 
@@ -30,8 +39,13 @@ pub fn get(name: &str) -> Result<GetPromptResult, ErrorData> {
             GetPromptResult::new(vec![PromptMessage::new_text(Role::User, SETUP_TEXT)])
                 .with_description("Set up this instance, guided by read /."),
         ),
+        AGENT_KIT => Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+            Role::User,
+            AGENT_KIT_TEXT,
+        )])
+        .with_description("Set up the agent kit, guided by read agent-kit.")),
         other => Err(ErrorData::invalid_params(
-            format!("Unknown prompt {other}. The prompts are: {SETUP}."),
+            format!("Unknown prompt {other}. The prompts are: {SETUP}, {AGENT_KIT}."),
             None,
         )),
     }
@@ -56,5 +70,17 @@ mod tests {
         // The heading it names is the one read / really shows.
         assert!(super::super::tools::ONTOLOGY.contains("## Connections for coding work"));
         assert!(get("other").is_err());
+    }
+
+    #[test]
+    fn agent_kit_points_at_read_agent_kit_and_is_listed() {
+        assert_eq!(list()[1].name, AGENT_KIT);
+        let prompt = get(AGENT_KIT).expect("agent-kit");
+        let text = serde_json::to_value(&prompt.messages[0]).expect("message")["content"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(text.contains("path agent-kit?client="), "{text}");
+        assert!(super::super::tools::ONTOLOGY.contains("## agent-kit"));
     }
 }
