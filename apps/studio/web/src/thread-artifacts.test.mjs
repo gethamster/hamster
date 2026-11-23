@@ -46,6 +46,8 @@ test('a proposal no artifact shows links to the Knowledge page at its revision; 
   // Accepted at its revision, it reads Accepted though its file still says proposed.
   const accepted = threadArtifacts({ ...base, knowledgeProposals: [{ ...proposal, current: false, acceptedAt: '2026-11-21T13:25:00Z' }] });
   assert.equal(accepted[0].label, 'Accepted');
+  // A decided proposal offers no decision.
+  assert.equal(accepted[0].proposal, null);
 });
 
 test('a change is named by its own words and says its state, repository and where it came from', () => {
@@ -117,4 +119,20 @@ test('who is involved lists the members, then local sessions on their rows or on
   ]);
   // A record this version cannot read is left out.
   assert.equal(involvedPeople({ ...base, localSessions: 'unknown' }).length, 1);
+});
+
+test('knowledge says what kind it is beside where it lives', () => {
+  const note = (type, status) => `---\ntype: ${type}\ntitle: T\n${status ? `supabuild:\n  status: ${status}\n` : ''}---\n`;
+  const artifacts = [
+    { id: 'l', fileId: 'l', title: 'L', path: 'notes/lessons/l.md', content: note('note') },
+    { id: 'r', fileId: 'r', title: 'R', path: 'notes/results/oss-system--x.md', content: note('note') },
+    { id: 'd', fileId: 'd', title: 'D', path: 'decisions/d.md', content: note('decision', 'proposed') },
+    { id: 'a', fileId: 'a', title: 'A', path: 'decisions/a.md', content: note('decision', 'accepted') },
+  ];
+  assert.deepEqual(threadArtifacts({ ...base, records: { artifacts } }).map(item => [item.type, item.meta, item.label]), [
+    ['lesson', 'Lesson · notes/lessons/l.md', 'Reference'],
+    ['result', 'Result · notes/results/oss-system--x.md', 'Reference'],
+    ['decision', 'Decision · decisions/d.md', 'Proposed'],
+    ['decision', 'Decision · decisions/a.md', 'Accepted'],
+  ]);
 });

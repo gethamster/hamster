@@ -389,10 +389,34 @@ pub(crate) async fn status_with(
         .fetch_optional(&state.pool)
         .await?
         .unwrap_or(false);
+    let knowledge = knowledge(state, actor, org, thread).await?;
     Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
     )
 }
+/// The knowledge documents on the thread that `actor` can read, oldest first: what it
+/// published and what members put on it (`knowledge_files/thread.rs`).
+async fn knowledge(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query("SELECT a.document_id,a.kind,a.created_at,r.data->>'title' AS title,r.data->>'path' AS path FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$2 AND r.kind='document' AND r.data->>'format'='okf' AND r.data->>'deleted'<>'true' WHERE a.thread_id=$1 ORDER BY a.created_at,a.document_id LIMIT 128")
+        .bind(thread)
+        .bind(org)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.get("document_id");
+        if state.authz.check(actor, org, id, "read").await.is_ok() {
+            documents.push(json!({"documentId":id,"title":row.get::<Option<String>,_>("title"),"path":row.get::<Option<String>,_>("path"),"kind":crate::knowledge_files::artifacts::kind_of(&row.get::<String,_>("kind")),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}));
+        }
+    }
+    Ok(documents)
+}
+
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change or pull request could not be read this time.

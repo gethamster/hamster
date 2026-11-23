@@ -366,6 +366,8 @@ fn effect(operation: &str) -> Effect {
         "chief.cancel" | "team.stop" => Effect::Cancels,
         // Lists the member on a thread they can read and records their local session.
         "threads.join" => Effect::Records,
+        // Puts a published document on a thread the member can read; it changes no document.
+        "knowledge.attach" => Effect::Records,
         // A new proposed document: shared, but it adds and never changes or decides anything.
         "memory.remember"
         | "memory.forget"
@@ -499,6 +501,7 @@ fn search_and_read_split_queries_from_lookups() {
             "members.groups.add",
             "variables.create",
             "threads.join",
+            "knowledge.attach",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -1650,6 +1653,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"),
             "knowledge.create",
             json!({"operationId":"scope-1","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"}),
+        ),
+        (
+            Verb::Create,
+            format!("knowledge/notes/lessons/retry.md?key=lesson-retry&thread={T}"),
+            Some("---\ntype: note\ntitle: Retry\n---\nRetry once.\n"),
+            "knowledge.create",
+            json!({"operationId":"lesson-retry","path":"notes/lessons/retry.md","threadId":T,"content":"---\ntype: note\ntitle: Retry\n---\nRetry once.\n"}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/knowledge?key=attach-1&document={D}"),
+            None,
+            "knowledge.attach",
+            json!({"threadId":T,"operationId":"attach-1","documentId":D}),
         ),
         (
             Verb::Update,

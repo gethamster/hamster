@@ -694,6 +694,11 @@ struct Propose {
     revision: Uuid,
 }
 
+/// SQL over a `knowledge_file_proposals p` row: a person decided its file after it was
+/// proposed. A decision made away from the thread (the Knowledge page, an agent's MCP decision)
+/// keeps the row and is recorded at the revision the person read, which may be newer.
+pub(crate) const PROPOSAL_DECIDED: &str = "EXISTS(SELECT 1 FROM knowledge_file_acceptances a WHERE a.project_id=p.project_id AND a.file_id=p.file_id AND a.accepted_at>=(SELECT min(f.created_at) FROM knowledge_file_publications f WHERE f.project_id=p.project_id AND f.revision=p.revision))";
+
 /// An agent can bring an exact proposed file to a thread for human review.
 pub(crate) async fn propose(
     state: &AppState,
@@ -778,14 +783,28 @@ pub(crate) async fn proposals(
             continue;
         };
         // When it was published, and when and by whom it was accepted, for the thread page's timeline.
-        let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND revision=$2 ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+        let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND action='accept' AND (revision=$2 OR accepted_at>=(SELECT min(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2)) ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
             .bind(project)
             .bind(revision)
             .bind(file_id)
             .fetch_one(&state.pool)
             .await?;
+        // Knowledge published after the proposal moves the head without touching its file, as a
+        // local session's later lesson does: it is still decided here, at the head (a decision
+        // is taken at the current head), and `proposedRevision` keeps where it was brought.
+        let decidable = match head {
+            Some(head) if head == revision => Some(head),
+            Some(head) => load_unchecked(state, project, Some(head), &Storage::configured()?)
+                .await?
+                .files
+                .iter()
+                .find(|f| f.0 == file_id)
+                .filter(|f| f.2 == file.2)
+                .map(|_| head),
+            None => None,
+        };
         type At = Option<chrono::DateTime<chrono::Utc>>;
-        proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2},
+        proposals.push(json!({"fileId":file_id,"revision":decidable.unwrap_or(revision),"proposedRevision":revision,"current":decidable.is_some(),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2},
             "proposedAt":times.get::<At,_>("proposed_at"),"acceptedAt":times.get::<At,_>("accepted_at"),"acceptedBy":times.get::<Option<String>,_>("accepted_by")}));
     }
     Ok(json!(proposals))

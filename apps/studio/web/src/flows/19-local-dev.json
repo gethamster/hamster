@@ -569,6 +569,177 @@
       "falsifier": "The page shows only the opening message, a change is named by its repository, or the sandbox entry shows repository ids or full commits outside Details"
     },
     {
+      "id": "knowledge-goes-on-the-thread",
+      "label": "Thread knowledge",
+      "title": "What the session publishes shows on the idea's thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:00:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "lesson",
+                  "documentId": "lesson",
+                  "fileId": "lesson",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "document",
+                  "title": "Saved carts vanish after sign-out — key the cache by account",
+                  "path": "notes/lessons/saved-carts-cache.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: note\ntitle: 'Saved carts vanish after sign-out — key the cache by account'\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:05:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null
+                },
+                {
+                  "id": "decision",
+                  "documentId": "decision",
+                  "fileId": "decision",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "decision",
+                  "title": "Saved carts expire after 30 days",
+                  "path": "decisions/saved-carts-expire.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: decision\ntitle: 'Saved carts expire after 30 days'\nsupabuild:\n  status: accepted\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:08:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null,
+                  "acceptedAt": "2026-11-23T10:20:00Z",
+                  "acceptedBy": "Lena"
+                },
+                {
+                  "id": "result",
+                  "documentId": "result",
+                  "fileId": "result",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "document",
+                  "title": "Result: saved carts on the account page",
+                  "path": "notes/results/tessera--priya-saved-carts.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: note\ntitle: 'Result: saved carts on the account page'\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:30:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null
+                }
+              ],
+              "prototypes": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Merged",
+                "state": "Done",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "raisedAt": "2026-11-23T10:25:00Z",
+                  "subject": "feat(account): show the saved cart on the account page",
+                  "approvedBy": "Lena",
+                  "approvedAt": "2026-11-23T10:28:00Z"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's agent joined the idea's thread from her local session",
+      "when": "it publishes a lesson, a decision proposal and a result note with the thread, Lena accepts the proposal and Priya's change merges",
+      "then": "the thread lists each in Artifacts with its kind and standing (Lesson · Reference, Decision · Accepted, Result · Reference), its timeline says who published, proposed and accepted each, and the thread reads Merged · Done",
+      "falsifier": "A note the session published is missing from the thread, a proposal decided elsewhere still reads Review needed, or a thread whose change merged still asks for input"
+    },
+    {
       "id": "session-hooks-prompt-and-stay-quiet-in-delivery",
       "label": "Session hooks",
       "title": "Session hooks prompt the loop locally and stay quiet inside delivery",
@@ -1269,6 +1440,41 @@
           "at": "2026-11-23",
           "on": "test instance",
           "build": "oss-system 18187c0d"
+        }
+      },
+      {
+        "step": "knowledge-goes-on-the-thread",
+        "title": "A joined session's lesson, result and proposals go on its thread; accepted and merged, the thread is done",
+        "who": "Priya",
+        "given": "Two record threads on a local cargo dev stack opened through Chief, a local session joined to each, and an Our Git repository with branches pushed from it",
+        "when": "the harness publishes a lesson and a decision proposal with &thread=, publishes a result without it and puts it on the thread with threads/<id>/knowledge, accepts the proposal over MCP, proposes a second decision and publishes a later lesson, accepts that one from the thread page, then raises and merges the branch",
+        "then": "each create returned thread.attached true with its standing; an unknown thread was refused not_found and nothing was published; putting the result there again returned attached false and another thread was refused conflict; read threads/<id> listed the documents in knowledge with links; the thread read Review needed while a proposal waited and not after the MCP acceptance; the thread page offered Accept on the second proposal after the later lesson moved the head and accepting it read \"Local founder accepted the decision\"; Artifacts read Lesson · Reference, Decision · Accepted, Result · Reference and the merged change; after the merge the thread read Merged · Done and the list No action needed; a thread with only a raised change read Review the change, then Merged · Done",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio",
+              "title": "Show saved carts on the account page",
+              "elements": [
+                "Local founder published a lesson · Saved carts vanish after sign-out — key the cache by account",
+                "Local founder proposed a decision · Saved carts expire after 30 days",
+                "Local founder published a result · Result: saved carts on the account page",
+                "Local founder accepted the decision · Saved carts expire after 30 days",
+                "Local founder merged a change · Show the saved cart on the account page",
+                "Artifacts: Lesson · Reference, Decision · Accepted, Result · Reference, Merged"
+              ],
+              "actions": [
+                "Accept this exact revision"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval harness as the seeded founder, standing in for Priya's agent, and the founder in Studio",
+        "departs": "Chief cannot put a document on a thread itself; the session puts what a Discovery ask published on the thread with threads/<id>/knowledge.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 8831fdca"
         }
       },
       {

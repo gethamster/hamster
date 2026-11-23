@@ -1,9 +1,11 @@
 # Notes a local session publishes
 
-Each is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. Read
-`ontology/knowledge` once before the first write in a conversation. Use a stable key
-built from the path, so a retry applies once. Read the result back and give the
-developer its link. Use the team's preferred terms throughout.
+Each is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
+work file has `thread:`, add `&thread=<threadId>`, so the note shows on that thread; the
+result's `thread` says it is there. Read `ontology/knowledge` once before the first write
+in a conversation. Use a stable key built from the path, so a retry applies once. Read
+the result back and give the developer its link. Use the team's preferred terms
+throughout.
 
 Ask before the first write of each kind in a session; one yes covers later ones of
 the same kind.
