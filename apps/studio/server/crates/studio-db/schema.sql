@@ -904,7 +904,6 @@ CREATE TABLE public.chat_decisions (
     CONSTRAINT chat_decisions_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_decisions_excerpt_check CHECK ((char_length(excerpt) <= 8000)),
     CONSTRAINT chat_decisions_failure_check CHECK ((char_length(failure) <= 512)),
-    CONSTRAINT chat_decisions_kind_check CHECK ((kind = 'ambient_engagement'::text)),
     CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_decisions_model_check CHECK ((char_length(model) <= 256)),
     CONSTRAINT chat_decisions_outcome_check CHECK ((outcome = ANY (ARRAY['vetoed'::text, 'decided'::text, 'failed'::text]))),
@@ -4008,6 +4007,13 @@ ALTER TABLE ONLY public.chat_asks
 
 ALTER TABLE ONLY public.chat_channels
     ADD CONSTRAINT chat_channels_pkey PRIMARY KEY (install_id, conversation_id);
+
+--
+-- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
 
 --
 -- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
