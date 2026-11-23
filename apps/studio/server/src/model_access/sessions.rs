@@ -30,7 +30,8 @@ pub(super) async fn issue(
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(value)).into_response())
 }
 
-async fn forward(path: &str, body: Option<&Value>) -> AppResult<Value> {
+/// A request to the model broker with Studio's broker authority, over the platform CA.
+pub(crate) fn broker(path: &str) -> AppResult<reqwest::RequestBuilder> {
     let authority =
         studio_core::env::var("STUDIO_VERTEX_BROKER_AUTHORITY").map_err(|_| AppError::Forbidden)?;
     let ca = std::fs::read("/etc/platform/ca.crt").map_err(|_| AppError::Forbidden)?;
@@ -44,11 +45,15 @@ async fn forward(path: &str, body: Option<&Value>) -> AppResult<Value> {
         client = client.add_root_certificate(certificate);
     }
     let client = client.build().map_err(|_| AppError::Forbidden)?;
-    let request = client
+    Ok(client
         .post(format!(
             "https://model-broker.platform-models.svc.cluster.local{path}"
         ))
-        .bearer_auth(authority);
+        .bearer_auth(authority))
+}
+
+async fn forward(path: &str, body: Option<&Value>) -> AppResult<Value> {
+    let request = broker(path)?;
     let request = if let Some(body) = body {
         request.json(body)
     } else {
