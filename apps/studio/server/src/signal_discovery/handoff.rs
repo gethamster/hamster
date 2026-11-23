@@ -147,7 +147,7 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
 /// again through the new one, which cannot read the old connection's conversation.
 async fn carry(tx: &mut PgConnection, project: Uuid, from: Uuid, to: Uuid) -> AppResult<()> {
     sqlx::query(
-        "UPDATE signals_discovery_cursors SET grant_id=$3 WHERE project_id=$1 AND grant_id=$2",
+        "UPDATE signals_discovery_cursors SET grant_id=$3,enabled_at=now() WHERE project_id=$1 AND grant_id=$2",
     )
     .bind(project)
     .bind(from)

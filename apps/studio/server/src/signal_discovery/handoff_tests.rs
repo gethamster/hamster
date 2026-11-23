@@ -411,6 +411,17 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
         // A hand-off from before hand-offs ran as their member moves on the worker's next pass
         // to a connection Studio holds for the member, with its cursor and the incidents it has
         // not ended. The member's own connection stays theirs.
+        let enabled_at = |project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT enabled_at::text FROM signals_discovery_cursors WHERE project_id=$1")
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        let operator_enabled = enabled_at(operator_set).await?;
+        let before: String = sqlx::query_scalar("SELECT now()::text").fetch_one(&state.pool).await?;
         handoff::renew(&state).await?;
         let held = grant_of("signals_discovery_settings", member_set).await?;
         let client: String = sqlx::query_scalar("SELECT client_id FROM agent_connections WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL")
@@ -420,6 +431,11 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
             assert_eq!(grant_of(table, member_set).await?, held, "{table} follows the member's hand-off");
             assert_eq!(grant_of(table, operator_set).await?, old, "{table} of a project the operator set keeps the connection its configuration names");
         }
+        // A worker pass that read the settings before the move yields to the moved cursor.
+        let enabled_again: bool = sqlx::query_scalar("SELECT enabled_at >= $2::timestamptz FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(member_set).bind(&before).fetch_one(&state.pool).await?;
+        assert!(enabled_again, "the moved cursor is enabled again");
+        assert_eq!(enabled_at(operator_set).await?, operator_enabled);
         handoff::renew(&state).await?;
         assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held, "once is enough");
 
