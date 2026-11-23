@@ -6,9 +6,9 @@ description: >-
   or other agent session on an oss-system branch, at session start and whenever
   a larger feature is built locally. Connects the team's Hamster instance over
   MCP, checks for overlapping work and joins the idea's thread before any code,
-  pulls the guidance and terms it must follow, saves lessons and design choices
-  as they happen, and closes out by raising the pushed branch as a change on
-  that thread.
+  pulls the guidance and terms it must follow, saves lessons, design choices
+  and screenshots as they happen, and closes out by raising the pushed branch
+  as a change on that thread with evidence attached.
 metadata:
   audience: "contributors"
 ---

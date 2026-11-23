@@ -3616,6 +3616,10 @@ fn sample_path(path: &str) -> String {
             "<headSha>" => HEAD,
             "<path>" => "notes/sample.md",
             "<revision>" => D,
+            "<type>" => "image/png",
+            "<size>" => "1024",
+            "<sha256>" => "0000000000000000000000000000000000000000000000000000000000000000",
+            "<changeId>" => "submission:11111111-1111-4111-8111-111111111111",
             p if p.ends_with("Id>") => T,
             _ => "x",
         });
