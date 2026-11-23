@@ -291,8 +291,10 @@ pub(super) async fn turn_on(
 /// work stays. Without that access nothing is replaced: a member who is deactivated or can
 /// no longer read the project stops the hand-off on the next pass, and one who can no longer
 /// create its threads or run its agents stops it when its connection lapses, at the latest.
-/// A hand-off whose member had one made in the last 5 minutes waits, so a replacement that
-/// keeps failing tries once per 5 minutes and stays clear of the member's connection limit.
+/// A hand-off whose member had one made in the last 5 minutes waits, so a replacement whose
+/// move keeps failing tries once per 5 minutes and stays clear of the member's connection
+/// limit. One that cannot be made at all, because the member is at that limit, is tried each
+/// pass until the connection lapses.
 /// The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;
