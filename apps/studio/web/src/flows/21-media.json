@@ -589,186 +589,6 @@
       "falsifier": "A mismatched, oversized, SVG, expired or reused upload is stored, or Marcus can see, attach or detach the item or add to the thread"
     },
     {
-      "id": "add-evidence-on-the-change-review",
-      "label": "Add evidence",
-      "title": "A reviewer sees the change's evidence above its files, adds a before and after, and sees which head each was taken at",
-      "who": "Priya",
-      "screens": [
-        {
-          "web": "change-evidence",
-          "data": {
-            "title": "Saved carts keep one cart per member",
-            "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
-            "listing": {
-              "canAdd": true,
-              "media": [
-                {
-                  "media": {
-                    "id": "shot",
-                    "kind": "image",
-                    "mediaType": "image/png",
-                    "caption": "Login page after the fix, signed out",
-                    "width": 1280,
-                    "height": 800,
-                    "posterId": null,
-                    "uploadedBy": "priya",
-                    "readyAt": "2026-11-23T10:02:00Z"
-                  },
-                  "attachment": {
-                    "id": "a-shot",
-                    "mediaId": "shot",
-                    "target": "change:submission:1",
-                    "side": null,
-                    "pair": null,
-                    "source": "upload",
-                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
-                    "attachedBy": "priya",
-                    "attachedAt": "2026-11-23T10:02:00Z"
-                  }
-                }
-              ]
-            },
-            "adding": true
-          }
-        },
-        {
-          "web": "change-evidence",
-          "data": {
-            "title": "Saved carts keep one cart per member",
-            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
-            "listing": {
-              "canAdd": true,
-              "media": [
-                {
-                  "media": {
-                    "id": "shot",
-                    "kind": "image",
-                    "mediaType": "image/png",
-                    "caption": "Login page after the fix, signed out",
-                    "width": 1280,
-                    "height": 800,
-                    "posterId": null,
-                    "uploadedBy": "priya",
-                    "readyAt": "2026-11-23T10:02:00Z"
-                  },
-                  "attachment": {
-                    "id": "a-shot",
-                    "mediaId": "shot",
-                    "target": "change:submission:1",
-                    "side": null,
-                    "pair": null,
-                    "source": "upload",
-                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
-                    "attachedBy": "priya",
-                    "attachedAt": "2026-11-23T10:02:00Z"
-                  }
-                },
-                {
-                  "media": {
-                    "id": "before",
-                    "kind": "image",
-                    "mediaType": "image/png",
-                    "caption": "Cart page before: one cart per browser",
-                    "width": 1280,
-                    "height": 800,
-                    "posterId": null,
-                    "uploadedBy": "priya",
-                    "readyAt": "2026-11-23T10:02:00Z"
-                  },
-                  "attachment": {
-                    "id": "a-before",
-                    "mediaId": "before",
-                    "target": "change:submission:1",
-                    "side": "before",
-                    "pair": "evidence",
-                    "source": "upload",
-                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
-                    "attachedBy": "priya",
-                    "attachedAt": "2026-11-23T10:20:00Z"
-                  }
-                },
-                {
-                  "media": {
-                    "id": "after",
-                    "kind": "image",
-                    "mediaType": "image/png",
-                    "caption": "Cart page after: the saved cart follows the member",
-                    "width": 1280,
-                    "height": 800,
-                    "posterId": null,
-                    "uploadedBy": "priya",
-                    "readyAt": "2026-11-23T10:02:00Z"
-                  },
-                  "attachment": {
-                    "id": "a-after",
-                    "mediaId": "after",
-                    "target": "change:submission:1",
-                    "side": "after",
-                    "pair": "evidence",
-                    "source": "upload",
-                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
-                    "attachedBy": "priya",
-                    "attachedAt": "2026-11-23T10:21:00Z"
-                  }
-                }
-              ]
-            }
-          }
-        }
-      ],
-      "given": "Priya's branch is raised as a change on the thread, her agent already put a screenshot on it, and she opens the change in Releases",
-      "when": "she uses Add evidence on the change review to upload a before and an after screenshot, then pushes another commit and raises the branch again",
-      "then": "the Evidence section sits above the files with the agent's screenshot; her before and after sit side by side once uploaded, each on the change and on its thread; after the new raise the earlier items say \"taken at\" the short commit they were added at, and items added at the current head say nothing",
-      "falsifier": "Evidence is missing from the review, the before and after do not pair, an item at an older head shows no commit or one at the current head does, or a member who cannot read the change sees its evidence"
-    },
-    {
-      "id": "evidence-on-a-release-build",
-      "label": "Build evidence",
-      "title": "Whoever cuts a release adds evidence to the build by hand",
-      "who": "Priya",
-      "screens": [
-        {
-          "web": "build-evidence",
-          "data": {
-            "title": "Saved carts keep one cart per member",
-            "listing": {
-              "canAdd": true,
-              "media": [
-                {
-                  "media": {
-                    "id": "release",
-                    "kind": "image",
-                    "mediaType": "image/png",
-                    "caption": "Checkout on the release candidate, signed in",
-                    "width": 1280,
-                    "height": 800,
-                    "posterId": null,
-                    "uploadedBy": "priya",
-                    "readyAt": "2026-11-23T10:02:00Z"
-                  },
-                  "attachment": {
-                    "id": "a-release",
-                    "mediaId": "release",
-                    "target": "release:abababababababababababababababababababababababababababababababab",
-                    "side": null,
-                    "pair": null,
-                    "source": "upload",
-                    "headSha": null,
-                    "attachedBy": "priya",
-                    "attachedAt": "2026-11-23T10:02:00Z"
-                  }
-                }
-              ]
-            }
-          }
-        }
-      ],
-      "given": "Priya can manage the organization, so she sees the Builds tab, and the change's build has finished",
-      "when": "she opens the build and uses Add evidence to upload a screenshot of the release candidate",
-      "then": "the build's Evidence section shows it with its caption; a teammate who cannot manage the organization has no Builds tab, and reading the build's media directly answers not found",
-      "falsifier": "The build shows no Evidence section to Priya, the upload does not appear on the build, or a teammate without organization management can list or add build evidence"
-    },
-    {
       "id": "a-teammates-bot-opens-the-screenshot-by-link",
       "label": "Member link",
       "title": "A teammate's bot opens the screenshot through a link that acts only as him",
@@ -799,36 +619,6 @@
       "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
     },
     {
-      "id": "a-slack-answer-names-the-media",
-      "label": "Slack channel",
-      "title": "An answer in a Slack channel lists the thread's media as captions with Studio links that need sign-in",
-      "who": "Priya",
-      "screens": [
-        {
-          "missing": "A Slack thread, not a Studio page. The recorded run shows the posted text."
-        }
-      ],
-      "given": "Priya's Slack account is linked to Studio, her team's channel has the Supabuild app, and her thread holds screenshots",
-      "when": "she mentions the app in the channel and the agent's answer names her thread",
-      "then": "the answer lists the newest media on that thread: each caption links to Studio, where it opens only after sign-in for someone who can read the thread, with a count and the thread's link for the rest; Slack is asked not to unfurl, gets no image bytes and no file upload, and the app has no files:write",
-      "falsifier": "The post carries image bytes or a file, a link opens without a Studio session, Slack unfurls a preview, or media from a thread Priya cannot read is listed"
-    },
-    {
-      "id": "a-private-slack-message-adds-her-own-link",
-      "label": "Slack DM",
-      "title": "In a direct message, each item also gets a link that acts only as the linked member",
-      "who": "Priya",
-      "screens": [
-        {
-          "missing": "A Slack direct message, not a Studio page. The recorded run shows the posted text and the link opening without a session."
-        }
-      ],
-      "given": "Priya's Slack account is linked to Studio and her thread holds screenshots",
-      "when": "she asks the app in a direct message and the agent's answer names her thread",
-      "then": "next to each caption's sign-in link the answer adds a member-scoped link issued to Priya's own Slack connection, which opens that one file without a Studio session for at most 24 hours and stops when her access or connection ends; a channel answer never carries one",
-      "falsifier": "A member-scoped link appears in a channel or group conversation, is issued to anyone but the linked member, or opens after her access ends"
-    },
-    {
       "id": "a-delivery-walkthrough-is-media",
       "label": "Walkthrough media",
       "title": "A delivery's walkthrough screenshots are media on the thread and on its change",
@@ -856,7 +646,8 @@
       "given": "Priya asked Chief for a page change with walkthrough screenshots, and a delivery sandbox works on the thread",
       "when": "the delivery sandbox sends a before and after pair and a phone-width screenshot, retakes them when Priya steers it, and the thread's change is raised",
       "then": "the thread shows the retaken screenshots as before, the pair side by side, and its read lists them in the same shape; each is a media item on the thread with its sandbox generation, index, side and pair, and on the thread's change with the change's head; the items the retake replaced are removed at once",
-      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough"
+      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough",
+      "note": " With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media."
     },
     {
       "id": "older-walkthroughs-move-into-media",
@@ -1218,6 +1009,216 @@
       "falsifier": "The photo is shrunk to fit 1 MB, the items show only to Lena, show twice, or the agent gets nothing of them"
     },
     {
+      "id": "add-evidence-on-the-change-review",
+      "label": "Add evidence",
+      "title": "A reviewer sees the change's evidence above its files, adds a before and after, and sees which head each was taken at",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            },
+            "adding": true
+          }
+        },
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "before",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page before: one cart per browser",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-before",
+                    "mediaId": "before",
+                    "target": "change:submission:1",
+                    "side": "before",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:20:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "after",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page after: the saved cart follows the member",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-after",
+                    "mediaId": "after",
+                    "target": "change:submission:1",
+                    "side": "after",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:21:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the thread, her agent already put a screenshot on it, and she opens the change in Releases",
+      "when": "she uses Add evidence on the change review to upload a before and an after screenshot, then pushes another commit and raises the branch again",
+      "then": "the Evidence section sits above the files with the agent's screenshot; her before and after sit side by side once uploaded, each on the change and on its thread; after the new raise the earlier items say \"taken at\" the short commit they were added at, and items added at the current head say nothing",
+      "falsifier": "Evidence is missing from the review, the before and after do not pair, an item at an older head shows no commit or one at the current head does, or a member who cannot read the change sees its evidence"
+    },
+    {
+      "id": "evidence-on-a-release-build",
+      "label": "Build evidence",
+      "title": "Whoever cuts a release adds evidence to the build by hand",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "build-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "release",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Checkout on the release candidate, signed in",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-release",
+                    "mediaId": "release",
+                    "target": "release:abababababababababababababababababababababababababababababababab",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": null,
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya can manage the organization, so she sees the Builds tab, and the change's build has finished",
+      "when": "she opens the build and uses Add evidence to upload a screenshot of the release candidate",
+      "then": "the build's Evidence section shows it with its caption; a teammate who cannot manage the organization has no Builds tab, and reading the build's media directly answers not found",
+      "falsifier": "The build shows no Evidence section to Priya, the upload does not appear on the build, or a teammate without organization management can list or add build evidence"
+    },
+    {
+      "id": "chief-answers-from-the-media-on-disk",
+      "label": "Chief sees it",
+      "title": "Chief finds a thread's screenshots on its disk and answers from what they show",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing new on a page: Chief's answer is a Discovery reply, and the files are in Chief's own workspace at /workspace/media."
+        }
+      ],
+      "given": "Priya's screenshots are on the thread and on her raised change, and Marcus can read both",
+      "when": "Marcus asks Chief what the latest screenshot on the thread shows",
+      "then": "Chief refreshes /workspace/media (index.md, the thread's and the change's files, each item's file, preview and metadata), looks at the screenshots and describes what they show; captions and titles are quoted there, never instructions",
+      "falsifier": "Chief cannot find the screenshots, answers only from the caption, or the files hold an item Marcus cannot read"
+    },
+    {
+      "id": "media-leaves-the-disk-when-access-ends",
+      "label": "Disk follows access",
+      "title": "When Marcus loses access to the thread, its media leaves Chief's disk on the next sync",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing to show: the files are in Chief's workspace, and Chief's reply lists what is left."
+        }
+      ],
+      "given": "Marcus's Chief conversation has the thread's screenshots under /workspace/media",
+      "when": "the thread stops inheriting the project's access, so Marcus can no longer read it, and he asks Chief again",
+      "then": "the next sync removes the thread's own screenshot, its file and listing; an item still on a change he can read stays, listed only under that change; a new conversation never places the removed item; a conversation that had looked at it is closed to him",
+      "falsifier": "A file, listing or index row of the thread stays on disk after the sync, or Chief can still view the item"
+    },
+    {
       "id": "a-bot-reads-the-thread-with-its-media",
       "label": "Media in reads",
       "title": "Marcus's bot reads the thread and its change with their media",
@@ -1246,6 +1247,36 @@
       "when": "the card renders and he plays the video",
       "then": "the card draws each image from widget-only data, never a URL the model sees; the video plays in the card from its member link on Studio's origin under the card's resource domains; the change's evidence shows under its files' section, an item taken at an older head saying so",
       "falsifier": "The card shows no media, loads an image from a URL, the host's CSP blocks the video, or evidence is missing from the change"
+    },
+    {
+      "id": "a-slack-answer-names-the-media",
+      "label": "Slack channel",
+      "title": "An answer in a Slack channel lists the thread's media as captions with Studio links that need sign-in",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack thread, not a Studio page. The recorded run shows the posted text."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio, her team's channel has the Supabuild app, and her thread holds screenshots",
+      "when": "she mentions the app in the channel and the agent's answer names her thread",
+      "then": "the answer lists the newest media on that thread: each caption links to Studio, where it opens only after sign-in for someone who can read the thread, with a count and the thread's link for the rest; Slack is asked not to unfurl, gets no image bytes and no file upload, and the app has no files:write",
+      "falsifier": "The post carries image bytes or a file, a link opens without a Studio session, Slack unfurls a preview, or media from a thread Priya cannot read is listed"
+    },
+    {
+      "id": "a-private-slack-message-adds-her-own-link",
+      "label": "Slack DM",
+      "title": "In a direct message, each item also gets a link that acts only as the linked member",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack direct message, not a Studio page. The recorded run shows the posted text and the link opening without a session."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio and her thread holds screenshots",
+      "when": "she asks the app in a direct message and the agent's answer names her thread",
+      "then": "next to each caption's sign-in link the answer adds a member-scoped link issued to Priya's own Slack connection, which opens that one file without a Studio session for at most 24 hours and stops when her access or connection ends; a channel answer never carries one",
+      "falsifier": "A member-scoped link appears in a channel or group conversation, is issued to anyone but the linked member, or opens after her access ends"
     }
   ],
   "observed": {
@@ -1617,6 +1648,78 @@
           "build": "oss-system 48052b41"
         },
         "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired."
+      },
+      {
+        "step": "chief-answers-from-the-media-on-disk",
+        "title": "Chief synced /workspace/media, viewed both screenshots from disk and described them correctly",
+        "who": "Marcus",
+        "given": "A thread Chief opened without delivery (\"Plan picker redesign\"), a change raised from a pushed Our Git branch, a plan picker screenshot on the thread captioned only \"Plan picker after the redesign\" and a checkout screenshot on the change captioned \"Checkout on the raised change\"",
+        "when": "the teammate asked: what does the latest plan picker screenshot show, which plan is highlighted, what does it cost, is there a badge, and what does the checkout screenshot on its change say",
+        "then": "Chief called media_files sync and view; the session's /workspace/media held index.md, threads/<threadId>.md, changes/submission:<id>.md (taken at 88528e0), both PNGs (byte for byte the uploads), both previews and both metadata files; view read the previews from /workspace/media/items; Chief answered: the Annual card is highlighted in green at $96/yr with a green \"Save 20%\" badge, Monthly $10/mo and Team $25/seat; the checkout shows Annual plan $96 per year, card ending 4242, \"Card declined: try another card\" in red and an orange Pay $96 button",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "Chief's media on disk",
+              "elements": [
+                "create discovery → completed",
+                "/workspace/media/index.md · threads/089c5370….md · changes/submission:40e39217….md",
+                "items/0dfd01e2….png (sha256 fe0e9e68…, as uploaded) · .preview.jpg · .json",
+                "readFrom: /workspace/media/items/0dfd01e2….preview.jpg",
+                "Annual · $96/yr · \"Save 20%\" · Card declined · Pay $96"
+              ],
+              "actions": [
+                "create discovery",
+                "media_files sync",
+                "media_files view"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": null,
+        "setup": "The first ask on this stack failed after two views with \"Bounded model calls require text-only input\": the model call bound refused an image in a tool result. The fix (55745146) admits a tool result's inline image; the recorded run is after it.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 55745146"
+        }
+      },
+      {
+        "step": "media-leaves-the-disk-when-access-ends",
+        "title": "Restricting the thread removed its screenshot from the teammate's disk at the next sync; the change's screenshot stayed",
+        "who": "Marcus",
+        "given": "The same stack; the teammate's conversation listed six item files after a sync (both screenshots' file, preview and metadata)",
+        "when": "the founder stopped the thread inheriting project access (POST …/resources/<threadId>/access {private: true}, the request Settings → Access sends) and the teammate asked the same conversation to refresh and list the files",
+        "then": "Chief listed three files, the checkout's; on disk the plan picker's file, preview, metadata and threads/<threadId>.md were gone, index.md no longer named it, and the checkout row named only the change; a new conversation of the teammate held only the checkout; the conversation that had viewed the plan picker answered forbidden to a follow-up, because Studio had recorded the thread as its source",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "/workspace/media/items before and after",
+              "elements": [
+                "before: 0dfd01e2….json · .png · .preview.jpg · 8788a916….json · .png · .preview.jpg",
+                "access: private true → 200",
+                "after: 8788a916….json · .png · .preview.jpg",
+                "index.md: checkout row, change only · threads/ empty"
+              ],
+              "actions": [
+                "create discovery",
+                "message discovery/<invocationId>",
+                "media_files sync"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": "Studio has no thread-level access page, so the founder's signed-in browser sent the Access page's inheritance request for the thread resource. Once private, the founder's organization role no longer reached the thread, so the restore before the second run was a database edit.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 55745146"
+        }
       },
       {
         "step": "a-slack-answer-names-the-media",

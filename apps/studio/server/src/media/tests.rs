@@ -558,3 +558,5 @@ mod member_links;
 
 #[path = "chat_tests.rs"]
 mod chat;
+#[path = "layout_tests.rs"]
+mod layout_db;

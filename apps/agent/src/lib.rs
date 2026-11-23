@@ -44,6 +44,7 @@ pub mod coding;
 pub mod coding_auth;
 pub mod knowledge_files;
 mod lookups;
+pub mod media_files;
 pub mod minion;
 pub mod minion_owner;
 pub mod native_coding;

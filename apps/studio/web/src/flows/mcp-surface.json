@@ -10302,6 +10302,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D27": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief syncs the thread's and change's media into /workspace/media, views the screenshots from disk and answers from what they show.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "chief-answers-from-the-media-on-disk"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D28": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each sync asks Studio again; files of items the member can no longer read leave Chief's disk.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "media-leaves-the-disk-when-access-ends"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D31": {
         "moves": [
           {

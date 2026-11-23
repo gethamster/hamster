@@ -12,7 +12,7 @@
 //! Bytes live in the knowledge object store at `media/<org>/<project>/<id>` and
 //! `…/<id>-preview`; the record pins each exact `ObjectRef` version, and no key or version
 //! ever leaves Studio. A walkthrough item moved in from before media keeps its original at
-//! its old key (`threads/<thread>/screenshots/…`). Records live in `media` and `media_attachments` (migration 0174).
+//! its old key (`threads/<thread>/screenshots/…`). Records live in `media` and `media_attachments` (migration 0175).
 //!
 //! # Retention
 //!
@@ -52,6 +52,11 @@
 //!    media. It checks no member's access.
 //! 8. [`on_target`] lists a target's ready items with their attachment, for a member who can
 //!    read the target (otherwise `NotFound`); [`can_add`] says whether they may add more.
+//! 9. [`layout`] writes media as files on disk (section 5.3): `index.md`, item files and
+//!    metadata, and one Markdown file per thread, change and release, for the items every
+//!    viewer can see, within a byte budget. Chief's workspace syncs it into
+//!    `/workspace/media` through the `media.read` capability; [`layout::place`] gives a
+//!    whole placement with its bytes for a delivery sandbox (build step 10).
 //!
 //! Targets are written `thread:<id>`, `change:submission:<id>`,
 //! `change:github:<repository>:<number>` or `release:<64-hex build id>`
@@ -79,6 +84,7 @@
 mod access;
 mod composer;
 mod kind;
+pub(crate) mod layout;
 mod member_link;
 mod listing;
 mod read;
@@ -182,13 +188,33 @@ fn object_key(item: &Item) -> String {
     format!("media/{}/{}/{}", item.org, item.project, item.id)
 }
 
+const ITEM_COLUMNS: &str = "id,org_id,project_id,uploader_id,kind,media_type,size,sha256,width,height,caption,poster_id,state,created_at,ready_at,object,preview_object";
+
 /// The item's record, whatever its state, with no access check.
 pub(crate) async fn item(state: &AppState, id: Uuid) -> AppResult<Item> {
-    let row = sqlx::query("SELECT id,org_id,project_id,uploader_id,kind,media_type,size,sha256,width,height,caption,poster_id,state,created_at,ready_at,object,preview_object FROM media WHERE id=$1")
+    let row = sqlx::query(&format!("SELECT {ITEM_COLUMNS} FROM media WHERE id=$1"))
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
         .ok_or(AppError::NotFound)?;
+    from_row(&row)
+}
+
+/// The records of `ids` that exist, whatever their state, with no access check.
+pub(crate) async fn items(state: &AppState, ids: &[Uuid]) -> AppResult<Vec<Item>> {
+    sqlx::query(&format!(
+        "SELECT {ITEM_COLUMNS} FROM media WHERE id=ANY($1)"
+    ))
+    .bind(ids)
+    .fetch_all(&state.pool)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+fn from_row(row: &sqlx::postgres::PgRow) -> AppResult<Item> {
+    let id: Uuid = row.get("id");
     let object = |column: &str| -> AppResult<Option<ObjectRef>> {
         row.get::<Option<serde_json::Value>, _>(column)
             .map(serde_json::from_value)
@@ -198,7 +224,7 @@ pub(crate) async fn item(state: &AppState, id: Uuid) -> AppResult<Item> {
     let media_type = MediaType::parse(row.get("media_type"))
         .ok_or_else(|| anyhow::anyhow!("media {id} has an unknown media type"))?;
     Ok(Item {
-        id: row.get("id"),
+        id,
         org: row.get("org_id"),
         project: row.get("project_id"),
         uploader: row.get("uploader_id"),
