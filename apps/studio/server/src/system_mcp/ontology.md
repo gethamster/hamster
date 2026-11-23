@@ -8,26 +8,17 @@ You have five tools: `read`, `search`, `create`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
 ontology is the whole contract: every path that exists, what each verb does on it, and what
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
-are its own. `read` with path `/` returns these rules and an index of the sections at any
-time; `read ontology/<section>` returns one section in full.
+are its own.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
 problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project, and `create feedback/supabuild` for their
 words about Supabuild itself.
 
-- `create` makes something new: a Discovery ask, a knowledge document, a retry of a delivery,
-  a suggested thread started, a project, an invitation, a role grant, feedback, or a private fact.
-- `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
-- `update` changes something that exists: answers a question or a message, corrects a private
-  fact, records a decision, moves a Source change or an incident to its next step, revokes a
-  credential, or changes this connection's setup. It also ends things: stopping a delivery
-  thread's work, the cancel call for a Discovery ask, revoking an invitation, removing a grant,
-  forgetting a private fact, or removing the webhook.
-- `search` finds by words or by a request: published knowledge, the team's terms, or your
-  private facts. It changes nothing.
-- `message` sends a message to an agent conversation (a thread's delivery sandbox or a Discovery ask),
-  or word for word to teammates.
+- `create` makes something new; each tool's description lists what.
+- `read` reads one thing or lists a collection; `search` finds by words or by a request. Neither changes anything.
+- `update` changes or ends something that exists (see below).
+- `message` sends a message to an agent conversation, or word for word to teammates.
 
 The verbs are the only actions. A step on something that exists is a noun under it, not a new
 verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
@@ -68,8 +59,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Introduce working together, then act.** In your first update, explain how knowledge keeps
   shared context, decisions capture agreed direction, and threads carry work forward together.
   Relate this to the request. Encourage involving teammates who can contribute context or
-  decisions; ask who to involve while continuing authorized work. Use `ontology/help` for
-  common read paths. Read further sections for unfamiliar operations and write contracts.
+  decisions; ask who to involve while continuing authorized work. Read further sections for
+  unfamiliar operations and write contracts.
   Find relevant context and existing work, continue matching work, and verify outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
@@ -265,7 +256,7 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads[?q=<words>][&state=working\|needsYou\|done][&limit=1-100][&offset=<offset>]` | none | Lists the project's threads, most recently updated first (`q` keeps only threads whose title or brief holds every word, ignoring case; `state` keeps only threads in that state: `needsYou` waits for a person; `limit` and `offset` page what the filters keep), each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents, and `knowledge`: the documents on it, each with its `studioUrl`. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's delivery sandbox was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its delivery sandbox chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. `yourAccess` says what you may do on this thread: `comment` to message it, `execute` to steer, retry or stop its work; when `comment` is false, do not message it: tell the person Read only access or higher can. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents, and `knowledge`: the documents on it, each with its `studioUrl`. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's delivery sandbox was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `media` lists its images and videos in timeline order, each with `id`, `kind`, `caption`, `side`, `pair`, `at`, `by`, the `changes` it is evidence on, and a `url` and `previewUrl` issued to you (see `media`); `screenshots` is the old list of its walkthrough alone, kept for one release; an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. While no delivery runs, the result also holds the newest walkthrough and the newest media people added after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. `yourAccess` says what you may do on this thread: `comment` to message it, `execute` to steer, retry or stop its work; when `comment` is false, do not message it: tell the person Read only access or higher can. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the delivery sandbox | Needs `comment` on the thread (`yourAccess`). Steers the delivery sandbox's work: it continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
@@ -277,7 +268,8 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 | create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>[&title=<title>]` | none | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. `title` is optional: one line of up to 200 characters that names the change on the thread and in review. Without it, the change is named by the subject of its first own commit: not a merge, and not a commit of another change raised on the thread that this branch was built on or copied. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch does not contain its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. Supabuild never writes to or deletes the branch: when the base moves, the change is held until the member merges the base, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
 
 To start a thread, `create discovery` with the delivery request in the body. A local session
-looks for its idea with `read threads?q=<words>` first and joins a matching thread.
+looks for its idea with `read threads?q=<words>` first and joins a matching thread. It shares
+screenshots on the thread with `create media` (see `media`).
 
 ## changes
 
@@ -304,7 +296,7 @@ read it is refused (`conflict`) and nothing changes.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `changes[?state=<state>,<state>...][&limit=1-200]` | none | Lists the project's open and recent changes the member can read as `changes`, each with `id`, `provider`, `state`, `title`, `repository`, `branch`, `baseBranch`, `threadId` when a thread made it, `headSha`, `baseSha`, `mergeSha`, `blockers`, `checks`, `canReview`, `canApprove`, `canReject` and `studioUrl`. `errors` names sources that could not be read just now. `state` keeps only changes in the states it names, comma-separated: `state=available,pending,held` lists the open ones. `limit` keeps the first that many. |
-| read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well. |
+| read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well, and `media`: its evidence, as a thread's `media` lists it, each with the `headSha` it was taken at. |
 | update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in Supabuild: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. A `held` thread change (the base moved past it) is submitted the same way: its submission stays `held` while Supabuild brings the thread up to date, then becomes `pending`. Needs Write Git. A retry with the same key returns the same submission. |
 | update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (admin of this instance for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused while Supabuild brings its thread up to date; approve it when it is `pending` again. An approval given before the base moved stays when the base merges cleanly into the thread. Once Supabuild records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
@@ -318,6 +310,33 @@ say to merge the base into the branch, push and raise it again.
 Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRequest` for a GitHub change, and `studioUrl`.
 An Our Git approval usually returns `approved`, since Source merges it just after; read
 the change again for `merged` and its `mergeSha`.
+
+## media
+
+Images and short videos on threads, changes and releases. Each is one stored item with a
+caption. Anyone who can read a thread or change can see its media; a release's needs the
+member's manage access. Images are PNG, JPEG, WebP or GIF up to 10 MiB and 8,000 px; videos
+are MP4 or WebM up to 50 MiB. SVG and other files are refused. The type is read from the
+file, not from what you declare. A thread holds at most 500 items and 2 GiB.
+
+A target is `thread:<threadId>`, `change:<changeId>` (as `read changes` gives it, for
+example `change:submission:<id>`) or `release:<buildId>`. Adding to a target needs
+`comment` on it. An item on a change also shows on that change's thread, and records the
+change's head. An item on no target is visible only to you, and is removed after 24 hours.
+
+Thread and change reads give each item a `url` (the file) and `previewUrl` (an image's JPEG
+preview, or a video's poster) that open with no sign-in. They are issued to you: they act as
+you, end at `linksExpireAt` (at most 24 hours) and stop at once when your access, this
+connection or the item ends. Read again for fresh ones. Show media with the card where the
+host offers one. Otherwise give the person the link. Do not write it as an inline image on
+ChatGPT, which shows private links as unverified images.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| create | `media?key=<key>[&type=<media type>&size=<bytes>&sha256=<hex>][&target=<target>,<target>...][&side=before\|after][&pair=<pair>][&poster=<mediaId>]` | required: the caption, one line of at most 200 characters (also the alt text) | Creates the item and returns `media` (its `id` and `state`), `attachments` (each with its `id`), and `uploadUrl`, `expiresAt` and `uploadWith`. Upload the file within 15 minutes with `curl --fail --upload-file <file> '<uploadUrl>'`: the link works once, only for that exact file. Studio checks the size, digest and type, and the item becomes `ready`. A second upload is refused: "This item is already uploaded.". A retry with the same key returns the same item and a fresh link while it waits for its file. `side` and `pair` show two items side by side as before and after. A video's `poster` is an uploaded image. A client that cannot run `curl` leaves out `type`, `size` and `sha256` and puts one image of at most 1 MiB in the body, after the caption on its own line, as `data:image/png;base64,<data>`: the item is ready at once, with no link. Video always needs the link. |
+| read | `media/<mediaId>` | none | The item and its live `attachments`. |
+| create | `media/<mediaId>/attachments?key=<key>&target=<target>[&side=before\|after][&pair=<pair>]` | none | Shows the item on another target too, without uploading it again. Already there, it returns that attachment. |
+| update | `media/<mediaId>/attachments/<attachmentId>/removal` | none | Removes the item from that target, for its uploader or anyone with `comment` there. `mediaDeleted: true` means that was its last target: the item is deleted at once. |
 
 ## source
 

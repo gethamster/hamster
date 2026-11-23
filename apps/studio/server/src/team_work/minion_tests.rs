@@ -436,8 +436,9 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         user_id: outsider,
         session_id: Uuid::new_v4(),
     };
+    // A real PNG, padded after its end to `len` bytes, so each fill is another file.
     let png = |fill: u8, len: usize| {
-        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut bytes = crate::media::tests::png(64, 48);
         bytes.resize(len, fill);
         bytes
     };
@@ -512,6 +513,33 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         [(0, "s-1"), (1, "s-5"), (2, "s-6")],
         "in index order, the retake in place of the first item at 2"
     );
+    // Each item is a media item on the thread; the retake detached the item it replaced.
+    let placed: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.walkthrough_index,m.state FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.source='walkthrough' AND a.generation=$2 ORDER BY a.walkthrough_index,a.attached_at",
+    )
+    .bind(thread.to_string())
+    .bind(gen1.generation)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        placed,
+        [
+            (0, "ready".into()),
+            (1, "ready".into()),
+            (2, "deleted".into()),
+            (2, "ready".into())
+        ],
+        "the first item at 2 is deleted, the rest are ready"
+    );
+    let ids: Vec<Uuid> = shown["screenshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|shot| shot["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    for id in &ids {
+        crate::media::readable(&state, actor, *id).await?;
+    }
     let events = crate::workspace::events(
         axum::extract::State(state.clone()),
         owner,

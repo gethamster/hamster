@@ -16,6 +16,7 @@ pub mod intelligence;
 pub mod knowledge_files;
 mod log_redact;
 pub mod managed_releases;
+pub mod media;
 pub mod model_access;
 pub mod our_git_child;
 pub mod platform_telemetry;
@@ -221,6 +222,7 @@ pub fn router(state: AppState) -> Router {
         .merge(telemetry::router())
         .merge(alerts::router())
         .merge(knowledge_files::router())
+        .merge(media::router())
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::preview::router())

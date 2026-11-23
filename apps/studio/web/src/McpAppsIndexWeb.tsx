@@ -44,11 +44,40 @@ import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 import { ThreadArtifactList, WhoIsInvolved } from "./ThreadArtifactList";
 import { TimelineEventLine } from "./TimelineEventLine";
+import { MediaCard } from "./MediaCard";
+import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
 import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
+import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
+import { EvidenceView, type Listing } from "./EvidenceSection";
+import "./releases.css";
 
 const nothing = () => {};
+/** A flow's media have no stored file: each tile shows a drawn stand-in with its caption, so the card's layout is real. */
+const standIn = (name: string, video: boolean) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#e7ecf5"/><rect x="80" y="80" width="1120" height="560" rx="24" fill="#fff" stroke="#c4cddc" stroke-width="4"/>${video ? '<path d="M600 300v120l100-60z" fill="#7b879c"/>' : ""}<text x="640" y="${video ? 500 : 370}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="#4a5568">${name.replace(/[<>&"]/g, "")}</text></svg>`)}`;
+const drawn = (card: MediaCardModel): MediaCardModel => ({ ...card, rows: card.rows.map(row => row.map(tile => ({
+  ...tile, src: tile.kind === "video" ? tile.src : standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}),
+}))) });
+
+/** A stand-in screenshot for a flow's media item, drawn from its caption: no file is fetched. */
+function fixtureStill(caption: string, tone: "before" | "after" | null | undefined) {
+  const accent = tone === "before" ? "#9ca3af" : "#2563eb";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="#f8fafc"/><rect width="640" height="44" fill="#e2e8f0"/><rect x="24" y="72" width="280" height="20" rx="4" fill="#cbd5e1"/><rect x="24" y="108" width="592" height="140" rx="8" fill="#ffffff" stroke="#e2e8f0"/><rect x="48" y="132" width="220" height="14" rx="4" fill="#cbd5e1"/><rect x="48" y="160" width="360" height="14" rx="4" fill="#e2e8f0"/><rect x="48" y="196" width="140" height="32" rx="16" fill="${accent}"/><text x="24" y="300" font-family="sans-serif" font-size="18" fill="#475569">${caption.replace(/[<&>"]/g, "")}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/** A change review or a Releases build with its Evidence section as loaded; Add evidence uploads nothing here. */
+function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string; headSha?: string; listing: Listing; adding?: boolean; of: "change" | "build" }) {
+  const sides = new Map(listing.media.map(entry => [entry.media.id, entry.attachment.side]));
+  return <section className="release-detail" aria-label={title}>
+    <header className="release-detail-header"><div className="min-w-0"><h2>{title}</h2>
+      {headSha && <div className="release-metadata"><code title={headSha}>{headSha.slice(0, 12)}</code></div>}</div></header>
+    <EvidenceView key={`${of}:${headSha ?? ""}:${listing.media.length}:${adding ? 1 : 0}`} listing={listing} headSha={headSha} adding={adding} of={of} onAdd={async () => {}}
+      linksFor={media => { const still = fixtureStill(media.caption, sides.get(media.id)); return { src: still, still }; }} />
+  </section>;
+}
 /** Thread actions that do nothing: the thread page's rows are shown, never acted on. */
 const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, stopSurface: null, confirmingStop: false,
   requestStop: nothing, cancelStop: nothing, stop: async () => {}, decide: async () => {} };
@@ -74,18 +103,39 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const thread = data as ThreadDetail;
     const messages = shownMessages(thread, thread.messages ?? []);
     const placed = timelinePlacements(messages, timelineEvents(thread));
-    const at = (index: number) => placed.filter(entry => entry.index === index)
-      .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />);
+    const media = mediaCards(messages, thread.media, referencedMedia(messages));
+    const at = (index: number) => [
+      ...placed.filter(entry => entry.index === index)
+        .map(entry => <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} />),
+      ...media.filter(entry => entry.index === index).map(entry => <MediaCard key={entry.card.key} card={drawn(entry.card)} />),
+    ];
+    const own = (message: (typeof messages)[number]) => {
+      const card = messageMediaCard(message, thread.media);
+      return card ? <MediaCard card={drawn(card)} bare /> : undefined;
+    };
     return <>
       {messages.map((message, index) => <div key={message.id}>
         {at(index)}
-        <MessageBubble author={message.author}>{message.text}</MessageBubble>
+        <MessageBubble author={message.author} attachments={own(message)}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
       <ThreadArtifactList thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onStartDelivery={nothing} />
       <WhoIsInvolved thread={thread} />
     </>;
   },
+  /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`
+   * lists them, in index order, drawn with the MCP card fixtures' shared images (by position), since a fixture has no
+   * Studio session to fetch a thread's own. */
+  "thread-walkthrough": data => {
+    const { items } = data as { items: { caption: string; side?: "before" | "after" }[] };
+    const shown = items.flatMap((item, index) =>
+      walkthroughImage(index, item.caption, item.side, walkthroughFixture[index % walkthroughFixture.length].src) ?? []);
+    return <MediaCard card={walkthroughCard({ key: "fixture", rows: walkthroughRows(shown) })} />;
+  },
+  /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
+  "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
+  /** A Releases build's Evidence, added by hand. */
+  "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {
     const { admin, access } = data as { admin: AccessData; access: Access };

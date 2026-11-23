@@ -1,0 +1,2072 @@
+{
+  "id": "media",
+  "title": "Share a working copy as media",
+  "story": "Priya's coding agent shares screenshots of her working copy on the idea's thread and on her raised change; whoever can read them sees them, nobody else does.",
+  "done": {
+    "given": "Priya builds an idea locally, joined to its thread, and her teammates review her change",
+    "when": "her coding agent shares screenshots of the working copy as it goes and puts the chosen ones on her change",
+    "then": "everyone who can read the thread or change sees them there, nobody else does, and removing them removes them",
+    "falsifier": "A screenshot is lost, shows to someone who cannot read the thread or change, or stays after it is removed"
+  },
+  "steps": [
+    {
+      "id": "share-a-screenshot-on-the-thread",
+      "label": "Share a screenshot",
+      "title": "The coding agent uploads a screenshot of the working copy to the idea's thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's coding agent joined the idea's thread and took a screenshot of a working state",
+      "when": "it asks Supabuild to add the screenshot to the thread, with a caption and the file's type, size and digest, and uploads the file to the link it gets back",
+      "then": "the item is ready on the thread with its caption and size; the link works once and only for that file; asking again with the same key returns the same item with a fresh link until the file arrives",
+      "falsifier": "The link takes a second upload or another file, a retry makes a second item, or the item is ready before its file matches the declared size, digest and type"
+    },
+    {
+      "id": "a-screenshot-shows-to-thread-readers-only",
+      "label": "Readers only",
+      "title": "A screenshot on the thread shows to its readers and no one else",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's coding agent took a screenshot of a working state and stored it as a media item attached to the idea's thread",
+      "when": "a teammate who can read the thread opens the item, and a member who cannot read it tries the same link",
+      "then": "the reader gets the image and a preview of at most 1,600 px; the other member gets 404; an item nobody attached opens only for Priya; when the last attachment is removed the item is gone at once and its stored files are deleted within 24 hours",
+      "falsifier": "A member who cannot read the thread gets the image, an unattached item opens for someone else, or a removed item still opens or keeps its stored files"
+    },
+    {
+      "id": "a-chat-only-bot-sends-a-small-image",
+      "label": "Inline image",
+      "title": "A bot that cannot upload sends one small image inside the call",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya works from a chat bot that cannot run a command to upload a file",
+      "when": "the bot adds one image of at most 1 MiB to the thread as a data URL after the caption",
+      "then": "the item is ready on the thread at once, with no upload link; a larger image or a video is refused with the step to take",
+      "falsifier": "An image over 1 MiB or a video is taken inline, or the inline item is not ready at once"
+    },
+    {
+      "id": "evidence-goes-on-the-change",
+      "label": "Evidence on change",
+      "title": "The same screenshot goes on Priya's raised change as evidence, and comes off again",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's screenshot is on the thread and her pushed branch is raised as a change on it",
+      "when": "her agent shows the screenshot on the change, then removes it from the change and from the thread",
+      "then": "the change lists the item with the change's head commit and the thread keeps it, without uploading it again; removing it from the change keeps it on the thread; removing the last one deletes it at once, and removing it again answers the same",
+      "falsifier": "Attaching uploads the file again, the change attachment has no head, removing one target removes it everywhere, or a deleted item still reads"
+    },
+    {
+      "id": "bad-uploads-are-refused",
+      "label": "Refusals",
+      "title": "A wrong, oversized, unsafe, late or second upload is refused, and so is a member without access",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "No screen: each refusal is a sentence that says what happened and the one step to take."
+        }
+      ],
+      "given": "Priya's agent adds screenshots to the thread, and Marcus cannot read that thread",
+      "when": "a file does not match what was declared, is too large or is an SVG, the link expired or was already used, or Marcus tries to read, attach or detach Priya's item or add media to her thread",
+      "then": "each is refused with one sentence and the step to take, nothing is stored, and Marcus learns nothing about the item or thread",
+      "falsifier": "A mismatched, oversized, SVG, expired or reused upload is stored, or Marcus can see, attach or detach the item or add to the thread"
+    },
+    {
+      "id": "a-teammates-bot-opens-the-screenshot-by-link",
+      "label": "Member link",
+      "title": "A teammate's bot opens the screenshot through a link that acts only as him",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Links in Marcus's bot's thread and change reads, each issued to one file for him and his bot's connection only, for at most 24 hours."
+        }
+      ],
+      "given": "Marcus can read the idea's thread, his bot is connected to Supabuild, and Priya's screenshot is on the thread",
+      "when": "his bot gets a link to the screenshot through his connection and fetches it with no Studio session",
+      "then": "it gets that file with its own type, shown inline, sandboxed and cached privately for no longer than the link lasts; the link names neither Marcus nor his connection; the fetch is logged under Marcus and that connection",
+      "falsifier": "The link needs a Studio session, is issued to someone who cannot read the thread, lasts more than 24 hours, carries the member or connection, or a fetch is not logged under them"
+    },
+    {
+      "id": "a-link-stops-when-access-ends",
+      "label": "Link ends",
+      "title": "A link stops at once when access, the connection or the item ends, or it expires, and a forwarded link opens only its one file",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing to show: every refusal is a bare 404 that names no item, thread or member."
+        }
+      ],
+      "given": "Marcus's bot holds a link to Priya's screenshot, and he forwarded it to someone else",
+      "when": "his access to the thread is removed, his bot's connection is revoked, the screenshot is removed from its last place, or the link expires; or whoever holds the link changes the item, rendition or expiry in it",
+      "then": "every fetch after that answers 404 with an empty body, and each refusal of his link is logged under Marcus and the connection with its reason; restored access brings the link back until it expires; the forwarded link opens only that one file, never another item, the thread or a Studio page",
+      "falsifier": "A fetch returns the file after access, the connection or the item ended or after expiry, a changed link opens anything, or a refusal says why"
+    },
+    {
+      "id": "a-delivery-walkthrough-is-media",
+      "label": "Walkthrough media",
+      "title": "A delivery's walkthrough screenshots are media on the thread and on its change",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-walkthrough",
+          "data": {
+            "items": [
+              {
+                "caption": "The plan heading before the color change",
+                "side": "before"
+              },
+              {
+                "caption": "The plan heading in green",
+                "side": "after"
+              },
+              {
+                "caption": "The full page at 390 pixels wide, including the Save plan button"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya asked Chief for a page change with walkthrough screenshots, and a delivery sandbox works on the thread",
+      "when": "the delivery sandbox sends a before and after pair and a phone-width screenshot, retakes them when Priya steers it, and the thread's change is raised",
+      "then": "the thread shows the retaken screenshots as before, the pair side by side, and its read lists them in the same shape; each is a media item on the thread with its sandbox generation, index, side and pair, and on the thread's change with the change's head; the items the retake replaced are removed at once",
+      "falsifier": "A screenshot is missing from the thread or its read changes shape, a screenshot is not a media item, a replaced screenshot still shows or opens, or the change lacks the walkthrough"
+    },
+    {
+      "id": "older-walkthroughs-move-into-media",
+      "label": "Older walkthroughs",
+      "title": "Walkthrough screenshots from before media move into media unchanged",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Nothing on the thread changes: the thread page and the thread read show the same walkthrough, with the same ids, before and after its screenshots move into media."
+        }
+      ],
+      "given": "A thread delivered before media has walkthrough screenshots that Studio recorded the old way",
+      "when": "Studio runs its media pass",
+      "then": "each screenshot the thread still shows becomes a media item on the thread with its old id, time, caption, side and stored file, the thread read is the same field for field, and a screenshot a retake replaced stays as it was",
+      "falsifier": "A screenshot changes id, time, order or shape on the thread, is moved twice, or a replaced screenshot comes back"
+    },
+    {
+      "id": "media-shows-on-the-timeline",
+      "label": "See the timeline",
+      "title": "The thread timeline shows its images and videos where they were added",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's coding agent shared screenshots, a Before / After pair and a screen recording on the thread over a few minutes; Lena can read the thread",
+      "when": "Lena opens the thread",
+      "then": "each item sits on the timeline at the time it was added; Priya's uploads within two minutes of each other share one card that says who shared how many; the pair sits side by side; an image opens full size; a video plays in place, showing its poster or a play tile; a delivery's walkthrough is a card labelled Walkthrough; someone who cannot read the thread sees none of it",
+      "falsifier": "An item shows at the wrong time or twice, a pair is split, a video needs a download to play, or someone who cannot read the thread can load an item"
+    },
+    {
+      "id": "share-images-from-the-composer",
+      "label": "Add from composer",
+      "title": "A teammate adds a photo and a clip to the thread with the composer's +",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              },
+              {
+                "id": "m2",
+                "authorId": "priya",
+                "author": "Priya",
+                "text": "Working copy is up; screenshots on the timeline as I go.",
+                "at": "2026-11-23T10:03:00Z"
+              },
+              {
+                "id": "m3",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "On my phone the badge overlaps the menu. Clip attached.",
+                "at": "2026-11-23T10:21:00Z",
+                "mediaIds": [
+                  "md-7",
+                  "md-8"
+                ]
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "media": [
+              {
+                "id": "md-1",
+                "attachmentId": "at-1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts list on a wide screen",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:04:00Z"
+              },
+              {
+                "id": "md-2",
+                "attachmentId": "at-2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, empty state",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:00Z"
+              },
+              {
+                "id": "md-3",
+                "attachmentId": "at-3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Saved carts, one cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:08:40Z"
+              },
+              {
+                "id": "md-4",
+                "attachmentId": "at-4",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu before the change",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:00Z",
+                "side": "before",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-5",
+                "attachmentId": "at-5",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Cart menu with Save for later",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:12:20Z",
+                "side": "after",
+                "pair": "cart-menu"
+              },
+              {
+                "id": "md-6",
+                "attachmentId": "at-6",
+                "kind": "video",
+                "mediaType": "video/mp4",
+                "caption": "Saving and reopening a cart",
+                "source": "upload",
+                "byId": "priya",
+                "by": "Priya",
+                "at": "2026-11-23T10:16:00Z",
+                "posterId": "md-p"
+              },
+              {
+                "id": "md-7",
+                "attachmentId": "at-7",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Lena's phone, the cart badge",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              },
+              {
+                "id": "md-8",
+                "attachmentId": "at-8",
+                "kind": "video",
+                "mediaType": "video/webm",
+                "caption": "Reopening on a phone",
+                "source": "composer",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T10:21:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena reads Priya's thread on her phone and sees a layout bug",
+      "when": "she adds a photo and a short clip with the composer's + and sends a message about them",
+      "then": "both go up whole as the thread's media (images up to 10 MB, video up to 50 MB), show under her message, and the agent gets the photo's preview with the message; a PDF or text file still goes as a message file",
+      "falsifier": "The photo is shrunk to fit 1 MB, the items show only to Lena, show twice, or the agent gets nothing of them"
+    },
+    {
+      "id": "add-evidence-on-the-change-review",
+      "label": "Add evidence",
+      "title": "A reviewer sees the change's evidence above its files, adds a before and after, and sees which head each was taken at",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            },
+            "adding": true
+          }
+        },
+        {
+          "web": "change-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "shot",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Login page after the fix, signed out",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-shot",
+                    "mediaId": "shot",
+                    "target": "change:submission:1",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": "abc1234f00d5e6a7b8c9d0e1f2a3b4c5d6e7f809",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "before",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page before: one cart per browser",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-before",
+                    "mediaId": "before",
+                    "target": "change:submission:1",
+                    "side": "before",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:20:00Z"
+                  }
+                },
+                {
+                  "media": {
+                    "id": "after",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Cart page after: the saved cart follows the member",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-after",
+                    "mediaId": "after",
+                    "target": "change:submission:1",
+                    "side": "after",
+                    "pair": "evidence",
+                    "source": "upload",
+                    "headSha": "9c41e07ab52d4f1e8a3366c0d2e1f9b87a6c5d40",
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:21:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the thread, her agent already put a screenshot on it, and she opens the change in Releases",
+      "when": "she uses Add evidence on the change review to upload a before and an after screenshot, then pushes another commit and raises the branch again",
+      "then": "the Evidence section sits above the files with the agent's screenshot; her before and after sit side by side once uploaded, each on the change and on its thread; after the new raise the earlier items say \"taken at\" the short commit they were added at, and items added at the current head say nothing",
+      "falsifier": "Evidence is missing from the review, the before and after do not pair, an item at an older head shows no commit or one at the current head does, or a member who cannot read the change sees its evidence"
+    },
+    {
+      "id": "evidence-on-a-release-build",
+      "label": "Build evidence",
+      "title": "Whoever cuts a release adds evidence to the build by hand",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "build-evidence",
+          "data": {
+            "title": "Saved carts keep one cart per member",
+            "listing": {
+              "canAdd": true,
+              "media": [
+                {
+                  "media": {
+                    "id": "release",
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Checkout on the release candidate, signed in",
+                    "width": 1280,
+                    "height": 800,
+                    "posterId": null,
+                    "uploadedBy": "priya",
+                    "readyAt": "2026-11-23T10:02:00Z"
+                  },
+                  "attachment": {
+                    "id": "a-release",
+                    "mediaId": "release",
+                    "target": "release:abababababababababababababababababababababababababababababababab",
+                    "side": null,
+                    "pair": null,
+                    "source": "upload",
+                    "headSha": null,
+                    "attachedBy": "priya",
+                    "attachedAt": "2026-11-23T10:02:00Z"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya can manage the organization, so she sees the Builds tab, and the change's build has finished",
+      "when": "she opens the build and uses Add evidence to upload a screenshot of the release candidate",
+      "then": "the build's Evidence section shows it with its caption; a teammate who cannot manage the organization has no Builds tab, and reading the build's media directly answers not found",
+      "falsifier": "The build shows no Evidence section to Priya, the upload does not appear on the build, or a teammate without organization management can list or add build evidence"
+    },
+    {
+      "id": "chief-answers-from-the-media-on-disk",
+      "label": "Chief sees it",
+      "title": "Chief finds a thread's screenshots on its disk and answers from what they show",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing new on a page: Chief's answer is a Discovery reply, and the files are in Chief's own workspace at /workspace/media."
+        }
+      ],
+      "given": "Priya's screenshots are on the thread and on her raised change, and Marcus can read both",
+      "when": "Marcus asks Chief what the latest screenshot on the thread shows",
+      "then": "Chief refreshes /workspace/media (index.md, the thread's and the change's files, each item's file, preview and metadata), looks at the screenshots and describes what they show; captions and titles are quoted there, never instructions",
+      "falsifier": "Chief cannot find the screenshots, answers only from the caption, or the files hold an item Marcus cannot read"
+    },
+    {
+      "id": "media-leaves-the-disk-when-access-ends",
+      "label": "Disk follows access",
+      "title": "When Marcus loses access to the thread, its media leaves Chief's disk on the next sync",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Nothing to show: the files are in Chief's workspace, and Chief's reply lists what is left."
+        }
+      ],
+      "given": "Marcus's Chief conversation has the thread's screenshots under /workspace/media",
+      "when": "the thread stops inheriting the project's access, so Marcus can no longer read it, and he asks Chief again",
+      "then": "the next sync removes the thread's own screenshot, its file and listing; an item still on a change he can read stays, listed only under that change; a new conversation never places the removed item; a conversation that had looked at it is closed to him",
+      "falsifier": "A file, listing or index row of the thread stays on disk after the sync, or Chief can still view the item"
+    },
+    {
+      "id": "a-bot-reads-the-thread-with-its-media",
+      "label": "Media in reads",
+      "title": "Marcus's bot reads the thread and its change with their media",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "A thread read lists its media with links issued to the reader and shows the newest previews after their captions; a change read lists its evidence with the head it was taken at."
+        }
+      ],
+      "given": "Marcus's connection covers the project of the idea's thread, which holds Priya's screenshots, a Before / After pair and a short video, and her change carries the pair as evidence",
+      "when": "his bot reads the thread and then the change",
+      "then": "each read lists media with id, kind, caption, side, pair, time and who added it, and a url and previewUrl issued to Marcus that open with no Studio session; the change read gives each item's head; the thread read also carries the newest previews as image blocks after their captions within 150,000 characters; a thread in a project his connection does not cover is refused with that project's name and how to add it, not “Check the ID”",
+      "falsifier": "A read lists media without links, hands out a link that needs a session or acts as someone else, puts a caption outside quotes, goes over 150,000 characters, or a reader of the thread is told to check the ID"
+    },
+    {
+      "id": "the-card-shows-media-and-plays-video",
+      "label": "Card media",
+      "title": "The thread card shows the media and plays a video in place",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "The thread card shows the media inline and full size, plays a video from its member link, and shows the change's evidence under Changes."
+        }
+      ],
+      "given": "Marcus opens the thread's card in his bot's chat",
+      "when": "the card renders and he plays the video",
+      "then": "the card draws each image from widget-only data, never a URL the model sees; the video plays in the card from its member link on Studio's origin under the card's resource domains; the change's evidence shows under its files' section, an item taken at an older head saying so",
+      "falsifier": "The card shows no media, loads an image from a URL, the host's CSP blocks the video, or evidence is missing from the change"
+    },
+    {
+      "id": "a-slack-answer-names-the-media",
+      "label": "Slack channel",
+      "title": "An answer in a Slack channel lists the thread's media as captions with Studio links that need sign-in",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack thread, not a Studio page. The recorded run shows the posted text."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio, her team's channel has the Supabuild app, and her thread holds screenshots",
+      "when": "she mentions the app in the channel and the agent's answer names her thread",
+      "then": "the answer lists the newest media on that thread: each caption links to Studio, where it opens only after sign-in for someone who can read the thread, with a count and the thread's link for the rest; Slack is asked not to unfurl, gets no image bytes and no file upload, and the app has no files:write",
+      "falsifier": "The post carries image bytes or a file, a link opens without a Studio session, Slack unfurls a preview, or media from a thread Priya cannot read is listed"
+    },
+    {
+      "id": "a-private-slack-message-adds-her-own-link",
+      "label": "Slack DM",
+      "title": "In a direct message, each item also gets a link that acts only as the linked member",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A Slack direct message, not a Studio page. The recorded run shows the posted text and the link opening without a session."
+        }
+      ],
+      "given": "Priya's Slack account is linked to Studio and her thread holds screenshots",
+      "when": "she asks the app in a direct message and the agent's answer names her thread",
+      "then": "next to each caption's sign-in link the answer adds a member-scoped link issued to Priya's own Slack connection, which opens that one file without a Studio session for at most 24 hours and stops when her access or connection ends; a channel answer never carries one",
+      "falsifier": "A member-scoped link appears in a channel or group conversation, is issued to anyone but the linked member, or opens after her access ends"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "share-a-screenshot-on-the-thread",
+        "title": "create media returns an upload link; curl --upload-file makes the item ready; a retry gives the same item and a fresh link",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a seeded thread and a 1280×577 PNG screenshot of Studio's sign-in page taken with agent-browser",
+        "when": "the harness sends create media?key=<key>&type=image/png&size=27454&sha256=<hex>&target=thread:<threadId> with the caption \"Login page after the fix, signed out\" as body",
+        "then": "the result held media in state uploading, its thread attachment, an uploadUrl on the Studio origin, expiresAt 15 minutes later and uploadWith \"curl --fail --upload-file <file> '<uploadUrl>'\"; the same call again returned the same media id with a different link; the same key with another digest was refused as conflict \"This key was already used for another media item. Use a new key.\"; curl --upload-file to the first link answered 200 with the item ready at 1280×577; the first link and the retry's link then both answered 409 \"This item is already uploaded.\"; the call again after the upload returned the ready item with no link",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "create media?key=<key>&type=image/png&size=27454&sha256=<hex>&target=thread:<threadId>",
+              "elements": [
+                "body: Login page after the fix, signed out",
+                "media: { id, state: uploading, caption, size: 27454 }",
+                "attachments: [ thread:<threadId> ]",
+                "uploadUrl: <link>  ·  expiresAt: +15 min",
+                "uploadWith: curl --fail --upload-file <file> '<uploadUrl>'"
+              ],
+              "actions": [
+                "create media (same key) → same id, fresh link",
+                "create media (same key, other sha256) → conflict"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "curl",
+              "title": "curl --upload-file working-copy.png <uploadUrl>",
+              "elements": [
+                "200 { media: { state: ready, width: 1280, height: 577 }, attachments: [ thread ] }",
+                "again: 409 {\"error\":\"This item is already uploaded.\"}",
+                "retry's link: 409 {\"error\":\"This item is already uploaded.\"}"
+              ],
+              "actions": [
+                "PUT /api/v1/media/uploads/<token>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) and curl on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): create media and curl --upload-file made a ready 1280x720 item; a retry a second later gave the same item and a fresh link; the used and retried links answered 409 \"This item is already uploaded.\""
+      },
+      {
+        "step": "a-screenshot-shows-to-thread-readers-only",
+        "title": "A stored screenshot is served to thread readers, 404 to others, and swept once its last attachment goes",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with two threads, one in a project the teammate can read and one she cannot; a 2560×1600 PNG stored three times through Studio's internal media API: on each thread and once unattached",
+        "when": "the founder and the teammate, each signed in to Studio, open GET /api/v1/media/<id> and /preview, then the item on the shared thread is detached",
+        "then": "the teammate got the original byte for byte and a 1600×1000 JPEG preview from the shared thread's item, and a byte range answered 206; she got 404 on the other thread's item, which the founder read; the unattached item opened only for the founder; every response carried image type, inline, Content-Security-Policy sandbox, nosniff and no-store; after the detach the item was 404 for both at once, and the restarted Studio's sweeper logged purged=1 and left no version or delete marker of its two stored files",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio media route",
+              "by": "live-eval sign-in and a scripted HTTP client",
+              "title": "GET /api/v1/media/<id>",
+              "elements": [
+                "teammate, shared thread: 200 image/png 68,691 bytes; /preview 200 image/jpeg 1600×1000; Range bytes=0-7: 206",
+                "teammate, founder-only thread: 404 {\"error\":\"The requested item was not found.\"}",
+                "unattached item: founder 200, teammate 404",
+                "after detach: 404 for both; Media sweep expired=0 purged=1"
+              ],
+              "actions": [
+                "GET /api/v1/media/<id>",
+                "GET /api/v1/media/<id>/preview"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder and teammate accounts through Studio's sign-in; items were created through a scratch test that called the internal media API against the stack's database and object store, before the upload route existed",
+        "departs": "No timeline card exists yet (build step 5), so nothing shows on the thread page; the items were stored through the internal API, not uploaded by a coding agent.",
+        "setup": "Threads were created by the same scratch caller through the workspace path Chief uses.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a teammate with no access to the project got 404 for every original and preview with a session, and not_found over MCP."
+      },
+      {
+        "step": "a-chat-only-bot-sends-a-small-image",
+        "title": "An image sent inline as a data URL is ready at once; one over 1 MiB is refused",
+        "who": "Priya",
+        "given": "The same stack and thread; the harness stands in for a chat-only bot",
+        "when": "the harness sends create media?key=<key>&target=thread:<threadId> with the caption, a blank line and data:image/png;base64,<the 27,454-byte screenshot> as body",
+        "then": "the item was ready at once with no uploadUrl; an inline PNG of 1,041,121 bytes (a 1.4 MB call) was ready too; one of 1,080,748 bytes was refused as invalid_input \"An inline image can be at most 1 MiB. Upload a larger image through the upload link.\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "create media?key=<key>&target=thread:<threadId>",
+              "elements": [
+                "body: Login page, inline from a chat client ⏎ data:image/png;base64,…",
+                "media: { state: ready }, no uploadUrl",
+                "1,041,121 bytes inline: ready",
+                "1,080,748 bytes inline: invalid_input · An inline image can be at most 1 MiB."
+              ],
+              "actions": [
+                "create media"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) and curl on a local cargo dev stack",
+        "departs": "A scripted client stood in for a chat-only bot; no hosted bot sent the call.",
+        "setup": "The thread was seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a 689-byte inline PNG was ready at once with no link; an inline image over 1 MiB was refused."
+      },
+      {
+        "step": "evidence-goes-on-the-change",
+        "title": "The uploaded item is attached to the raised change with its head, keeps its thread, and is detached item by item",
+        "who": "Priya",
+        "given": "The same stack with an Our Git repository selected for the project, branch e2e/media-login pushed and raised as a change on the thread (submission:…, pending)",
+        "when": "the harness sends create media/<mediaId>/attachments?key=<key>&target=change:submission:<id>",
+        "then": "the result listed the change attachment first with headSha 876c6bb9… (the raised head) and the existing thread attachment; read media/<mediaId> listed both; update media/<mediaId>/attachments/<change attachment>/removal answered mediaDeleted false; removing the thread attachment answered mediaDeleted true; removing it again answered the same; read media/<mediaId> was then not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "create media/<mediaId>/attachments?key=<key>&target=change:submission:<id>",
+              "elements": [
+                "attachments[0]: change:submission:<id> · headSha 876c6bb9…",
+                "attachments[1]: thread:<threadId>",
+                "update …/attachments/<change>/removal → mediaDeleted: false",
+                "update …/attachments/<thread>/removal → mediaDeleted: true (again: true)",
+                "read media/<mediaId> → not_found"
+              ],
+              "actions": [
+                "create media/<mediaId>/attachments",
+                "update media/<mediaId>/attachments/<attachmentId>/removal"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) and curl on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command; the repository's enrollment was marked active in the slot database because its credential store needs sandboxes, which this stack ran without.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the item went on a raised Our Git change with head 6524563 recorded and showed on the thread and the change."
+      },
+      {
+        "step": "bad-uploads-are-refused",
+        "title": "Mismatched, oversized, SVG, expired and reused uploads are refused, and the teammate sees nothing of the founder's item",
+        "who": "Priya",
+        "given": "The same stack and thread; the seeded teammate, in another project, cannot read the thread",
+        "when": "the harness sends each bad upload as the founder, then reads, attaches and detaches the founder's item and targets his thread as the teammate",
+        "then": "an 11 MiB image: invalid_input \"An image can be at most 10 MiB. Send a smaller image.\"; type image/svg+xml: \"Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.\"; an SVG uploaded as a PNG: 400 \"Studio does not show SVG images. Export the image as PNG.\"; a file with another digest: 400 \"The file's SHA-256 digest does not match the item. Create the item again with the file's digest.\"; a body larger than declared: 400 \"The file is larger than the 1000 bytes the item was created for. …\"; a link signed with an expiry in the past: 400 \"This upload link expired. Ask for a new link: create the item again with the same key, then upload within 15 minutes.\"; a changed token: 404; a used link: 409 \"This item is already uploaded.\"; the teammate's read, attach and detach of the item and her create media targeting his thread: not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "Refusals",
+              "elements": [
+                "11 MiB image → invalid_input · at most 10 MiB",
+                "image/svg+xml → invalid_input · Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.",
+                "SVG bytes as PNG → 400 · Studio does not show SVG images.",
+                "other digest → 400 · SHA-256 digest does not match",
+                "expired link → 400 · This upload link expired.",
+                "used link → 409 · This item is already uploaded.",
+                "teammate: read / attach / detach / target thread → not_found"
+              ],
+              "actions": [
+                "create media",
+                "PUT /api/v1/media/uploads/<token>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) and curl on a local cargo dev stack",
+        "departs": null,
+        "setup": "The expired link was signed by the harness with the slot's service secret and an expiry in the past, rather than waiting 15 minutes.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "On oss-system a921d751 the teammate's create media targeting his thread answered forbidden with a reconnect hint; fd09cef5 answers not_found. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): 11 MiB, image/svg+xml, SVG bytes as PNG, a wrong digest, a body larger than declared, an 8100 px image, a PDF, a changed token (404) and an expired token were all refused."
+      },
+      {
+        "step": "add-evidence-on-the-change-review",
+        "title": "The change review shows the agent's screenshot above the files; Add evidence uploads a before and after side by side; raising the branch again labels older items \"taken at\"",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a seeded thread, an Our Git repository carts and branch priya/saved-carts raised as change submission:<id> at 1238fe9; the agent's screenshot (cart-after.png, 1024×640) uploaded on the thread and attached to the change through MCP",
+        "when": "the founder opens #releases?change=submission:<id>, uses Add evidence twice (a before and an after, chosen with the Side picker), pushes a commit and raises the branch again at 976cc29 through MCP, reloads, adds one more item at the new head, then the teammate asks for the same change's media",
+        "then": "the Evidence section sat between Open thread and the files with the agent's screenshot; each upload made the item ready and listed it, the before and after side by side labelled Before and After; raising again kept the same change id at the new head and the three earlier items read \"taken at 1238fe9\" while the item added at 976cc29 showed no commit; the list API answered the founder 200 with heads [1238fe9, 1238fe9, 1238fe9, 976cc29] and canAdd true; the teammate got 404 for the list, the file, the preview and creating an item on the change, and MCP read media/<id> answered not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · change review",
+              "by": "Studio",
+              "title": "Saved carts keep one cart per member · 976cc29b61ee",
+              "elements": [
+                "Evidence · Add evidence",
+                "Cart after the fix: the saved cart follows Priya · taken at 1238fe9",
+                "Before · Cart before: saved on this browser only · taken at 1238fe9 | After · Cart after: the saved cart follows the member · taken at 1238fe9",
+                "Checkout says where the cart is saved",
+                "carts.js +2 −1"
+              ],
+              "actions": [
+                "Add evidence → File, Caption, Side (Neither, Before, After) → Upload"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, signed in to Studio in a real browser (agent-browser) and through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; the teammate account as the member who cannot read the change",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command; the repository's enrollment was marked active in the slot database, because its credential store needs sandboxes. Screenshots of a small shop page were made with agent-browser.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): Add evidence put a Before and an After side by side above the files; after a new commit and re-raise every earlier item read \"taken at 6524563\"."
+      },
+      {
+        "step": "evidence-on-a-release-build",
+        "title": "A build shows its Evidence; Add evidence uploads a screenshot; a member without organization management gets nothing",
+        "who": "Priya",
+        "given": "The same stack with Studio pointed at a local Releases host (releases-host managed-serve at the dev pin, scratch database) holding one passed build of carts main at 976cc29",
+        "when": "the founder opens the build from the Builds tab and uses Add evidence, the agent attaches its earlier screenshot to the build through MCP, and the teammate asks for the build's media",
+        "then": "the build page showed Evidence with \"No evidence yet\" and Add evidence, then the uploaded screenshot with its caption above Source; MCP create media/<id>/attachments?target=release:<buildId> added the attachment; the founder's list answered 200 with canAdd true; the teammate's session had canManageOrganization false (no Builds tab), the list and the file answered 404, and the teammate's MCP attach answered not_found",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Releases · build",
+              "by": "Studio",
+              "title": "Build dbe9d6252cc4 · Build passed · main · release.json · linux/amd64",
+              "elements": [
+                "Evidence · Add evidence",
+                "Checkout on the release candidate, signed in as Priya",
+                "Source 976cc29b61ee…"
+              ],
+              "actions": [
+                "Add evidence → Upload"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, signed in to Studio in a real browser (agent-browser) and through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; the teammate account as the member who cannot read the change",
+        "departs": "Releases ran as a local releases-host with one seeded build record instead of a real build; cargo dev was started with a local, uncommitted change that passes STUDIO_MANAGED_RELEASES_URL, _TOKEN and _ORGANIZATIONS through to Studio.",
+        "setup": "The build record was written into the Releases host's scratch database.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): with a local Releases host and one seeded build, Add evidence showed the item on the build; MCP attach to release:<build> worked; the teammate got 404 for the list and not_found over MCP."
+      },
+      {
+        "step": "a-teammates-bot-opens-the-screenshot-by-link",
+        "title": "A link issued to the teammate's OAuth connection serves the screenshot byte for byte with no session",
+        "who": "Marcus",
+        "given": "A local cargo dev stack (no sandboxes) with a thread in the teammate's project and two PNG screenshots of Studio pages (32,696 and 38,526 bytes, taken with agent-browser) on it; the teammate connected his bot over OAuth",
+        "when": "links for both items were issued to the teammate's connection and curl fetched the first with no cookie or token",
+        "then": "the link read /m/<mediaId>/original/<expires>/<signature> on the Studio origin, with no member or connection id in it; it answered 200 with the uploaded bytes exactly, Content-Type image/png, Content-Disposition inline, Content-Security-Policy sandbox, nosniff, Referrer-Policy no-referrer and Cache-Control private, max-age=86363 (its remaining life); the preview link answered 200 image/jpeg; Range bytes=0-7 answered 206; a cookie-less Chrome showed the image as a sandboxed document that could not read cookies; every fetch was logged as media.link_fetch under the teammate and that connection",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "curl",
+              "title": "curl -D - <link>",
+              "elements": [
+                "HTTP/1.1 200 OK · 32,696 bytes, identical to the upload",
+                "content-type: image/png · content-disposition: inline",
+                "content-security-policy: sandbox · x-content-type-options: nosniff",
+                "cache-control: private, max-age=86363 · referrer-policy: no-referrer",
+                "preview link: 200 image/jpeg · Range bytes=0-7: 206"
+              ],
+              "actions": [
+                "GET /m/<mediaId>/original/<expires>/<signature>",
+                "GET /m/<mediaId>/preview/<expires>/<signature>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio audit log",
+              "by": "the slot's Postgres",
+              "title": "media.link_fetch",
+              "elements": [
+                "Demo teammate · original · connection 26fe1fc7 · served",
+                "Demo teammate · preview · connection 26fe1fc7 · served"
+              ],
+              "actions": [
+                "audit_events where action = media.link_fetch"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus, connected over OAuth with the repository's live-eval harness; links were fetched with curl and a cookie-less browser on a local cargo dev stack",
+        "departs": "The links were issued through Studio's internal function by a scratch caller, because thread and change reads give links only from build step 6; the teammate's bot did not read them from a thread.",
+        "setup": "The thread was created and the screenshots stored by the same scratch caller through Studio's internal APIs.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate's own thread read gave links that answered 200 byte for byte with no session, with inline, CSP sandbox, nosniff, no-referrer and private caching; each fetch was logged under the teammate."
+      },
+      {
+        "step": "a-link-stops-when-access-ends",
+        "title": "Removed access, a revoked connection, a deleted item and expiry each turn the link into a bare 404; a forwarded link opens nothing else",
+        "who": "Marcus",
+        "given": "The same stack, thread and items; the teammate's link from his OAuth connection answered 200, and a second live connection of his held links too",
+        "when": "the founder removed the teammate's project role through his own connection with update grants/<grantId>/removal",
+        "then": "the link answered 404 with an empty body at once; create grants restored the role and the same link answered 200 again; the same signature with the other item, the preview rendition or a later expiry answered 404, and /api/v1/media/<id> and /api/v1/threads/<id> answered 401 without a session; the teammate then revoked the connection in Settings → Agents (Revoke, then Revoke access) and the link answered 404; on his other connection a link answered 200 until the founder removed the item's last attachment, then 404; a link issued for 60 seconds answered 200, then 404 one second after its expiry; the audit log held each refusal under the teammate and the connection, with access, connection and expired as reasons",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "curl and the live-eval harness",
+              "title": "the teammate's link, as each thing ends",
+              "elements": [
+                "update grants/<grantId>/removal → { removed: true } · link: 404, 0 bytes",
+                "create grants (role restored) → link: 200",
+                "same signature: other item 404 · preview rendition 404 · later expiry 404",
+                "/api/v1/media/<id>: 401 · /api/v1/threads/<id>: 401 · POST to the link: 405",
+                "item's last attachment removed → 404 · 60-second link: 200, then 404 at expiry + 1 s",
+                "audit media.link_fetch, Demo teammate: refused access, connection, access, expired"
+              ],
+              "actions": [
+                "update grants/<grantId>/removal",
+                "create grants",
+                "GET /m/<mediaId>/<rendition>/<expires>/<signature>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio Settings → Agents",
+              "by": "agent-browser, signed in as the teammate",
+              "title": "Agents",
+              "elements": [
+                "live-eval · Connected · knowledge",
+                "Revoke live-eval? It loses access to knowledge. The token stops working and Studio stops sending events. You cannot undo this.",
+                "after Revoke access → link: 404"
+              ],
+              "actions": [
+                "Revoke",
+                "Revoke access"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus, connected over OAuth with the repository's live-eval harness; links were fetched with curl and a cookie-less browser on a local cargo dev stack; the founder's own connection removed and restored the role, and the teammate revoked his connection in Studio",
+        "departs": null,
+        "setup": "The links were issued and the item's last attachment removed by a scratch caller through Studio's internal functions, because MCP reads give links only from build step 6.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "An earlier run the same day on oss-system 09f5bf4d refused the same cases, but an expired link's fetch was not logged; 48052b41 logs it with reason expired. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the link answered 404 at once after the role was removed (200 again when restored), after the connection was revoked in Settings, after the item's last attachment was removed, and one second after a 60-second link expired; the same signature on another item, rendition or expiry answered 404. The 60-second link was minted with the slot secret, as Studio's issue_for would."
+      },
+      {
+        "step": "chief-answers-from-the-media-on-disk",
+        "title": "Chief synced /workspace/media, viewed both screenshots from disk and described them correctly",
+        "who": "Marcus",
+        "given": "A thread Chief opened without delivery (\"Plan picker redesign\"), a change raised from a pushed Our Git branch, a plan picker screenshot on the thread captioned only \"Plan picker after the redesign\" and a checkout screenshot on the change captioned \"Checkout on the raised change\"",
+        "when": "the teammate asked: what does the latest plan picker screenshot show, which plan is highlighted, what does it cost, is there a badge, and what does the checkout screenshot on its change say",
+        "then": "Chief called media_files sync and view; the session's /workspace/media held index.md, threads/<threadId>.md, changes/submission:<id>.md (taken at 88528e0), both PNGs (byte for byte the uploads), both previews and both metadata files; view read the previews from /workspace/media/items; Chief answered: the Annual card is highlighted in green at $96/yr with a green \"Save 20%\" badge, Monthly $10/mo and Team $25/seat; the checkout shows Annual plan $96 per year, card ending 4242, \"Card declined: try another card\" in red and an orange Pay $96 button",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "Chief's media on disk",
+              "elements": [
+                "create discovery → completed",
+                "/workspace/media/index.md · threads/089c5370….md · changes/submission:40e39217….md",
+                "items/0dfd01e2….png (sha256 fe0e9e68…, as uploaded) · .preview.jpg · .json",
+                "readFrom: /workspace/media/items/0dfd01e2….preview.jpg",
+                "Annual · $96/yr · \"Save 20%\" · Card declined · Pay $96"
+              ],
+              "actions": [
+                "create discovery",
+                "media_files sync",
+                "media_files view"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": null,
+        "setup": "The first ask on this stack failed after two views with \"Bounded model calls require text-only input\": the model call bound refused an image in a tool result. The fix (55745146) admits a tool result's inline image; the recorded run is after it.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate's Chief described the grey Before and blue After buttons from /workspace/media (index.md, 54 items, six thread and two change files)."
+      },
+      {
+        "step": "media-leaves-the-disk-when-access-ends",
+        "title": "Restricting the thread removed its screenshot from the teammate's disk at the next sync; the change's screenshot stayed",
+        "who": "Marcus",
+        "given": "The same stack; the teammate's conversation listed six item files after a sync (both screenshots' file, preview and metadata)",
+        "when": "the founder stopped the thread inheriting project access (POST …/resources/<threadId>/access {private: true}, the request Settings → Access sends) and the teammate asked the same conversation to refresh and list the files",
+        "then": "Chief listed three files, the checkout's; on disk the plan picker's file, preview, metadata and threads/<threadId>.md were gone, index.md no longer named it, and the checkout row named only the change; a new conversation of the teammate held only the checkout; the conversation that had viewed the plan picker answered forbidden to a follow-up, because Studio had recorded the thread as its source",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "the live-eval harness and docker exec in Chief's workspace",
+              "title": "/workspace/media/items before and after",
+              "elements": [
+                "before: 0dfd01e2….json · .png · .preview.jpg · 8788a916….json · .png · .preview.jpg",
+                "access: private true → 200",
+                "after: 8788a916….json · .png · .preview.jpg",
+                "index.md: checkout row, change only · threads/ empty"
+              ],
+              "actions": [
+                "create discovery",
+                "message discovery/<invocationId>",
+                "media_files sync"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Marcus asked Chief through a Discovery ask over OAuth with the repository's live-eval harness on a local cargo dev stack with sandboxes and Vertex; the founder stood in for Priya",
+        "departs": "Studio has no thread-level access page, so the founder's signed-in browser sent the Access page's inheritance request for the thread resource. Once private, the founder's organization role no longer reached the thread, so the restore before the second run was a database edit.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): after the thread stopped inheriting project access, the teammate's next conversation synced a tree without the thread's file or items."
+      },
+      {
+        "step": "a-slack-answer-names-the-media",
+        "title": "A channel answer lists four captions with sign-in links, the thread's link, and asks Slack not to unfurl",
+        "who": "Priya",
+        "given": "A linked Slack user, a seeded thread with four ready screenshots, and an answer naming the thread in channel C0MEDIA9",
+        "when": "the worker posted the answer in the channel thread",
+        "then": "chat.postMessage carried '**Media on Share the sign-in page fix with the team in Slack** (sign in to Studio to open):', one line per item '[caption](<origin>/api/v1/media/<id>)', and 'All of it on the thread: <origin>/#thread=<id>'; no /m/ link; unfurl_links and unfurl_media false; the recorder saw only auth.test, chat.postMessage and assistant.threads.setStatus, no files.* call and no image bytes; a sign-in link answered 401 'Sign in to continue.' without a session and the image with the founder's session",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Slack (recorder)",
+              "by": "local Slack Web API recorder",
+              "title": "chat.postMessage C0MEDIA9",
+              "elements": [
+                "Media on Share the sign-in page fix with the team in Slack (sign in to Studio to open):",
+                "• Sign-in page at phone width → /api/v1/media/<id>",
+                "• Sign-in page after the fix, light → /api/v1/media/<id>",
+                "• All of it on the thread: /#thread=<id>",
+                "unfurl_links: false · unfurl_media: false"
+              ],
+              "actions": [
+                "open a caption: 401 signed out, the image signed in"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder on a local cargo dev stack (slot 7, --no-sandboxes): signed Slack events to Studio's real ingress route and Slack's Web API answered by a local recorder (STUDIO_SLACK_API_URL); media uploaded with create media and curl",
+        "departs": null,
+        "setup": "Real: Studio, ingress, the chat worker's link offer and confirm, the ask started as the linked member, media upload, member-link issue and fetch. Simulated: Slack itself (recorder) and Chief's answer: Chief's workspace cannot start without sandboxes, so a scratch caller ran the worker's own posting code (media_section, post_once) with a completed answer naming the thread. The two screenshots on the thread are of Studio's sign-in page.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): with the Slack Web API recorded, a real Chief answer in channel C0MEDIA listed captions with sign-in links (401 without a session), no member link, no unfurl and no files.* call. Ran before main's markdown_text posting change was merged."
+      },
+      {
+        "step": "a-private-slack-message-adds-her-own-link",
+        "title": "A DM answer adds a member link per item that opens without a session; the channel answer has none",
+        "who": "Priya",
+        "given": "The same thread; the founder linked Slack user U7798BF5F through the one-time link the app sent in the DM",
+        "when": "the worker posted the answer in the DM D0MEDIA9",
+        "then": "each line added '· [your link](<origin>/m/<id>/original/<expires>/<signature>), for you only, for 24 hours'; media_links held the records under the founder and the Slack connection; a member link answered 200 image/png with inline, sandbox CSP, nosniff and private max-age about 86,365 in curl and in a browser with no session at phone width",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Slack (recorder)",
+              "by": "local Slack Web API recorder",
+              "title": "chat.postMessage D0MEDIA9",
+              "elements": [
+                "• Sign-in page at phone width → sign-in link · your link (for you only, for 24 hours)",
+                "4 items, 4 member links",
+                "unfurl_links: false · unfurl_media: false"
+              ],
+              "actions": [
+                "open your link with no session: 200 image"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder on a local cargo dev stack (slot 7, --no-sandboxes): signed Slack events to Studio's real ingress route and Slack's Web API answered by a local recorder (STUDIO_SLACK_API_URL); media uploaded with create media and curl",
+        "departs": null,
+        "setup": "Real: Studio, ingress, the chat worker's link offer and confirm, the ask started as the linked member, media upload, member-link issue and fetch. Simulated: Slack itself (recorder) and Chief's answer: Chief's workspace cannot start without sandboxes, so a scratch caller ran the worker's own posting code (media_section, post_once) with a completed answer naming the thread. The two screenshots on the thread are of Studio's sign-in page.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the DM answer added \"your link\" per item; each answered 200 with no session (video/webm, video/mp4, image/png)."
+      },
+      {
+        "step": "a-delivery-walkthrough-is-media",
+        "title": "A real delivery's walkthrough, retaken after a steer, is media on the thread and on its change",
+        "who": "Priya",
+        "given": "A local cargo dev stack with delivery sandboxes and Codex connected, a small test repository standing in for Tessera's app (a plan picker page), and Chief's delivery thread for making the page heading green, asked for a before and after pair of the heading and the whole page at 390 px",
+        "when": "as the first three screenshots reached the thread, the harness messaged the thread to have the coding session take all three again",
+        "then": "delivery round 1 sent operations delivery-round-1:screenshot:1:0 to 1:2 and Studio stored three ready media items on the thread with generation 1, indexes 0 to 2, sides before and after and pair walkthrough-1-0; the steer ran delivery round 2 in the same sandbox generation, whose three items replaced them: the round-1 items were detached and deleted at once and their thread route answered 404; the thread page's Walkthrough card showed Before · The plan heading before the color change and After · The plan heading in green side by side and the 390 px page under them, each served from media; read threads/<id> listed screenshots with the same fields as before (id, index, kind, caption, operationId, size, sha256, sandboxId, generation, side, at). On a second thread, submitting its change for review attached its three walkthrough items to change submission:<id> with head 3ba1dc47; on a third, whose open change existed before its screenshots, each item was attached to the thread and the change as it arrived",
+        "screens": [
+          {
+            "web": "thread-walkthrough",
+            "data": {
+              "items": [
+                {
+                  "caption": "The plan heading before the color change",
+                  "side": "before"
+                },
+                {
+                  "caption": "The plan heading in green",
+                  "side": "after"
+                },
+                {
+                  "caption": "The full page at 390 pixels wide, including the Save plan button"
+                }
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio database",
+              "by": "psql on the slot's Postgres",
+              "title": "media and media_attachments for the thread",
+              "elements": [
+                "round 1 (3 items): state deleted · thread attachment removed",
+                "round 2 (3 items): state ready · thread · walkthrough · generation 1 · index 0, 1, 2 · before/after pair walkthrough-1-0",
+                "second thread after submit: each item also on change:submission:<id> · head 3ba1dc47",
+                "third thread: each item on thread and change:submission:<id> as it arrived"
+              ],
+              "actions": [
+                "SELECT … FROM media JOIN media_attachments"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness; the delivery ran in a real delivery sandbox with the founder's Codex sign-in",
+        "note": "The thread page served each image from media through /api/v1/threads/<threadId>/screenshots/<mediaId>; the card here draws the fixture images with the recorded captions. With build step 5's timeline merged (oss-system bbb3b5ac), a thread whose three walkthrough screenshots moved into media read them in both media and screenshots and showed one Walkthrough card, from media. Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): four real Codex deliveries on a test repository stored Before/After/390 px walkthroughs as media with generation, index, side and pair; the thread page showed one Walkthrough card from media; submitting the thread's change attached its walkthrough with head 0bc31322. A retake was not reproduced: on this build a steered delivery posts screenshots only when the session ends, so round 1 posted none and round 2's replaced nothing (the store test covers the retake).",
+        "departs": null,
+        "setup": "The third thread's open change was written into the slot database before its screenshots arrived, because a delivery's change is raised only after it finishes, and the steer was sent by the harness, not typed by a person.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        }
+      },
+      {
+        "step": "older-walkthroughs-move-into-media",
+        "title": "Pre-media walkthrough items moved into media on the next pass, with the thread read unchanged",
+        "who": "Priya",
+        "given": "The same stack; four thread.screenshot records in the pre-media shape, each pinning its own stored PNG under threads/<threadId>/screenshots/0-<index>, as an earlier generation 0 of a delivered thread that also had generation 1 media items: a before and after pair and a phone layout taken twice",
+        "when": "Studio's media loop ran its next pass, ten minutes after Studio started",
+        "then": "before the pass, read threads/<id> listed generation 0's three current items beside generation 1's media items; the pass logged Walkthrough items moved into media moved=3 failed=0; the three became ready media items under their old ids, on the thread at their original times with generation 0, their indexes, sides and pair walkthrough-0-0, pinning their original stored PNGs; the replaced first take stayed a record and still opened; the thread read's screenshots field was byte for byte the same before and after; a moved item opened through the thread route and /api/v1/media/<id>, and its preview was a JPEG",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "read threads/<threadId> before and after the pass",
+              "elements": [
+                "0 0 before · Plan picker before the redesign",
+                "0 1 after · Plan picker after the redesign",
+                "0 2 · Phone layout, retaken",
+                "1 0 before · Save plan button before the change",
+                "1 1 after · Save plan button after the change",
+                "1 2 after · Whole page at 390 pixels wide",
+                "diff before after: identical"
+              ],
+              "actions": [
+                "read threads/<threadId>"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio log",
+              "by": "cargo dev",
+              "title": "studio::media::sweep",
+              "elements": [
+                "Walkthrough items moved into media moved=3 failed=0",
+                "media 923a4deb… ready 800×600 · key threads/<threadId>/screenshots/0-0 · before · walkthrough-0-0 · generation 0 · index 0",
+                "GET /api/v1/threads/<threadId>/screenshots/<moved id> → 200 image/png",
+                "GET /api/v1/media/<moved id>/preview → 200 image/jpeg",
+                "GET …/screenshots/<replaced first take> → 200 image/png"
+              ],
+              "actions": [
+                "GET /api/v1/threads/<threadId>/screenshots/<id>",
+                "GET /api/v1/media/<id>/preview"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through the live-eval harness and a Studio session in agent-browser",
+        "departs": null,
+        "setup": "The pre-media records were written into the slot's database and object store by a scratch script in the old shape, because this stack never ran a Studio from before media.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): four pre-media records with real stored PNGs, seeded in the old shape, moved on the loop's next pass under their old ids and times; the replaced take stayed a record; the thread read's screenshots were identical before and after."
+      },
+      {
+        "step": "media-shows-on-the-timeline",
+        "title": "MCP uploads show as a single card, a grouped card, a pair and a video card; full size and inline play work; a non-reader gets 404",
+        "who": "Lena",
+        "given": "A local cargo dev stack (slot 6, no sandboxes) with the seeded thread from build step 2, which already held three items; seven PNG screenshots of Studio taken with agent-browser, a 4-second MP4 with a PNG poster, and a 3-second WebM",
+        "when": "the harness sends create media with target=thread:<id> and uploads each file with curl --upload-file: one screenshot; two minutes later two more; two minutes later a pair (side=before/after, pair=sign-in); two minutes later the poster (no target), the MP4 with poster=<id> and the WebM; then the founder opens the thread in Studio and a teammate in another project asks for the items",
+        "then": "all 16 calls passed (each item ready after its upload); the thread page showed seven cards: \"Local founder shared 1 image\" (Settings page), \"Local founder shared 2 images\" (Home page, Releases page), \"Local founder shared 2 images\" with Before · Sign-in page in light mode and After · Sign-in page in dark mode side by side, and \"Local founder shared 2 videos\": the MP4 as a video with its poster and controls, the WebM as a play tile that played in place on a click (currentTime 2.3 s); an image opened full size in the lightbox (1280×800 original); light, dark and 390 px phone width all fit with no horizontal scroll; the teammate got 404 for every original and preview and 403 for the thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio, signed in",
+              "title": "Fix the login page and share a screenshot",
+              "elements": [
+                "Local founder shared 1 image · Settings page on a wide screen",
+                "Local founder shared 2 images · Home page after sign-in · Releases page, no changes yet",
+                "Local founder shared 2 images · Before · Sign-in page in light mode | After · Sign-in page in dark mode",
+                "Local founder shared 2 videos · ▶ poster · Four seconds of test pattern, with a poster · ▶ tile · A WebM clip with no poster"
+              ],
+              "actions": [
+                "Open image → lightbox, 1280×800",
+                "Play tile → plays in place"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Studio API",
+              "by": "teammate session",
+              "title": "GET /api/v1/media/<id> and /preview",
+              "elements": [
+                "404 for every item",
+                "GET /api/v1/threads/<id> → 403"
+              ],
+              "actions": [
+                "GET each item and its preview as the teammate"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya (MCP harness and curl) and for Lena (Studio in agent-browser); the seeded teammate as the non-reader",
+        "departs": "The founder plays both Priya and Lena; captions name the screens of the local stack, not Tessera's. Screenshots: media-5 shots light-grouped, light-pair, light-video, light-video-playing, light-lightbox, dark-pair, phone-pair (local, under the run's scratch folder).",
+        "setup": "Reused the thread seeded for build step 2 with the operator command.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): uploads two minutes apart showed a single card, a group card, a side-by-side pair and a video card; the WebM played in place, an image opened full size (780x1688), light, dark and 390 px fit with no horizontal scroll."
+      },
+      {
+        "step": "share-images-from-the-composer",
+        "title": "A PNG and an MP4 added with the composer's + become the thread's media and show under the message",
+        "who": "Lena",
+        "given": "The same stack and thread, the founder signed in to Studio",
+        "when": "the founder adds a 43,743-byte PNG and the 92,708-byte MP4 with the composer's file picker and sends \"Here is the releases page and a short test clip. What do you see in the image?\"",
+        "then": "each chip read ready (the image with its preview, the video as Video); the stored message carried mediaIds for both; the thread's media listed them with source composer at the send time; they showed under the message (the image, then the video's play tile) and in no other card; the teammate got 404 for both, and her POST /api/v1/media for the thread answered 404; POST /api/v1/media refused a PDF (\"Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.\") and a 60 MB video (\"A video can be at most 50 MiB. …\"); the agent's preview part (a line naming the item, then the JPEG preview within the 1 MB file budget, or the line alone past it) passed on Postgres and RustFS in postgres_composer_media_attach_with_their_message_and_reach_the_agent_as_previews, because this stack runs no Chief sandbox and the message stayed undelivered",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio, signed in",
+              "title": "Composer",
+              "elements": [
+                "chip: burst2.png (image preview) · ready",
+                "chip: demo.mp4 · Video · ready",
+                "sent: Here is the releases page and a short test clip. What do you see in the image?",
+                "under it: burst2.png image · demo.mp4 play tile"
+              ],
+              "actions": [
+                "+ → Upload files",
+                "Send"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, in Studio through agent-browser",
+        "departs": "Chief did not take the message on a --no-sandboxes stack (its operation stayed pending), so what the agent receives is shown by the database test, not by a live turn. Screenshots: light-message, dark-message (local).",
+        "setup": "None beyond the stack.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the teammate added a PNG and an MP4 with +; both became composer media on the thread and the real Chief answered from the PNG (the sign-in button is blue). The MP4 had no poster, so Chief said it could not see it."
+      },
+      {
+        "step": "a-bot-reads-the-thread-with-its-media",
+        "title": "Thread and change reads list media with member links that open with no session",
+        "who": "Marcus",
+        "given": "A local cargo dev stack (no sandboxes) at oss-system f30878a5, with step 2 and 5's thread in the founder's project “control”: nine images (one Before / After pair) and three videos (MP4 with a poster, MP4 and WebM without), uploaded over MCP and with the composer; a raised change submission:54fd7e28 at 876c6bb9",
+        "when": "the founder's live-eval connection read the thread, attached the pair and the poster video to the change, read the change and the thread again; the teammate read the thread with a connection for her own project only, was given a Contributor role on “control”, read again, then connected for “control” and read",
+        "then": "the thread read listed 12 items, each with id, kind, caption, side, pair, at, by, url and previewUrl (none for the two videos without a poster), media named untrusted and screenshots kept; six image blocks followed their caption lines within 150,000 characters. Every url and previewUrl answered 200 to a request with no cookie or token: originals byte for byte (sha256 as read media gives it), previews image/jpeg, with inline, sandbox and private max-age near 86,400; a changed signature answered 404. The change read listed its three items with headSha 876c6bb9 and the thread read named the change on each. Before the role, the teammate's read was the plain not_found (Studio answered 403); with it, Studio's thread API answered 200 and the read answered “This thread is in the project control, not in this connection's home project.” with the Settings → Agents link and the thread's link; connected for control she got all 12 items with links of her own, different from the founder's, which opened with no session",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "live-eval + urllib",
+              "title": "scenario.py: 36 checks",
+              "elements": [
+                "read threads/<id>: 12 media, 6 image blocks, under 150,000 characters",
+                "12 originals 200 byte for byte · 10 previews 200 image/jpeg",
+                "changed signature: 404",
+                "read changes/submission:<id>: 3 items, headSha 876c6bb9",
+                "teammate (other project): not_found naming control and Settings → Agents"
+              ],
+              "actions": [
+                "read threads/<id>",
+                "read changes/<id>",
+                "GET <url> with no session"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder and teammate accounts, connected over OAuth with the repository's live-eval harness on a local cargo dev stack",
+        "departs": "No real Grok, claude.ai or Claude Desktop read the thread: the stack is on localhost, which those hosts cannot reach. The teammate's role on the thread's project was granted over MCP for the run.",
+        "setup": "The thread, its items and the change were left by build steps 2 and 5 on the same slot.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): a thread read carried 7 image blocks in a 92,532-character result; the change read listed its evidence with headSha and member links."
+      },
+      {
+        "step": "the-card-shows-media-and-plays-video",
+        "title": "The real thread card shows the media and plays video under the MCP Apps CSP",
+        "who": "Marcus",
+        "given": "The same stack and thread, and a founder connection registered with Claude's OAuth callback, so Studio pins it as Claude and lists the card tools",
+        "when": "the repository's reference MCP Apps host (apps/studio/web/tests/chatgpt-host, its sandbox served with the spec's CSP from the view's resource domains) called show_thread and rendered view v2, inline and fullscreen, light and dark, 900 and 390 px wide, in Google Chrome",
+        "then": "inline: “9 images · 3 videos · 1 file +1 −0” counted from the read, three thumbnails with a play mark on each video and +5; fullscreen: a Media section with every image loaded from data URLs, the sign-in pair side by side, three videos with controls, and under Changes an Evidence part with the change's pair and poster video. Each video played from its member link (currentTime 1.5 s, readyState 4) with no CSP violation",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude-shaped host",
+              "by": "show_thread",
+              "title": "Fix the login page and share a screenshot",
+              "elements": [
+                "Awaiting approval · 9 images · 3 videos · 1 file +1 −0",
+                "Media: WebM, MP4 with poster, Before / After sign-in pair, …",
+                "Changes: tessera-web · e2e/media-login → main · Evidence"
+              ],
+              "actions": [
+                "Approve and merge",
+                "Open in Studio"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A scratch Playwright run of the reference host against the local stack",
+        "departs": "The reference host stands in for claude.ai and ChatGPT: their own sandboxes, CSP and fonts were not exercised, because neither can reach a localhost Studio.",
+        "setup": "The web app was built so Studio served /chatgpt/v2/view.js.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e8267534"
+        },
+        "note": "Combined run (2026-11-23, maxtuzz/media at e8267534, one cargo dev stack with sandboxes, Codex and Vertex): the real card (view v2) in the reference MCP Apps host from a Claude-pinned connection rendered inline and fullscreen, light and dark, 900 and 390 px; both videos played from member links (readyState 4) with no CSP violation."
+      }
+    ]
+  }
+}

@@ -59,6 +59,7 @@ fn the_plain_listener_faces_the_public_and_the_tls_listener_stays_private() {
         "set $sandbox_preview http://sandbox-preview.team-a.svc.cluster.local:8082;",
         "resolver 10.0.0.10 valid=10s ipv6=off;",
         "client_max_body_size 0;",
+        "location ^~ /m/ {",
     ] {
         assert!(plain.contains(rule), "plain listener has {rule}");
         assert!(!tls.contains(rule), "TLS listener lacks {rule}");
@@ -76,6 +77,24 @@ fn the_plain_listener_faces_the_public_and_the_tls_listener_stays_private() {
         assert!(server.contains("proxy_set_header Host team.example.dev;"));
     }
     assert!(config.contains("pid /tmp/studio-proxy/nginx.pid;"));
+}
+
+#[test]
+fn media_links_reach_studio_as_reads_without_a_session() {
+    let config = proxy(FULL)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET);
+    let (plain, _) = servers(&config);
+    let start = plain.find("location ^~ /m/ {").expect("media link route");
+    let route = &plain[start..start + plain[start..].find("\n  }").expect("end")];
+    for rule in [
+        "limit_except GET { deny all; }",
+        "proxy_set_header Cookie \"\"; proxy_set_header Authorization \"\";",
+        "proxy_pass http://127.0.0.1:8080;",
+    ] {
+        assert!(route.contains(rule), "{route}");
+    }
 }
 
 #[test]
@@ -163,8 +182,8 @@ fn assert_studio_gets_the_proxys_headers(config: &str) {
     let locations = studio_locations(config);
     assert_eq!(
         locations.len(),
-        3,
-        "/git/ and / on the plain listener, / on TLS"
+        4,
+        "/git/, /m/ and / on the plain listener, / on TLS"
     );
     let headers = format!(
         "proxy_set_header X-Real-IP $remote_addr; proxy_set_header x-studio-proxy-secret {SECRET};"

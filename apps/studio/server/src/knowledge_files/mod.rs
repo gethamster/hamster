@@ -127,7 +127,7 @@ struct ManifestFile {
     path: String,
     object: ObjectRef,
 }
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn invalid(message: &str) -> AppError {

@@ -125,6 +125,10 @@ pub(crate) async fn post(
     use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
     options.thread_ts = thread_ts.map(str::to_owned);
+    // Nothing Studio posts unfurls: a media or thread link opens only after sign-in in Studio,
+    // so Slack's unfurler is given nothing to fetch (decision 622a0587, 6.6).
+    options.unfurl_links = false;
+    options.unfurl_media = false;
     set_markdown(&mut options, text);
     post_slack_message(&options)
         .await

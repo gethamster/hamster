@@ -104,9 +104,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/: tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding(native), team.get(answerOperation); L5 previewLink. L6 model.selection(reasoningEffort, maxOutputTokens). L7 guidance.put(roles?). L8 team.complete(title?, details?, repositories?)→delivered. L9 team.delegate(startDelivery=false): thread only, no scope/sandbox; older Studio starts delivery.",
+      "summary": "/internal/agent/: tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding(native), team.get(answerOperation). L5 previewLink. L6 model.selection(reasoningEffort, maxOutputTokens). L7 guidance.put(roles?). L8 team.complete(title?, details?, repositories?). L9 team.delegate(startDelivery=false). L10 media.read for /workspace/media; older Studio refuses it",
       "provider": "studio",
-      "serves": {"min": 1, "max": 9},
+      "serves": {"min": 1, "max": 10},
       "consumers": {
         "agent": {"speaks": 1}
       }
