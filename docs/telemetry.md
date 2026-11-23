@@ -36,9 +36,11 @@ that entry belongs to the project's organization: its Signals project is the Stu
 project's UUID under the entry's tenant, so each project reads only its own telemetry.
 Once such a project issues its first application credential, Studio keeps that scope
 (`project_telemetry_scopes`), so a repository connected later does not move its
-telemetry away from the credentials already writing there. For such a project,
-Studio does not read the connected repository's own Signals project, and nothing
-moves the project off its kept scope.
+telemetry away from the credentials already writing there. Telemetry, Incidents and
+the incident hand-off stay on that kept scope, but a Delivery thread's findings and
+their resolutions still use the connected repository's own Signals project, so such
+a project's Signals data can sit in two Signals projects. Nothing moves the project
+off its kept scope.
 Trace, metric and error rows name no project, so isolation between projects that
 share this instance's tenant depends on Signals answering each read with the
 requested project's own reader.
