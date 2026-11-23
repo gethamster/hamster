@@ -161,7 +161,11 @@ pub(crate) async fn require_live_generation(
     .bind(project)
     .fetch_one(&mut *tx)
     .await?;
-    if live { Ok(()) } else { Err(AppError::Forbidden) }
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
 }
 
 /// Recheck the current checkout and its readers before the Git helper supplies

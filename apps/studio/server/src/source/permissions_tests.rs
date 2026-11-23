@@ -326,8 +326,13 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     // Connecting an installation repository: an unclaimed one, or one this project owns,
     // takes Merge Git here; one another project owns takes Merge Git there too.
     let other = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other project','other-project')")
-        .bind(other).bind(org).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other project','other-project')",
+    )
+    .bind(other)
+    .bind(org)
+    .execute(&pool)
+    .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(other).bind(org).bind(owner).execute(&pool).await?;
     let owned = Uuid::new_v4();
@@ -355,8 +360,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     ]);
     // SAFETY: database tests run one at a time (`--test-threads=1`); the guard restores it.
     unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "fixture") };
-    let credential =
-        system_provider_library::connection_name(&repository.simple().to_string());
+    let credential = system_provider_library::connection_name(&repository.simple().to_string());
     crate::providers::authorize_credential(&pool, merger.user_id, &credential).await?;
     assert!(
         crate::providers::authorize_credential(&pool, writer.user_id, &credential)
@@ -373,8 +377,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await
             .is_err()
     );
-    crate::providers::authorize_credential(&pool, administrator.user_id, &model_credential)
-        .await?;
+    crate::providers::authorize_credential(&pool, administrator.user_id, &model_credential).await?;
 
     // An explicit project denial overrides inherited Git permission and organization administration.
     let deny_role = Uuid::new_v4();
