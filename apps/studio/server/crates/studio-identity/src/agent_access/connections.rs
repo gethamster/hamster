@@ -342,25 +342,6 @@ pub(super) async fn reconnect(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    // The member turned the incident hand-off on with this connection in Studio; the new
-    // token keeps it, reading on from the same cursor with the incidents it has not ended.
-    // Projects the operator named keep the connection its configuration names.
-    for (table, unended) in [
-        ("signals_discovery_cursors", ""),
-        (
-            "signals_discovery_jobs",
-            " AND state IN ('pending','thread_pending')",
-        ),
-        ("signals_discovery_settings", ""),
-    ] {
-        sqlx::query(&format!(
-            "UPDATE {table} SET grant_id=$1 WHERE grant_id=$2{unended} AND project_id IN (SELECT project_id FROM signals_discovery_settings WHERE grant_id=$2)"
-        ))
-        .bind(grant.id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    }
     audit(
         &mut tx,
         &Grant {
@@ -404,4 +385,19 @@ pub async fn create_internal(
     insert(&mut tx, &grant, &valid_label(label)?, Some(&random()?)).await?;
     tx.commit().await?;
     Ok(grant)
+}
+
+/// Ends a connection `create_internal` made for `client_id` once Studio no longer needs it,
+/// recorded as a revoke. A connection of another client, or one already ended, is left alone.
+pub async fn end_internal(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    client_id: &str,
+) -> AppResult<()> {
+    let ended = sqlx::query_as::<_, Grant>("UPDATE agent_connections SET revoked_at=now(),token_hash=NULL WHERE id=$1 AND client_id=$2 AND revoked_at IS NULL RETURNING id,actor_id,org_id,project_id,client_id")
+        .bind(id).bind(client_id).fetch_optional(&mut *conn).await?;
+    if let Some(grant) = ended {
+        audit(conn, &grant, "agent_connection.revoke").await?;
+    }
+    Ok(())
 }

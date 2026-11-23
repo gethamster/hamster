@@ -304,7 +304,8 @@ impl Reach {
 }
 
 /// Each member's reach, in the given order. Any of their connections in the organization
-/// hears their messages, whatever project it covers (`changed`).
+/// hears their messages, whatever project it covers (`changed`), except the incident
+/// hand-off's, which no client holds.
 async fn reach(conn: &mut PgConnection, org: Uuid, members: &[Uuid]) -> AppResult<Vec<Reach>> {
     delivery_reach(conn, org, members, None).await
 }
@@ -316,13 +317,13 @@ async fn delivery_reach(
     members: &[Uuid],
     connection: Option<Uuid>,
 ) -> AppResult<Vec<Reach>> {
-    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND ($4::uuid IS NULL OR c.id=$4)";
+    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND c.client_id<>$5 AND ($4::uuid IS NULL OR c.id=$4)";
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
         EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
         NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
-        .bind(members).bind(org).bind(EVENT).bind(connection)
+        .bind(members).bind(org).bind(EVENT).bind(connection).bind(crate::signal_discovery::HANDOFF_CLIENT)
         .fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()

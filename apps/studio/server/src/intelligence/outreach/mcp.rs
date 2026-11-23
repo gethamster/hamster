@@ -114,8 +114,9 @@ pub(super) async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppRe
 }
 
 pub(super) async fn connected(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
-        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).fetch_one(&mut *conn).await?)
+    // The incident hand-off's connection is Studio's, not a bot of the teammate's.
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND c.client_id<>$4)")
+        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_one(&mut *conn).await?)
 }
 
 fn metadata(id: Uuid, route: &McpRoute, notified: bool) -> Value {

@@ -452,6 +452,24 @@ mod tests {
             .await?;
         let older = run(&state, &bob, "messages.get", json!({"messageId": old})).await?;
         assert_eq!(older["body"], "Older words.", "{older}");
+
+        // A teammate whose only connection is the incident hand-off's has no agent to tell them.
+        let dee = super::super::roleplay_eval::teammate(&state, &ana, "Dee").await?;
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+            .bind(dee.id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off',md5($1::text),now()+interval '30 days')")
+            .bind(uuid::Uuid::new_v4()).bind(dee.actor_id).bind(dee.org_id).bind(dee.project_id).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&pool).await?;
+        let listed = run(&state, &ana, "teammates.list", json!({})).await?;
+        let dee = listed["teammates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Dee")
+            .expect("Dee is listed");
+        assert_eq!(dee["connected"], false, "{listed}");
+        assert_eq!(dee["reason"], "not_connected", "{listed}");
         Ok(())
     }
 

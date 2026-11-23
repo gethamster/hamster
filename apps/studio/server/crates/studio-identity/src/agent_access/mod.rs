@@ -5,7 +5,7 @@ mod consent;
 mod guard;
 mod oauth;
 mod registration;
-pub use connections::{cover_created, create_internal};
+pub use connections::{cover_created, create_internal, end_internal};
 use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
