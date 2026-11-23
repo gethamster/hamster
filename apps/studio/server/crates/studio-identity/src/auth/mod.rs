@@ -4,6 +4,7 @@ pub mod agents;
 pub mod email_verification;
 pub mod federation;
 mod git;
+pub use git::member_token as our_git_member_token;
 mod google;
 pub mod identity;
 pub mod identity_admin;

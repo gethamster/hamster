@@ -126,14 +126,18 @@ async fn supervise(settings: Settings) {
 }
 
 fn command(settings: &Settings) -> Command {
+    let member = studio_identity::auth::our_git_member_token();
     let mut command = Command::new(&settings.program);
+    if let Some(token) = &member {
+        command.env(MEMBER_TOKEN_ENV, token);
+    }
     command
         .args(["serve", "--config", "/dev/null"])
         .env("WALGIT__SERVER__LISTEN", settings.listen.to_string())
         .env("WALGIT__SERVER__AUTO_CREATE_ON_PUSH", "false")
         .env("WALGIT__SERVER__AUTH__MODE", "token")
         .env("WALGIT__SERVER__AUTH__ANONYMOUS_READ", "false")
-        .env("WALGIT__SERVER__AUTH__TOKENS", TOKENS)
+        .env("WALGIT__SERVER__AUTH__TOKENS", tokens(member.is_some()))
         .stdin(Stdio::null())
         .process_group(0)
         .kill_on_drop(true);
@@ -152,8 +156,23 @@ fn command(settings: &Settings) -> Command {
     command
 }
 
-/// The three principals Studio's Git checks know, each read from Studio's own setting.
+/// The principals Studio's Git checks know, each read from Studio's own setting: `source`
+/// (the merger), `delivery`, `read`, and `member`, which carries members' pushes. `member`
+/// is a write principal in no rule's bypass, so the Git service itself refuses it the base
+/// branch and `threads/*`. Its token is Studio's own (`our_git_member_token`), set on the
+/// child only, so no deployment holds a new secret.
 const TOKENS: &str = r#"[{ principal = "source", token_env = "STUDIO_OUR_GIT_MERGE_TOKEN", write = true, admin = true }, { principal = "delivery", token_env = "STUDIO_OUR_GIT_DELIVERY_TOKEN", write = true, admin = false }, { principal = "read", token_env = "STUDIO_OUR_GIT_READ_TOKEN", write = false, admin = false }]"#;
+const MEMBER_TOKEN_ENV: &str = "STUDIO_OUR_GIT_MEMBER_TOKEN";
+
+fn tokens(member: bool) -> String {
+    if !member {
+        return TOKENS.to_owned();
+    }
+    format!(
+        r#"{}, {{ principal = "member", token_env = "{MEMBER_TOKEN_ENV}", write = true, admin = false }}]"#,
+        TOKENS.trim_end_matches(']')
+    )
+}
 
 /// Resolves with the bytes in use once the container nears its memory limit. Never
 /// resolves where there is no limit to read.
