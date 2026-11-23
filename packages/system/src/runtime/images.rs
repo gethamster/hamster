@@ -8,6 +8,8 @@ pub(super) struct Recipe {
     pub path: &'static str,
     pub dependencies: &'static [(&'static str, &'static str)],
     pub native_package: bool,
+    /// Builds from the private Adam SDK, read from a Git bundle (`adam-sdk` context).
+    pub sdk: bool,
 }
 pub(super) struct Recipes;
 impl Recipes {
@@ -18,6 +20,7 @@ impl Recipes {
                 path: "discovery/containers/host-docker/Dockerfile",
                 dependencies: &[],
                 native_package: true,
+                sdk: false,
             },
             Recipe {
                 name: "release",
@@ -27,6 +30,7 @@ impl Recipes {
                     ("REGISTRY_IMAGE", "registry"),
                 ],
                 native_package: false,
+                sdk: false,
             },
             Recipe {
                 name: "signals",
@@ -36,18 +40,21 @@ impl Recipes {
                     ("CLICKSTACK_IMAGE", "clickstack"),
                 ],
                 native_package: false,
+                sdk: false,
             },
             Recipe {
                 name: "walgit",
                 path: "foundations/containers/host-docker/Dockerfile",
                 dependencies: &[("WALGIT_IMAGE", "walgit"), ("RUSTFS_IMAGE", "rustfs")],
                 native_package: false,
+                sdk: false,
             },
             Recipe {
                 name: "studio",
                 path: "apps/studio/Dockerfile",
                 dependencies: &[],
                 native_package: false,
+                sdk: true,
             },
         ]
     }

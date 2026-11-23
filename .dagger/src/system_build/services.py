@@ -71,7 +71,7 @@ TENANT_RECIPES = {
 STUDIO_REVISION = '/usr/local/bin/studio.revision'
 
 
-def tenant_image(source, platform, variables, *, source_commit=None):
+def tenant_image(source, platform, variables, *, source_commit=None, source_inputs=None):
     values = json.loads(variables)
     if platform not in {'linux/amd64', 'linux/arm64'} or set(values) != {'COMPONENT'}:
         raise ValueError('Select one Linux tenant service')
@@ -81,13 +81,20 @@ def tenant_image(source, platform, variables, *, source_commit=None):
     dockerfile, binary, arguments = TENANT_RECIPES[component]
     if component == 'studio' and source_commit:
         arguments = {**arguments, 'SYSTEM_SOURCE_COMMIT': source_commit}
+    if component == 'studio':
+        # Studio links private adam crates; Releases supplies them as the `sdk` source input
+        # (.dagger/studio.json), and the Dockerfile builds from that bundle, not the network.
+        if source_inputs is None:
+            raise ValueError('Studio needs the adam `sdk` source input')
+        source = source.with_file('.release-inputs/sdk.bundle', source_inputs.file('sdk.bundle'))
     image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
                                 build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
     return component, binary, image
 
 
-async def test_tenant_image(source, platform, variables, *, source_commit=None):
-    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
+async def test_tenant_image(source, platform, variables, *, source_commit=None, source_inputs=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit,
+                                            source_inputs=source_inputs)
     if await image.file(binary).size() <= 0 or await image.file('/usr/share/licenses/oss-system/LICENSE').size() <= 0:
         raise ValueError('The built image lacks its executable or license')
     if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
@@ -98,8 +105,9 @@ async def test_tenant_image(source, platform, variables, *, source_commit=None):
     return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
 
 
-def tenant_image_output(source, platform, variables, *, source_commit=None):
-    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
+def tenant_image_output(source, platform, variables, *, source_commit=None, source_inputs=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit,
+                                            source_inputs=source_inputs)
     native_path = 'studio/bin/studio' if component == 'studio' else 'bin/' + binary.rsplit('/', 1)[1]
     native = (dag.directory().with_file(native_path, image.file(binary))
               .with_file('LICENSE', source.file('LICENSE')))
