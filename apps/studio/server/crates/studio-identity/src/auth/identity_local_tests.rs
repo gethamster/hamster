@@ -2219,11 +2219,7 @@ async fn postgres_unmailed_expiry() -> anyhow::Result<()> {
 
 /// A signed-in member of `org` holding the `role` tier, who is not the installation
 /// administrator. Returns the member's session cookie.
-async fn tier_member_session(
-    state: &AppState,
-    org: Uuid,
-    role: &str,
-) -> anyhow::Result<String> {
+async fn tier_member_session(state: &AppState, org: Uuid, role: &str) -> anyhow::Result<String> {
     let user = Uuid::new_v4();
     let pool = &state.pool;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
@@ -2266,7 +2262,10 @@ async fn tier_member_session(
         .bind(super::super::hash(&token))
         .execute(pool)
         .await?;
-    Ok(format!("{}={token}", super::super::cookie_name(state, "session")))
+    Ok(format!(
+        "{}={token}",
+        super::super::cookie_name(state, "session")
+    ))
 }
 
 /// A workspace Admin who is not the installation administrator invites by email where the
@@ -2345,7 +2344,11 @@ async fn postgres_workspace_admin_gets_a_join_link_without_mail() -> anyhow::Res
         let (_, new) = invitation_outcome(&state, org, &admin, "new@example.test").await?;
         assert_eq!(new.status(), StatusCode::BAD_REQUEST);
         let said = private_invitation_json(new).await?;
-        assert_eq!(said["error"], super::super::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN, "{said}");
+        assert_eq!(
+            said["error"],
+            super::super::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN,
+            "{said}"
+        );
         Ok(())
     })
     .await

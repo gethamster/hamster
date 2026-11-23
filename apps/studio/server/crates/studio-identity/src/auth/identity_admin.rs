@@ -341,9 +341,9 @@ async fn invite(
         Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
             super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
         )),
-        Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => {
-            Err(AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()))
-        }
+        Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => Err(
+            AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()),
+        ),
         Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
     }
 }
