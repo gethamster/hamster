@@ -186,6 +186,12 @@ pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResul
     api::post(token, user, None, text).await
 }
 
+/// A direct message between the app and one person: Slack's DM conversation ids start with
+/// `D`. Group DMs (`G…`, `C…`) and channels hold other people.
+pub(crate) fn private_conversation(conversation: &str) -> bool {
+    conversation.starts_with('D')
+}
+
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
     let response = api::read(token, "users.info", &[("user", user)]).await?;
@@ -398,6 +404,14 @@ mod tests {
         assert!(read(json!({"type":"message","channel_type":"im","user":"U1","bot_id":"B1","channel":"D1","ts":"6.6","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"im","user":"UBOT","channel":"D1","ts":"7.7","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"im","subtype":"message_changed","user":"U1","channel":"D1","ts":"8.8"})).is_none());
+    }
+
+    #[test]
+    fn only_a_direct_message_is_private() {
+        assert!(private_conversation("D0123ABC"));
+        for shared in ["C0123ABC", "G0123ABC", ""] {
+            assert!(!private_conversation(shared));
+        }
     }
 
     #[test]

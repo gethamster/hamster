@@ -355,3 +355,6 @@ fn json_names_follow_the_api() {
 
 #[path = "member_link_tests.rs"]
 mod member_links;
+
+#[path = "chat_tests.rs"]
+mod chat;

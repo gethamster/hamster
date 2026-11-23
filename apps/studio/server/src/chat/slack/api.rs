@@ -104,7 +104,9 @@ pub(crate) async fn post(
     thread_ts: Option<&str>,
     text: &str,
 ) -> AppResult<()> {
-    let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false});
+    // Nothing Studio posts unfurls: a media or thread link opens only after sign-in in Studio,
+    // so Slack's unfurler is given nothing to fetch (decision 622a0587, 6.6).
+    let mut body = json!({"channel": channel, "text": bounded(text), "unfurl_links": false, "unfurl_media": false});
     // Answers are Markdown. Slack's `text` field uses its own markup (`*bold*`, `<url|label>`),
     // so a `markdown` block renders them as written; `text` stays as the notification fallback.
     if text.chars().count() <= MARKDOWN_BLOCK_MAX {

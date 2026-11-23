@@ -33,11 +33,15 @@
 //!    or conversation cannot show a status, a short text reply says it instead.
 //! 7. **Answer** (`worker`): the core reads each open ask and posts its answer, failure or
 //!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
+//!    An answer or failure that names threads lists their media (`media`): captions and
+//!    Studio links that need sign-in, and in a private conversation with the linked member
+//!    also links scoped to that member. No media bytes go to the provider.
 //! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
 pub mod app;
 pub mod ingress;
 pub mod link;
+pub mod media;
 pub mod setup;
 pub mod slack;
 pub mod update;
@@ -267,6 +271,14 @@ impl Provider {
             Provider::Slack => {
                 slack::show_working(&install.token, conversation, thread, status).await
             }
+        }
+    }
+
+    /// Whether only the app and one person are in `conversation` (Slack: a direct message).
+    /// Only there may a post carry links that act as that person.
+    fn private_conversation(self, conversation: &str) -> bool {
+        match self {
+            Provider::Slack => slack::private_conversation(conversation),
         }
     }
 
