@@ -139,7 +139,7 @@ function Suggestion({ item, base, project, onChanged }: {
   return <li className="signal-suggestion">
     <h3>{display.title || `${signalLabel(display.kind)} investigation`}</h3>
     <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}</p>
-    {display.summary && <p>{display.summary}</p>}
+    {display.summary && <p className="whitespace-pre-wrap break-words">{display.summary}</p>}
     <div className="flex flex-wrap gap-2">
       {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(display.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
