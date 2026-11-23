@@ -448,6 +448,132 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_the_count_goes_newest_thread_first_and_skips_a_gone_repository_for_good()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_count_order", order).await
+}
+
+/// The start-up count names the most recently active thread's changes first, each thread's in
+/// the order they were raised, and marks a change whose repository is no longer connected so
+/// later starts leave it out instead of warning about it again.
+async fn order(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, older, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, older, repository, &remote).await?;
+    let newer = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+        .bind(newer).bind(org).bind(project).bind(actor).bind(json!({"title":"Newer"})).execute(&pool).await?;
+    let branch = |name: &str, subject: &str| -> anyhow::Result<String> {
+        git(&repo, &["checkout", "-q", "-b", name, "main"])?;
+        std::fs::write(
+            repo.join(format!("{}.txt", name.replace('/', "-"))),
+            subject,
+        )?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "--quiet", "-m", subject])?;
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let heads = [
+        branch("max/old-1", "feat: old one")?,
+        branch("max/old-2", "feat: old two")?,
+        branch("max/new-1", "feat: new one")?,
+    ];
+    git(&repo, &["checkout", "-q", "-b", "scratch", "main"])?;
+    let mut raised = Vec::new();
+    for (i, (thread, name)) in [
+        (older, "max/old-1"),
+        (older, "max/old-2"),
+        (newer, "max/new-1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let raise = Raise {
+            operation_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("order-{i}").as_bytes()),
+            thread_id: thread,
+            repository_id: repository,
+            branch: name.into(),
+            head_sha: heads[i].clone(),
+            title: None,
+        };
+        raised.push(raise_as(&state, actor, org, project, raise).await?);
+    }
+    // All three recorded before counts were kept; the older thread's first change was raised
+    // first of all, but the newer thread is the one people opened last.
+    sqlx::query("UPDATE source_submissions SET file_stats=NULL WHERE id=ANY($1)")
+        .bind(&raised)
+        .execute(&pool)
+        .await?;
+    let pending: Vec<Uuid> =
+        sqlx::query_scalar(&format!("SELECT id FROM ({}) pending", backfill::PENDING))
+            .bind(10_i64)
+            .bind(Vec::<Uuid>::new())
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(pending, [raised[2], raised[0], raised[1]]);
+
+    // The repository is no longer selected for the project: the change cannot be counted, is
+    // marked once, and the next start reads no Git and marks nothing again.
+    crate::source::keep_change_counts(state.clone()).await;
+    let subjects: Vec<Option<String>> = sqlx::query_scalar("SELECT file_stats->>'subject' FROM source_submissions WHERE id=ANY($1) ORDER BY created_at")
+        .bind(&raised)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(
+        subjects,
+        [
+            Some("feat: old one".into()),
+            Some("feat: old two".into()),
+            Some("feat: new one".into())
+        ]
+    );
+    sqlx::query("UPDATE source_submissions SET file_stats=NULL WHERE id=$1")
+        .bind(raised[0])
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
+        .bind(repository)
+        .execute(&pool)
+        .await?;
+    let before = requests.load(std::sync::atomic::Ordering::SeqCst);
+    crate::source::keep_change_counts(state.clone()).await;
+    let marked: Option<Value> =
+        sqlx::query_scalar("SELECT file_stats FROM source_submissions WHERE id=$1")
+            .bind(raised[0])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(marked, Some(json!({"skipped": "repository"})));
+    let left: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM ({}) pending",
+        backfill::PENDING
+    ))
+    .bind(10_i64)
+    .bind(Vec::<Uuid>::new())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left, 0, "a marked change is left out for good");
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), before);
+    server.abort();
+    Ok(())
+}
+
 /// A project with one selected Our Git repository the actor may read, write and merge, and
 /// a thread on it with no delivery sandbox and no source binding.
 async fn seed(
