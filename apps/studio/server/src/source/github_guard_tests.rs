@@ -261,8 +261,10 @@ async fn running_thread(
         .bind(grant).bind(starter).bind(org).bind(project).bind(grant.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(starter).bind(conversation).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Push','Answer')")
-        .bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Push','Answer')")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(starter).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")

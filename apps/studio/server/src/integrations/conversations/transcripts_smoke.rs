@@ -69,7 +69,7 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','On-disk question','Where does knowledge live?')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'On-disk question','Where does knowledge live?')")
         .bind(thread)
         .execute(&mut *tx)
         .await?;
@@ -380,7 +380,7 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, other_thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Parallel question','Separate context')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Parallel question','Separate context')")
         .bind(other_thread)
         .execute(&mut *tx)
         .await?;
@@ -502,7 +502,7 @@ async fn live_read(
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Live question','Read as it runs')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Live question','Read as it runs')")
         .bind(thread)
         .execute(&mut *tx)
         .await?;
@@ -755,7 +755,7 @@ async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> any
             .authz
             .grant_owner_in_tx(&mut tx, org, thread, actor)
             .await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Refused question','Preserve the typed refusal')")
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Refused question','Preserve the typed refusal')")
             .bind(thread)
             .execute(&mut *tx)
             .await?;

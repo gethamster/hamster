@@ -399,8 +399,6 @@ async fn postgres_a_project_without_a_connection_has_telemetry_through_the_insta
                 org_id: org,
                 project_id: Some(first.parse()?),
                 idea: "Legacy run".into(),
-                thread_kind: "work".into(),
-                parent_thread_ids: vec![],
                 operation_id: "legacy-run".into(),
                 attachment_ids: vec![],
             },

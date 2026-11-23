@@ -463,8 +463,6 @@ fn thread_request(job: &Job) -> workspace::CreateThread {
         org_id: job.org_id,
         project_id: Some(job.project_id),
         idea,
-        thread_kind: "work".to_owned(),
-        parent_thread_ids: vec![],
         operation_id: format!("signals-thread:{}", job.id),
         attachment_ids: vec![],
     }

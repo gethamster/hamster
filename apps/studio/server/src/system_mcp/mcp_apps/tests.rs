@@ -1780,7 +1780,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let idea = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
         .bind(idea).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','CSV export for reports','CSV export')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'CSV export for reports','CSV export')")
         .bind(idea).execute(&pool).await?;
     let listed = call(&owner, "show_thread", json!({})).await?;
     for id in [idea, thread] {
@@ -1814,7 +1814,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(restricted).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id)
         .bind(json!({"backend":{"summary":{"status":"failed"}}}))
         .execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,phase) VALUES($1,'work','Private export','Private export','building')")
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Private export','Private export','building')")
         .bind(restricted).execute(&pool).await?;
     sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,'run-restricted','submit-restricted',$4)")
         .bind(restricted).bind(owner.org_id).bind(owner.project_id)

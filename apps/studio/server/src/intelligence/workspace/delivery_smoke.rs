@@ -95,8 +95,6 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             org_id: org,
             project_id: Some(project),
             idea: "Exact owning review smoke".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: "delivery-fixture-create".into(),
             attachment_ids: vec![],
         },

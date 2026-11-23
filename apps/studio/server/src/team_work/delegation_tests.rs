@@ -515,8 +515,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             org_id: org,
             project_id: Some(project),
             idea: "Route errors\n\nSignals incident".into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: "signals-incident-thread".into(),
             attachment_ids: vec![],
         },

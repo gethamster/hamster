@@ -1101,14 +1101,12 @@ async fn thread_row(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,$3)",
-    )
-    .bind(id)
-    .bind(title)
-    .bind(brief)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(title)
+        .bind(brief)
+        .execute(&mut **tx)
+        .await?;
     Ok(id)
 }
 

@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Up to 500 threads, most recently updated first, each as a summary:
-/// - the thread's own fields, the parents the viewer can read, and whether the viewer pinned it;
+/// - the thread's own fields and whether the viewer pinned it;
 /// - `stage` and `state` from its stored execution status, the viewer's open execution
 ///   questions and team work, as `team.get` gives them (`teamWork` carries its viewer
 ///   `attention` and independent execution `activity`);
@@ -147,7 +147,7 @@ pub(super) async fn list_thread_page_in_tx(
         return Ok((Vec::new(), next));
     }
     // The selected IDs were authorized in this snapshot; hydrate them without rechecking.
-    let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.thread_kind,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
+    let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
             .bind(&ids).fetch_all(&mut *conn).await?;
     let pins = sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT thread_id,resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=ANY($2)",
@@ -156,8 +156,6 @@ pub(super) async fn list_thread_page_in_tx(
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?;
-    let parent_rows = sqlx::query_as::<_, (Uuid, Uuid)>("SELECT child_id,parent_id FROM workspace_thread_parents WHERE child_id=ANY($1) ORDER BY child_id,parent_id")
-            .bind(&ids).fetch_all(&mut *conn).await?;
     let discussions = sqlx::query("SELECT d.id,d.thread_id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=ANY($1) ORDER BY d.created_at,d.id")
             .bind(&ids).fetch_all(&mut *conn).await?;
     let artifacts = sqlx::query("SELECT a.thread_id,a.document_id,a.kind,d.org_id,d.data,d.version FROM workspace_artifacts a JOIN resources d ON d.id=a.document_id AND d.kind='document' AND d.data->>'format'='okf' WHERE a.thread_id=ANY($1) ORDER BY a.created_at,a.document_id")
@@ -175,10 +173,6 @@ pub(super) async fn list_thread_page_in_tx(
         .map(|r| (r.get("id"), r.get("org_id")))
         .collect();
     let pins: HashSet<(Uuid, Uuid)> = pins.into_iter().collect();
-    let mut parents: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for (child, parent) in parent_rows {
-        parents.entry(child).or_default().push(parent);
-    }
     let by_thread = |rows: Vec<PgRow>| {
         let mut grouped: HashMap<Uuid, Vec<PgRow>> = HashMap::new();
         for r in rows {
@@ -205,7 +199,6 @@ pub(super) async fn list_thread_page_in_tx(
     let mut named: Vec<(Uuid, Uuid)> = Vec::new();
     for (thread, org) in &org_of {
         let in_thread_org = |id: &Uuid| (*org, *id);
-        named.extend(parents.get(thread).into_iter().flatten().map(in_thread_org));
         named.extend(
             discussions
                 .get(thread)
@@ -301,12 +294,6 @@ pub(super) async fn list_thread_page_in_tx(
             source_access,
             asked.contains(&id),
         );
-        let visible_parents: Vec<Uuid> = parents
-            .remove(&id)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|parent| readable.contains(parent))
-            .collect();
         let thread_discussions: Vec<Value> = discussions
             .remove(&id)
             .unwrap_or_default()
@@ -344,7 +331,7 @@ pub(super) async fn list_thread_page_in_tx(
         } else {
             Vec::new()
         };
-        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"threadKind":r.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
+        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
         let activity = activities.remove(&id);
         let execution = r.get::<Option<&str>, _>("execution");
         if activity.is_some() || execution == Some("cancelled") {

@@ -90,7 +90,10 @@ async fn fixture(state: &AppState, issuer: &str) -> anyhow::Result<Fixture> {
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Result','Result')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Result','Result')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Result',$5,now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,'result-test')")

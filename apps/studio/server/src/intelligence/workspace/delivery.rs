@@ -144,7 +144,6 @@ fn compact(owning: &Value) -> Value {
             "orgId",
             "projectId",
             "title",
-            "threadKind",
             "version",
             "phase",
             "state",

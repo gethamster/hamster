@@ -81,7 +81,7 @@ export function threadSnapshot({ kind = 'active', reason = 'running', generation
   attentionState = attentionOverride ?? attentionState;
   return {
     id: threadId, orgId: 'org', projectId: 'project', project: 'Studio', version,
-    runId: null, threadKind: 'work', parentThreadIds: [], title, brief: 'Observe execution activity', summary: '',
+    runId: null, title, brief: 'Observe execution activity', summary: '',
     phase: 'building', revision: 0, stage, state: attentionState, pinned: false, viewerId: 'owner',
     // Without delegated work (or for a viewer without source access) the server reports no execution.
     teamWork: delegated ? {

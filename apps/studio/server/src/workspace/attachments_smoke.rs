@@ -194,8 +194,7 @@ async fn postgres_attachments_upload_link_render_and_reach_the_agent() -> anyhow
             .bind(foreign).bind(org).bind(outsider).execute(&pool).await?;
         // Threads are created through the workspace path Chief uses; there is no HTTP route.
         let create = |ids: Vec<Uuid>| crate::workspace::create_thread_as(&state, owner, crate::workspace::CreateThread {
-            org_id: org, project_id: None, idea: "What does this screenshot show?".into(), thread_kind: "work".into(),
-            parent_thread_ids: vec![], operation_id: Uuid::new_v4().to_string(), attachment_ids: ids,
+            org_id: org, project_id: None, idea: "What does this screenshot show?".into(), operation_id: Uuid::new_v4().to_string(), attachment_ids: ids,
         });
         let refused = create(vec![id(&image), foreign]).await;
         assert!(matches!(refused, Err(crate::error::AppError::Invalid(_))), "{refused:?}");
