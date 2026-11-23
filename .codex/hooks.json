@@ -5,9 +5,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" start --client codex || true",
+            "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" start --client codex --project-hook || true",
             "timeout": 10,
-            "statusMessage": "Checking Supabuild work"
+            "statusMessage": "Checking your Hamster instance"
           }
         ]
       }
@@ -17,9 +17,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": local-dev-workflow; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/.agents/skills/local-dev-workflow/scripts/hooks.py\" stop --client codex || true",
+            "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" stop --client codex --project-hook || true",
             "timeout": 10,
-            "statusMessage": "Checking Supabuild work"
+            "statusMessage": "Checking your Hamster instance"
           }
         ]
       }

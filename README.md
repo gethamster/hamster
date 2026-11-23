@@ -34,9 +34,10 @@ configuration. See [deployment profiles](docs/deployment-profiles.md) and
 
 ### Agent sessions on your machine
 
-Claude Code and Codex sessions in this checkout work with your team's Supabuild as they
-go: they check for overlapping work and claim the idea before coding, follow the team's
-decisions and terms, and save lessons and a result. Connect once (about two minutes):
+Claude Code and Codex sessions in this checkout work with your team's Hamster instance
+as they go: they check for overlapping work and join the idea's thread before coding,
+follow the team's decisions and terms, save lessons, and raise the pushed branch as a
+change on the thread. Connect once (about two minutes):
 
 ```sh
 # Claude Code: then run /mcp in Claude Code, pick the server, choose Authenticate
@@ -50,9 +51,10 @@ hooks as is. Codex reads the same steps from `AGENTS.md`; its project hooks are 
 `.codex/hooks.json`, but Codex 0.163 did not load them in testing, so check `/hooks`
 in Codex. The sign-in lasts 30 days; the session tells you when to
 reconnect. Without a connection the hooks only suggest setup and never block; set
-`SUPABUILD_LOCAL_DEV=off` to silence them. Details are in the
-[local-dev workflow skill](.agents/skills/local-dev-workflow/SKILL.md) and its
-[setup guide](.agents/skills/local-dev-workflow/references/setup.md).
+`HAMSTER_OSS_LOCAL_DEV=off` to silence them (the older `SUPABUILD_LOCAL_DEV` still
+works). Details are in the [hamster-oss skill](.agents/skills/hamster-oss/SKILL.md),
+which is the agent kit's skill in [`apps/studio/agent-kit`](apps/studio/agent-kit/README.md),
+and its [setup guide](apps/studio/agent-kit/skills/hamster-oss/references/setup.md).
 
 The portable `system install` path uses complete catalogs; its `native` default
 describes process packaging. Releases after v0.1.37 no longer ship the older
