@@ -219,50 +219,66 @@ pub(super) async fn turn_on(
     .bind(CLIENT)
     .fetch_optional(&state.pool)
     .await?;
-    let grant = match held {
+    let (grant, made) = match held {
         Some(id)
             if agent_access::active_grant(&state, id, project)
                 .await
                 .is_ok() =>
         {
-            id
+            (id, false)
         }
-        _ => {
+        _ => (
             agent_access::create_internal(&state, actor, project, CLIENT, LABEL)
                 .await?
-                .id
-        }
+                .id,
+            true,
+        ),
     };
-    let mut tx = state.pool.begin().await?;
-    let previous: Option<Uuid> = sqlx::query_scalar(
-        "SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1 FOR UPDATE",
-    )
-    .bind(project)
-    .fetch_optional(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
+    let saved = async {
+        let mut tx = state.pool.begin().await?;
+        let previous: Option<Uuid> = sqlx::query_scalar(
+            "SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1 FOR UPDATE",
+        )
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
          VALUES($1,$2,$3,$4)
          ON CONFLICT (project_id) DO UPDATE
          SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now(),
              start_work=signals_discovery_settings.start_work
                  AND signals_discovery_settings.updated_by=EXCLUDED.updated_by",
-    )
-    .bind(project)
-    .bind(org)
-    .bind(grant)
-    .bind(actor)
-    .execute(&mut *tx)
-    .await?;
-    // A takeover reads on from the hand-off's cursor with the incidents it has not ended.
-    match previous {
-        Some(previous) if previous != grant => {
-            carry(&mut tx, project, previous, grant).await?;
-            release(&mut tx, previous).await?;
+        )
+        .bind(project)
+        .bind(org)
+        .bind(grant)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+        // A takeover reads on from the hand-off's cursor with the incidents it has not ended.
+        match previous {
+            Some(previous) if previous != grant => {
+                carry(&mut tx, project, previous, grant).await?;
+                release(&mut tx, previous).await?;
+            }
+            _ => used(&mut tx, grant).await?,
         }
-        _ => used(&mut tx, grant).await?,
+        tx.commit().await?;
+        AppResult::Ok(())
     }
-    tx.commit().await?;
+    .await;
+    if let Err(error) = saved {
+        if made {
+            let ended = async {
+                agent_access::end_internal(&mut *state.pool.acquire().await?, grant, CLIENT).await
+            };
+            if let Err(error) = ended.await {
+                tracing::warn!(%project, %error, "Signals Discovery could not end an unused hand-off connection");
+            }
+        }
+        return Err(error);
+    }
     Ok(private(view(&state, actor, org, project).await?))
 }
 

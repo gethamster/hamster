@@ -151,6 +151,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1")
             .bind(owner).fetch_one(&state.pool).await?;
         assert_eq!(owned, 0);
+        // A save that fails ends the connection it made, so nothing is left in Settings > Agents.
+        sqlx::query("CREATE FUNCTION handoff_save_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'save fails'; END $$").execute(&state.pool).await?;
+        sqlx::query("CREATE TRIGGER handoff_save_fails BEFORE INSERT ON signals_discovery_settings FOR EACH ROW EXECUTE FUNCTION handoff_save_fails()").execute(&state.pool).await?;
+        assert!(turn_on(owner).await.is_err());
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND revoked_at IS NULL")
+            .bind(owner).fetch_one(&state.pool).await?;
+        assert_eq!(left, 0, "no unused hand-off connection is left behind");
+        sqlx::query("DROP TRIGGER handoff_save_fails ON signals_discovery_settings").execute(&state.pool).await?;
         let on = body(turn_on(owner).await?).await?;
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
