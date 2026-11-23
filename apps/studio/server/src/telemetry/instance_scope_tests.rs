@@ -9,7 +9,10 @@ use axum::{
     http::StatusCode,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -35,11 +38,13 @@ struct Seen {
 struct Fixture {
     seen: Arc<Mutex<Vec<Seen>>>,
     projects: Arc<Mutex<Vec<String>>>,
+    refuse_credentials: Arc<AtomicBool>,
 }
 
 /// Answers every Signals list with one product record per known project, so a read that
-/// keeps another project's record is visible; writes and Managed Releases answer empty.
-async fn answer(State(fixture): State<Fixture>, request: Request) -> Json<Value> {
+/// keeps another project's record is visible; writes and Managed Releases answer empty, and
+/// a credential is refused while `refuse_credentials` is set.
+async fn answer(State(fixture): State<Fixture>, request: Request) -> (StatusCode, Json<Value>) {
     let (parts, body) = request.into_parts();
     let header = |name: &str| {
         parts
@@ -61,8 +66,20 @@ async fn answer(State(fixture): State<Fixture>, request: Request) -> Json<Value>
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
     fixture.seen.lock().unwrap().push(seen.clone());
+    if seen.method == "POST"
+        && seen.path == "/v1/telemetry/credentials"
+        && fixture.refuse_credentials.load(Ordering::SeqCst)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":"credential refused"})),
+        );
+    }
     if seen.method == "POST" {
-        return Json(json!({"id":Uuid::new_v4(),"token":"application-token"}));
+        return (
+            StatusCode::OK,
+            Json(json!({"id":Uuid::new_v4(),"token":"application-token"})),
+        );
     }
     let records: Vec<Value> = fixture
         .projects
@@ -74,7 +91,7 @@ async fn answer(State(fixture): State<Fixture>, request: Request) -> Json<Value>
                 "project_id":project,"scope":"product","environment":"production"})
         })
         .collect();
-    Json(json!({"items":records}))
+    (StatusCode::OK, Json(json!({"items":records})))
 }
 
 fn state(pool: sqlx::PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
@@ -290,6 +307,26 @@ async fn postgres_a_project_without_a_connection_has_telemetry_through_the_insta
             );
             assert_eq!(write.body["project_id"], first.as_str(), "{write:?}");
         }
+
+        // G: when Signals refuses the credential, the project keeps no scope, so a
+        // repository connected later still decides where its telemetry goes.
+        fixture.refuse_credentials.store(true, Ordering::SeqCst);
+        let (status, refused) = browser
+            .send(
+                "POST",
+                &telemetry(&second),
+                Some(json!({"operationId":Uuid::new_v4(),"environment":"production","name":"web"})),
+            )
+            .await?;
+        fixture.refuse_credentials.store(false, Ordering::SeqCst);
+        assert_ne!(status, StatusCode::OK, "{refused}");
+        let kept: Option<String> = sqlx::query_scalar(
+            "SELECT backend_project_id FROM project_telemetry_scopes WHERE project_id=$1",
+        )
+        .bind(second.parse::<Uuid>()?)
+        .fetch_optional(&state.pool)
+        .await?;
+        assert_eq!(kept, None, "a refused credential kept the project's scope");
         for view in ["credentials", "incidents"] {
             let (status, records) = browser
                 .get(&format!("{}?view={view}", telemetry(&first)))
