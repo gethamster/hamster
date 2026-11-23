@@ -504,7 +504,8 @@ fn note(cite: &Candidate, url: &str) -> String {
         .collect();
     let mut gist: String = words.join(" ").chars().take(220).collect();
     let lower = gist.to_lowercase();
-    if lower.starts_with("status:") || lower.starts_with(&cite.title.to_lowercase()) {
+    let title = cite.title.to_lowercase();
+    if lower.starts_with("status:") || lower.starts_with(&title) || title.starts_with(&lower) {
         gist.clear();
     }
     let mut text = format!(
@@ -590,6 +591,7 @@ mod tests {
         for snippet in [
             "**Every chat app goes through one Studio flow** and more",
             "Status: **proposed**. Nothing here is built.",
+            "Every chat app goes through",
         ] {
             let quiet = Candidate {
                 snippet: snippet.into(),
