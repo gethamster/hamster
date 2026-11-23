@@ -206,6 +206,14 @@ def read_file(path):
         return None
 
 
+def parse_base(text):
+    """The base declaration; a base that breaks a text rule (such as a long summary) is still compared."""
+    try:
+        return parse(text)
+    except Invalid:
+        return json.loads(text)
+
+
 def check(base_reference='origin/main'):
     """Every rule; returns a note when the change rules could not run."""
     head = parse((ROOT / DECLARATION).read_text())
@@ -214,7 +222,7 @@ def check(base_reference='origin/main'):
     found, text = base_text(base_reference)
     if not found:
         return 'Only the declaration was checked: no ' + base_reference + ' history to compare a change with'
-    check_change(parse(text) if text is not None else None, head)
+    check_change(parse_base(text) if text is not None else None, head)
     return None
 
 
