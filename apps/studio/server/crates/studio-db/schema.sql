@@ -879,6 +879,20 @@ CREATE TABLE public.chat_channels (
 );
 
 --
+-- Name: chat_decision_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decision_labels (
+    decision_id uuid NOT NULL,
+    label text NOT NULL,
+    note text,
+    labelled_by uuid,
+    labelled_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decision_labels_label_check CHECK ((label = ANY (ARRAY['helpful'::text, 'not_helpful'::text, 'should_have_posted'::text, 'correct_silence'::text]))),
+    CONSTRAINT chat_decision_labels_note_check CHECK ((char_length(note) <= 1000))
+);
+
+--
 -- Name: chat_decisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4016,6 +4030,13 @@ ALTER TABLE public.chat_decisions
     ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
 
 --
+-- Name: chat_decision_labels chat_decision_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_pkey PRIMARY KEY (decision_id);
+
+--
 -- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6745,6 +6766,20 @@ ALTER TABLE ONLY public.chat_asks
 
 ALTER TABLE ONLY public.chat_channels
     ADD CONSTRAINT chat_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_decision_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.chat_decisions(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_labelled_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_labelled_by_fkey FOREIGN KEY (labelled_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: chat_decisions chat_decisions_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

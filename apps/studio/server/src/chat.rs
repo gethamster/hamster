@@ -42,6 +42,7 @@
 pub mod addressee;
 pub mod ambient;
 pub mod app;
+pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod setup;
@@ -446,6 +447,7 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
+        .merge(decisions::router())
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
