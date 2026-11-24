@@ -616,8 +616,8 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Some("completed") => {
             remember_deliveries(state, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
-            let text = format!("{}{media}", answer(&result));
-            ask.post_once(state, &install, ask.state, "answered", &text)
+            let text = format!("{}{}", answer(&result), media.text);
+            ask.post_once_with(state, &install, ask.state, "answered", &text, &media.images)
                 .await?
         }
         Some("failed") => {
@@ -625,9 +625,10 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!(
-                "The agent could not finish this ask. {reason} Reply in this thread to continue it.{media}"
+                "The agent could not finish this ask. {reason} Reply in this thread to continue it.{}",
+                media.text
             );
-            ask.post_once(state, &install, ask.state, "failed", &text)
+            ask.post_once_with(state, &install, ask.state, "failed", &text, &media.images)
                 .await?;
         }
         // The thread gets the questions once. One open request is asked there, and the
@@ -677,23 +678,37 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
 
 /// The media on the threads an answer names, for the member behind `grant`, or nothing.
 /// Media never holds up the answer: when it cannot be listed, the answer is posted without it.
+/// Images show inline in the member's private conversation, and in a shared one only when
+/// every person there can read every thread ([`super::audience`]).
 async fn media_section(
     state: &AppState,
     install: &Install,
     grant: &Grant,
     conversation: &str,
     result: &Value,
-) -> String {
+) -> super::media::Section {
+    use super::media::{MAX_THREADS, Reach, Section};
+    let none = || Section {
+        text: String::new(),
+        images: Vec::new(),
+    };
     let threads = super::media::threads_named(result, state.config.origin());
     if threads.is_empty() {
-        return String::new();
+        return none();
     }
-    let private = install.provider.private_conversation(conversation);
-    match super::media::section(state, grant, &threads, private).await {
-        Ok(section) => section.unwrap_or_default(),
+    let shown = &threads[..threads.len().min(MAX_THREADS)];
+    let reach = if install.provider.private_conversation(conversation) {
+        Reach::Member
+    } else if super::audience::may_inline(state, install, grant, conversation, shown).await {
+        Reach::Readers
+    } else {
+        Reach::Shared
+    };
+    match super::media::section(state, grant, shown, reach).await {
+        Ok(section) => section.unwrap_or_else(none),
         Err(error) => {
             tracing::warn!(%error, install = %install.id, "chat answer posted without its media");
-            String::new()
+            none()
         }
     }
 }
@@ -767,13 +782,40 @@ impl Ask {
         to: &str,
         text: &str,
     ) -> AppResult<()> {
+        self.post_once_with(state, install, from, to, text, &[])
+            .await
+    }
+
+    /// [`Ask::post_once`] with `images` shown inline below the text.
+    async fn post_once_with(
+        &self,
+        state: &AppState,
+        install: &Install,
+        from: &str,
+        to: &str,
+        text: &str,
+        images: &[super::media::Image],
+    ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
-            if let Err(error) = install
-                .provider
-                .post(install, &self.conversation, Some(&self.thread), text)
-                .await
-            {
+            let posted = if images.is_empty() {
+                install
+                    .provider
+                    .post(install, &self.conversation, Some(&self.thread), text)
+                    .await
+            } else {
+                install
+                    .provider
+                    .post_with_images(
+                        install,
+                        &self.conversation,
+                        Some(&self.thread),
+                        text,
+                        images,
+                    )
+                    .await
+            };
+            if let Err(error) = posted {
                 self.set(state, "posting", from).await?;
                 return Err(error);
             }

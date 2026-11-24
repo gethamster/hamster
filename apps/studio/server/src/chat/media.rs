@@ -11,6 +11,11 @@
 //!   connection. It opens without a Studio session, for at most 24 hours, and only while
 //!   the member can still view the thread.
 //!
+//! - Images show inline through those member-scoped links (the JPEG preview), with the
+//!   caption as alt text, where everyone who reads the conversation may see them
+//!   ([`Reach`]). The caption and Studio link stay in the text, so an image that stops
+//!   loading (its link lasts 24 hours) still leaves the way to it. Videos stay links.
+//!
 //! Only threads the linked member can read in the install's project are shown.
 use crate::{AppState, agent_access::Grant, error::AppResult, media, system_mcp::links};
 use serde_json::Value;
@@ -18,9 +23,39 @@ use sqlx::Row;
 use uuid::Uuid;
 
 /// The most threads one post shows media for.
-const MAX_THREADS: usize = 3;
+pub(crate) const MAX_THREADS: usize = 3;
 /// The newest items shown per thread; the rest are counted, with the thread's link.
 const ITEMS_PER_THREAD: i64 = 4;
+/// Image types a chat provider shows inline from a link (Slack: PNG, JPEG, GIF). A preview
+/// is always JPEG; an original of another type stays a link.
+const INLINE_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/gif"];
+
+/// Who reads the conversation a post goes to, which decides how far its media goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// People who are not all members who can read the threads: captions and sign-in links.
+    Shared,
+    /// The app and the linked member alone: also their own links, and images inline.
+    Member,
+    /// A conversation where every person is a member who can read every thread
+    /// ([`super::audience`]): images inline. The links are the asking member's, so the text
+    /// does not offer them as anyone's own.
+    Readers,
+}
+
+/// A post's media: the text to add below it, and the images to show inline.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Section {
+    pub(crate) text: String,
+    pub(crate) images: Vec<Image>,
+}
+
+/// One image to show inline: a member-scoped link, and its caption as alt text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Image {
+    pub(crate) url: String,
+    pub(crate) caption: String,
+}
 
 /// The threads an answer names: the threads it started, then threads its text links to on
 /// this Studio (`<origin>/#thread=<id>`), each once, in that order.
@@ -60,18 +95,21 @@ struct Item {
     id: Uuid,
     caption: String,
     video: bool,
+    media_type: String,
     /// The member-scoped link, in a private conversation.
     member_link: Option<String>,
+    /// The link an inline image loads from, where the post shows images.
+    inline: Option<String>,
 }
 
 /// The media section to add to a post about `threads`, or `None` when the member can see
-/// no media there. `private` is a conversation only the app and the member are in.
+/// no media there. `reach` says who reads the conversation.
 pub(crate) async fn section(
     state: &AppState,
     grant: &Grant,
     threads: &[Uuid],
-    private: bool,
-) -> AppResult<Option<String>> {
+    reach: Reach,
+) -> AppResult<Option<Section>> {
     let mut shown = Vec::new();
     for &thread in threads.iter().take(MAX_THREADS) {
         if let Some(found) = thread_media(state, grant, thread).await? {
@@ -81,20 +119,48 @@ pub(crate) async fn section(
     if shown.is_empty() {
         return Ok(None);
     }
-    if private {
+    if reach != Reach::Shared {
         let ids: Vec<Uuid> = shown
             .iter()
             .flat_map(|s| s.items.iter().map(|i| i.id))
             .collect();
         let links = media::issue_member_links(state, grant.id, &ids).await?;
         for item in shown.iter_mut().flat_map(|s| s.items.iter_mut()) {
-            item.member_link = links
-                .iter()
-                .find(|link| link.media_id == item.id)
-                .map(|link| link.url.clone());
+            let Some(link) = links.iter().find(|link| link.media_id == item.id) else {
+                continue;
+            };
+            if reach == Reach::Member {
+                item.member_link = Some(link.url.clone());
+            }
+            item.inline = inline_link(item, link);
         }
     }
-    Ok(Some(render(state.config.origin(), &shown)))
+    Ok(Some(Section {
+        text: render(state.config.origin(), &shown),
+        images: shown
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .filter_map(|item| {
+                Some(Image {
+                    url: item.inline.clone()?,
+                    caption: item.caption.clone(),
+                })
+            })
+            .collect(),
+    }))
+}
+
+/// The link an image loads from inline: its JPEG preview, else the original when the
+/// provider shows that type. A video never shows inline.
+fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
+    if item.video {
+        return None;
+    }
+    link.preview_url.clone().or_else(|| {
+        INLINE_TYPES
+            .contains(&item.media_type.as_str())
+            .then(|| link.url.clone())
+    })
 }
 
 /// The newest ready items on `thread`, when the member behind `grant` can read it in the
@@ -113,7 +179,7 @@ async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResul
     {
         return Ok(None);
     }
-    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
+    let rows = sqlx::query("SELECT m.id,m.caption,m.kind,m.media_type,count(*) OVER () AS total FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' AND m.project_id=$2 ORDER BY a.attached_at DESC,a.id DESC LIMIT $3")
         .bind(thread.to_string())
         .bind(grant.project_id)
         .bind(ITEMS_PER_THREAD)
@@ -137,7 +203,9 @@ async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResul
                 id: row.get("id"),
                 caption: row.get("caption"),
                 video: row.get::<&str, _>("kind") == "video",
+                media_type: row.get("media_type"),
                 member_link: None,
+                inline: None,
             })
             .collect(),
     }))
@@ -192,7 +260,8 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shown, escape, render, threads_named};
+    use super::{Item, Shown, escape, inline_link, render, threads_named};
+    use crate::media::MemberLinks;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -218,13 +287,17 @@ mod tests {
                     id: image,
                     caption: "Sign-in form *after* the fix".into(),
                     video: false,
+                    media_type: "image/png".into(),
                     member_link: Some("https://s.example/m/x/original/1/sig".into()),
+                    inline: None,
                 },
                 Item {
                     id: video,
                     caption: "Walkthrough".into(),
                     video: true,
+                    media_type: "video/mp4".into(),
                     member_link: None,
+                    inline: None,
                 },
             ],
             more: 2,
@@ -241,6 +314,39 @@ mod tests {
             "• 2 more on the thread: https://s.example/#thread={thread}"
         )));
         assert!(!text.contains("data:"), "no bytes go to chat");
+    }
+
+    #[test]
+    fn an_image_shows_inline_from_its_preview_and_a_video_never() {
+        let item = |media_type: &str, video: bool| Item {
+            id: Uuid::new_v4(),
+            caption: "c".into(),
+            video,
+            media_type: media_type.into(),
+            member_link: None,
+            inline: None,
+        };
+        let links = |preview: Option<&str>| MemberLinks {
+            media_id: Uuid::new_v4(),
+            url: "https://s.example/m/original".into(),
+            preview_url: preview.map(str::to_owned),
+            expires_at: chrono::Utc::now(),
+        };
+        let preview = Some("https://s.example/m/preview");
+        assert_eq!(
+            inline_link(&item("image/webp", false), &links(preview)).as_deref(),
+            preview
+        );
+        assert_eq!(
+            inline_link(&item("image/png", false), &links(None)).as_deref(),
+            Some("https://s.example/m/original")
+        );
+        assert_eq!(
+            inline_link(&item("image/webp", false), &links(None)),
+            None,
+            "Slack shows no WebP"
+        );
+        assert_eq!(inline_link(&item("video/mp4", true), &links(preview)), None);
     }
 
     #[test]

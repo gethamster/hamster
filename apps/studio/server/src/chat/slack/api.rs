@@ -8,7 +8,8 @@ pub(crate) fn base() -> String {
 }
 
 /// Slack's `markdown_text` holds at most this many characters; a longer answer goes as `text`.
-const MARKDOWN_TEXT_MAX: usize = adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
+pub(crate) const MARKDOWN_TEXT_MAX: usize =
+    adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
 /// Slack refuses a longer message text; long answers are cut, leaving room for the note.
 const MAX_TEXT: usize = adam_channel_slack::limits::SLACK_MESSAGE_TEXT_MAX_LENGTH - 1_000;
 
@@ -351,7 +352,11 @@ mod tests {
     #[test]
     fn an_edit_falls_back_only_when_the_message_cannot_be_edited() {
         assert!(update_outcome(&json!({"ok": true})).unwrap());
-        for gone in ["message_not_found", "cant_update_message", "edit_window_closed"] {
+        for gone in [
+            "message_not_found",
+            "cant_update_message",
+            "edit_window_closed",
+        ] {
             assert!(!update_outcome(&json!({"ok": false, "error": gone})).unwrap());
         }
         for other in ["ratelimited", "channel_not_found", "invalid_auth"] {

@@ -51,6 +51,7 @@
 pub mod addressee;
 pub mod ambient;
 pub mod app;
+pub mod audience;
 pub mod channels;
 pub mod command;
 pub mod decisions;
@@ -378,6 +379,62 @@ impl Provider {
     ) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::post(&install.token, conversation, thread, text).await,
+        }
+    }
+
+    /// Posts `text` as [`Provider::post`] does, with `images` shown inline below it. Where the
+    /// provider cannot show them (the text is too long to sit beside images, or it refuses an
+    /// image, for example one it could not fetch), posts `text` alone: the text already
+    /// carries each item's caption and link.
+    async fn post_with_images(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        text: &str,
+        images: &[media::Image],
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                if let Some(blocks) = slack::image_blocks(text, images) {
+                    match slack::api::post_blocks(
+                        &install.token,
+                        conversation,
+                        thread,
+                        text,
+                        blocks,
+                    )
+                    .await
+                    {
+                        Ok(_) => return Ok(()),
+                        Err(error) if slack::refused_blocks(&error) => {
+                            tracing::warn!(%error, install = %install.id, "chat media posted as links: Slack refused the images");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                slack::api::post(&install.token, conversation, thread, text).await
+            }
+        }
+    }
+
+    /// The members of `conversation` when only they can read it, at most `max` of them, or
+    /// `None` when others can read it too or it is larger.
+    async fn private_members(
+        self,
+        install: &Install,
+        conversation: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        match self {
+            Provider::Slack => slack::private_members(&install.token, conversation, max).await,
+        }
+    }
+
+    /// Whether `user` is an app or bot rather than a person.
+    async fn is_bot(self, install: &Install, user: &str) -> AppResult<bool> {
+        match self {
+            Provider::Slack => slack::is_bot(&install.token, user).await,
         }
     }
 
