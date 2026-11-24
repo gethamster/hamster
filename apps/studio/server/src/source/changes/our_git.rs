@@ -265,18 +265,19 @@ impl Kept {
 }
 
 /// Bring a held change's thread up to date for the reader who is waiting on it. `checkout`
-/// holds the base and the thread, and comes back with the merge commit when one was made.
+/// holds the base and the thread (only those commits when their merge base is given, as
+/// `held_checkout` fetches them), and comes back with the merge commit when one was made.
 async fn release(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     thread: Uuid,
     binding: &RepositoryBinding,
-    checkout: Checkout,
+    held: (Checkout, Option<String>),
 ) -> (Option<Checkout>, Hold) {
     let base = &binding.base_branch;
     let (checkout, update) =
-        reconcile::bring_up_to_date_now(state, org, project, thread, binding, checkout).await;
+        reconcile::bring_up_to_date_now(state, org, project, thread, binding, held).await;
     let hold = match update.map(|update| match update {
         reconcile::Update::Tried(brought) => (Some(brought.merge), brought.asked),
         reconcile::Update::Working => (None, None),
@@ -327,6 +328,32 @@ async fn release(
     (checkout, hold)
 }
 
+/// A held submission's thread, for `release`: only its base, head and merge base when commit
+/// metadata shows that merge base, else its whole branch. `None` when the thread has no
+/// branch.
+async fn held_thread(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    thread: Uuid,
+) -> AppResult<Option<(Checkout, Option<String>)>> {
+    if let Ok(mut branches) = metadata::branches(&state.pool, binding, &[thread]).await
+        && let Some(branch) = branches.remove(&thread)
+        && let Some((checkout, merge_base)) =
+            reconcile::held_checkout(state, binding, thread, &branch).await
+    {
+        return Ok(Some((checkout, Some(merge_base))));
+    }
+    let Some(remote) = binding.remote.as_deref() else {
+        return Ok(None);
+    };
+    let branch = format!("threads/{thread}");
+    Ok(
+        Checkout::fetch_if_exists(remote, &binding.base_branch, &branch)
+            .await?
+            .map(|checkout| (checkout, None)),
+    )
+}
+
 pub(super) async fn submission(
     state: &AppState,
     org: Uuid,
@@ -344,14 +371,9 @@ pub(super) async fn submission(
         && let Ok(repository) = change.repository_id.parse::<Uuid>()
         && let Ok(binding) =
             submissions::repository(state, org, project, thread, Some(repository)).await
-        && let Some(remote) = binding.remote.as_deref()
-        && let Some(checkout) =
-            Checkout::fetch_if_exists(remote, &binding.base_branch, &change.branch).await?
+        && let Some(held) = held_thread(state, &binding, thread).await?
     {
-        match release(state, org, project, thread, &binding, checkout)
-            .await
-            .1
-        {
+        match release(state, org, project, thread, &binding, held).await.1 {
             Hold::Released(_) | Hold::Kept(None) => {
                 change = recorded_submission(state, org, project, id).await?;
             }
@@ -475,36 +497,49 @@ async fn current_without_download(
     };
     let base = heads.get(&binding.base_branch)?.clone();
     let head = heads.get(&change.branch)?.clone();
-    let kept = patch::landing(state, repository, &change.head_sha)
-        .await
-        .ok()??;
-    if kept.base == base {
-        return Some((base, head, Some(kept.landing)));
+    let landed =
+        landing_without_download(state, binding, repository, &base, &change.head_sha).await?;
+    Some((base, head, Some(landed)))
+}
+
+/// What merging `head` into the base branch at `base` gives, without downloading the branch:
+/// the kept merge check while the base has not moved. Once it moved on, and commit metadata
+/// shows their one merge base, only the base, the head and that merge base are fetched,
+/// without file contents, to merge them again. `None` means it is read from a checkout.
+/// The heads were read with their history first (`metadata::heads_with_history`).
+pub(super) async fn landing_without_download(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    repository: Uuid,
+    base: &str,
+    head: &str,
+) -> Option<Landing> {
+    let kept = patch::landing(state, repository, head).await.ok().flatten();
+    if let Some(kept) = &kept
+        && kept.base == base
+    {
+        return Some(kept.landing.clone());
     }
-    let merge_base = kept.merge_base?;
-    let same = metadata::same_merge_base(binding, &kept.base, &base, &change.head_sha, &merge_base)
+    let hint = kept
+        .as_ref()
+        .and_then(|kept| Some((kept.base.as_str(), kept.merge_base.as_deref()?)));
+    let merge_base = metadata::merge_base(binding, base, head, hint)
         .await
         .inspect_err(|error| tracing::debug!(%error, "A change's merge base could not be shown"))
-        .ok()?;
-    if !same {
-        return None;
-    }
-    let landed = if merge_base == change.head_sha {
+        .ok()??;
+    let landed = if merge_base == head {
         Landing::Merged
     } else {
-        let checkout = Checkout::fetch_commits(
-            binding.remote.as_deref()?,
-            &[&base, &change.head_sha, &merge_base],
-        )
-        .await
-        .ok()?;
-        landing::landing_at(&checkout, &base, &change.head_sha, &merge_base)
+        let checkout =
+            Checkout::fetch_commits(binding.remote.as_deref()?, &[base, head, &merge_base])
+                .await
+                .ok()?;
+        landing::landing_at(&checkout, base, head, &merge_base)
             .await
             .ok()?
     };
-    let at = (base.as_str(), change.head_sha.as_str());
-    patch::keep_landing(state, repository, at, Some(&merge_base), &landed).await;
-    Some((base, head, Some(landed)))
+    patch::keep_landing(state, repository, (base, head), Some(&merge_base), &landed).await;
+    Some(landed)
 }
 
 /// Settle a raised change at its frozen head against its base as it is now. One that merges
@@ -599,8 +634,18 @@ pub(super) async fn thread(
     let binding = submissions::repository(state, org, project, thread, repository).await?;
     let title: String = sqlx::query_scalar("SELECT COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=$1 AND r.project_id=$2")
         .bind(thread).bind(project).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    if detail && let Some(change) = kept_thread(state, &binding, thread, &title).await {
-        return Ok(change);
+    if detail {
+        match kept_thread(state, &binding, thread, &title).await {
+            Some(KeptThread::Review(change)) => return Ok(change),
+            Some(KeptThread::Branch(branch)) => {
+                if let Some(change) =
+                    light_thread(state, org, project, thread, &binding, &title, branch).await?
+                {
+                    return Ok(change);
+                }
+            }
+            None => {}
+        }
     }
     let branch = format!("threads/{thread}");
     let checkout = Checkout::fetch_if_exists(
@@ -631,11 +676,39 @@ pub(super) async fn thread(
     if !detail || change.state != "held" {
         return Ok(change);
     }
-    // A held change can be neither reviewed nor submitted, so the read brings the thread
-    // up to date itself instead of leaving its reader to wait for the next pass.
-    match release(state, org, project, thread, &binding, checkout).await {
+    held_review(
+        state,
+        (org, project, thread),
+        &binding,
+        &title,
+        change,
+        (checkout, None),
+    )
+    .await
+}
+
+/// A held thread change for its reader. It can be neither reviewed nor submitted, so the read
+/// brings the thread up to date itself instead of leaving its reader to wait for the next
+/// pass. `held` is what `release` takes.
+async fn held_review(
+    state: &AppState,
+    (org, project, thread): (Uuid, Uuid, Uuid),
+    binding: &RepositoryBinding,
+    title: &str,
+    change: Change,
+    held: (Checkout, Option<String>),
+) -> AppResult<Change> {
+    match release(state, org, project, thread, binding, held).await {
         (Some(checkout), Hold::Released(commit)) => {
-            read_thread(&checkout, binding, thread, title, &commit, true).await
+            read_thread(
+                &checkout,
+                binding.clone(),
+                thread,
+                title.to_owned(),
+                &commit,
+                true,
+            )
+            .await
         }
         (_, Hold::Kept(Some(kept))) => {
             // Accepting a change whose thread can't start again would leave it held for good.
@@ -646,6 +719,51 @@ pub(super) async fn thread(
         }
         _ => Ok(change),
     }
+}
+
+/// A thread change's review from only its base, its head and their merge base, fetched
+/// without history (`reconcile::commits_checkout`): an available thread whose patch is not
+/// kept yet, against its base, or a held thread, which the read also brings up to date.
+/// `None` when a held thread's merge base can't be shown: the review then reads the branch
+/// in full.
+async fn light_thread(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    binding: &RepositoryBinding,
+    title: &str,
+    branch: metadata::Branch,
+) -> AppResult<Option<Change>> {
+    let held = branch.state == metadata::State::Held;
+    let fetched = if held {
+        reconcile::held_checkout(state, binding, thread, &branch).await
+    } else {
+        // An available thread contains its base, so the base is their merge base.
+        reconcile::commits_checkout(binding, &branch, &branch.base)
+            .await
+            .map(|checkout| (checkout, branch.base.clone()))
+    };
+    let Some((checkout, merge_base)) = fetched else {
+        return Ok(None);
+    };
+    let (base, head) = (branch.base.clone(), branch.head.clone());
+    let mut change = project_thread_change(binding.clone(), thread, title.to_owned(), branch);
+    let (files, diff) = patch_from(&checkout, &merge_base, &head, None).await?;
+    if !held {
+        if let Ok(repository) = binding.repository_id.parse() {
+            patch::keep(state, repository, &base, &head, (&files, &diff)).await;
+        }
+        change.files = Some(files);
+        change.diff = Some(diff);
+        return Ok(Some(change));
+    }
+    change.files = Some(files);
+    change.diff = Some(diff);
+    let held = (checkout, Some(merge_base));
+    held_review(state, (org, project, thread), binding, title, change, held)
+        .await
+        .map(Some)
 }
 
 async fn read_thread(
@@ -696,7 +814,7 @@ async fn kept_thread(
     binding: &RepositoryBinding,
     thread: Uuid,
     title: &str,
-) -> Option<Change> {
+) -> Option<KeptThread> {
     let repository = binding.repository_id.parse::<Uuid>().ok()?;
     let branch = metadata::branches(&state.pool, binding, &[thread])
         .await
@@ -705,16 +823,30 @@ async fn kept_thread(
     // A merged thread's head is in its base, so it has nothing of its own to show. An
     // available thread's head contains its base: the base is where they last met.
     let (files, diff) = match branch.state {
-        metadata::State::Held => return None,
+        metadata::State::Held => return Some(KeptThread::Branch(branch)),
         metadata::State::Merged => (Vec::new(), String::new()),
-        metadata::State::Available => patch::read(state, repository, &branch.base, &branch.head)
-            .await
-            .ok()??,
+        metadata::State::Available => {
+            match patch::read(state, repository, &branch.base, &branch.head)
+                .await
+                .ok()?
+            {
+                Some(patch) => patch,
+                None => return Some(KeptThread::Branch(branch)),
+            }
+        }
     };
     let mut change = project_thread_change(binding.clone(), thread, title.to_owned(), branch);
     change.files = Some(files);
     change.diff = Some(diff);
-    Some(change)
+    Some(KeptThread::Review(change))
+}
+
+/// What `kept_thread` read without downloading the branch.
+enum KeptThread {
+    /// The review, from the branch heads and the kept patch.
+    Review(Change),
+    /// Only the branch heads: a held thread, or an available one whose patch is not kept.
+    Branch(metadata::Branch),
 }
 
 /// What happens next for a thread that conflicts with its base.
@@ -1061,6 +1193,10 @@ mod integration_tests;
 #[cfg(test)]
 #[path = "our_git_raise_tests.rs"]
 mod raise_tests;
+
+#[cfg(test)]
+#[path = "our_git_pool_tests.rs"]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

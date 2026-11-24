@@ -414,17 +414,33 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(kept, vec![(conflicting.clone(), "conflict".to_owned())]);
 
-    // Main is forced back past the base the check was kept at: nothing shows the merge base
-    // still holds, so the review reads the branch, once, and keeps the new check.
+    // The Source worker's pass settles it as main moves on, from the same three commits: the
+    // change is held for its conflict, and nothing downloads the branch.
+    git(&repo, &["checkout", "-q", "main"])?;
+    let later = write("later.txt", "later")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    super::reconcile::pass(&state).await?;
+    assert_eq!(super::integration_tests::deep_fetches(), deep);
+    let settled: (String, String, String) = sqlx::query_as(
+        "SELECT s.state,l.base_sha,l.landing FROM source_submissions s JOIN source_change_landings l ON l.repository_id=s.repository_id AND l.head_sha=s.head_sha WHERE s.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(settled, ("held".to_owned(), later, "conflict".to_owned()));
+
+    // Main is forced back past the base the check was kept at, so the merge base kept with
+    // it no longer shows anything. The commit nearest the head that main holds is shown to
+    // be their merge base from commit metadata instead: still no branch download.
     git(&repo, &["checkout", "-q", "main"])?;
     git(&repo, &["reset", "-q", "--hard", &moved])?;
     git(&repo, &["checkout", "-q", "--detach"])?;
     let review = submission(&state, org, project, id, true).await?;
     assert_eq!(merge(&review), Some((true, Vec::new())));
     let read = super::integration_tests::deep_fetches();
-    assert!(
-        read > deep,
-        "a base that moved back is read from the branch"
+    assert_eq!(
+        read, deep,
+        "a base that moved back is merged from three commits"
     );
     let again = submission(&state, org, project, id, true).await?;
     assert_eq!(merge(&again), Some((true, Vec::new())));
@@ -974,5 +990,123 @@ async fn kept_patch(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .fetch_all(&pool)
         .await?;
     assert_eq!(left, vec![other]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_two_merge_bases_read_the_branch_in_full() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_two_merge_bases", two_merge_bases).await
+}
+
+/// Commit metadata shows a merge base only when it is the one merge base. After criss-cross
+/// merges a head and main have two, so a review, a held thread's read and the pass each read
+/// the branch in full, once, and give what Git gives.
+async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
+        .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+    let write = |path: &str, text: &str| -> anyhow::Result<String> {
+        std::fs::write(repo.join(path), text)?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "--quiet", "-m", text])?;
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let (raised, threaded) = ("max/criss-cross", format!("threads/{thread}"));
+    // Each branch starts from main with its own commit; main moves; each merges main and
+    // goes on.
+    let mut firsts = Vec::new();
+    for branch in [raised, threaded.as_str()] {
+        git(&repo, &["checkout", "-q", "-b", branch, "main"])?;
+        firsts.push(write(
+            &format!("{}.txt", branch.replace('/', "-")),
+            "first",
+        )?);
+    }
+    git(&repo, &["checkout", "-q", "main"])?;
+    write("main.txt", "main one")?;
+    for branch in [raised, threaded.as_str()] {
+        git(&repo, &["checkout", "-q", branch])?;
+        git(&repo, &["merge", "--quiet", "--no-edit", "main"])?;
+        write(&format!("{}.txt", branch.replace('/', "-")), "second")?;
+    }
+    let head = git(&repo, &["rev-parse", raised])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let id = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v4(),
+            thread_id: thread,
+            repository_id: repository,
+            branch: raised.into(),
+            head_sha: head.clone(),
+            title: None,
+        },
+    )
+    .await?;
+    // Main merges each branch's first commit, and moves on: two merge bases each.
+    for first in &firsts {
+        git(&repo, &["merge", "--quiet", "--no-edit", first])?;
+    }
+    let main = write("main.txt", "main two")?;
+    let bases = git(&repo, &["merge-base", "--all", &main, &head])?;
+    assert_eq!(bases.lines().count(), 2, "{bases}");
+    git(&repo, &["checkout", "-q", "--detach"])?;
+
+    let deep = super::integration_tests::deep_fetches();
+    let review = submission(&state, org, project, id, true).await?;
+    assert!(
+        super::integration_tests::deep_fetches() > deep,
+        "read in full"
+    );
+    assert_eq!(review.merge.map(|m| m.clean), Some(true));
+
+    let deep = super::integration_tests::deep_fetches();
+    let read = super::thread(&state, org, project, thread, Some(repository), true).await?;
+    assert!(
+        super::integration_tests::deep_fetches() > deep,
+        "read in full"
+    );
+    let merged = git(&repo, &["rev-parse", &threaded])?;
+    assert_eq!(
+        (read.state.as_str(), read.head_sha.as_str()),
+        ("available", merged.as_str())
+    );
+    assert_eq!(git(&repo, &["rev-parse", &format!("{merged}^2")])?, main);
+
+    git(&repo, &["checkout", "-q", "main"])?;
+    write("main.txt", "main three")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let deep = super::integration_tests::deep_fetches();
+    super::reconcile::pass(&state).await?;
+    assert!(
+        super::integration_tests::deep_fetches() > deep,
+        "the pass reads the raised branch in full"
+    );
+    let settled: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(settled, "pending");
+    server.abort();
     Ok(())
 }
