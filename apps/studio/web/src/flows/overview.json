@@ -254,6 +254,17 @@
           }
         },
         {
+          "id": "D41",
+          "label": "The review loads after main moves",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-review-loads-after-main-moves"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",

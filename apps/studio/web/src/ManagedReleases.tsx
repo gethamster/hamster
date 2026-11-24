@@ -225,7 +225,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           ? `Accept this change and Studio brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
-        {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
+        {(() => { const note = mergeNote(detail); return note ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
         {(detail.checks.length > 0 || detail.url || detail.threadId || detail.mergeSha) && <div className="release-review-context">
           <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>
           <div className="flex flex-wrap items-center gap-3">
