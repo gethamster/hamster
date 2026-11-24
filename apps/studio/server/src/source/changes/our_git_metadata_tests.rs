@@ -476,22 +476,24 @@ fn a_long_history_is_kept_and_a_dropped_read_keeps_what_it_learned() {
 
 #[test]
 fn the_cache_is_bounded_by_size_and_drops_the_least_recently_read() {
-    let first = (
-        "bounded-first".to_string(),
-        "http://example.test/a.git".to_string(),
-    );
-    let mut big = Graph::default();
-    big.bytes = CACHED_BYTES / 2 + 1;
-    retain_graph(first.clone(), big.clone());
-    for name in ["bounded-b", "bounded-c"] {
-        retain_graph((name.to_string(), String::new()), big.clone());
-    }
-    assert!(cached_graph(&first).parents.is_empty() && cached_graph(&first).bytes == 0);
-    let mut huge = Graph::default();
-    huge.bytes = CACHED_BYTES + 1;
-    let key = ("bounded-huge".to_string(), String::new());
-    retain_graph(key.clone(), huge);
-    assert_eq!(cached_graph(&key).bytes, 0);
+    let key = |name: &str| (name.to_string(), String::new());
+    let sized = |bytes: usize| Graph {
+        bytes,
+        ..Graph::default()
+    };
+    let mut graphs = CachedGraphs::new();
+    keep_within_budget(&mut graphs, key("a"), sized(CACHED_BYTES / 2 + 1));
+    keep_within_budget(&mut graphs, key("b"), sized(CACHED_BYTES / 4));
+    assert_eq!(graphs.len(), 2);
+    // Another large graph pushes out the least recently kept one, not the newer small one.
+    keep_within_budget(&mut graphs, key("c"), sized(CACHED_BYTES / 2));
+    let kept: Vec<_> = graphs.iter().map(|((name, _), _)| name.as_str()).collect();
+    assert_eq!(kept, ["b", "c"]);
+    // The same repository again replaces itself, and a graph over the whole budget is not kept.
+    keep_within_budget(&mut graphs, key("c"), sized(CACHED_BYTES / 4));
+    keep_within_budget(&mut graphs, key("huge"), sized(CACHED_BYTES + 1));
+    assert_eq!(graphs.len(), 2);
+    assert!(graphs.iter().all(|((name, _), _)| name != "huge"));
 }
 
 #[test]

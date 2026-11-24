@@ -46,14 +46,19 @@ fn kept_graph(key: &(String, String)) -> Option<Graph> {
 }
 
 fn retain_graph(key: (String, String), graph: Graph) {
+    if let Ok(mut graphs) = GRAPHS.lock() {
+        keep_within_budget(&mut graphs, key, graph);
+    }
+}
+
+/// Keep `graph` as the most recently read, dropping the least recently read until the
+/// total fits. A graph larger than the whole budget is not kept. `fresh` stays on the kept
+/// graph: edges a reader added through `cached_graph` are saved by the next read that holds
+/// a store.
+fn keep_within_budget(graphs: &mut CachedGraphs, key: (String, String), graph: Graph) {
     if graph.bytes > CACHED_BYTES {
         return;
     }
-    let Ok(mut graphs) = GRAPHS.lock() else {
-        return;
-    };
-    let mut graph = graph;
-    graph.fresh.clear();
     graphs.retain(|(cached, _)| cached != &key);
     let mut total = graph.bytes + graphs.iter().map(|(_, graph)| graph.bytes).sum::<usize>();
     while total > CACHED_BYTES
