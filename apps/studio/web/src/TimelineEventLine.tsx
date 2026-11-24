@@ -25,7 +25,7 @@ const ENTRY_ICONS: Record<string, typeof Box> = {
 export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
   const entry = "entry" in event ? event.entry : undefined;
   const Icon = event.kind === "change" ? changeIcon(event.state) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
-  // System activity reads muted; people's words, proposals and outcomes in full ink, at the same size.
+  // Every line reads the same; system activity only has a quieter node icon.
   const system = "system" in event && event.system;
   const link = (label: string, artifactId?: string | null, href?: string | null) => artifactId
     ? <Button variant="link" size="inline" nativeButton={false} render={<span />} className={cn("timeline-event-link", LINK)} onClick={() => onOpenArtifact(artifactId)}>{label}</Button>
