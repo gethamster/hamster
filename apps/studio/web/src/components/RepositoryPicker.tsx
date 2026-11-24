@@ -1,3 +1,4 @@
+import { SettingsActions } from './SettingsSection';
 import { repositoryLabel } from '../repository-label.mjs';
 import { useState, type ReactNode } from 'react';
 import { Field, formClass } from '../admin/AdminControls';
@@ -55,6 +56,6 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
       </div>)}
     </fieldset>
     {notes}
-    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={onCancel}>Cancel</Button></div>
+    <SettingsActions><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={onCancel}>Cancel</Button></SettingsActions>
   </form>;
 }

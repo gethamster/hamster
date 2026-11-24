@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { Checkbox } from './components/ui/checkbox';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Field, formClass } from './admin/AdminControls';
-import { SettingsRow } from './components/SettingsSection';
+import { SettingsRow, SettingsActions } from './components/SettingsSection';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus } from './webhook-status.mjs';
@@ -47,16 +48,16 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     {delivery && !delivery.ok && <p role="alert" className="text-destructive">{delivery.text}</p>}
     <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>
     <Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field>
-    <SettingsRow label="Events" control={<fieldset aria-label="Events" className="grid gap-1.5">
-      {kinds.map(kind => <label key={kind.value} className="flex items-center gap-2"><input type="checkbox" checked={events.includes(kind.value)} disabled={busy} onChange={() => toggle(kind.value)} />{kind.label}</label>)}
+    <SettingsRow label="Events" control={<fieldset aria-label="Events" className="m-0 grid min-w-0 gap-2 border-0 p-0">
+      {kinds.map(kind => <label key={kind.value} className="flex items-center gap-2"><Checkbox checked={events.includes(kind.value)} disabled={busy} onCheckedChange={() => toggle(kind.value)} />{kind.label}</label>)}
       <p className="text-muted-foreground">Messages from teammates always go to this webhook.</p>
     </fieldset>} />
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    <div className="settings-form-actions">
+    <SettingsActions>
       <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
       {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
-    </div>
+    </SettingsActions>
     {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
       onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
   </form>;

@@ -1,11 +1,11 @@
 import { Field, formClass } from './admin/AdminControls';
+import { Checkbox } from './components/ui/checkbox';
 import { useEffect, useRef, useState } from 'react';
-import { Braces, KeyRound } from 'lucide-react';
+import { Braces, KeyRound, Plus } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { PanelAddAction } from './components/PanelAddAction';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
-import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -68,7 +68,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     await (record.kind === 'secret' ? deleteSecret : deleteVariable)(orgId, projectId, record);
     if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
   }
-  return <div className="grid gap-4" aria-busy={busy}>
+  return <div className="grid gap-6" aria-busy={busy}>
     {(deliveryEnvironment || previewLinks) && <SettingsSection label="Delivery" className="grid gap-3">
     {deliveryEnvironment && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(async () => {
       const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
@@ -79,21 +79,25 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         onChange={event => setEnvironmentName(event.target.value)} /></Field>
       <datalist id={`delivery-environments-${projectId}`}>{[...new Set(records?.map(record => record.environment).filter(Boolean) ?? [])].sort().map(name => <option key={name} value={name} />)}</datalist>
       <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
-      <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
+      <SettingsActions><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></SettingsActions>
     </form>}
-    {previewLinks && <div className={`${formClass} grid gap-1`}>
+    {previewLinks && <div className={formClass}><div className="grid gap-1">
       <label className="flex items-center gap-2 text-sm font-medium">
-        <input type="checkbox" checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
-          onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
+        <Checkbox checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
+          onCheckedChange={enabled => { void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
         Send a preview link
       </label>
       <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && (previewLinks.sizePage
         ? <> Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
         : ' Not available: this installation runs no preview service.')}</p>
-    </div>}
+    </div></div>}
     </SettingsSection>}
-    <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
-    {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
+    <SettingsSection label="Variables" className="gap-3" actions={<>
+      {secretsAvailable && !form && <Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}><KeyRound aria-hidden="true" />Add secret</Button>}
+      <Button variant="secondary" size="sm" aria-label={form ? 'Cancel' : 'Add variable'} aria-expanded={form !== null} disabled={busy || !records} onClick={() => form ? setForm(null) : begin()}>
+        {form ? 'Cancel' : <><Plus aria-hidden="true" />Add variable</>}
+      </Button>
+    </>}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
     {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
@@ -106,12 +110,12 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         : <Field label="Value"><textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-surface-control p-2 text-sm"
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>}
       <SettingsRow label="Available to" control={<div className="flex flex-wrap gap-4" role="group" aria-label="Available to">{consumers.filter(consumer => !secret || consumer.value !== 'delivery').map(consumer => <label key={consumer.value} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={form.consumers.includes(consumer.value)} disabled={busy} onChange={event => setForm({ ...form,
-            consumers: event.target.checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
+          <Checkbox checked={form.consumers.includes(consumer.value)} disabled={busy} onCheckedChange={checked => setForm({ ...form,
+            consumers: checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
         </label>)}</div>} />
       {form.consumers.some(value => ['build', 'publication', 'deployment'].includes(value)) && <p className="text-sm text-muted-foreground">Release values apply when Releases settings are saved.</p>}
       {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
-      <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></div>
+      <SettingsActions><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></SettingsActions>
     </form>}
     {!records && !error && <LoadingPulse label="Loading…" />}
     {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
@@ -124,5 +128,6 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
           onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
+    </SettingsSection>
   </div>;
 }
