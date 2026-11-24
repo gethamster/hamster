@@ -50,6 +50,10 @@ pub enum AppError {
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
+    /// A permission refusal whose sentence names what is missing and who can grant it.
+    /// The same transport status as `Forbidden`.
+    #[error("{0}")]
+    ForbiddenBecause(String),
     /// A thread message permission refusal, for card recovery text.
     /// Its transport status and message remain the same as `Forbidden`.
     #[error("You do not have access to this action.")]
@@ -289,6 +293,7 @@ impl AppError {
             Self::Forbidden | Self::ThreadMessagePermission { .. } => {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
+            Self::ForbiddenBecause(message) => (StatusCode::FORBIDDEN, message.clone()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)

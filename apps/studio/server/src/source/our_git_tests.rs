@@ -172,3 +172,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     Ok(())
 }
+
+/// A repository held by several projects names each one the member lacks Merge Git in.
+#[test]
+fn a_claim_refusal_names_every_project_missing_merge_git() {
+    let refusal = claim_refusal(
+        "gethamster/oss-sre",
+        &[("Platform".into(), false), ("oss-sre".into(), true)],
+    );
+    assert_eq!(
+        refusal.answer().1["error"],
+        "gethamster/oss-sre is also in the project Platform and the archived project oss-sre. \
+         To add it here, you need Merge Git there too. An admin of this instance can give it in \
+         Settings > Access."
+    );
+}

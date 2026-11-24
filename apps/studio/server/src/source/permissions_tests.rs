@@ -32,7 +32,10 @@ async fn member(pool: &PgPool, org: Uuid, actions: &[&str]) -> anyhow::Result<Cu
 }
 
 fn refused<T>(result: &AppResult<T>) -> bool {
-    matches!(result, Err(AppError::Forbidden))
+    matches!(
+        result,
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_))
+    )
 }
 
 /// Whether `user` is refused each project repository operation: creating, choosing
@@ -352,6 +355,43 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert!(installation_refused(&state, org, project, scoped, "fixture/owned").await?);
     assert!(!installation_refused(&state, org, project, merger, "fixture/owned").await?);
     assert!(installation_refused(&state, org, project, writer, "fixture/unclaimed").await?);
+    // A repository whose access project is archived, as the Foundry project move left
+    // them: an Admin adds it, and a member without Merge Git there is told which project
+    // and who can grant it, not the generic refusal.
+    let archived = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Old access','old-access',now())")
+        .bind(archived).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(archived).bind(org).bind(owner).execute(&pool).await?;
+    let moved = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+        .bind(moved).bind(format!("source-{moved}")).bind(org).bind(owner)
+        .bind(json!({"remote":"https://forge.example/fixture/moved.git"})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected,access_project_id) VALUES($1,$2,'fixture/moved','main',true,$3)")
+        .bind(moved).bind(other).bind(archived).execute(&pool).await?;
+    assert!(!installation_refused(&state, org, project, admin, "fixture/moved").await?);
+    assert!(!installation_refused(&state, org, project, merger, "fixture/moved").await?);
+    let enrollment = serde_json::from_value(
+        json!({"operationId": Uuid::new_v4(), "fullName": "fixture/moved", "baseBranch": "main"}),
+    )?;
+    let refusal = our_git::enroll_installation(
+        State(state.clone()),
+        scoped,
+        Path((org, project)),
+        Json(enrollment),
+    )
+    .await
+    .err()
+    .map(|error| error.answer());
+    assert_eq!(
+        refusal.map(|(status, body)| (status.as_u16(), body["error"].clone())),
+        Some((
+            403,
+            json!(
+                "fixture/moved is also in the archived project Old access. To add it here, you need Merge Git there too. An admin of this instance can give it in Settings > Access."
+            )
+        ))
+    );
     // Sandbox access stores the new repository's credential as the member who created it:
     // Merge Git on the repository's project is enough; any other organization credential
     // stays with administrators.
