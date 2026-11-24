@@ -180,4 +180,66 @@ mod tests {
         })
         .await
     }
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_a_pool_timeout_is_a_500_that_logs_the_pool_and_route() -> anyhow::Result<()> {
+        use axum::response::IntoResponse;
+        use studio_core::error::AppError;
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(300))
+            .connect(&url)
+            .await?;
+        studio_core::db_pool::register(&pool);
+        let _held = pool.acquire().await?;
+        let error = pool
+            .acquire()
+            .await
+            .expect_err("the only connection is held");
+        assert!(matches!(error, sqlx::Error::PoolTimedOut), "{error:?}");
+        let errors = [
+            AppError::Database(error),
+            AppError::Internal(anyhow::Error::new(sqlx::Error::PoolTimedOut).context("list")),
+        ];
+        for error in errors {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let status = tracing::subscriber::with_default(subscriber, || {
+                let _span =
+                    tracing::info_span!("http", method = "GET", path = "/api/releases").entered();
+                error.into_response().status()
+            });
+            let log = String::from_utf8(captured.0.lock().expect("log buffer").clone())?;
+            println!("{log}");
+            assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(
+                log.contains("No database connection was free in time"),
+                "{log}"
+            );
+            assert!(log.contains("path=\"/api/releases\""), "{log}");
+            assert!(
+                log.contains("size=1") && log.contains("idle=0") && log.contains("max=1"),
+                "{log}"
+            );
+        }
+        Ok(())
+    }
 }
