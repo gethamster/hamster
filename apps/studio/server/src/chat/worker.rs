@@ -209,13 +209,53 @@ async fn act(
     let Some(install) = install(state, install_id).await? else {
         return Ok(false);
     };
+    // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
+    if let Some(click) = AskClick::of(envelope) {
+        return ask_click(state, &install, click).await;
+    }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
     }
-    let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
+    let Some((message, unsure)) = read_message(state, &install, envelope) else {
         return Ok(false);
     };
+    route(state, &install, event_id, message, unsure).await
+}
+
+/// The message an event carries. A message that calls the app by name is read as a mention
+/// ([`super::named`]); `true` with it when the name may be meant for the app.
+fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option<(Message, bool)> {
+    let provider = install.provider;
+    let mut message = provider
+        .message(envelope, &install.app_user_id)
+        .or_else(|| {
+            provider
+                .ambient_message(envelope, &install.app_user_id)
+                .map(|(message, _)| message)
+        })?;
+    let mut unsure = false;
+    if !message.direct && !message.mention {
+        match super::named(&message.text, &super::app_label(state.config.origin())) {
+            super::Named::Clear(rest) => {
+                message.mention = true;
+                message.text = rest;
+            }
+            super::Named::Unsure => unsure = true,
+            super::Named::No => {}
+        }
+    }
+    Some((message, unsure))
+}
+
+/// Acts on one message. `unsure`: it names the app but may not be meant for it.
+async fn route(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+    unsure: bool,
+) -> AppResult<bool> {
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -237,20 +277,39 @@ async fn act(
             )
             .await?
         {
-            tell(&install, &message, &muted_note(&mute.0)).await?;
+            tell(install, &message, &muted_note(&mute.0)).await?;
         }
         return Ok(false);
     }
-    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS own,l.external_user_id AS starter FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
-        .bind(install.id)
-        .bind(&message.conversation)
-        .bind(&message.thread)
-        .bind(&message.user)
-        .fetch_optional(&state.pool)
-        .await?;
+    let ask = thread_ask(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+        &message.user,
+    )
+    .await?;
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
-    // A stop word from the person whose ask the thread holds ends the app's turns there. Their
-    // unmentioned replies then run no turn until they mention the app again.
+    // A message that may call the app by name, where nothing else would answer it, gets one
+    // private question instead of an answer.
+    if unsure && ask.is_none() {
+        if buttons(install) {
+            tell_button(
+                install,
+                &message,
+                "Did you mean to ask me?",
+                super::Button::Action {
+                    label: "Ask Supabuild",
+                    value: &format!("{ASK_NAMED}{event_id}"),
+                },
+            )
+            .await?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    // A stop word from a participant ends the app's turns there. Unmentioned replies then run no
+    // turn until someone mentions the app again.
     if let Some(row) = ask.as_ref().filter(|_| own && !message.direct) {
         if message.is_stop() {
             sqlx::query("UPDATE chat_asks SET stopped_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
@@ -260,7 +319,7 @@ async fn act(
                 .execute(&state.pool)
                 .await?;
             say(
-                &install,
+                install,
                 &message,
                 "Okay, I will stay quiet in this thread. Mention me to start again.",
             )
@@ -271,41 +330,51 @@ async fn act(
             return Ok(false);
         }
     }
-    // A plain reply in a shared thread is only for the person whose ask the thread holds.
+    // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
+    // to the app; outside an ask thread it is not for the app.
+    let mut judged = false;
     if !message.direct && !message.mention && (ask.is_none() || !own) {
-        // Tier 1 judges and records a non-starter's reply in an ask thread. Whatever the
-        // answer, today's rule stands: the ask runs only as its starter, so no turn runs.
-        if let Some(row) = &ask
-            && !message.runs_no_turn()
+        let Some(row) = &ask else {
+            return Ok(false);
+        };
+        let starter: String = row.get("starter");
+        if message.runs_no_turn()
+            || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
+                .await?
         {
-            let starter: String = row.get("starter");
-            super::addressee::engages_reply(state, &install, &message, event_id, &starter).await?;
+            return Ok(false);
         }
-        return Ok(false);
-    }
-    // Checked before linking, so nobody gets a link offer for a thread they cannot continue.
-    if let Some(row) = ask.as_ref().filter(|_| !own) {
-        tell(
-            &install,
-            &message,
-            &not_yours(install.provider, &row.get::<String, _>("starter")),
-        )
-        .await?;
-        return Ok(true);
+        judged = true;
     }
     let Some(project) = install.project_id else {
-        tell(&install, &message, &format!(
+        tell(install, &message, &format!(
             "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
             install.provider.label()
         )).await?;
         return Ok(true);
     };
-    let Some((link, grant)) = linked(state, &install, &message, project).await? else {
+    let first = (message.mention || message.direct)
+        && first_time(&state.pool, install.id, &message.user).await?;
+    let Some((link, grant)) =
+        linked(state, install, &message, project, Some(event_id), first).await?
+    else {
         return Ok(true);
     };
+    if first {
+        tell(install, &message, &intro(install.provider)).await?;
+    }
+    // A linked member who addresses the app in the thread joins its ask.
+    if ask.is_some() && !own {
+        let via = if message.mention {
+            "mention"
+        } else {
+            "addressed_reply"
+        };
+        join(&state.pool, install.id, &message, grant.actor_id, via).await?;
+    }
     if message.text.is_empty() {
         tell(
-            &install,
+            install,
             &message,
             "Write your question in the message, and I will ask your team's agent.",
         )
@@ -314,9 +383,9 @@ async fn act(
     }
     // A reply under a prompt answers it, as the member who replied (`prompts`).
     if let Some(sentence) =
-        super::prompts::reply(state, &install, &message, &grant, event_id).await?
+        super::prompts::reply(state, install, &message, &grant, event_id).await?
     {
-        say(&install, &message, &sentence).await?;
+        say(install, &message, &sentence).await?;
         return Ok(true);
     }
     // A reply while a delivery question is open answers that question, rather than starting
@@ -352,11 +421,11 @@ async fn act(
                     .bind(question)
                     .execute(&state.pool)
                     .await?;
-                say(&install, &message, "I passed your answer to the delivery.").await?;
+                say(install, &message, "I passed your answer to the delivery.").await?;
             }
             Err(error) => {
                 say(
-                    &install,
+                    install,
                     &message,
                     &format!("I could not pass that answer to the delivery. {error}"),
                 )
@@ -379,9 +448,10 @@ async fn act(
     if let Some(row) = &ask
         && !message.direct
         && !message.mention
+        && !judged
     {
         let starter: String = row.get("starter");
-        if !super::addressee::engages_reply(state, &install, &message, event_id, &starter).await? {
+        if !super::addressee::engages_reply(state, install, &message, event_id, &starter).await? {
             return Ok(false);
         }
     }
@@ -396,7 +466,7 @@ async fn act(
                 state,
                 &grant,
                 "chief.start",
-                json!({"idempotencyKey": key, "message": super::addressee::ask_text(&install, &message).await}),
+                json!({"idempotencyKey": key, "message": super::addressee::ask_text(state, install, &message).await}),
             )
             .await?;
             let invocation = started["invocationId"]
@@ -407,7 +477,15 @@ async fn act(
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
                 .execute(&state.pool).await?.rows_affected();
             if added == 1 {
-                working(&install, &message.conversation, &message.thread, None).await?;
+                join(
+                    &state.pool,
+                    install.id,
+                    &message,
+                    grant.actor_id,
+                    "originator",
+                )
+                .await?;
+                working(install, &message.conversation, &message.thread, None).await?;
             }
         }
         Some(row)
@@ -416,28 +494,111 @@ async fn act(
                 "working" | "posting"
             ) =>
         {
-            say(&install, &message, "I am still working on the earlier message in this thread. Send this again after I answer.").await?;
+            say(install, &message, "I am still working on the earlier message in this thread. Send this again after I answer.").await?;
         }
         // The agent waits for answers in Studio and takes no new message until it has them.
         Some(row) if row.get::<String, _>("state") == "waiting" => {
-            say(&install, &message, &answer_in_studio(state)).await?;
+            say(install, &message, &answer_in_studio(state)).await?;
+        }
+        // Another participant spoke last. A Discovery ask belongs to the member who started
+        // it, so this turn is a new ask as the speaker, with the shared history compacted to
+        // the thread's posted messages; the chat ask moves to it.
+        Some(row) if !row.get::<bool, _>("last_speaker") => {
+            let started = run(
+                state,
+                &grant,
+                "chief.start",
+                json!({"idempotencyKey": key, "message": super::addressee::ask_text(state, install, &message).await}),
+            )
+            .await?;
+            let invocation = started["invocationId"]
+                .as_str()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
+            working(install, &message.conversation, &message.thread, None).await?;
+            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
+                .execute(&state.pool).await?;
         }
         Some(row) => {
             let earlier: Uuid = row.get("invocation_id");
-            let continued = run(state, &grant, "chief.start", json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier})).await;
-            // The ask still waits for answers in Studio (the thread stopped following it).
-            if let Err(AppError::Conflict(_)) = continued {
-                say(&install, &message, &answer_in_studio(state)).await?;
-                return Ok(true);
-            }
-            continued?;
-            working(&install, &message.conversation, &message.thread, None).await?;
-            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
-                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
-                .execute(&state.pool).await?;
+            continue_ask(
+                state, install, &message, &grant, link, earlier, &key, event_id,
+            )
+            .await?;
         }
     }
     Ok(true)
+}
+
+/// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
+/// last turn ran as, `last_speaker` whether that is `user`, `own` whether `user` takes part.
+async fn thread_ask(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+    user: &str,
+) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+        .bind(install)
+        .bind(conversation)
+        .bind(thread)
+        .bind(user)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Records that `member` takes part in the thread's ask. Joining again changes nothing.
+async fn join(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    message: &Message,
+    member: Uuid,
+    via: &str,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO chat_ask_participants(install_id,conversation_id,thread_id,member_id,external_user_id,joined_via) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+        .bind(install)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .bind(member)
+        .bind(&message.user)
+        .bind(via)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Continues the thread's ask `earlier`, which the speaker behind `grant` started.
+#[allow(clippy::too_many_arguments)]
+async fn continue_ask(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    link: Uuid,
+    earlier: Uuid,
+    key: &str,
+    event_id: &str,
+) -> AppResult<()> {
+    let continued = run(
+        state,
+        grant,
+        "chief.start",
+        json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier}),
+    )
+    .await;
+    // The ask still waits for answers in Studio (the thread stopped following it).
+    if let Err(AppError::Conflict(_)) = continued {
+        say(install, message, &answer_in_studio(state)).await?;
+        return Ok(());
+    }
+    continued?;
+    working(install, &message.conversation, &message.thread, None).await?;
+    sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
+        .execute(&state.pool).await?;
+    Ok(())
 }
 
 fn answer_in_studio(state: &AppState) -> String {
@@ -449,11 +610,15 @@ fn answer_in_studio(state: &AppState) -> String {
 
 /// The sender's link and grant on `project`. When there is no usable link, sends a new link
 /// offer privately and returns `None`.
+/// `event` is the message that needed the link, answered once the link is confirmed; `greet`
+/// puts the one-time introduction in the offer.
 pub(super) async fn linked(
     state: &AppState,
     install: &Install,
     message: &Message,
     project: Uuid,
+    event: Option<&str>,
+    greet: bool,
 ) -> AppResult<Option<(Uuid, Grant)>> {
     let row = sqlx::query("SELECT id,actor_id,connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL")
         .bind(install.id)
@@ -513,13 +678,134 @@ pub(super) async fn linked(
             Err(error) => return Err(error),
         }
     }
-    if let Some(url) = super::link::offer(state, install.id, &message.user).await? {
-        tell(install, message, &format!(
-            "Link your {} account to Studio first, so I ask as you and with your access. Open this link while signed in to Studio. It works once, for 15 minutes: {url}",
-            install.provider.label()
-        )).await?;
+    if let Some(url) = super::link::offer(state, install.id, &message.user, event).await? {
+        let text = link_text(install.provider, greet, event.is_some());
+        if buttons(install) {
+            let button = super::Button::Link {
+                label: "Link my account",
+                url: &url,
+            };
+            tell_button(install, message, &text, button).await?;
+        } else {
+            // An app without buttons gets the link as a label, never the token as text.
+            tell(
+                install,
+                message,
+                &format!("{text} [Link my account]({url})"),
+            )
+            .await?;
+        }
     }
     Ok(None)
+}
+
+/// The private note that offers the one-time link.
+fn link_text(provider: super::Provider, greet: bool, resumes: bool) -> String {
+    let then = if resumes {
+        "then I answer this message"
+    } else {
+        "so I act as you"
+    };
+    let link = format!(
+        "Link your {} account once, {then}. The button works for 15 minutes.",
+        provider.label()
+    );
+    if greet {
+        format!("{} {link}", intro(provider))
+    } else {
+        link
+    }
+}
+
+/// The one-time introduction, the first time a person addresses the app.
+fn intro(provider: super::Provider) -> String {
+    let how = provider.how_to_ask();
+    let mut chars = how.chars();
+    let how: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("Hi, I am your team's agent. {how}, and I answer with your own Supabuild access.")
+}
+
+/// Records that `user` got the introduction. `true` only the first time, per install.
+async fn first_time(pool: &sqlx::PgPool, install: Uuid, user: &str) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "INSERT INTO chat_intros(install_id,external_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(install)
+    .bind(user)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Whether the app can show buttons (its manifest has interactivity).
+fn buttons(install: &Install) -> bool {
+    install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+}
+
+/// A private note with one button, for the sender of `message`.
+async fn tell_button(
+    install: &Install,
+    message: &Message,
+    text: &str,
+    button: super::Button<'_>,
+) -> AppResult<()> {
+    let thread = message.in_thread.then_some(message.thread.as_str());
+    install
+        .provider
+        .post_private_button(
+            install,
+            &message.conversation,
+            &message.user,
+            thread,
+            text,
+            button,
+        )
+        .await
+}
+
+/// The click value of "Ask Supabuild": run the message it names as if it mentioned the app.
+const ASK_NAMED: &str = "named:";
+
+/// A click on "Ask Supabuild": who clicked, and the message (by its event) it is for.
+struct AskClick {
+    user: String,
+    event: String,
+}
+
+impl AskClick {
+    fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"] != super::prompts::Click::KIND {
+            return None;
+        }
+        let event = envelope["value"].as_str()?.strip_prefix(ASK_NAMED)?;
+        Some(Self {
+            user: envelope["user"].as_str()?.to_owned(),
+            event: event.to_owned(),
+        })
+    }
+}
+
+/// Acts on "Ask Supabuild": only for the person who sent the message it names, and only while
+/// that message is still kept.
+async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
+    let envelope: Option<Value> =
+        sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
+            .bind(install.id)
+            .bind(&click.event)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((mut message, _)) = envelope.and_then(|e| read_message(state, install, &e)) else {
+        return Ok(false);
+    };
+    if message.user != click.user {
+        return Ok(false);
+    }
+    message.mention = true;
+    route(state, install, &click.event, message, false).await
 }
 
 /// How long starting an ask waits for Chief before it returns `working`; the answer is posted
@@ -921,16 +1207,6 @@ pub(super) fn bridge_key(change: &str, data: &Value) -> String {
     format!("{change}:{source}:{question}")
 }
 
-/// What a teammate hears when they address the bot in a thread whose ask someone else
-/// started: who owns it, and how to get their own.
-fn not_yours(provider: crate::chat::Provider, starter: &str) -> String {
-    format!(
-        "{} started this work, so only they can steer it. Ask them to pass your request on. To start your own ask, {}.",
-        provider.mention(starter),
-        provider.how_to_ask()
-    )
-}
-
 /// The latest change recorded for a delivery, from `source_submissions`.
 #[cfg(test)]
 struct Submission {
@@ -1062,13 +1338,24 @@ fn questions(result: &Value, origin: &str) -> String {
 
 #[cfg(test)]
 pub(in crate::chat) mod tests {
-    use super::{bridge_key, not_yours};
+    use super::bridge_key;
 
     #[test]
-    fn a_teammate_learns_who_owns_the_work() {
+    fn a_first_timer_is_introduced_and_offered_the_link_as_a_button() {
+        let slack = crate::chat::Provider::Slack;
         assert_eq!(
-            not_yours(crate::chat::Provider::Slack, "U123"),
-            "<@U123> started this work, so only they can steer it. Ask them to pass your request on. To start your own ask, message me, or mention me in a channel."
+            super::intro(slack),
+            "Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own Supabuild access."
+        );
+        let first = super::link_text(slack, true, true);
+        assert!(first.starts_with("Hi, I am your team's agent.") && first.ends_with("Link your Slack account once, then I answer this message. The button works for 15 minutes."), "{first}");
+        assert!(
+            !first.contains("http"),
+            "the one-time link is a button, never text"
+        );
+        assert_eq!(
+            super::link_text(slack, false, false),
+            "Link your Slack account once, so I act as you. The button works for 15 minutes."
         );
     }
 
@@ -1147,6 +1434,82 @@ pub(in crate::chat) mod tests {
             let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers").fetch_one(&pool).await?;
             assert_eq!(offers, 1, "an offer goes a day after it expires");
             assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_setups").fetch_one(&pool).await?, 0);
+            Ok(())
+        })
+        .await
+    }
+
+    /// A member with a chat link on `install`; returns (member, link).
+    async fn linked_member(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        install: Uuid,
+        user: &str,
+    ) -> anyhow::Result<(Uuid, Uuid)> {
+        let (member, connection, link) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(member)
+            .bind(user)
+            .execute(pool)
+            .await?;
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3) RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(format!("p-{connection}"))
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 hour')")
+            .bind(connection).bind(member).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+            .bind(link).bind(install).bind(user).bind(member).bind(connection).execute(pool).await?;
+        Ok((member, link))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_teammate_who_addresses_the_app_joins_the_threads_one_ask()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_participants", |pool| async move {
+            let (org, install) = install(&pool).await?;
+            let (max, max_link) = linked_member(&pool, org, install, "UMAX").await?;
+            let (andrew, _) = linked_member(&pool, org, install, "UAND").await?;
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'C1','1.1',$2,$3,'Ev1')")
+                .bind(install).bind(max_link).bind(Uuid::new_v4()).execute(&pool).await?;
+            let message = |user: &str| crate::chat::Message {
+                user: user.into(), conversation: "C1".into(), thread: "1.1".into(), in_thread: true,
+                text: "what next?".into(), direct: false, mention: true, mentions_other: false,
+            };
+            super::join(&pool, install, &message("UMAX"), max, "originator").await?;
+            let seen = |user: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    let row = super::thread_ask(&pool, install, "C1", "1.1", user).await?.expect("the thread holds an ask");
+                    anyhow::Ok((row.get::<bool, _>("own"), row.get::<bool, _>("last_speaker"), row.get::<String, _>("starter")))
+                }
+            };
+            assert_eq!(seen("UMAX").await?, (true, true, "UMAX".into()));
+            assert_eq!(seen("UAND").await?, (false, false, "UMAX".into()), "a teammate is not a participant until they address the app");
+            super::join(&pool, install, &message("UAND"), andrew, "mention").await?;
+            super::join(&pool, install, &message("UAND"), andrew, "addressed_reply").await?;
+            assert_eq!(seen("UAND").await?, (true, false, "UMAX".into()), "joined, and the last turn is still Max's, so Andrew's turn starts a compacted ask");
+            let via: Vec<(String, String)> = sqlx::query_as("SELECT external_user_id,joined_via FROM chat_ask_participants ORDER BY joined_at,external_user_id")
+                .fetch_all(&pool).await?;
+            assert_eq!(via, [("UMAX".into(), "originator".into()), ("UAND".into(), "mention".into())], "joining again changes nothing");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_person_is_introduced_once_per_install() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_intro", |pool| async move {
+            let (_, install) = install(&pool).await?;
+            assert!(super::first_time(&pool, install, "U1").await?);
+            assert!(!super::first_time(&pool, install, "U1").await?);
+            assert!(super::first_time(&pool, install, "U2").await?);
             Ok(())
         })
         .await
