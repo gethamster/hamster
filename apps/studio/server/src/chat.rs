@@ -336,7 +336,7 @@ impl Provider {
         match self {
             Provider::Slack => {
                 let blocks = slack::prompt_blocks(text, prompt, options);
-                slack::api::post_blocks(&install.token, user, text, blocks).await
+                slack::api::post_blocks(&install.token, user, None, text, blocks).await
             }
         }
     }
