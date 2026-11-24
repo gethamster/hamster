@@ -679,7 +679,9 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
-    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let (remote, server, git_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let git_transfers = || git_requests.load(std::sync::atomic::Ordering::SeqCst);
     sqlx::query(
         "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Source changes','source-changes')",
     )
@@ -755,7 +757,13 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'reader-start',repeat('a',64),'running')")
         .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
+    let deep = deep_fetches();
     let held = detail(format!("thread:{thread}")).await?.0;
+    assert_eq!(
+        deep_fetches(),
+        deep,
+        "a held thread is read from its base, head and merge base"
+    );
     assert_eq!(held.state, "held");
     assert_eq!(held.head_sha, change);
     assert_eq!(held.held_reason.as_deref(), Some("working"));
@@ -837,7 +845,13 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(thread)
             .fetch_one(&pool)
             .await?;
+    let deep = deep_fetches();
     let read = detail(format!("thread:{thread}")).await?.0;
+    assert_eq!(
+        deep_fetches(),
+        deep,
+        "the read brings the thread up to date from its three commits"
+    );
     assert_eq!(read.state, "available");
     let announced: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT updated_at FROM team_work WHERE thread_id=$1")
@@ -861,13 +875,29 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^1")])?, change);
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^2")])?, moved);
     let checkout = Checkout::fetch(&remote, "main", &branch).await?;
+    let clean = super::reconcile::Merge::Clean {
+        commit: current.clone(),
+        tree: git(&repo, &["rev-parse", &format!("{current}^{{tree}}")])?,
+    };
     assert_eq!(
-        super::reconcile::merge(&checkout, "main", thread, &moved, &change).await?,
-        super::reconcile::Merge::Clean {
-            commit: current.clone(),
-            tree: git(&repo, &["rev-parse", &format!("{current}^{{tree}}")])?
-        },
+        super::reconcile::merge(&checkout, "main", thread, (&moved, &change), None).await?,
+        clean,
         "the same inputs give the same commit"
+    );
+    // Only the three commits, without history or file contents, give that same commit when
+    // their merge base is known.
+    let merge_base = git(&repo, &["merge-base", &moved, &change])?;
+    let commits = Checkout::fetch_commits(&remote, &[&moved, &change, &merge_base]).await?;
+    assert_eq!(
+        super::reconcile::merge(
+            &commits,
+            "main",
+            thread,
+            (&moved, &change),
+            Some(&merge_base)
+        )
+        .await?,
+        clean
     );
     let available = detail(format!("thread:{thread}")).await?.0;
     assert_eq!(available.state, "available");
@@ -882,7 +912,9 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // A real conflict stays held, saying where and what to do next. No delivery agent
     // works on this thread, so accepting its change could not move it on.
+    let deep = deep_fetches();
     let conflict = detail(format!("thread:{conflicting}")).await?.0;
+    assert_eq!(deep_fetches(), deep, "a conflict is found from three commits");
     assert_eq!(conflict.state, "held");
     assert_eq!(conflict.held_reason.as_deref(), Some("conflict"));
     assert!(
@@ -936,6 +968,12 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &renamed,
     )
     .await?;
+    // A thread nobody submitted, which the pass keeps current from here on.
+    let tidy = thread_on("Tidy the notes").await?;
+    let on = git(&repo, &["symbolic-ref", "--short", "HEAD"])?;
+    git(&repo, &["checkout", "-q", "-b", &format!("threads/{tidy}"), "main"])?;
+    write(&repo, "TIDY.md", "tidy")?;
+    git(&repo, &["checkout", "-q", &on])?;
     let again = write(&repo, "NOTES.md", "notes")?;
     super::reconcile::pass(&state).await?;
     // The pass kept the refrozen change's review, so opening it downloads no history.
@@ -970,12 +1008,32 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .fetch_one(&pool)
     };
     let kept = rows().await?;
+    let deep = deep_fetches();
     for n in 0..3 {
         write(&repo, &format!("MAIN-{n}.md"), "main")?;
         super::reconcile::pass(&state).await?;
     }
     assert_eq!(rows().await?, kept, "main commits add no rows");
-    let deep = deep_fetches();
+    assert_eq!(
+        deep_fetches(),
+        deep,
+        "the pass brings threads up to date from their three commits"
+    );
+    // The unsubmitted thread the pass brought up to date opens from its kept review.
+    let (tidy_head, main) = (
+        git(&repo, &["rev-parse", &format!("threads/{tidy}")])?,
+        git(&repo, &["rev-parse", "main"])?,
+    );
+    assert_eq!(git(&repo, &["rev-parse", &format!("{tidy_head}^2")])?, main);
+    let transfers = git_transfers();
+    let opened = detail(format!("thread:{tidy}")).await?.0;
+    assert_eq!(git_transfers(), transfers, "its first open downloads nothing");
+    assert_eq!(
+        (opened.state.as_str(), opened.head_sha.as_str()),
+        ("available", tidy_head.as_str())
+    );
+    let files: Vec<_> = opened.files.unwrap().iter().map(|f| f["path"].clone()).collect();
+    assert_eq!(files, vec![json!("TIDY.md")]);
     let refrozen = detail(accepted.id.clone()).await?.0;
     assert_eq!(deep_fetches(), deep);
     let head = git(&repo, &["rev-parse", &branch])?;

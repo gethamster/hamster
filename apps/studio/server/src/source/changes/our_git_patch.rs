@@ -241,8 +241,7 @@ async fn cleanup_rows(pool: &sqlx::PgPool, format: i16, batch: i64) -> AppResult
         .execute(pool)
     })
     .await?;
-    // ponytail: the NOT EXISTS reads source_submissions by its columns, which no index
-    // covers; add one on (repository_id, head_sha) if this pass shows up in slow queries.
+    // The NOT EXISTS reads `source_submissions_head_idx`.
     let old_patches = drain(batch, || {
         sqlx::query(
             "DELETE FROM source_change_patches WHERE ctid IN (SELECT p.ctid FROM source_change_patches p \

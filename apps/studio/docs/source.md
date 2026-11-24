@@ -618,9 +618,21 @@ the base moved on, Studio reads the base's history from Our Git's API. If the
 base still contains the old base commit and gained none of the head's own
 commits, the merge base is unchanged: Studio fetches only the base, the head
 and the merge base, without file contents, and merges them again with
-`merge-tree --merge-base`. Otherwise, for example after the base was forced
-back, it reads the branch in full, once. A held Thread change still reads in
-full, since that read brings the Thread up to date.
+`merge-tree --merge-base`. Without a kept check, or when it no longer holds, the
+candidate is the commit nearest the head that the base's history holds, shown the
+same way. Only when the history Studio may read can't show one merge base (for
+example after criss-cross merges, which leave two) does it read the branch in
+full, once. The Source worker's pass settles raised changes the same way.
+
+A held Thread change is read, and brought up to date, the same way: Studio shows the
+merge base of the Thread head and the base from Our Git's history, fetches those
+three commits without their history or file contents, merges them with
+`merge-tree --merge-base`, and pushes the merge commit from there. The reader's
+read and the Source worker's pass both do so, and both keep the merge commit's
+review, so its first open downloads nothing. An available Thread whose review is
+not kept yet is read from its base and head alone. A Thread whose held submission
+names an earlier head is read in full, since whether the Thread moved on from that
+head is a question of history.
 
 A missing row is read from Git again, so rows can be deleted at any time.
 Studio deletes, every hour and in batches of 500, patches of an older format,
