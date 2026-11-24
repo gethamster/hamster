@@ -50,6 +50,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
+                Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::ambient::step(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
@@ -128,7 +134,7 @@ fn muted_note(thread: &str) -> String {
 }
 
 /// Answers the sender of `message` so only they see it: in their DM, or privately in the channel.
-async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()> {
+pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     let thread = message.in_thread.then_some(message.thread.as_str());
     if message.direct {
         install

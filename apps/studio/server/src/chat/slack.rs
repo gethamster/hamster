@@ -475,7 +475,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         return None;
     };
     let action = click.actions.first()?;
-    let value = action.value.as_deref()?;
+    // A button carries its value; a select menu carries the chosen option's.
+    let value = action
+        .value
+        .as_deref()
+        .or(action.selected_option_value.as_deref())?;
     let conversation = click.channel_id.as_deref()?;
     let message_ts = click.message_ts.as_deref()?;
     let clicked_at = click
@@ -503,33 +507,130 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     })
 }
 
-/// Prompt: the text, with one button per option below it.
+/// Slack shows at most this many characters of a button's text and of a select option's text.
+const LABEL_MAX: usize = 75;
+/// A select menu holds at most this many options; more go as the numbered list only.
+const SELECT_MAX: usize = 100;
+/// Slack refuses a longer button or option value.
+const VALUE_MAX: usize = 150;
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max - 1).collect::<String>() + "…"
+}
+
+/// Prompt: the text, then one button per option, or one select menu when there are more than
+/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
+/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
+/// against the prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
-    if options.is_empty() {
+    let values: Vec<String> = options
+        .iter()
+        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .collect();
+    if options.is_empty()
+        || options.len() > SELECT_MAX
+        || values.iter().any(|v| v.len() > VALUE_MAX)
+    {
         return Vec::new();
     }
-    let buttons: Vec<Value> = options
-        .iter()
-        .enumerate()
-        .map(|(n, option)| {
-            let label: String = option["label"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(70)
-                .collect();
-            json!({
-                "type": "button",
-                "action_id": format!("prompt_option_{n}"),
-                "text": {"type": "plain_text", "text": format!("{}. {label}", n + 1)},
-                "value": format!("{prompt}:{}", option["id"].as_str().unwrap_or_default()),
+    let labelled = |n: usize, option: &Value| {
+        let label = option["label"].as_str().unwrap_or_default();
+        cut(&format!("{}. {label}", n + 1), LABEL_MAX)
+    };
+    let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
+        options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                let mut button = json!({
+                    "type": "button",
+                    "action_id": format!("prompt_option_{n}"),
+                    "text": {"type": "plain_text", "text": labelled(n, option)},
+                    "value": value,
+                });
+                if let Some(style) = option["style"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "primary" | "danger"))
+                {
+                    button["style"] = json!(style);
+                }
+                button
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                json!({"text": {"type": "plain_text", "text": labelled(n, option)}, "value": value})
+            })
+            .collect();
+        vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]
+    };
     vec![
         json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
-        json!({"type": "actions", "elements": buttons}),
+        json!({"type": "actions", "elements": elements}),
     ]
+}
+
+/// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
+/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
+    let outcome = &detail["outcome"];
+    let answer = outcome["answer"]
+        .as_str()
+        .map(|a| format!("*{}*", escaped(&cut(a.trim(), 300))));
+    let when = outcome["at"].as_i64().map(|at| {
+        let fallback = chrono::DateTime::from_timestamp(at, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        format!(" · <!date^{at}^{{date_short_pretty}} at {{time}}|{fallback}>")
+    });
+    let link = detail["link"].as_str().unwrap_or_default();
+    let supabuild = if link.is_empty() {
+        "Supabuild".to_owned()
+    } else {
+        format!("<{link}|Supabuild>")
+    };
+    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
+    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!("by <@{user}>"),
+        (None, Some(name)) => format!("by {} in {supabuild}", escaped(name)),
+        (None, None) => format!("in {supabuild}"),
+    };
+    let line = match answer {
+        Some(answer) => format!(
+            ":white_check_mark: {answer} — answered {who}{}",
+            when.unwrap_or_default()
+        ),
+        None => format!(
+            ":white_check_mark: Answered {who}{}",
+            when.unwrap_or_default()
+        ),
+    };
+    let text = format!("{question}\n{}", api::plain(&line));
+    let blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+    ];
+    (text, blocks)
 }
 
 /// Command: a verified slash-command request (a form body). `None` for anything else.

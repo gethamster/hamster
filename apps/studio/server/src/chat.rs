@@ -342,6 +342,28 @@ impl Provider {
         }
     }
 
+    /// Prompt: replaces the prompt's message at `ts` with its question and its outcome
+    /// (`detail.outcome`), with no buttons left.
+    async fn show_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        question: &str,
+        detail: &Value,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::outcome_blocks(question, detail);
+                // A message that can no longer be edited keeps its old look; the answer is
+                // already recorded, so nothing is posted in its place.
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
     /// Command: the command in a verified request, or `None` when it is not one.
     fn command(self, body: &[u8]) -> Option<CommandCall> {
         match self {

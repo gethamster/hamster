@@ -18,6 +18,7 @@ use crate::{
     AppState, agent_access,
     agent_access::Grant,
     error::{AppError, AppResult},
+    knowledge_files::acceptance,
     system_mcp::events::store::Subscription,
 };
 use serde_json::{Value, json};
@@ -32,8 +33,11 @@ const MAX_POSTS: i32 = 5;
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
 const TEXT_MAX: usize = 2900;
-/// More options than this go as a numbered list without buttons.
+/// More options than this go as one select menu instead of buttons.
 pub(crate) const MAX_BUTTONS: usize = 5;
+
+/// What [`answer`] says when the answer was recorded.
+pub(crate) const RECORDED: &str = "I recorded your answer.";
 
 /// One item a member can settle from chat, as the prompt row stores it.
 #[derive(Debug, PartialEq)]
@@ -113,14 +117,15 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                 detail: json!({"from": from, "link": link, "options": [], "freeform": true}),
             }]
         }
-        // Link only: deciding a proposal from chat needs its own decision channel first.
+        // Accept or reject from chat, at the revision the event names: `decideWith` says this
+        // member may decide now, and the decision runs under their approve authority again.
         ("decision.requested", "requested") if acts("decideWith") => {
             match uuid(&data["documentId"]) {
                 Some(document) => vec![Item {
                     kind: "proposal",
                     target: document,
                     request: data["revision"].as_str().unwrap_or_default().to_owned(),
-                    detail: json!({"text": summary, "link": link, "options": [], "freeform": false}),
+                    detail: json!({"text": summary, "link": link, "options": DECIDE_OPTIONS.clone(), "freeform": true, "decide": true}),
                 }],
                 None => Vec::new(),
             }
@@ -149,13 +154,29 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
     }
 }
 
+/// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
+static DECIDE_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!([
+        {"id": "accept", "label": "Accept", "style": "primary"},
+        {"id": "reject", "label": "Reject", "style": "danger"},
+    ])
+});
+
+/// The request's options, with the `style` hint a recommended (`primary`) or risky (`danger`)
+/// option carries.
 fn options(value: &Value) -> Value {
     Value::Array(
         value
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|o| Some(json!({"id": o["id"].as_str()?, "label": o["label"].as_str().unwrap_or(o["id"].as_str()?)})))
+            .filter_map(|o| {
+                let mut option = json!({"id": o["id"].as_str()?, "label": o["label"].as_str().unwrap_or(o["id"].as_str()?)});
+                if let Some(style) = o["style"].as_str().filter(|s| matches!(*s, "primary" | "danger")) {
+                    option["style"] = json!(style);
+                }
+                Some(option)
+            })
             .collect(),
     )
 }
@@ -213,6 +234,24 @@ pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<Stri
     closed
 }
 
+/// What an event that settles a prompt elsewhere says about it: for a decision, its outcome and
+/// who decided (`decidedBy` names a person, never a chat id).
+pub(crate) fn elsewhere(event: &Value) -> Value {
+    let data = &event["data"];
+    let mut outcome = json!({"elsewhere": true, "at": chrono::Utc::now().timestamp()});
+    if event["name"] == "decision.requested" {
+        outcome["answer"] = match data["change"].as_str() {
+            Some("accepted") => json!("Accepted"),
+            Some("rejected") => json!("Rejected"),
+            _ => json!("Withdrawn"),
+        };
+        if let Some(name) = data["decidedBy"]["actor"].as_str() {
+            outcome["name"] = json!(name);
+        }
+    }
+    outcome
+}
+
 /// The member a chat connection belongs to, while prompts reach them: (install, chat user).
 async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String)>> {
     Ok(sqlx::query_as(
@@ -235,9 +274,10 @@ pub(crate) async fn record(
         return Ok(());
     };
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let outcome = elsewhere(&event);
     for (kind, target, open) in settles(&event) {
-        sqlx::query("UPDATE chat_prompts SET state='closed',updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND state='open' AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
-            .bind(install).bind(&user).bind(kind).bind(target).bind(open)
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||jsonb_build_object('outcome',$6::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND state='open' AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
+            .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome)
             .execute(&state.pool).await?;
     }
     for mut item in items(&event) {
@@ -406,6 +446,9 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
     // "Reply in this thread" means the chat thread, so it stays plain; only Supabuild links.
     let link = detail["link"].as_str().unwrap_or_default();
     let reply = match (options.is_empty(), detail["freeform"] == true) {
+        _ if detail["decide"] == true => {
+            "Reply in this thread with accept or reject and your reason"
+        }
         (true, false) => return format!("{text}\n{}", in_supabuild("Decide this", link)),
         (false, false) => "Reply in this thread with the number of your choice",
         (false, true) => "Reply in this thread with a number or your own answer",
@@ -535,9 +578,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let buttons = if options.len() <= MAX_BUTTONS
-                && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
-            {
+            let buttons = if install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS {
                 options
             } else {
                 Vec::new()
@@ -558,6 +599,55 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+/// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
+/// with its buttons gone. Returns whether there was one. Tried once: a message Slack will not
+/// update keeps its buttons, and a click on it is told the prompt is settled.
+pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
+    // A prompt asked in someone's own chat thread has no message of the app's to update.
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb WHERE id=(SELECT id FROM chat_prompts WHERE detail ? 'outcome' AND NOT detail ? 'shown' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND NOT detail @> '{{\"inThread\":true}}' ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},conversation_id,message_ts"
+    ))
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
+    let Some(install) = install(state, prompt.install).await? else {
+        return Ok(true);
+    };
+    if let Err(error) = install
+        .provider
+        .show_outcome(
+            &install,
+            &conversation,
+            &ts,
+            &lead(&prompt.detail),
+            &prompt.detail,
+        )
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
+    }
+    Ok(true)
+}
+
+/// The question a prompt asked, without its options or how to answer.
+pub(crate) fn lead(detail: &Value) -> String {
+    let text = match detail["from"].as_str() {
+        Some(from) => format!("{from} sent you a message."),
+        None => without_link(
+            detail["text"].as_str().unwrap_or_default(),
+            detail["link"].as_str().unwrap_or_default(),
+        ),
+    };
+    if text.chars().count() > TEXT_MAX {
+        return text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    text
 }
 
 /// A teammate's message text, read as the member, while it still waits for them.
@@ -640,21 +730,25 @@ pub(crate) async fn answer(
     if prompt.detail["notify"] == true {
         return Ok(in_supabuild("This one is answered", &link));
     }
-    let (call, args) = match prompt.kind.as_str() {
+    let options = prompt.detail["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // What the updated message shows as the answer: an option's label, or the typed words.
+    let shown = match &given {
+        Given::Option(id) => label(&options, id),
+        Given::Text(text) => chosen(&options, text)
+            .map(|id| label(&options, &id))
+            .unwrap_or_else(|| text.trim().to_owned()),
+    };
+    let outcome = match prompt.kind.as_str() {
         "thread_question" => {
             let Given::Text(text) = given else {
                 return Ok("Reply in this thread with your answer.".into());
             };
-            (
-                "team.answer",
-                json!({"threadId": prompt.target, "questionId": prompt.request, "answer": text, "operationId": operation}),
-            )
+            worker::run(state, grant, "team.answer", json!({"threadId": prompt.target, "questionId": prompt.request, "answer": text, "operationId": operation})).await
         }
         "discovery_input" => {
-            let options = prompt.detail["options"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
             let response = match given {
                 Given::Option(id) if options.iter().any(|o| o["id"] == id.as_str()) => {
                     json!({"requestId": prompt.request, "optionId": id})
@@ -670,10 +764,13 @@ pub(crate) async fn answer(
                     }
                 },
             };
-            (
+            worker::run(
+                state,
+                grant,
                 "chief.update",
                 json!({"invocationId": prompt.target, "responses": [response]}),
             )
+            .await
         }
         "message" => {
             let Given::Text(text) = given else {
@@ -690,18 +787,33 @@ pub(crate) async fn answer(
             if !ack {
                 args["body"] = json!(text);
             }
-            ("messages.respond", args)
+            worker::run(state, grant, "messages.respond", args).await
+        }
+        "proposal" => {
+            let picked = match &given {
+                Given::Option(id) => acceptance::action_named(id).map(|a| (a, String::new())),
+                Given::Text(text) => match chosen(&options, text) {
+                    Some(id) => acceptance::action_named(&id).map(|a| (a, String::new())),
+                    None => decision_words(text),
+                },
+            };
+            let Some((action, rationale)) = picked else {
+                return Ok("Reply with accept or reject, then your reason if you like.".into());
+            };
+            decide(state, grant, prompt, action, rationale, operation).await
         }
         _ => return Ok(in_supabuild("Decide this", &link)),
     };
-    match worker::run(state, grant, call, args).await {
+    match outcome {
         Ok(_) => {
-            close(&state.pool, prompt.id, "answered").await?;
-            Ok("I recorded your answer.".into())
+            let answered =
+                json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
+            settle(&state.pool, prompt.id, "answered", answered).await?;
+            Ok(RECORDED.into())
         }
         Err(AppError::Conflict(_)) => {
-            close(&state.pool, prompt.id, "closed").await?;
-            Ok("This was already answered.".into())
+            settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
+            Ok(already(&prompt.detail))
         }
         Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
             "You cannot answer this as yourself. {}",
@@ -709,6 +821,88 @@ pub(crate) async fn answer(
         )),
         Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
         Err(error) => Err(error),
+    }
+}
+
+/// An option's label, or its id when it has none.
+fn label(options: &[Value], id: &str) -> String {
+    options
+        .iter()
+        .find(|o| o["id"] == id)
+        .and_then(|o| o["label"].as_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// A typed decision: its first word names the action (`accept`, `reject`, `retire` or a word
+/// [`acceptance::action_named`] reads as one), and the rest is the reason.
+pub(crate) fn decision_words(text: &str) -> Option<(&'static str, String)> {
+    let text = text.trim();
+    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '—' | '-');
+    let end = text.find(split).unwrap_or(text.len());
+    let action = acceptance::action_named(&text[..end])?;
+    let reason = text[end..].trim_start_matches(|c: char| split(c) || c == '.');
+    Some((action, reason.trim().to_owned()))
+}
+
+/// Records the member's decision on a proposal exactly as the MCP decision route does: under
+/// their own approve authority, at the revision they were asked about, audited as theirs.
+async fn decide(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    action: &str,
+    rationale: String,
+    operation: &str,
+) -> AppResult<Value> {
+    let Ok(revision) = Uuid::parse_str(&prompt.request) else {
+        return Err(AppError::Invalid(
+            "Open the proposal in Supabuild to decide it.".into(),
+        ));
+    };
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let input = acceptance::Decide {
+        file_id: prompt.target,
+        revision,
+        action: action.to_owned(),
+        rationale,
+    };
+    let outcome =
+        acceptance::decide_as_member(state, grant, operation, input, acceptance::Channel::McpApp)
+            .await;
+    agent_access::audit_operation(
+        state,
+        grant,
+        crate::system_mcp::DECIDE_ON_REQUEST_AUDIT,
+        &json!({"operationId": operation}),
+        outcome.is_ok(),
+    )
+    .await?;
+    guard.commit().await.and(outcome)
+}
+
+/// Closes an open prompt and records what settled it, for [`show_next`] to show on its
+/// message. Returns whether this call closed it.
+async fn settle(pool: &sqlx::PgPool, id: Uuid, to: &str, outcome: Value) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET state=$2,detail=detail||jsonb_build_object('outcome',$3::jsonb),updated_at=now() WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(to)
+    .bind(outcome)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The sentence for an answer that came too late: who settled it, when the row knows.
+pub(crate) fn already(detail: &Value) -> String {
+    let outcome = &detail["outcome"];
+    match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!("This was already answered by <@{user}>."),
+        (None, Some(name)) => format!("This was already decided by {name}."),
+        _ => "This was already answered.".into(),
     }
 }
 
@@ -845,8 +1039,8 @@ pub(crate) async fn clicked(
     Ok(row.as_ref().map(prompt))
 }
 
-/// Acts on a saved button click: answers the prompt as the member who clicked, then says so in
-/// the prompt's thread.
+/// Acts on a saved button click: answers the prompt as the member who clicked. Success shows on
+/// the prompt's own message ([`show_next`]); anything else is told only to the person who clicked.
 pub(crate) async fn click(
     state: &AppState,
     install: &Install,
@@ -864,7 +1058,12 @@ pub(crate) async fn click(
         mentions_other: false,
     };
     let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
-        worker::say(install, &message, "This button is not for you.").await?;
+        worker::tell(
+            install,
+            &message,
+            "You cannot answer this. It asks someone else.",
+        )
+        .await?;
         return Ok(true);
     };
     let Some(project) = install.project_id else {
@@ -873,19 +1072,21 @@ pub(crate) async fn click(
     let Some((_, grant)) = worker::linked(state, install, &message, project).await? else {
         return Ok(true);
     };
-    let sentence = if prompt.state == "open" {
-        answer(
-            state,
-            &grant,
-            &prompt,
-            Given::Option(click.option.clone()),
-            &format!("chat:{event_id}"),
-        )
-        .await?
-    } else {
-        "This was already answered.".into()
-    };
-    worker::say(install, &message, &sentence).await?;
+    if prompt.state != "open" {
+        worker::tell(install, &message, &already(&prompt.detail)).await?;
+        return Ok(true);
+    }
+    let sentence = answer(
+        state,
+        &grant,
+        &prompt,
+        Given::Option(click.option.clone()),
+        &format!("chat:{event_id}"),
+    )
+    .await?;
+    if sentence != RECORDED {
+        worker::tell(install, &message, &sentence).await?;
+    }
     Ok(true)
 }
 

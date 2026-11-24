@@ -857,3 +857,207 @@ async fn postgres_the_sweep_reads_only_the_members_own_studio_asks_and_mcp_scope
     })
     .await
 }
+
+// --- Decisions, styles, menus and outcomes ---
+
+#[test]
+fn a_proposal_asks_accept_or_reject_and_the_recommended_option_stays_primary() {
+    let document = Uuid::new_v4();
+    let event = |decide: bool| {
+        let mut data = json!({"change": "requested", "documentId": document, "revision": "r1",
+            "summary": "Ana proposes: use one queue.", "studioUrl": "https://s/#doc"});
+        if decide {
+            data["decideWith"] = json!({"tool": "update"});
+        }
+        json!({"name": "decision.requested", "data": data})
+    };
+    // Only a member who may decide now gets it.
+    assert!(items(&event(false)).is_empty());
+    let asked = items(&event(true));
+    assert_eq!(
+        (asked[0].kind, asked[0].request.as_str()),
+        ("proposal", "r1")
+    );
+    assert_eq!(asked[0].detail["options"][0]["style"], "primary");
+    assert_eq!(asked[0].detail["options"][1]["style"], "danger");
+    let shown = text(&asked[0].detail, None);
+    assert!(
+        shown.ends_with("Reply in this thread with accept or reject and your reason, or [open it in Supabuild](https://s/#doc)."),
+        "{shown}"
+    );
+    // A Discovery option keeps primary and danger; Slack knows no "default" style.
+    assert_eq!(
+        options(
+            &json!([{"id": "a", "label": "A", "style": "primary"}, {"id": "b", "label": "B", "style": "default"}])
+        ),
+        json!([{"id": "a", "label": "A", "style": "primary"}, {"id": "b", "label": "B"}])
+    );
+}
+
+#[test]
+fn a_typed_decision_names_the_action_first_and_the_reason_after() {
+    assert_eq!(decision_words("Accept"), Some(("accept", String::new())));
+    assert_eq!(
+        decision_words("reject, it duplicates the queue we have"),
+        Some(("reject", "it duplicates the queue we have".into()))
+    );
+    assert_eq!(
+        decision_words("No — too risky."),
+        Some(("reject", "too risky.".into()))
+    );
+    assert_eq!(decision_words("maybe later"), None);
+    assert_eq!(decision_words(""), None);
+}
+
+#[test]
+fn buttons_carry_the_style_and_many_options_become_one_menu() {
+    use super::super::slack::prompt_blocks;
+    let prompt = Uuid::nil();
+    let two = json!([{"id": "a", "label": "Alpha", "style": "primary"}, {"id": "b", "label": "B".repeat(90)}]);
+    let blocks = prompt_blocks("Pick one", prompt, two.as_array().unwrap());
+    let buttons = blocks[1]["elements"].as_array().unwrap();
+    assert_eq!(buttons[0]["style"], "primary");
+    assert_eq!(buttons[0]["value"], format!("{prompt}:a"));
+    assert!(buttons[1].get("style").is_none());
+    assert_eq!(
+        buttons[1]["text"]["text"].as_str().unwrap().chars().count(),
+        75
+    );
+    let many: Vec<Value> = (0..7)
+        .map(|n| json!({"id": format!("o{n}"), "label": format!("Option {n}")}))
+        .collect();
+    let menu = &prompt_blocks("Pick", prompt, &many)[1]["elements"];
+    assert_eq!(menu.as_array().unwrap().len(), 1);
+    assert_eq!(menu[0]["type"], "static_select");
+    assert_eq!(menu[0]["options"][6]["value"], format!("{prompt}:o6"));
+    // Too many for a menu, or a value Slack would refuse: the numbered text alone.
+    let lots: Vec<Value> = (0..101)
+        .map(|n| json!({"id": n.to_string(), "label": "x"}))
+        .collect();
+    assert!(prompt_blocks("Pick", prompt, &lots).is_empty());
+    let long = [json!({"id": "i".repeat(120), "label": "x"})];
+    assert!(prompt_blocks("Pick", prompt, &long).is_empty());
+}
+
+#[test]
+fn a_menu_choice_reads_like_a_button_click() {
+    let payload = json!({
+        "type": "block_actions", "user": {"id": "U1"}, "team": {"id": "T1"},
+        "channel": {"id": "D1"}, "message": {"ts": "1700000000.000100"},
+        "actions": [{"action_id": "prompt_select", "type": "static_select", "action_ts": "1700000001.000200",
+            "selected_option": {"value": format!("{}:o6", Uuid::nil()), "text": {"type": "plain_text", "text": "7. Option 6"}}}],
+    });
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("payload", &payload.to_string())
+        .finish();
+    let (_, envelope) = super::super::slack::action(body.as_bytes()).expect("a menu choice");
+    assert_eq!(Click::of(&envelope).unwrap().option, "o6");
+}
+
+#[test]
+fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
+    use super::super::slack::outcome_blocks;
+    let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
+        "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks.iter().all(|b| b["type"] != "actions"));
+    let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
+    assert!(
+        line.contains("*Reject &lt;!channel&gt; &amp; co*"),
+        "{line}"
+    );
+    assert!(line.contains("answered by <@U1>"), "{line}");
+    assert!(
+        line.contains("<!date^1700000000^{date_short_pretty} at {time}|2023-11-14 22:13 UTC>"),
+        "{line}"
+    );
+    assert!(text.starts_with("Ana proposes: one queue.\n"), "{text}");
+    assert_eq!(already(&detail), "This was already answered by <@U1>.");
+    // Decided in Supabuild: the decider's name from the event, and its outcome.
+    let decided = json!({"name": "decision.requested", "data": {"change": "accepted", "documentId": Uuid::nil(),
+        "decidedBy": {"actor": "Max", "at": "2026-11-25T00:00:00Z"}}});
+    detail["outcome"] = elsewhere(&decided);
+    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        line.contains("*Accepted* — answered by Max in <https://s/#doc|Supabuild>"),
+        "{line}"
+    );
+    assert_eq!(already(&detail), "This was already decided by Max.");
+    // Anything else settled elsewhere says only where.
+    detail["outcome"] = elsewhere(&json!({"name": "thread.updated", "data": {}}));
+    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        line.starts_with(":white_check_mark: Answered in <https://s/#doc|Supabuild>"),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() -> anyhow::Result<()>
+{
+    // SAFETY: database smokes run one at a time. No Slack here: an update fails fast.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:9") };
+    studio_db::test_util::isolated("chat_prompt_decide", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        // Bob owns the project and may approve; Olga edits, so she proposes but decides nothing;
+        // Ana reviews, so she may approve too.
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let ana = events::reviewer(&state, &bob).await?;
+        let install = app(&pool, &bob).await?;
+        let document = events::propose(&state, &olga, "one-queue", "Use one queue").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({"name": "decision.requested", "data": {"change": "requested", "documentId": document,
+            "revision": revision, "summary": "Ana proposes: use one queue.", "decideWith": {"tool": "update"}}});
+        let item = items(&event).remove(0);
+        for user in ["UBOB", "UANA"] {
+            insert(&pool, install, user, &item).await?;
+        }
+        sqlx::query("UPDATE chat_prompts SET conversation_id='D'||external_user_id,message_ts='1.0'").execute(&pool).await?;
+        let read = |user: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE external_user_id=$1"))
+                    .bind(user).fetch_one(&pool).await?;
+                anyhow::Ok(prompt(&row))
+            }
+        };
+        // Olga has no approve right: refused, and the prompt stays open.
+        let refused = answer(&state, &olga, &read("UBOB").await?, Given::Option("accept".into()), "chat:e1").await?;
+        assert!(refused.starts_with("You cannot answer this as yourself."), "{refused}");
+        assert_eq!(read("UBOB").await?.state, "open");
+        // Bob rejects with a reason, as he would by typing it.
+        let done = answer(&state, &bob, &read("UBOB").await?, Given::Text("reject: two queues are clearer".into()), "chat:e2").await?;
+        assert_eq!(done, RECORDED);
+        let bob_prompt = read("UBOB").await?;
+        assert_eq!(bob_prompt.state, "answered");
+        assert_eq!(bob_prompt.detail["outcome"]["answer"], "reject: two queues are clearer");
+        assert_eq!(bob_prompt.detail["outcome"]["by"], "UBOB");
+        let (action, actor, rationale, channel): (String, Uuid, String, Option<String>) = sqlx::query_as(
+            "SELECT action,actor_id,rationale,channel FROM knowledge_file_acceptances WHERE file_id=$1",
+        ).bind(document).fetch_one(&pool).await?;
+        assert_eq!((action.as_str(), actor, rationale.as_str(), channel.as_deref()),
+            ("reject", bob.actor_id, "two queues are clearer", Some("mcp-app")));
+        // Ana's own prompt for the same revision now comes too late.
+        let late = answer(&state, &ana, &read("UANA").await?, Given::Option("accept".into()), "chat:e3").await?;
+        assert_eq!(late, "This was already answered.");
+        assert_eq!(read("UANA").await?.state, "closed");
+        // Each settled prompt's message is updated once, then nothing is left to show.
+        for _ in 0..2 {
+            let _ = show_next(&state).await;
+        }
+        assert!(!show_next(&state).await.unwrap_or(true));
+        let shown: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE detail ? 'shown'").fetch_one(&pool).await?;
+        assert_eq!(shown, 2);
+        Ok(())
+    })
+    .await
+}
