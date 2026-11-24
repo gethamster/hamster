@@ -58,6 +58,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
@@ -537,6 +538,66 @@ impl Provider {
     pub fn mention(self, user: &str) -> String {
         match self {
             Provider::Slack => format!("<@{user}>"),
+        }
+    }
+
+    /// Card text from people or agents, made inert: it cannot mention, link or format.
+    pub fn escape(self, text: &str) -> String {
+        match self {
+            Provider::Slack => text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        }
+    }
+
+    /// A time of day (unix seconds) that each reader sees in their own time zone.
+    pub fn time(self, unix: i64) -> String {
+        match self {
+            Provider::Slack => {
+                let fallback = chrono::DateTime::from_timestamp(unix, 0)
+                    .map(|at| at.format("%H:%M UTC").to_string())
+                    .unwrap_or_default();
+                format!("<!date^{unix}^{{time}}|{fallback}>")
+            }
+        }
+    }
+
+    /// Posts `card` in `thread`, with `text` where cards do not show (and in the notification).
+    /// Returns the message's id, to edit it later.
+    pub(crate) async fn post_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<String> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::post_blocks(&install.token, conversation, thread, text, blocks)
+                    .await
+                    .map(|(_, ts)| ts)
+            }
+        }
+    }
+
+    /// Replaces the card `message_id` posted. `Ok(false)` when it can no longer be edited.
+    pub(crate) async fn update_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        message_id: &str,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<bool> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::update_blocks(&install.token, conversation, message_id, text, blocks)
+                    .await
+            }
         }
     }
 
