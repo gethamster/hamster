@@ -637,8 +637,13 @@ async fn bring_up_to_date_in(
         _ => false,
     };
     tx.commit().await?;
-    if frozen {
+    if let (true, Some(latest)) = (frozen, &latest) {
         keep_review(state, binding, checkout, (&base, commit), tree).await;
+        if latest.head != *commit
+            && let Ok(repository) = binding.repository_id.parse()
+        {
+            super::patch::replaced(state, repository, &latest.head).await;
+        }
     }
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
     // The thread's own work is current for the first time, so its change may now be ready
@@ -764,6 +769,9 @@ async fn resolved(
     latest.freeze(&mut tx, head, base, head, &tree).await?;
     tx.commit().await?;
     keep_review(state, binding, checkout, (base, head), &tree).await;
+    if latest.head != head {
+        super::patch::replaced(state, repository, &latest.head).await;
+    }
     tracing::info!(%thread, repository = %binding.repository_id, %head, "Returned a held change at its thread's head");
     announce(state, thread).await;
     Ok(())

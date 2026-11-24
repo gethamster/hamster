@@ -3142,7 +3142,6 @@ CREATE TABLE public.source_change_patches (
     CONSTRAINT source_change_patches_format_check CHECK ((format > 0)),
     CONSTRAINT source_change_patches_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text))
 );
-ALTER TABLE ONLY public.source_change_patches ALTER COLUMN diff SET COMPRESSION lz4;
 
 --
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
@@ -6733,6 +6732,12 @@ CREATE INDEX source_change_landings_updated_idx ON public.source_change_landings
 --
 
 CREATE INDEX source_change_patches_created_idx ON public.source_change_patches USING btree (created_at);
+
+--
+-- Name: source_change_patches_format_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_patches_format_idx ON public.source_change_patches USING btree (format);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -

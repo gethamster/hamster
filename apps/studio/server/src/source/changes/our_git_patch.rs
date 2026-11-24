@@ -205,34 +205,84 @@ pub(in crate::source) async fn cleanup(state: &AppState) -> AppResult<u64> {
 /// `cleanup` for patches older than `format`, in batches of `batch`. A newer format is
 /// left alone: a newer Studio wrote it during a release.
 async fn cleanup_rows(pool: &sqlx::PgPool, format: i16, batch: i64) -> AppResult<u64> {
-    let mut deleted = 0;
-    loop {
-        // ponytail: the NOT EXISTS reads source_submissions by its columns, which no index
-        // covers; add one on (repository_id, head_sha) if this pass shows up in slow queries.
-        let patches = sqlx::query(
-            "DELETE FROM source_change_patches WHERE ctid IN (SELECT p.ctid FROM source_change_patches p \
-             WHERE p.format<$1 OR (p.created_at<now()-make_interval(days=>$2) AND NOT EXISTS (SELECT 1 FROM source_submissions s WHERE s.repository_id=p.repository_id AND s.head_sha=p.head_sha AND s.base_sha=p.base_sha)) \
-             LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    // Each statement reads one index: `format`, `created_at` or `updated_at`.
+    let older_format = drain(batch, || {
+        sqlx::query(
+            "DELETE FROM source_change_patches WHERE ctid IN (SELECT ctid FROM source_change_patches \
+             WHERE format<$1 LIMIT $2 FOR UPDATE SKIP LOCKED)",
         )
         .bind(format)
+        .bind(batch)
+        .execute(pool)
+    })
+    .await?;
+    // ponytail: the NOT EXISTS reads source_submissions by its columns, which no index
+    // covers; add one on (repository_id, head_sha) if this pass shows up in slow queries.
+    let old_patches = drain(batch, || {
+        sqlx::query(
+            "DELETE FROM source_change_patches WHERE ctid IN (SELECT p.ctid FROM source_change_patches p \
+             WHERE p.created_at<now()-make_interval(days=>$1) AND NOT EXISTS (SELECT 1 FROM source_submissions s WHERE s.repository_id=p.repository_id AND s.head_sha=p.head_sha AND s.base_sha=p.base_sha) \
+             LIMIT $2 FOR UPDATE SKIP LOCKED)",
+        )
         .bind(KEPT_DAYS)
         .bind(batch)
         .execute(pool)
-        .await?
-        .rows_affected();
-        let landings = sqlx::query(
+    })
+    .await?;
+    let old_landings = drain(batch, || {
+        sqlx::query(
             "DELETE FROM source_change_landings WHERE ctid IN (SELECT ctid FROM source_change_landings \
              WHERE updated_at<now()-make_interval(days=>$1) LIMIT $2 FOR UPDATE SKIP LOCKED)",
         )
         .bind(KEPT_DAYS)
         .bind(batch)
         .execute(pool)
-        .await?
-        .rows_affected();
-        deleted += patches + landings;
-        if patches < batch as u64 && landings < batch as u64 {
+    })
+    .await?;
+    Ok(older_format + old_patches + old_landings)
+}
+
+/// Run `delete`, one batch of at most `batch` rows at a time, until a batch comes back short.
+async fn drain<F, Run>(batch: i64, mut delete: F) -> AppResult<u64>
+where
+    F: FnMut() -> Run,
+    Run: std::future::Future<Output = Result<sqlx::postgres::PgQueryResult, sqlx::Error>>,
+{
+    let mut deleted = 0;
+    loop {
+        let rows = delete().await?.rows_affected();
+        deleted += rows;
+        if rows < batch as u64 {
             return Ok(deleted);
         }
+    }
+}
+
+/// Delete what was kept for `old`, the head a submission was frozen at before it was frozen
+/// again at another head, unless a submission still names it: nothing reads it any more.
+pub(in crate::source) async fn replaced(state: &AppState, repository: Uuid, old: &str) {
+    let deleted = async {
+        sqlx::query(
+            "DELETE FROM source_change_patches p WHERE p.repository_id=$1 AND p.head_sha=$2 \
+             AND NOT EXISTS (SELECT 1 FROM source_submissions s WHERE s.repository_id=p.repository_id AND s.head_sha=p.head_sha AND s.base_sha=p.base_sha)",
+        )
+        .bind(repository)
+        .bind(old)
+        .execute(&state.pool)
+        .await?;
+        sqlx::query(
+            "DELETE FROM source_change_landings WHERE repository_id=$1 AND head_sha=$2 \
+             AND NOT EXISTS (SELECT 1 FROM source_submissions WHERE repository_id=$1 AND head_sha=$2)",
+        )
+        .bind(repository)
+        .bind(old)
+        .execute(&state.pool)
+        .await?;
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    if let Err(error) = deleted {
+        tracing::warn!(%repository, %error, "A replaced change review could not be deleted");
     }
 }
 

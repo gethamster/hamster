@@ -959,6 +959,29 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .collect();
     assert_eq!(files, vec![json!("README.md")]);
 
+    // Main keeps moving: each pass freezes the change again at a new head, keeps its review
+    // and deletes the one it replaced, so main commits add no rows.
+    let rows = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM source_change_patches),(SELECT count(*) FROM source_change_landings)",
+        )
+        .fetch_one(&pool)
+    };
+    let kept = rows().await?;
+    for n in 0..3 {
+        write(&repo, &format!("MAIN-{n}.md"), "main")?;
+        super::reconcile::pass(&state).await?;
+    }
+    assert_eq!(rows().await?, kept, "main commits add no rows");
+    let deep = deep_fetches();
+    let refrozen = detail(accepted.id.clone()).await?.0;
+    assert_eq!(deep_fetches(), deep);
+    let head = git(&repo, &["rev-parse", &branch])?;
+    assert_eq!(
+        (refrozen.state.as_str(), refrozen.head_sha.as_str()),
+        ("pending", head.as_str())
+    );
+
     // Rejecting records who rejected which head, retires the branch, and is idempotent.
     let reject = |id: String, operation: Uuid, head: &str| {
         changes::reject(

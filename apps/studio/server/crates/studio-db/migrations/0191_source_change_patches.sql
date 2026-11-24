@@ -7,7 +7,8 @@
 --
 -- A merged change's review is read from its row, so a row a source_submissions row names is
 -- kept. Studio deletes other rows after 30 days, and rows of an older format, in small
--- batches (`created_at` index). A thread change is kept against its merge base, so commits
+-- batches (`created_at` and `format` indexes). Diffs keep the default compression: lz4 is not in every
+-- Postgres build Studio runs on. A thread change is kept against its merge base, so commits
 -- on the base branch add no rows. Each diff is at most 1 MiB (Studio refuses a larger review).
 CREATE TABLE source_change_patches (
     repository_id uuid NOT NULL REFERENCES our_git_repositories(id) ON DELETE CASCADE,
@@ -21,6 +22,7 @@ CREATE TABLE source_change_patches (
     PRIMARY KEY (repository_id, head_sha, base_sha, format)
 );
 CREATE INDEX source_change_patches_created_idx ON source_change_patches (created_at);
+CREATE INDEX source_change_patches_format_idx ON source_change_patches (format);
 
 -- What merging a change's head into its base branch gave, read at `base_sha`: one row per
 -- head, replaced when the base moves on. `merge_base_sha` is the one merge base Git found
@@ -37,16 +39,3 @@ CREATE TABLE source_change_landings (
     PRIMARY KEY (repository_id, head_sha)
 );
 CREATE INDEX source_change_landings_updated_idx ON source_change_landings (updated_at);
-
--- lz4 reads and writes diffs faster than the default. A Postgres built without it keeps the
--- default.
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_settings
-        WHERE name = 'default_toast_compression' AND 'lz4' = ANY (enumvals)
-    ) THEN
-        ALTER TABLE source_change_patches ALTER COLUMN diff SET COMPRESSION lz4;
-    END IF;
-END
-$$;
