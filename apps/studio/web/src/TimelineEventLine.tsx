@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
+import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -17,7 +17,7 @@ const ICONS = {
 };
 /** A conversation entry's own icon, by what happened. */
 const ENTRY_ICONS: Record<string, typeof Box> = {
-  participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, decision: FileText,
+  participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, shared: Share2, decision: FileText,
 };
 
 /**

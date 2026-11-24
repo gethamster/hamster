@@ -94,7 +94,7 @@ const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, s
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
-  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
+  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" orgId="tessera" currentUserId="" onShared={nothing} onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} decisionError="" pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,

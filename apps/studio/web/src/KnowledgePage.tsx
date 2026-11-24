@@ -211,6 +211,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={480}>
       {creating && allowed && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { void refresh(); open(id); }} />
         : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}`} version={route.version} pinned={route.pinned} projectId={route.project} view={view} onClose={close}
+          orgId={orgId ?? ""} currentUserId={apiSession()?.user.id ?? ""} onShared={() => void client.invalidateQueries({ queryKey: documentOptions(view.document.id).queryKey })}
           onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
           rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
         : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>

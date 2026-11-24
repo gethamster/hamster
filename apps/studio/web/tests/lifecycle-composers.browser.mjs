@@ -242,7 +242,7 @@ try {
     await field.waitFor({ state: 'detached' });
   }
 
-  // Cancel request, Request approval and Start follow-up: no-form actions of the thread's
+  // Cancel request and Start follow-up: no-form actions of the thread's
   // panels. A 4xx toasts under the action's own id, dismissed by its next success; one action's
   // success leaves another's toast; an uncertain outcome (503) shows in the thread's line, with no
   // toast; another action leaves that line, the same action tried again clears it when it starts,
@@ -253,14 +253,9 @@ try {
       await panel('artifact').getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
       await page.getByRole('button', { name: 'Cancel request', exact: true }).click();
     };
-    const requestApproval = async () => {
-      await panel('artifact').getByRole('button', { name: 'Request approval' }).click();
-      await page.getByRole('button', { name: 'Grace Hopper', exact: true }).click();
-    };
     const followUp = () => panel('followup').getByRole('button', { name: 'Start follow-up', exact: true }).click();
     const actions = [
       { label: 'Cancel request', toastId: 'artifact:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
-      { label: 'Request approval', toastId: 'artifact:request-approval', key: 'thread-artifact:request_review', submit: requestApproval, sentence: 'Grace Hopper cannot review this artifact.' },
       { label: 'Start follow-up', toastId: 'lifecycle:follow-up', key: 'thread-followup:create_discussion', submit: followUp, sentence: 'This thread cannot start a discussion now.' },
     ];
     for (const action of actions) await checkToastThenDismissed({ ...action, inline: line });
@@ -270,7 +265,7 @@ try {
     await toastWith(page, actions[0].sentence).waitFor({ timeout: 2000 });
     await succeed(actions[1].key, actions[1].submit);
     await settle(page);
-    await check('Request approval success leaves the Cancel request toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
+    await check('Start follow-up success leaves the Cancel request toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
 
     for (const [index, action] of actions.entries()) {
       await checkUncertainInline({ ...action, inline: line });

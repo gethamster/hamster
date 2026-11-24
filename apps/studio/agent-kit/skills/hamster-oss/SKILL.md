@@ -188,10 +188,27 @@ is older than local joins: check live claim notes as
 ## 3. Capture as you go
 
 **Progress comments.** After each commit (or a push), post a short comment on the thread:
-`create threads/<threadId>/comments?key=<key>` with two or three plain sentences, what is
-done and what is next, and `&media=<mediaId>,…` for screenshots already on the thread. One
-comment per step of the work, not one per small commit. The session hooks remind you after a
-commit or a saved screenshot when nothing reached the thread yet, and stop you once before
+`create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
+already on the thread. One comment per step of the work, not one per small commit. People
+read these to follow along, so write them the way a teammate would say it in chat:
+
+- A few sentences, a short paragraph at most.
+- What changed for people, what is next, and anything someone needs to decide.
+- No commit hashes, branch names, file paths, test counts, migration numbers, ids or tool
+  names. Those belong in the result note or the change.
+- Screenshots carry the detail. With images, say in one sentence what to look at.
+
+Good: "Checkout now shows the order total under the cart, so people see what they will pay
+before they pay. Next I'm adding the free-shipping note. One question for design: grey or
+green when the cart is under $50?"
+
+Bad: "Committed 3f2a9c1 on feature/cart-total: added Total row in web/src/Cart.tsx and
+cart.test.ts (12 passing). Ran create threads/…/comments. Next: implement
+FreeShippingNote component per migration 0042."
+
+ The session hooks remind you after a
+commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
+of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
 

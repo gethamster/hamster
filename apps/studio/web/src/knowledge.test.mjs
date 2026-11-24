@@ -50,3 +50,18 @@ test("a receipt reads in Studio's Activity words, with the card channel named", 
 test("the standings' group labels are the Knowledge list's", () => {
   assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
 });
+
+test("a document reads as one kind and standing badge, and Share says what it asks", async () => {
+  const { kindAndStanding, shareWords } = await import("./knowledge.mjs");
+  assert.equal(kindAndStanding("decision", "proposed"), "Decision · Proposed");
+  assert.equal(kindAndStanding(null, "reference"), "Document · Reference");
+  assert.equal(shareWords("proposed", "Ana").done, "Asked Ana to review.");
+  assert.equal(shareWords("accepted", "Ana").done, "Shared with Ana.");
+});
+
+test("a file's frontmatter gives its kind and standing", async () => {
+  const { documentFacts } = await import("./knowledge.mjs");
+  assert.deepEqual(documentFacts("---\ntype: decision\ntitle: 'A thread''s panel'\nsupabuild:\n  status: proposed\n---\nBody"), { type: "decision", standing: "proposed" });
+  assert.deepEqual(documentFacts("---\ntype: note\n---\nBody"), { type: "note", standing: "reference" });
+  assert.deepEqual(documentFacts("Body"), { type: null, standing: "reference" });
+});

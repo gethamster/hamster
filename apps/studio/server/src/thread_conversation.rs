@@ -4,7 +4,7 @@
 //!
 //! An entry says who did what, about what, and for whom: a member joined, was added or
 //! removed; a teammate message named the thread; a comment on a proposal or a change; a
-//! proposal's revision; a review request; a proposal brought to the thread; a decision; a
+//! proposal's revision; a review request; a document shared with someone; a proposal brought to the thread; a decision; a
 //! change raised, merged or rejected; the delivery's outcome. An entry about a document has no
 //! thread of its own: it is on the thread the document is on (a document is on at most one).
 //!
@@ -780,6 +780,13 @@ pub fn summary(entry: &Value) -> String {
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "shared" => {
+            let title = entry["about"]["title"]
+                .as_str()
+                .map(|t| format!("“{t}”"))
+                .unwrap_or_else(|| "a document".to_owned());
+            format!("{by} shared {title} with {}", names(&entry["to"]))
+        }
         "proposal" => {
             let waiting = if entry["to"].as_array().is_some_and(|to| !to.is_empty()) {
                 format!(", waiting on {}", names(&entry["to"]))
@@ -907,6 +914,24 @@ mod tests {
                 json!({})
             ),
             "Edwin asked Ana and Max to review the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
+                "review_requested",
+                json!({"kind": "document", "title": "Retry policy"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin asked Ana to review the proposal “Retry policy”"
+        );
+        assert_eq!(
+            line(
+                "shared",
+                json!({"kind": "document", "title": "Retry notes"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin shared “Retry notes” with Ana"
         );
         assert_eq!(
             line(

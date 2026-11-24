@@ -1,16 +1,16 @@
 import { useEffect, useId, useState } from "react";
-import { ArrowLeft, Copy, FileCheck2, History } from "lucide-react";
+import { ArrowLeft, FileCheck2, History } from "lucide-react";
 import { KnowledgeVersions, VersionDiff, versionLabel } from "./KnowledgeVersions";
 import { MarkdownView } from "./MarkdownView";
-import { splitFrontmatter } from "./markdown.mjs";
+import { documentBody, splitFrontmatter } from "./markdown.mjs";
 import { receiptSentence } from "./knowledge.mjs";
 import { PageTabs } from "./components/PageTabs";
-import { KnowledgeIcon, KnowledgeStanding } from "./KnowledgeList";
-import { knowledgeTypeLabel } from "./knowledge.mjs";
+import { DocumentByline } from "./components/DocumentByline";
+import { DocumentShareAction } from "./components/DocumentShareAction";
+import { DocumentOverflowMenu } from "./components/DocumentOverflowMenu";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PeopleList } from "./components/PeopleList";
-import { toast } from "./components/ui/sonner";
 import { Button } from "./components/ui/button";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
@@ -18,8 +18,9 @@ import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
 
 type View = "document" | "activity" | "people" | "links";
-export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true }: {
+export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
+  /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; onShared: () => void;
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
   /** The link named a revision, as links did before: the page notes it shows the current version. */ pinned?: boolean;
@@ -41,16 +42,16 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} aria-describedby={decisionError ? decisionErrorId : undefined} onChange={event => setRationale(event.target.value)} /></label>
     {decisionError && <p id={decisionErrorId} role="alert">{decisionError}</p>}
   </>;
-  async function copyId() {
-    try { await navigator.clipboard.writeText(view.document.id); toast.success("Document ID copied.", { id: "knowledge:copy-id" }); }
-    catch { toast.error("The document ID could not be copied.", { id: "knowledge:copy-id" }); }
-  }
   return <section className="knowledge-document">
     <div className="knowledge-reader-toolbar">
       <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft size={16} />Knowledge</Button>
-      {view.history.length > 0 && <Button variant="outline" size="sm" className="knowledge-version-badge" aria-label="Version history" onClick={() => setVersions(true)}><History size={16} />{versionLabel(view, 0) ?? "History"}</Button>}
+      <div className="flex items-center gap-1">
+        {view.history.length > 0 && <Button variant="outline" size="sm" className="knowledge-version-badge" aria-label="Version history" onClick={() => setVersions(true)}><History size={16} />{versionLabel(view, 0) ?? "History"}</Button>}
+        <DocumentShareAction projectId={projectId} documentId={view.document.id} orgId={orgId} standing={view.document.standing}
+          currentUserId={currentUserId} sharedWith={view.sharedWith ?? []} onShared={onShared} />
+        <DocumentOverflowMenu title={view.document.title || view.document.path} content={view.document.content} path={view.document.path} revision={view.revision} documentId={view.document.id} />
+      </div>
     </div>
-    <div className="knowledge-document-meta"><KnowledgeIcon item={view.document} /><span>{knowledgeTypeLabel(view.document.type)}</span><KnowledgeStanding item={view.document} /></div>
     <PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
       { value: "document", label: "Document" }, { value: "links", label: "Links" },
       { value: "activity", label: "Activity" }, { value: "people", label: "People" },
@@ -60,10 +61,11 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
+      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} />
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
-        readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} omitTitle={draft.title} />} />
+        readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} />
       {pending && <section className="document-pending" aria-label="Changes proposed">
         <div className="document-pending-bar"><strong>Changes proposed</strong><span className="knowledge-meta">The accepted text stays current until a person accepts them.</span>
           <Button variant="ghost" size="sm" aria-expanded={showPending} onClick={() => setShowPending(value => !value)}>{showPending ? "Hide diff" : "View diff"}</Button></div>
@@ -79,14 +81,10 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         {reasonField}
         <div className="document-review-actions"><Button disabled={busy || unsaved} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={busy || unsaved} onClick={() => void decide("reject")}>Reject proposal</Button></div>
       </>}
-      <details className="knowledge-document-details"><summary>Document details</summary>
-        <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
-        <Button variant="ghost" size="sm" onClick={() => void copyId()}><Copy size={16} />Copy document ID</Button>
-        {retirable && <>
-          {reasonField}
-          <div className="document-review-actions"><Button variant="outline" disabled={busy} onClick={() => void decide("retire")}>Stop using as guidance</Button><span>Stopping keeps its history.</span></div>
-        </>}
-      </details>
+      {retirable && <details className="knowledge-document-details"><summary>Guidance settings</summary>
+        {reasonField}
+        <div className="document-review-actions"><Button variant="outline" disabled={busy} onClick={() => void decide("retire")}>Stop using as guidance</Button><span>Stopping keeps its history.</span></div>
+      </details>}
     </>}
     {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && <><PanelContentHeader title="People" /><PeopleList people={contributors} /></>}
