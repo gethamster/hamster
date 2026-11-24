@@ -9,7 +9,7 @@ import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { DividedList } from './components/DividedList';
-import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
@@ -170,7 +170,7 @@ export function Providers() {
         ? <p role="status" className="text-sm">Signed in with {provider.name}. Saving to your workspace…</p>
         : <div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<div className="flex items-center gap-2"><code className="text-sm">{signIn.userCode}</code><Button type="button" size="sm" variant="ghost" onClick={()=>void navigator.clipboard.writeText(signIn.userCode!).then(()=>{setCopied(true);toast.dismiss('providers:copy-code');},()=>{setCopied(false);toast.error('Copy failed. Select the code and copy it.',{id:'providers:copy-code'});})}><Copy size={14}/>{copied?'Copied':'Copy code'}</Button></div>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>)}
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
-      <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button></div>
+      <SettingsActions>{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button></SettingsActions>
     </form>}
     {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
     {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
