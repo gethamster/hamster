@@ -531,6 +531,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let finance_scope = graph_aware_context(&w, control).await?;
     learning_loop(&w, finance_scope).await?;
     provenance(&w).await?;
+    let amended = amendments(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     // Revocation: B loses project access (the participant grant B gained as a participant,
@@ -563,6 +564,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    // A member without edit permission can't amend, even a document they read before.
+    let denied = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args(
+                "amend-revoked",
+                amended,
+                w.head().await?,
+                "Wait 30 minutes.",
+            ),
+        )
+        .await;
+    assert!(matches!(denied, Err(AppError::Forbidden)), "{denied:?}");
     human_creation(&w).await?;
     agents_cannot_plant_a_decision(&w).await?;
     println!(
@@ -784,6 +799,113 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
         "Studio's page keeps the replacement: {ledger}"
     );
     Ok(())
+}
+
+fn amend_args(key: &str, id: Uuid, revision: Uuid, new: &str) -> Value {
+    let amendment = json!({"rationale":"The cooldown is longer.","edits":[{"old":"Wait 5 minutes.","new":new},{"section":"## Retry","new":"## Retry\n\nRetry three times."}]});
+    json!({"operationId":key,"id":id,"revision":revision,"amendment":amendment.to_string()})
+}
+
+/// Targeted edits with no Chief turn: an accepted decision gets a replacement proposal that
+/// supersedes it, proposed by the member, with its deciders; a stale revision or a missing
+/// text changes nothing; a retry after head moved returns the first result; a proposal is
+/// amended in place. Returns the accepted decision.
+async fn amendments(w: &World) -> anyhow::Result<Uuid> {
+    let decider = w.owner;
+    let body =
+        "# Cooldown\n\n## Wait\n\nWait 5 minutes.\n\n## Retry\n\nRetry twice.\n\n## Other\n\nKeep.";
+    let created = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-source","path":"decisions/cooldown.md","content":okf("decision","Cooldown",&format!("  status: proposed\n  applies_to: [retries]\n  deciders: ['{decider}']\n"),body)})).await?;
+    let source: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    let proposed_at: Uuid = serde_json::from_value(created["revision"].clone())?;
+    w.decide("amend-accept", source, proposed_at, "accept")
+        .await?;
+    let accepted_at = w.head().await?;
+
+    let stale = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args("amend-stale", source, proposed_at, "Wait 10 minutes."),
+        )
+        .await;
+    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
+    let missing = json!({"operationId":"amend-missing","id":source,"revision":accepted_at,"amendment":json!({"rationale":"r","edits":[{"old":"Retry twice.","new":"x"},{"old":"Wait 6 minutes.","new":"y"}]}).to_string()});
+    let missing = w.agent(&w.b, "knowledge.amend", missing).await;
+    assert!(
+        format!("{missing:?}").contains("Edit 2: the old text is not in the document"),
+        "{missing:?}"
+    );
+    assert_eq!(
+        w.head().await?,
+        accepted_at,
+        "a refused amendment published"
+    );
+
+    let args = amend_args("amend-1", source, accepted_at, "Wait 10 minutes.");
+    let receipt = w.agent(&w.b, "knowledge.amend", args.clone()).await?;
+    assert_eq!(receipt["supersedes"], json!(source), "{receipt}");
+    let replacement: Uuid = serde_json::from_value(receipt["documentId"].clone())?;
+    let read = w
+        .agent(&w.a, "knowledge.get", json!({"id":replacement}))
+        .await?;
+    let document = &read["document"];
+    assert_eq!(document["standing"], "proposed", "{read}");
+    assert_eq!(document["title"], "Cooldown");
+    assert_eq!(document["deciders"], json!([decider]));
+    assert_eq!(document["rationale"], "The cooldown is longer.");
+    let content = document["content"].as_str().unwrap();
+    assert!(
+        content.contains("Wait 10 minutes.")
+            && content.contains("Retry three times.")
+            && content.contains("Keep."),
+        "{content}"
+    );
+    assert_eq!(read["proposedBy"]["actorId"], json!(w.b.actor_id), "{read}");
+    assert_eq!(read["links"]["outgoing"][0]["rel"], "supersedes", "{read}");
+    assert_eq!(
+        read["links"]["outgoing"][0]["document"]["id"],
+        json!(source)
+    );
+    let old = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(
+        old["document"]["standing"], "accepted",
+        "the source stays guidance until a person accepts"
+    );
+
+    // Head moves; a retry with the same key and body still returns the first result.
+    w.publish(&w.a, "amend-unrelated", vec![json!({"id":Uuid::new_v4(),"path":"notes/amend-unrelated.md","content":"---\ntype: note\n---\nX"})]).await?;
+    assert_eq!(w.agent(&w.b, "knowledge.amend", args).await?, receipt);
+
+    // Accepting the replacement supersedes the source, as for Chief's replacements.
+    let swap = w
+        .decide(
+            "amend-accept-replacement",
+            replacement,
+            w.head().await?,
+            "accept",
+        )
+        .await?;
+    assert_eq!(swap["superseded"], json!([source]), "{swap}");
+
+    // A proposal is amended in place and stays proposed.
+    let proposal = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-proposal","path":"decisions/cooldown-draft.md","content":okf("decision","Draft","  status: proposed\n  rationale: First.\n",body)})).await?;
+    let id: Uuid = serde_json::from_value(proposal["documentId"].clone())?;
+    let in_place = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args("amend-in-place", id, w.head().await?, "Wait 10 minutes."),
+        )
+        .await?;
+    assert_eq!(in_place["documentId"], json!(id));
+    assert!(in_place.get("supersedes").is_none(), "{in_place}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed");
+    assert_eq!(
+        read["document"]["rationale"],
+        "First.\n\nAmended: The cooldown is longer."
+    );
+    Ok(source)
 }
 
 /// An agent's publication can't carry what only a decision writes, on either agent path:
