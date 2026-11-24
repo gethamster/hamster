@@ -761,7 +761,7 @@ async fn bring_up_to_date_in(
     )
     .await?
     {
-        Pushed::Back => return Ok(Brought::only(Merge::Current)),
+        Pushed::Decided => return Ok(Brought::only(Merge::Current)),
         Pushed::Frozen(old) => Some(old),
         Pushed::Unsubmitted => None,
     };
@@ -845,7 +845,8 @@ async fn conflict(
     Ok(asked)
 }
 
-/// Move the thread branch from `from` to `to`, only while it is still at `from`. Returns
+/// Move the thread branch from `from` to `to` (an empty `to` deletes it), only while it is
+/// still at `from`. Returns
 /// false when another writer moved it first: then nothing was pushed.
 async fn push_thread(
     checkout: &Checkout,
@@ -893,9 +894,7 @@ async fn push_thread(
 }
 
 /// After the thread moved from `head` to its merge `commit` with `base`, freeze its latest
-/// submission at the merge, deciding from the row as it is now. A change approved or
-/// rejected at `head` while the push ran takes the thread back to `head`, as if it never
-/// moved.
+/// submission at the merge, deciding from the row as it is now.
 pub(super) async fn record_pushed(
     state: &AppState,
     (project, thread, repository): (Uuid, Uuid, Uuid),
@@ -909,17 +908,19 @@ pub(super) async fn record_pushed(
     match &latest {
         Some(now) if now.stays(head) => {
             tx.commit().await?;
-            // The approval or rejection is of `head`: the thread goes back to it. A thread
-            // that moved again in between keeps its new head; an approval of an older head
-            // is then held by the merge worker, and the person approves again.
-            if push_thread(checkout, thread, (commit, head))
-                .await
-                .unwrap_or(false)
+            // Our Git refuses to move a branch back, so the thread keeps its merge commit.
+            // An approval of `head` still lands `head`: the merge worker takes a branch whose
+            // one new commit is this merge. A rejection deletes the branch, as it would have
+            // at `head`, unless the thread moved on again since.
+            if now.state == "rejected"
+                && push_thread(checkout, thread, (commit, ""))
+                    .await
+                    .unwrap_or(false)
             {
                 studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
             }
-            tracing::info!(%thread, state = %now.state, "A thread change was decided while it was brought up to date; the thread is back at its head");
-            Ok(Pushed::Back)
+            tracing::info!(%thread, state = %now.state, "A thread change was decided while it was brought up to date");
+            Ok(Pushed::Decided)
         }
         Some(now) if now.follows(checkout, head).await => {
             now.freeze(&mut tx, head, base, commit, tree).await?;
@@ -936,8 +937,8 @@ pub(super) async fn record_pushed(
 /// What [`record_pushed`] did.
 #[derive(Debug, PartialEq)]
 pub(super) enum Pushed {
-    /// The change was decided at the old head; the thread is back at it.
-    Back,
+    /// The change was approved, or rejected, at the old head while the push ran.
+    Decided,
     /// The submission was frozen at the merge; it named this head before.
     Frozen(String),
     /// No open submission follows the thread.
@@ -1005,6 +1006,32 @@ async fn resolved(
     tracing::info!(%thread, repository = %binding.repository_id, %head, "Returned a held change at its thread's head");
     announce(state, thread).await;
     Ok(())
+}
+
+/// Whether `branch_head` is Studio's own merge of `base_branch` onto `head`: the only commit
+/// a bring-up adds to a thread, so an approval of `head` still stands for the thread.
+pub(super) async fn merged_onto(
+    checkout: &Checkout,
+    branch_head: &str,
+    head: &str,
+    base_branch: &str,
+    thread: Uuid,
+) -> bool {
+    let first_parent = format!("{branch_head}^1");
+    let parent = checkout
+        .run(
+            &["rev-parse", "--verify", "--quiet", &first_parent],
+            None,
+            None,
+        )
+        .await;
+    if !parent.is_ok_and(|parent| parent == head) {
+        return false;
+    }
+    checkout
+        .run(&["show", "-s", "--format=%s", branch_head], None, None)
+        .await
+        .is_ok_and(|subject| subject == merge_subject(base_branch, thread))
 }
 
 /// The first line of the commit Studio makes when it merges the base into a thread.

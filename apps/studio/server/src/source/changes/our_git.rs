@@ -1186,6 +1186,18 @@ pub(super) fn parse_stats(stats: &str) -> Vec<Value> {
     }).take(500).collect()
 }
 
+/// Whether a thread branch at `branch_head` moved past an approved `head` only by Studio's
+/// own merge of its base: the merge worker then still lands `head`.
+pub(in crate::source) async fn merged_onto(
+    checkout: &Checkout,
+    branch_head: &str,
+    head: &str,
+    base_branch: &str,
+    thread: Uuid,
+) -> bool {
+    reconcile::merged_onto(checkout, branch_head, head, base_branch, thread).await
+}
+
 #[cfg(test)]
 #[path = "our_git_tests.rs"]
 mod integration_tests;

@@ -141,7 +141,19 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
         let current = checkout
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
-        if current != head {
+        // A thread Studio brought up to date while the change was approved moved on only by
+        // its own merge of the base; the approved head still lands as it is.
+        let moved_on = current != head
+            && (source_branch.is_some()
+                || !super::changes::our_git::merged_onto(
+                    &checkout,
+                    &current,
+                    &head,
+                    &binding.base_branch,
+                    thread,
+                )
+                .await);
+        if moved_on {
             return Ok(Write::Hold(Vec::new()));
         }
         // A base that moved after the change was frozen is merged with it, as long as the
