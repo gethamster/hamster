@@ -41,6 +41,6 @@ export function TimelineRow({ icon, system = false, continues = false, children,
       <span className={cn("timeline-event-icon relative mt-1 grid size-6 place-items-center rounded-full border bg-background [&_svg]:size-3.5",
         system ? "text-muted-foreground" : "text-foreground")}>{icon}</span>
     </div>
-    <div className={cn("grid min-w-0 flex-1 content-start gap-1.5 pt-1.5", (rail.bottom || continues) && "pb-3")}>{children}</div>
+    <div className={cn("grid min-w-0 flex-1 grid-cols-1 content-start gap-1.5 pt-1.5", (rail.bottom || continues) && "pb-3")}>{children}</div>
   </div>;
 }

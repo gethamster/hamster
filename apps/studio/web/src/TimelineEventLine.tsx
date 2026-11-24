@@ -36,7 +36,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
         <p className="timeline-event-line m-0 wrap-anywhere">
           <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
-          {event.kind === "change" && event.status && <> · <span className="whitespace-nowrap">{event.status}</span></>}
+          {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
           {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
