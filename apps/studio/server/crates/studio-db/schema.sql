@@ -3307,7 +3307,8 @@ CREATE TABLE public.source_submissions (
     rejected_by uuid,
     rejected_at timestamp with time zone,
     file_stats jsonb,
-    source_branch text
+    source_branch text,
+    description text
 );
 
 --
@@ -5832,6 +5833,13 @@ ALTER TABLE ONLY public.source_repository_refs
 
 ALTER TABLE ONLY public.source_review_operations
     ADD CONSTRAINT source_review_operations_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_submissions source_submissions_description_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_description_check CHECK (((description IS NULL) OR ((char_length(description) >= 1) AND (char_length(description) <= 1000)))) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -

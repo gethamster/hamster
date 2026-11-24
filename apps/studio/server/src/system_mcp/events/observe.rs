@@ -541,6 +541,13 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
             carried_change["title"] = json!(title.trim());
             truncate_field(&mut carried_change, "title");
         }
+        if let Some(description) = change["description"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        {
+            carried_change["description"] = json!(description.trim());
+            truncate_field(&mut carried_change, "description");
+        }
         for key in ["fileCount", "additions", "deletions"] {
             if change[key].is_number() {
                 carried_change[key] = change[key].clone();
@@ -554,7 +561,8 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if !spanning_changes(status).is_empty() && change["repository"].is_string() {
             carried_change["repository"] = change["repository"].clone();
         }
-        let titled = carried_change["title"].is_string();
+        let titled =
+            carried_change["title"].is_string() || carried_change["description"].is_string();
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");

@@ -10411,6 +10411,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D52": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The coding agent raises each branch with its own one-line title and a short description of what changed, why and how it was checked; Releases, the thread and reads show each change by its own title.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "each-change-has-its-own-title"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D12": {
         "moves": [
           {

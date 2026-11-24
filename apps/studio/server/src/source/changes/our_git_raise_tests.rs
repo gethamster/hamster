@@ -47,6 +47,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         branch: branch.into(),
         head_sha: head.into(),
         title: None,
+        description: None,
     };
     let refused = |result: crate::error::AppResult<Uuid>| match result {
         Err(AppError::ConflictWithRecovery { recovery, .. }) => recovery,
@@ -340,6 +341,7 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
             branch: branch.into(),
             head_sha: head.clone(),
             title: None,
+            description: None,
         },
     )
     .await?;
@@ -500,6 +502,7 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
             branch: "max/large".into(),
             head_sha: large.clone(),
             title: None,
+            description: None,
         },
     )
     .await?;
@@ -567,6 +570,7 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
         branch: branch.into(),
         head_sha: head.into(),
         title: title.map(str::to_owned),
+        description: None,
     };
     let subject = |id: Uuid| {
         let pool = pool.clone();
@@ -797,6 +801,7 @@ async fn order(pool: sqlx::PgPool) -> anyhow::Result<()> {
             branch: name.into(),
             head_sha: heads[i].clone(),
             title: None,
+            description: None,
         };
         raised.push(raise_as(&state, actor, org, project, raise).await?);
     }
@@ -1060,6 +1065,7 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
             branch: raised.into(),
             head_sha: head.clone(),
             title: None,
+            description: None,
         },
     )
     .await?;
