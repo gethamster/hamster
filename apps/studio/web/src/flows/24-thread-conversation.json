@@ -1645,6 +1645,78 @@
       "when": "Max reads the thread, opens its fold, and opens the side panel",
       "then": "every timeline line is a row on one rail: a round node with its icon in a fixed column, joined to the next by a hairline, the words in one size and two inks (system lines such as folded runs, merges and results muted; people's words, proposals and decisions in full ink) with the time on the same line; a long title wraps with its line; opening the fold hangs its lines on the same rail; shared images and previews are rows on the rail too; bubbles carry the author's name above them; the side panel's rows, status pills, people and the comment box are the same shared components on every screen; nothing scrolls sideways at phone width",
       "falsifier": "Two timeline lines differ in type size or indent, a system line reads as dark as a proposal, a link or time drops onto its own indented line, the rail breaks between two lines of one run, an opened fold indents its lines, a row's status or action squeezes its title into a narrow column, or the conversation scrolls sideways at 390 px"
+    },
+    {
+      "id": "the-lists-line-up",
+      "label": "Lists line up",
+      "title": "Max browses the Threads list and Knowledge built from the same components as the thread page, at any width",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Checkout: card payments fail for customers in Brazil with a currency error",
+                "description": "Card payments in BRL fail with a currency error",
+                "status": "Open"
+              },
+              {
+                "id": "t2",
+                "title": "Add receipt emails after a successful order, with a PDF attachment",
+                "description": "A receipt email after each order",
+                "status": "Open"
+              },
+              {
+                "id": "t3",
+                "title": "Investigate slow search on the knowledge page for large projects",
+                "description": "Knowledge search slows down on large projects",
+                "status": "Open"
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "retry-once",
+                "type": "decision",
+                "title": "Retry a failed model call once before reporting it",
+                "standing": "proposed",
+                "revision": "fixture-proposed",
+                "path": "decisions/retry-model-calls-once.md",
+                "snippet": "A model call that fails with a transient error is retried once after two seconds."
+              },
+              {
+                "id": "checkout-scope",
+                "type": "scope",
+                "title": "Checkout flow: card payments and receipts",
+                "standing": "reference",
+                "revision": "fixture-reference",
+                "path": "scopes/checkout-flow.md",
+                "snippet": "Covers the cart, card payment, the receipt email and refunds started from the order page."
+              },
+              {
+                "id": "private-services",
+                "type": "decision",
+                "title": "Keep internal services private",
+                "standing": "accepted",
+                "revision": "fixture-accepted",
+                "path": "decisions/keep-internal-services-private.md",
+                "snippet": "Only the authenticated, user-facing host is exposed publicly."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A project with several threads and knowledge documents (decisions proposed and accepted, notes, a scope), open in Studio in light, dark or at phone width",
+      "when": "Max opens the Threads list, groups it by status, then opens Knowledge, searches it, switches to cards and opens a proposal beside the list",
+      "then": "both lists are rows from the shared table, pills and tokens: the rows' text lines up with the search box and the heading, the heading sits one step above the toolbar, every Knowledge status is a pill with a dot (a proposal waiting, accepted guidance done), names get the widest column and a long name wraps on its own line; the proposal's review uses the shared field, text box and buttons; search, filters, grouping, cards and opening behave as before; nothing scrolls sideways at 390 px",
+      "falsifier": "A list's text starts at a different edge from its search box, a status column squeezes names at phone width, a selected row loses its status pill, a page still loads its own stylesheet, or a filter, grouping or open behaves differently from before"
     }
   ],
   "observed": {
@@ -2294,6 +2366,85 @@
         "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus and Priya, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack, screenshots with agent-browser",
         "setup": "The thread was seeded with `studio threads create` in the teammate's project, where both accounts are members. The before screenshots ran main's web against the same stack.",
         "departs": null
+      },
+      {
+        "step": "the-lists-line-up",
+        "title": "Threads list and Knowledge on a local stack, rebuilt on shadcn components, before and after, light, dark and 390 px",
+        "who": "Max",
+        "given": "Seven threads seeded with the operator command and eight knowledge documents (four decisions, three notes, a scope) saved over MCP by the seeded founder",
+        "when": "The founder opens the Threads list (plain and grouped by status), Knowledge (table, search, cards), a proposal and an accepted decision beside the list, Signals and Chief, in headless Chrome in light, dark and at 390 px, with main's web and the branch's web against the same stack",
+        "then": "before and after the threads page looked the same; Knowledge after had tighter rows, status pills with dots, a wider name column and less space above the table; at 390 px the Status column took 112 px instead of squeezing names; the selected row kept its status pill; Signals and Chief, which share the list toolbar, were unchanged apart from the clock; the Knowledge, thread-list and thread-list-paging browser tests passed",
+        "screens": [
+          {
+            "web": "thread-list",
+            "data": {
+              "rows": [
+                {
+                  "id": "t1",
+                  "title": "Checkout: card payments fail for customers in Brazil with a currency error",
+                  "description": "Card payments in BRL fail with a currency error",
+                  "status": "Open"
+                },
+                {
+                  "id": "t2",
+                  "title": "Add receipt emails after a successful order, with a PDF attachment",
+                  "description": "A receipt email after each order",
+                  "status": "Open"
+                },
+                {
+                  "id": "t3",
+                  "title": "Investigate slow search on the knowledge page for large projects",
+                  "description": "Knowledge search slows down on large projects",
+                  "status": "Open"
+                }
+              ]
+            }
+          },
+          {
+            "web": "knowledge-list",
+            "data": {
+              "layout": "table",
+              "items": [
+                {
+                  "id": "retry-once",
+                  "type": "decision",
+                  "title": "Retry a failed model call once before reporting it",
+                  "standing": "proposed",
+                  "revision": "fixture-proposed",
+                  "path": "decisions/retry-model-calls-once.md",
+                  "snippet": "A model call that fails with a transient error is retried once after two seconds."
+                },
+                {
+                  "id": "checkout-scope",
+                  "type": "scope",
+                  "title": "Checkout flow: card payments and receipts",
+                  "standing": "reference",
+                  "revision": "fixture-reference",
+                  "path": "scopes/checkout-flow.md",
+                  "snippet": "Covers the cart, card payment, the receipt email and refunds started from the order page."
+                },
+                {
+                  "id": "private-services",
+                  "type": "decision",
+                  "title": "Keep internal services private",
+                  "standing": "accepted",
+                  "revision": "fixture-accepted",
+                  "path": "decisions/keep-internal-services-private.md",
+                  "snippet": "Only the authenticated, user-facing host is exposed publicly."
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client (the live-eval harness) and Playwright screenshots on a local cargo dev stack (no sandboxes)",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes. The before screenshots ran main's web against the same stack.",
+        "note": "Before and after screenshots in light, dark and 390 px are on the idea's thread on Foundry (\"Studio UI on shadcn: Threads list and Knowledge\") and on its change.",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 306538c2"
+        }
       }
     ]
   }

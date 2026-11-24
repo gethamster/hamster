@@ -898,6 +898,17 @@
             "file": "24-thread-conversation.json",
             "step": "share-a-document"
           }
+        },
+        {
+          "id": "E17",
+          "label": "Browse threads and knowledge that line up at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-lists-line-up"
+          }
         }
       ]
     }

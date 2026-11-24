@@ -31,10 +31,10 @@ export function TermAnchors({ projectId, termId, active = true }: { projectId: s
   }, [projectId, termId, active]);
   if (error) return <p role="alert">{error}</p>;
   if (!anchors?.length) return null;
-  return <section className="term-anchors" aria-label="Anchors">
-    <h3>Anchors</h3>
-    <ul role="list">{anchors.map(item => <li key={item.anchor} data-resolution={item.resolution}>
-      <code>{item.anchor}</code> <span className="muted-note">{LABEL[item.resolution]}{item.repo ? ` · ${item.repo}@${item.commit?.slice(0, 12)}` : ""}</span>
+  return <section className="mt-0 mb-4" aria-label="Anchors">
+    <h3 className="mt-0 mb-2 text-sm font-semibold">Anchors</h3>
+    <ul role="list" className="m-0 pl-4 text-sm [&_code]:wrap-anywhere">{anchors.map(item => <li key={item.anchor} data-resolution={item.resolution}>
+      <code className={item.resolution === "dangling" ? "line-through" : undefined}>{item.anchor}</code> <span className="muted-note">{LABEL[item.resolution]}{item.repo ? ` · ${item.repo}@${item.commit?.slice(0, 12)}` : ""}</span>
     </li>)}</ul>
   </section>;
 }

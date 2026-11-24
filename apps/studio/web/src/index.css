@@ -489,16 +489,21 @@
 }
 .page-view-tabs button[data-active]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
 .page-view-tabs button:disabled { opacity: 0.5; }
-.search-input {
-  position: relative;
-  width: 280px;
-  max-width: 100%;
+/* In the base layer, so a toolbar can size the search with a utility. */
+@layer base {
+  .search-input {
+    position: relative;
+    width: 280px;
+    max-width: 100%;
+  }
+  @media (max-width: 600px) {
+    .page-actions:has(.search-input),
+    .search-input {
+      width: 100%;
+    }
+  }
 }
 @media (max-width: 600px) {
-  .page-actions:has(.search-input),
-  .search-input {
-    width: 100%;
-  }
   /* Phones: a tighter pill keeps the thread filters on one row at 390px; narrower screens scroll the row. */
   .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
   .list-panel-toolbar .page-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }

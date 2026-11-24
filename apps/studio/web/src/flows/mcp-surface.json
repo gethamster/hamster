@@ -11178,6 +11178,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E17": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the Threads list and Knowledge from its shared components: rows line up with the search box, every Knowledge status is a pill with a dot, a proposal's review uses the shared fields, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-lists-line-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
