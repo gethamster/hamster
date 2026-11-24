@@ -230,7 +230,10 @@ lists documents in `published`, put each on the thread with
   with a caption, then `curl --upload-file` to the link it returns, then record the item
   in the work file's `## Media` ([media](references/media.md#as-you-go)). Joining the
   thread with the developer's yes covers sharing screenshots on it; if they say they do not
-  want that, write `media: no`. One item per meaningful state, not every frame.
+  want that, write `media: no`. One item per meaningful state, not every frame. Take
+  the screenshots yourself; for a screen outside the app (Slack, email), use the
+  developer's browser only with their explicit OK
+  ([media](references/media.md#take-the-screenshots-yourself)).
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
