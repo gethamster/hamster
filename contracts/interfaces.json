@@ -62,9 +62,9 @@
       "consumers": {}
     },
     "model-decisions": {
-      "summary": "Studio sends decision-model calls (TypeSafe Jev, pinned models) to the model broker with its broker authority (/sessions/typesafe); the broker adds the platform TypeSafe key. 503 not_configured when the broker has no key.",
+      "summary": "Studio posts pinned Jev calls to the broker (/sessions/decision), which calls OpenRouter (ZDR, no fallback). Level 2: OpenRouter ids; platform key: credit check (402/503), cost receipt tagged from x-decision-attribution; x-openrouter-key (team) or an install key (no platform key/billing) is unbilled; x-decision-upstream, x-billing-event-id, usage.cost. Level 1 forwards only the body.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {}
     },
     "openshell-gateway": {

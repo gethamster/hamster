@@ -48,7 +48,7 @@ impl Kind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Typesafe => "Jev (TypeSafe)",
+            Kind::Typesafe => "Jev (through Hamster's model broker)",
             Kind::Gemini => "Gemini Decision 1 (Gemini API)",
             Kind::Openai => "OpenAI Decisions",
             Kind::AzureFoundry => "Microsoft-Decision-1.1 (Azure AI Foundry)",
@@ -108,10 +108,16 @@ pub struct Request {
 }
 
 /// What a provider's answer carries once read.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Decision {
     pub answers: Answers,
     pub input_tokens: Option<i64>,
+    /// What the call cost in USD, when the provider says (OpenRouter's `usage.cost`).
+    pub cost_usd: Option<f64>,
+    /// The upstream the model broker used (`openrouter`); `None` off the broker.
+    pub upstream: Option<String>,
+    /// The broker's billing receipt for the call; `None` when the call was not billed.
+    pub billing_event: Option<String>,
 }
 
 pub trait DecisionProvider: Send + Sync {
@@ -146,13 +152,23 @@ pub fn error_message(body: &Value) -> &str {
         .unwrap_or("no message")
 }
 
-/// Asks the provider. `key` is the caller's credential; a broker route needs none. Errors carry
-/// the status and the provider's message, never the key or the URL.
+/// The header that carries a team's own OpenRouter key to the model broker.
+const TEAM_KEY_HEADER: &str = "x-openrouter-key";
+/// The header that carries a broker call's attribution. A header, so an older broker, which
+/// forwards the body as sent, never passes it upstream.
+const ATTRIBUTION_HEADER: &str = "x-decision-attribution";
+
+/// Asks the provider. `key` is the caller's credential. A broker route needs none; with one
+/// (the team's own OpenRouter key) the broker uses it instead of the platform key, and the call
+/// is not charged to the instance. A broker call also carries `attribution` (organization,
+/// project, channel, tier), which the broker puts on the instance's billing receipt and never
+/// sends upstream. Errors carry the status and the provider's message, never the key or the URL.
 pub async fn decide(
     provider: &dyn DecisionProvider,
     key: Option<&str>,
     state: &str,
     questions: &[Question],
+    attribution: Value,
 ) -> Result<Decision, String> {
     let request = provider.request(state, questions)?;
     let builder = match request.route {
@@ -167,9 +183,17 @@ pub async fn decide(
                 Auth::Header(name) => builder.header(name, key),
             }
         }
-        Route::Broker { path } => crate::model_access::sessions::broker(path)
-            .map_err(|_| "not_configured: no broker authority")?
-            .timeout(TIMEOUT),
+        Route::Broker { path } => {
+            // ponytail: chat ids are ASCII; a non-ASCII tag fails the call (silence), not the bill.
+            let builder = crate::model_access::sessions::broker(path)
+                .map_err(|_| "not_configured: no broker authority")?
+                .timeout(TIMEOUT)
+                .header(ATTRIBUTION_HEADER, attribution.to_string());
+            match key.map(str::trim).filter(|k| !k.is_empty()) {
+                Some(key) => builder.header(TEAM_KEY_HEADER, key),
+                None => builder,
+            }
+        }
     };
     let response = builder
         .json(&request.body)
@@ -177,6 +201,15 @@ pub async fn decide(
         .await
         .map_err(|e| format!("transport: {}", e.without_url()))?;
     let status = response.status();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.len() <= 64)
+            .map(str::to_owned)
+    };
+    let (upstream, billing_event) = (header("x-decision-upstream"), header("x-billing-event-id"));
     let body: Value = response
         .json()
         .await
@@ -184,5 +217,8 @@ pub async fn decide(
     if !status.is_success() {
         return Err(format!("status {status}: {}", error_message(&body)));
     }
-    provider.parse(&body, questions)
+    let mut decision = provider.parse(&body, questions)?;
+    decision.upstream = upstream;
+    decision.billing_event = billing_event;
+    Ok(decision)
 }

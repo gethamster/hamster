@@ -57,6 +57,7 @@ impl DecisionProvider for Gemini {
         Ok(Decision {
             answers: wire::parse_keyed(&body["answers"], questions)?,
             input_tokens: body["usage"]["total_input_tokens"].as_i64(),
+            ..Decision::default()
         })
     }
 }

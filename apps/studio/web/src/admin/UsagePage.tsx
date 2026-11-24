@@ -15,10 +15,13 @@ import { previousMonth, projected, usd } from './usage-format.mjs';
 type Amounts = { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 type Named = Amounts & { id: string; name: string };
 type Thread = Amounts & { id: string; title: string; projectName: string; memberName: string; running?: boolean };
+type DecisionAmounts = { calls: number; inputTokens: number; costUsd: number; unpricedCalls: number };
+/** The chat bot's decision-model calls (`team_work/usage.rs` `decision_report`). */
+type Decisions = DecisionAmounts & { projects: (DecisionAmounts & { id: string; name: string })[] };
 /** `team_work/usage.rs` `report`, or `{billed: false}` on an instance Hamster does not bill. */
-type Usage = { billed: false } | {
+type Usage = { billed: false; decisions?: Decisions } | {
   billed: true; month: string; threadCount?: number; total: Amounts;
-  projects: Named[]; members: Named[]; threads: Thread[]; accountSite?: string;
+  projects: Named[]; members: Named[]; threads: Thread[]; accountSite?: string; decisions?: Decisions;
 };
 type Group = 'threads' | 'projects' | 'members';
 
@@ -80,6 +83,26 @@ function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; 
   </Table>;
 }
 
+/** The chat bot's decision calls in the month, in total and by project, next to thread costs. */
+function DecisionsSection({ decisions }: { decisions?: Decisions }) {
+  if (!decisions?.calls) return null;
+  const cost = (row: DecisionAmounts) => row.calls === row.unpricedCalls ? '—' : usd(row.costUsd);
+  return <SettingsSection label="Decisions"
+    description={<>Calls the chat bot made to a decision model to choose whether to answer. Cost is what the provider reported for each call.</>}>
+    <Table surface="plain" aria-label="Decisions by project">
+      <TableHeader><TableRow><TableHead>Project</TableHead><TableHead className={num}>Calls</TableHead><TableHead className={num}>Input tokens</TableHead><TableHead className={num}>Cost</TableHead></TableRow></TableHeader>
+      <TableBody>{decisions.projects.map(row => <TableRow key={row.id}>
+        <TableCell>{row.name}</TableCell><TableCell className={num}>{row.calls}</TableCell>
+        <TableCell className={num}>{tokens(row.inputTokens)}</TableCell><TableCell className={num}>{cost(row)}</TableCell>
+      </TableRow>)}</TableBody>
+      <TableFooter><TableRow>
+        <TableCell>Total</TableCell><TableCell className={num}>{decisions.calls}</TableCell>
+        <TableCell className={num}>{tokens(decisions.inputTokens)}</TableCell><TableCell className={`${num} font-medium`}>{cost(decisions)}</TableCell>
+      </TableRow></TableFooter>
+    </Table>
+  </SettingsSection>;
+}
+
 /** What the organization's threads added to the Hamster bill in one month, for administrators. */
 export function UsagePage({ orgId }: { orgId: string }) {
   const [month, setMonth] = useState(thisMonth);
@@ -109,6 +132,7 @@ export function UsagePage({ orgId }: { orgId: string }) {
     {!usage && !error && <LoadingPulse label="Loading usage…" />}
     {usage && !usage.billed && <SettingsStatus label="This instance is not billed by Hamster, so it shows no costs." />}
     {usage?.billed && <Billed usage={usage} before={before} group={group} setGroup={setGroup} />}
+    {usage && <DecisionsSection decisions={usage.decisions} />}
   </>;
 }
 

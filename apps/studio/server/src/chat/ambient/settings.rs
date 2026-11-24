@@ -1,9 +1,11 @@
 //! Which decision model an organization's channels use (feature note §12.1): the stored choice,
 //! the admin API, and building the provider from them. The default, with no row, is Jev through
-//! the instance's own key or the model broker. A row picks one decision provider with its model,
-//! thresholds and, for a bring-your-own key, a reference into the secret store (as the chat app
-//! tokens do). There is no fallback: a row that cannot be built or read fails the decision, and
-//! the channel stays silent. It never falls back to Jev.
+//! the model broker on the platform OpenRouter key, billed to the instance's credits. A row picks
+//! one decision provider with its model, thresholds and, for a bring-your-own key, a reference
+//! into the secret store (as the chat app tokens do). Jev's own key is the team's OpenRouter key,
+//! which the broker uses instead of the platform key; the team pays OpenRouter. There is no
+//! fallback: a row that cannot be built or read fails the decision, and the channel stays
+//! silent. It never falls back to Jev.
 use super::decide::Thresholds;
 use super::provider::{
     DecisionProvider, Kind, foundry,
@@ -174,10 +176,10 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
         ));
     }
     Ok(match kind {
+        // Jev runs only through the model broker, with the team's OpenRouter key when stored.
         Kind::Typesafe => Box::new(Jev {
             model: row.model.clone(),
             thresholds,
-            broker: row.secret_reference.is_none(),
         }),
         Kind::Gemini => Box::new(Gemini { thresholds }),
         Kind::Openai => Box::new(Openai { thresholds }),
@@ -189,25 +191,16 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
     })
 }
 
-/// Jev with no stored choice: the instance's own key, else the model broker, else not configured.
-fn default_resolved() -> Result<Resolved, String> {
-    let key = std::env::var("STUDIO_TYPESAFE_API_KEY")
-        .ok()
-        .map(|k| k.trim().to_owned())
-        .filter(|k| !k.is_empty());
-    let broker = key.is_none()
-        && studio_core::env::var("STUDIO_VERTEX_TRANSPORT").as_deref() == Ok("broker");
-    if key.is_none() && !broker {
-        return Err("not_configured: STUDIO_TYPESAFE_API_KEY is not set".into());
-    }
-    Ok(Resolved {
+/// Jev with no stored choice, always through the model broker. There is no direct path: an
+/// installation without a broker authority fails the call with `not_configured`.
+fn default_resolved() -> Resolved {
+    Resolved {
         provider: Box::new(Jev {
             model: jev::MODEL.into(),
             thresholds: jev::DEFAULT_THRESHOLDS,
-            broker,
         }),
-        key: key.map(Zeroizing::new),
-    })
+        key: None,
+    }
 }
 
 fn row_of(r: &sqlx::postgres::PgRow) -> Choice {
@@ -265,7 +258,7 @@ pub(crate) async fn resolve(
             .map_err(|e| unknown(format!("settings: {e}")))?;
     }
     let Some(row) = row else {
-        return default_resolved().map_err(unknown);
+        return Ok(default_resolved());
     };
     let failed = |message: String| Failure {
         provider: Some(row.provider.clone()),
@@ -274,12 +267,12 @@ pub(crate) async fn resolve(
     };
     let provider = build_provider(&row).map_err(failed)?;
     let key = match &row.secret_reference {
+        None if row.provider == Kind::Typesafe.as_str() => None,
         Some(reference) => Some(Zeroizing::new(
             secret_store::read(row.id, reference)
                 .await
                 .map_err(|_| failed("credential: the stored key cannot be read".into()))?,
         )),
-        None if row.provider == Kind::Typesafe.as_str() => None,
         None => return Err(failed("credential: no key is stored".into())),
     };
     Ok(Resolved { provider, key })
@@ -622,6 +615,8 @@ mod tests {
             ("openai", "gpt-5"),
             ("openai", "gpt-6-luna/../x"),
             ("unknown", "x"),
+            // Studio never calls OpenRouter itself: only the model broker does.
+            ("openrouter", "typesafe/jev-1.14"),
         ] {
             assert!(build_provider(&tuned(row(p, m))).is_err(), "{p} {m}");
         }
@@ -653,10 +648,11 @@ mod tests {
             route,
             super::super::provider::Route::Broker { .. }
         ));
+        // With the team's own OpenRouter key, Jev still goes through the broker.
         let own = build_provider(&row("typesafe", "jev-1.14.0")).unwrap();
         assert!(matches!(
             own.request("s", &[]).unwrap().route,
-            super::super::provider::Route::Direct { .. }
+            super::super::provider::Route::Broker { .. }
         ));
     }
 }

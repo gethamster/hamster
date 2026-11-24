@@ -266,20 +266,77 @@ connection pending and report that live inference remains unverified.
 ## Decision-model calls
 
 Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the broker so
-no tenant holds the TypeSafe key.
+no tenant holds the platform key, and each call is billed to the calling instance.
 
-- `POST /sessions/typesafe`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
+- `POST /sessions/decision`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
   with the tenant's Studio broker authority. No permit or claim.
 - The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
-  `questions` object, at most 64 KiB. `model` must be a pinned version (`jev-1.14.0`);
-  anything else is `400 invalid_request`.
-- The broker adds `Authorization: Bearer <MODEL_BROKER_TYPESAFE_API_KEY>` and posts to the
-  fixed `https://api.typesafe.ai/v1/systemone`. It returns TypeSafe's status and JSON body,
-  at most 256 KiB, with `cache-control: no-store`.
-- Without the key the route answers `503 not_configured`; the broker still starts and
+  `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
+  (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a
+  moving alias, is `400 invalid_request`. The broker forwards only `model`, `state` and
+  `questions`, with the model as OpenRouter names it.
+- Attribution: the request header `x-decision-attribution` carries a JSON object with
+  `organization`, `project`, `channel` and `tier`, each a string of 1 to 512 bytes or null.
+  Studio sends the organization and project ids, the chat channel and the tier (`addressee`
+  or `ambient_engagement`). Any other key or value is `400 invalid_request`. Attribution
+  goes on the billing receipt only, never upstream. It is a header so that a broker from
+  before attribution, which forwards the body as sent, never passes it on. A call without
+  it is billed with null tags.
+- A team's own key: the request header `x-openrouter-key` carries the team's OpenRouter key
+  (16 to 512 visible ASCII bytes, else `400 invalid_request`). The broker uses it instead of
+  the platform key, with no credit check and no receipt: the team pays OpenRouter. Studio
+  sends it when an organization stores a key for Jev.
+- An install's own key: on a broker with no platform key, `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`
+  (Standalone from its operator key file, local dev from `.env`) is the broker's key. Like a
+  team key, it has no credit check and no receipt: the operator pays OpenRouter. The broker
+  never infers this from a missing billing setting. Beside `MODEL_BROKER_OPENROUTER_API_KEY`,
+  beside `MODEL_SESSION_BILLING_URL`, or for a tenant with a `billing` entry, the route answers
+  `503 not_configured` and logs a warning, so a hosted broker cannot give free calls by mistake.
+  A team key still wins over it.
+- App attribution: every call carries OpenRouter's app headers with an anonymous per-tenant
+  id only: 16 hex characters of HMAC-SHA256(`MODEL_BROKER_ATTRIBUTION_SALT`, tenant id). On
+  Standalone and local dev the tenant id is the install's own, so it is an opaque install id.
+  `HTTP-Referer: https://<id>.apps.tryhamster.com/`, `X-OpenRouter-Title: tenant-<id>` and
+  `X-OpenRouter-App-Visibility: hidden`, so a new app stays out of OpenRouter's public rankings.
+  No tenant, organization or project name is sent. The salt is a long-lived broker secret (at
+  least 32 visible bytes), generated once and never rotated with an OpenRouter key, so ids
+  survive key rotation. Without a usable salt the broker sends no attribution headers and warns
+  once; decisions still work.
+- Studio's broker address: `STUDIO_VERTEX_BROKER_URL` (an origin; default the hosted
+  `https://model-broker.platform-models.svc.cluster.local`) and `STUDIO_VERTEX_BROKER_CA_FILE`
+  (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
+  address only (local dev, no CA read). A trailing `/` is dropped.
+- Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
+  Vertex session (`/api/internal/billing/model-session` for the tenant). No credits (a
+  refusal) is `402 payment_required`. No billing authority, or one that does not answer,
+  is `503 billing_unavailable`. Neither is sent upstream or charged; Studio treats both as
+  a failed decision, so the bot stays silent.
+- Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
+  `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds
+  `provider: {"zdr": true, "allow_fallbacks": false}`, so only zero-data-retention endpoints
+  serve the call and OpenRouter never falls back to another model. OpenRouter's catalog
+  (24 Nov 2026) lists `typesafe/jev-1.14` as snapshot `typesafe/jev-1.14-20261014` from
+  provider TypeSafe, with a `typesafe/zdr` endpoint, at $0.042 per million input tokens and
+  free output. Studio has no other path to Jev: no instance holds a Jev or OpenRouter key,
+  and an installation without a broker has no Jev.
+- It returns the upstream's status and JSON body, at most 256 KiB, with
+  `cache-control: no-store` and `x-decision-upstream: openrouter`. OpenRouter's body
+  carries `usage.cost` (USD).
+- Billing: after an answered call on the platform key, the broker stores a receipt for the calling instance and
+  returns its id in `x-billing-event-id`. The receipt is the billing authority's usage
+  record: `resourceId` (the tenant id), `eventId` (a new UUID), `meter: decision`,
+  `connectionOwnership: platform`, `units` (the cost in billionths of a USD: OpenRouter's
+  `usage.cost`, else the input tokens at the catalog price), `attribution` and the call time
+  as `periodStart` and `periodEnd`. It waits in
+  `<MODEL_BROKER_OUTBOX_DIR>/decisions/<sha256 of the tenant id>` (or `<billing
+  outbox>/decisions` for a tenant with its own billing) and the broker's delivery round
+  posts it to `/api/internal/billing/usage` of the tenant's billing authority, as stored,
+  until it is taken, then removes it. The authority records an event once. An upstream
+  error is not billed. An answer that reports no usage stores no receipt and is logged for
+  reconciliation.
+- Without a key the route answers `503 not_configured`; the broker still starts and
   serves every other route. An unknown authority is `401`. The call counts against the
   tenant's share (4 at once, 60 a minute, across all routes).
-- Calls are not metered per tenant.
 
 ## OpenShell sandbox transport
 

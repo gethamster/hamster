@@ -34,6 +34,8 @@ pub struct Artifacts {
     pub workspace_image: String,
     /// The delivered sandbox agent (`agent.tar.gz` and `agent.json`).
     pub sandbox_agent: PathBuf,
+    /// Built only when `.env` names an install OpenRouter key.
+    pub model_broker: Option<PathBuf>,
 }
 
 /// The Adam source a build uses.
@@ -483,13 +485,24 @@ pub fn all(layout: &Layout, sandboxes: bool) -> Result<Artifacts> {
             )
         });
         let chief = scope.spawn(|| chief(layout, &adam));
+        let broker = scope.spawn(|| {
+            if !super::model_broker::wanted() {
+                return Ok(());
+            }
+            cargo(
+                layout,
+                "Build model broker",
+                &system.join("packages/model-broker/Cargo.toml"),
+                &[],
+            )
+        });
         let images = scope.spawn(|| {
             if !sandboxes {
                 return Ok((String::new(), String::new(), PathBuf::new()));
             }
             images(layout, &adam)
         });
-        let host = [studio, access, chief]
+        let host = [studio, access, chief, broker]
             .into_iter()
             .map(joined)
             .collect::<Result<Vec<()>>>();
@@ -504,6 +517,8 @@ pub fn all(layout: &Layout, sandboxes: bool) -> Result<Artifacts> {
         minion_image,
         workspace_image,
         sandbox_agent,
+        model_broker: super::model_broker::wanted()
+            .then(|| system.join("packages/model-broker/target/debug/system-model-broker")),
     })
 }
 
