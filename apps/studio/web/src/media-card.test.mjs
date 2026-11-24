@@ -41,6 +41,11 @@ test('a pair key puts Before and After side by side whatever their order', () =>
   assert.deepEqual(names(placed), [['Before · Shot z', 'After · Shot x'], ['Shot y']]);
 });
 
+test('a caption that already says its side is not prefixed with it again', () => {
+  const [placed] = mediaCards([], [item('b', 1, { side: 'before', caption: 'Before: the list' }), item('a', 1, { side: 'after', caption: 'the list, folded' })]);
+  assert.deepEqual(names(placed), [['Before: the list', 'After · the list, folded']]);
+});
+
 test('a walkthrough generation is one card labelled Walkthrough, in index order', () => {
   const placed = mediaCards([], [
     item('w2', 5, { source: 'walkthrough', generation: 3, index: 1, side: 'after' }),
