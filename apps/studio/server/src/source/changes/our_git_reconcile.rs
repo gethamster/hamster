@@ -1008,7 +1008,6 @@ async fn resolved(
     Ok(())
 }
 
-/// The first line of the commit Studio makes when it merges the base into a thread.
 /// Whether `branch_head` is Studio's own merge of `base_branch` onto `head`: the only commit
 /// a bring-up adds to a thread, so an approval of `head` still stands for the thread.
 pub(super) async fn merged_onto(
@@ -1035,6 +1034,7 @@ pub(super) async fn merged_onto(
         .is_ok_and(|subject| subject == merge_subject(base_branch, thread))
 }
 
+/// The first line of the commit Studio makes when it merges the base into a thread.
 fn merge_subject(base_branch: &str, thread: Uuid) -> String {
     format!("Merge {base_branch} into threads/{thread}")
 }
