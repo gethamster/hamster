@@ -457,11 +457,11 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(plan(delivered(change("available"))), ["*Submit for review", "Open preview"]);
   assert.deepEqual(plan(delivered(change("pending"))), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(delivered(change("approved"))), ["*Open preview"]);
-  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open in Releases", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open the change in Studio", "Open preview"]);
   assert.deepEqual(plan(delivered(change("merged"), { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
-  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open in Releases"]);
+  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open the change in Studio"]);
   const reviewer = delivered(change("pending", { canApprove: false, access: { review: true, approve: false } }));
-  assert.deepEqual(plan(reviewer), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(reviewer), ["*Open preview", "Review the change in Studio"]);
   assert.deepEqual(plan(delivered(change("pending", { canApprove: false, access: { review: true, approve: false }, studioUrl: "" }))), ["*Open preview", "Review in Studio"]);
   assert.deepEqual(changeStep(reviewer.change), { act: "", note: "You can review; approving needs merge access on OSS SRE." });
   const reader = delivered(change("available", { canReview: false, access: { review: false, approve: false } }));
@@ -490,7 +490,7 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
   assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Studio." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
-  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review in Releases"]]);
+  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Studio"]]);
 });
 
 test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
@@ -518,8 +518,8 @@ test("the change's one-time approval comes only from widget-only data, for the t
 });
 
 test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
-  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review in Releases"]);
-  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review the change in Studio"]);
+  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review the change in Studio"]);
   assert.deepEqual(plan(delivered(change("pending"), {}, { approve_change: "approve-approval" })), ["*Approve and merge", "Open preview"]);
   assert.equal(changeAct(delivered(change("available"), {}, {})), "");
   assert.equal(changeAct(delivered(change("available"))), "submit");

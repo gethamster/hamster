@@ -153,7 +153,7 @@ export const THREAD_WORDS: {
   delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
   mergingInto: (base: string) => string; mergedInto: (base: string) => string; mergedAs: (sha: string) => string;
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
-  openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openInReleases: string; reviewInReleases: string;
+  openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openChangeInStudio: string; reviewChangeInStudio: string;
   needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
   mediaSection: string; evidence: string; takenAt: (sha: string) => string; showMedia: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;

@@ -638,8 +638,8 @@ export const THREAD_WORDS = {
   openPullRequest: "Open pull request",
   openInStudio: "Open in Studio",
   reviewInStudio: "Review in Studio",
-  openInReleases: "Open in Releases",
-  reviewInReleases: "Review in Releases",
+  openChangeInStudio: "Open the change in Studio",
+  reviewChangeInStudio: "Review the change in Studio",
   needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
   needsAdmin: "Approving a pull request here needs organization admin access in Studio.",
@@ -694,7 +694,7 @@ export function changeAct(card) {
 }
 
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
- * preview, change: the change in Studio's Releases, studio: the thread in Studio). A change offers its next step and
+ * preview, change: the change's review page in Studio, studio: the thread in Studio). A change offers its next step and
  * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
  * delivered thread offers its pull request and preview, any other thread Studio, then its pull request or preview.
  * Never a button its person can't use: Submit and Approve need their approval (`changeAct`). */
@@ -708,19 +708,19 @@ export function threadActionPlan(card) {
       if (card.work !== "completed") return [studio, ...delivered];
       return delivered.length ? delivered : [studio];
     }
-    // The change's page in Studio's Releases, named apart from the thread's own "Open in Studio"; the thread's page
+    // The change's review page in Studio, named apart from the thread's own "Open in Studio"; the thread's page
     // when the change has no link.
-    const releases = review => change.studioUrl
-      ? [{ key: "change", label: review ? THREAD_WORDS.reviewInReleases : THREAD_WORDS.openInReleases }]
+    const changePage = review => change.studioUrl
+      ? [{ key: "change", label: review ? THREAD_WORDS.reviewChangeInStudio : THREAD_WORDS.openChangeInStudio }]
       : [{ key: "studio", label: review ? THREAD_WORDS.reviewInStudio : THREAD_WORDS.openInStudio }];
     const act = changeAct(card);
     if (act === "submit") return [{ key: "submit", label: THREAD_WORDS.submit }, ...preview];
     if (act === "approve") return [{ key: "approve", label: THREAD_WORDS.approve }, ...preview];
     switch (change.state) {
-      case "merged": return [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : releases(false)), ...preview];
-      case "held": return releases(false);
-      case "approved": case "merging": return preview.length ? preview : releases(false);
-      default: return [...preview, ...releases(true)];
+      case "merged": return [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : changePage(false)), ...preview];
+      case "held": return changePage(false);
+      case "approved": case "merging": return preview.length ? preview : changePage(false);
+      default: return [...preview, ...changePage(true)];
     }
   })();
   return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
