@@ -28,11 +28,13 @@ function unquote(value) {
   return /^(['"]).*\1$/.test(v) ? v.slice(1, -1) : v;
 }
 
-/** Drops a leading H1, or a leading one-line paragraph, that exactly repeats `title` (the surrounding header already shows it). */
+/** Drops a leading H1, or a leading one-line paragraph, that exactly repeats `title` (the surrounding header already shows it),
+ * unless it is the whole body. */
 export function omitRepeatedTitle(body, title) {
   const wanted = String(title ?? "").trim();
   const match = /^\s*(?:#[ \t]+(.+?)[ \t#]*|([^\n]+?)[ \t]*(?=\n[ \t]*\n|\n?$))(?:\n|$)/.exec(body);
-  return wanted && match && (match[1] ?? match[2]).trim() === wanted ? body.slice(match[0].length) : body;
+  const rest = match ? body.slice(match[0].length) : "";
+  return wanted && rest.trim() && (match[1] ?? match[2]).trim() === wanted ? rest : body;
 }
 
 /** Splits content for display. Files may open with YAML frontmatter; chat text never does,
