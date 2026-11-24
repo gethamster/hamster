@@ -10,7 +10,7 @@ use serde_yaml::{Mapping, Value as Yaml};
 
 /// Keys only the Supabuild extension gives meaning to. At the top level Studio ignores them,
 /// so a proposal written that way would read as reference.
-const OWNED: [&str; 8] = [
+const OWNED: [&str; 9] = [
     "status",
     "revises",
     "applies_to",
@@ -19,6 +19,7 @@ const OWNED: [&str; 8] = [
     "rationale",
     "capture_id",
     "links",
+    "recorded",
 ];
 
 /// Folder names (singular or plural) that say what a concept is.

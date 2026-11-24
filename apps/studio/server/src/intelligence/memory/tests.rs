@@ -768,17 +768,17 @@ async fn postgres_s3_budget_and_lessons() -> anyhow::Result<()> {
         let by_bob = w.browser(w.bob, "memory.lesson_share", json!({"operationId":"share-b","offerId":offer,"decision":"share","projectId":w.project})).await;
         assert!(matches!(by_bob, Err(AppError::NotFound)));
         let shared = w.browser(w.alice, "memory.lesson_share", json!({"operationId":"share-1","offerId":offer,"decision":"share","projectId":w.project})).await?;
-        assert_eq!((shared["outcome"].as_str(), shared["standing"].as_str()), (Some("proposed"), Some("proposed")));
+        assert_eq!((shared["outcome"].as_str(), shared["standing"].as_str()), (Some("published"), Some("reference")));
         let snapshot = knowledge_files::load_unchecked(&w.state, w.project, None, &w.storage).await?;
         let (_, path, content, _) = snapshot.files.iter().find(|f| f.0.to_string() == shared["documentId"].as_str().unwrap()).context("shared lesson")?;
         assert!(path.starts_with("lessons/"));
         let concept = knowledge_files::okf::parse(content).map_err(|e| anyhow::anyhow!(e))?;
-        assert_eq!((concept.kind.as_str(), concept.status), ("lesson", Some(knowledge_files::okf::Status::Proposed)));
+        assert_eq!((concept.kind.as_str(), concept.status), ("lesson", None), "a lesson applies without an accept");
         assert_eq!(concept.capture_id, Some(format!("memory-lesson-offer:{}", offer.as_str().unwrap())), "one offer yields one lesson");
         assert_eq!(concept.applies_to, ["release"]);
         assert!(!content.contains("evidence") && !content.contains("outage"), "only the authorized derivative is shared: {content}");
         let accepted = knowledge_files::acceptance::current(&w.state, w.alice, w.org, w.project, None).await?;
-        assert!(accepted.as_array().is_none_or(|a| a.is_empty()), "a proposal acquires no acceptance: {accepted}");
+        assert!(accepted.as_array().is_none_or(|a| a.is_empty()), "a lesson acquires no acceptance: {accepted}");
         assert_eq!(w.browser(w.alice, "memory.lesson_share", json!({"operationId":"share-1","offerId":offer,"decision":"share","projectId":w.project})).await?, shared);
         Ok(())
     })

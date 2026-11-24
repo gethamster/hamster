@@ -517,8 +517,43 @@ fn pins(entries: &Value) -> String {
     }
 }
 
+/// Most characters of lesson text the task carries; the binding already bounds each one.
+const LESSON_TEXT: usize = 6000;
+
+/// Lessons to know, with their text: what earlier work learned that matches the scope. Older
+/// bindings have none, and the task then says nothing about lessons.
+fn lessons(entries: &Value) -> String {
+    let mut budget = LESSON_TEXT;
+    let lines: Vec<String> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let title = entry["title"].as_str().unwrap_or("Lesson");
+            let place = entry["path"]
+                .as_str()
+                .map_or_else(String::new, |path| format!(" ({KNOWLEDGE}/{path})"));
+            let text: String = entry["excerpt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(budget)
+                .collect();
+            budget = budget.saturating_sub(text.chars().count());
+            format!("- {title}{place}:\n  {}", text.trim().replace('\n', "\n  "))
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Lessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}\n",
+        lines.join("\n")
+    )
+}
+
 /// The session's task. Composed here, never by a model: it names files and does not
-/// restate them.
+/// restate them, except lessons, whose text it carries.
 fn task(
     status: &Value,
     places: &[PathBuf],
@@ -548,13 +583,14 @@ fn task(
          report, and System completes the thread from the report you write.\n\n\
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
-         Methods to follow:\n{methods}\n\n\
+         Methods to follow:\n{methods}\n{lessons}\n\
          The code:\n{places}{unpushable}{asked}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),
         decisions = pins(&binding["decisions"]),
         methods = pins(&binding["method"]),
+        lessons = lessons(&binding["lessons"]),
     )
 }
 

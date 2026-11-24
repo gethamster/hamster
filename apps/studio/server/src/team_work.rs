@@ -640,6 +640,24 @@ async fn admit_external(
         .await;
         // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
         status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What it follows, in short; threads/<threadId>/guidance has the lessons' text.
+        match crate::knowledge_files::guidance::for_thread(
+            state,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+        )
+        .await
+        {
+            Ok(Some(guidance)) => {
+                status["guidance"] = crate::knowledge_files::guidance::summary(&guidance);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(thread = %thread, error = %error, "the thread's guidance could not be read for the thread read");
+            }
+        }
         // What happened around it, attributed, and whether this member follows it
         // (`thread_conversation`): the newest entries; the conversation path pages back.
         {
@@ -2185,8 +2203,9 @@ async fn scoped_work(
             .join("\n")
     };
     let vocabulary = vocabulary_block(&binding["vocabulary"]);
+    let lessons = lessons_block(&binding["lessons"]);
     let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -3518,6 +3537,32 @@ pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:
 /// the preferred name to use, the names never to use, and where each lives in code.
+/// Lessons to know, with their text: what earlier work learned that matches this scope.
+/// They do not bind like decisions; the prompt says to know and apply them.
+pub(crate) fn lessons_block(lessons: &Value) -> String {
+    let lines: Vec<String> = lessons
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|lesson| {
+            format!(
+                "- {} ({}, file {}):\n  {}",
+                lesson["title"].as_str().unwrap_or("Lesson"),
+                lesson["path"].as_str().unwrap_or(""),
+                lesson["fileId"],
+                lesson["excerpt"].as_str().unwrap_or("").replace('\n', "\n  ")
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nLessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}",
+        lines.join("\n")
+    )
+}
+
 fn vocabulary_block(terms: &Value) -> String {
     let lines: Vec<String> = terms
         .as_array()

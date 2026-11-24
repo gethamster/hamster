@@ -1259,3 +1259,115 @@ fn the_receipt_links_each_changed_document_with_no_revision_pinned() {
         )
     );
 }
+
+/// Lessons apply without an accept: matching ones are lessons to know, newest first, and a
+/// rejected, retired or replaced lesson, or one for other work, is not.
+#[test]
+fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
+    let feature = Uuid::new_v4();
+    let older = Uuid::new_v4();
+    let newer = Uuid::new_v4();
+    let replaced = Uuid::new_v4();
+    let replacement = Uuid::new_v4();
+    let retired = Uuid::new_v4();
+    let elsewhere = Uuid::new_v4();
+    let legacy = Uuid::new_v4();
+    let accepted = Uuid::new_v4();
+    let files = vec![
+        (
+            feature,
+            "features/export.md".into(),
+            concept("Feature", "Invoice export", "  applies_to: [billing-export]\n"),
+        ),
+        (
+            older,
+            "lessons/older.md".into(),
+            concept(
+                "lesson",
+                "Exports time out on big ledgers — page them",
+                "  applies_to: [billing-export]\n  recorded: 2026-10-01\n",
+            ),
+        ),
+        (
+            newer,
+            "lessons/newer.md".into(),
+            concept(
+                "lesson",
+                "CSV needs a BOM for Excel — write one",
+                "  applies_to: [billing-export]\n  recorded: 2026-11-20\n",
+            ),
+        ),
+        (
+            replaced,
+            "lessons/replaced.md".into(),
+            concept(
+                "lesson",
+                "Exports run on the web worker",
+                "  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            replacement,
+            "lessons/replacement.md".into(),
+            concept(
+                "lesson",
+                "Exports run on the job queue",
+                &format!("  applies_to: [billing-export]\n  supersedes: {replaced}\n  recorded: 2026-11-01\n"),
+            ),
+        ),
+        (
+            retired,
+            "lessons/retired.md".into(),
+            concept(
+                "lesson",
+                "Exports need a feature flag",
+                "  status: retired\n  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            elsewhere,
+            "lessons/mobile.md".into(),
+            concept(
+                "lesson",
+                "Simulators need a reset",
+                "  applies_to: [mobile-app]\n",
+            ),
+        ),
+        (
+            legacy,
+            "notes/lessons/spreadsheet.md".into(),
+            concept("note", "Spreadsheet downloads need a filename header", ""),
+        ),
+        (
+            accepted,
+            "lessons/accepted.md".into(),
+            concept(
+                "lesson",
+                "Billing exports are checked by finance",
+                "  status: accepted\n  applies_to: [billing-export]\n",
+            ),
+        ),
+    ];
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let seeds = [selection::Seed {
+        id: feature,
+        why: json!({"kind":"explicit"}),
+    }];
+    let request = "Let finance download invoices as a spreadsheet with a filename header";
+    let terms = graph::tokens(request).into_iter().collect();
+    let relevant = graph.search(request, None, &[], 50);
+    let s = selection::select(&graph, &seeds, &terms, &relevant);
+    let lessons: Vec<Uuid> = s.lessons.iter().map(|l| l.0).collect();
+    // Keyed lessons first, newest first; then the older kit note the words match.
+    assert_eq!(lessons[..3], [newer, replacement, older], "{lessons:?}");
+    assert!(lessons.contains(&legacy), "an older kit lesson note is a lesson");
+    assert_eq!(s.lessons[0].1["kind"], "appliesTo");
+    for out in [replaced, retired, elsewhere] {
+        assert!(!lessons.contains(&out), "{out} is not to know");
+    }
+    // An accepted lesson still binds as a method, and is not listed twice.
+    assert!(s.methods.iter().any(|m| m.0 == accepted));
+    assert!(!lessons.contains(&accepted));
+    // Lessons never make the selection incomplete.
+    assert!(s.complete());
+}
