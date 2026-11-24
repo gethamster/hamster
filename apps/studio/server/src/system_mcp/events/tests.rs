@@ -241,9 +241,9 @@ fn every_event_is_listed_for_webhook_delivery() {
         .as_str()
         .unwrap();
     assert!(
-        read_thread.contains("its pull request, its change and its screenshots")
-            && read_thread.contains("show the screenshots to the person"),
-        "a finished thread's screenshots reach the person: {read_thread}"
+        read_thread.contains("its pull request, its change and its media")
+            && read_thread.contains("show them to the person"),
+        "a finished thread's media reach the person: {read_thread}"
     );
     let decision = &listed["events"][2];
     assert_eq!(
