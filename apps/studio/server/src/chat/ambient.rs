@@ -73,7 +73,18 @@ pub(crate) async fn buffer(
     keep(&state.pool, install, event_id, &message, &ts, &text).await
 }
 
-/// Stores the message unless its channel is off or it is muted.
+#[cfg(test)]
+pub(super) async fn keep_for_test(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    event_id: &str,
+    message: &super::Message,
+    ts: &str,
+) -> AppResult<()> {
+    keep(pool, install, event_id, message, ts, &message.text).await
+}
+
+/// Stores the message unless its channel is off, it is muted or its author is quiet.
 async fn keep(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -86,6 +97,7 @@ async fn keep(
         "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
            AND NOT EXISTS (SELECT 1 FROM chat_mutes x WHERE x.install_id=$1 AND x.conversation_id=$3 AND (x.thread_id='' OR x.thread_id=$4) AND (x.expires_at IS NULL OR x.expires_at>now())) \
+           AND NOT EXISTS (SELECT 1 FROM chat_quiet q WHERE q.install_id=$1 AND q.external_user_id=$6) \
          ON CONFLICT DO NOTHING",
     )
     .bind(install)

@@ -110,6 +110,51 @@ pub(crate) async fn muted(
     .await?)
 }
 
+/// The live mute that covers this thread, as its own thread id (`""` for the channel) and when it
+/// was set. A thread mute and a channel mute may both cover it: the newest is returned.
+pub(crate) async fn muting(
+    pool: &PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+) -> AppResult<Option<(String, DateTime<Utc>)>> {
+    Ok(sqlx::query_as(
+        "SELECT thread_id,created_at FROM chat_mutes WHERE install_id=$1 AND conversation_id=$2 \
+           AND (thread_id='' OR thread_id=$3) AND (expires_at IS NULL OR expires_at>now()) \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(install)
+    .bind(conversation)
+    .bind(thread)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Says whether this person already got the unmute note for this mute, and records that they now
+/// have. True once per person per mute: a newer mute starts over.
+pub(crate) async fn first_mute_note(
+    pool: &PgPool,
+    install: Uuid,
+    conversation: &str,
+    mute: &(String, DateTime<Utc>),
+    user: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "INSERT INTO chat_mute_notes(install_id,conversation_id,thread_id,external_user_id) VALUES($1,$2,$3,$4) \
+         ON CONFLICT (install_id,conversation_id,thread_id,external_user_id) DO UPDATE SET noted_at=now() \
+           WHERE chat_mute_notes.noted_at < $5",
+    )
+    .bind(install)
+    .bind(conversation)
+    .bind(&mute.0)
+    .bind(user)
+    .bind(mute.1)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// Mutes a channel (`thread` is `None`) or one thread until `expires`, or for good.
 pub(crate) async fn mute(
     pool: &PgPool,
@@ -150,6 +195,26 @@ pub(crate) async fn unmute(
     .await?
     .rows_affected()
         > 0)
+}
+
+/// Sets or clears one person's quiet setting. True when it now holds.
+pub(crate) async fn set_quiet(
+    pool: &PgPool,
+    install: Uuid,
+    user: &str,
+    quiet: bool,
+) -> AppResult<()> {
+    let sql = if quiet {
+        "INSERT INTO chat_quiet(install_id,external_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM chat_quiet WHERE install_id=$1 AND external_user_id=$2"
+    };
+    sqlx::query(sql)
+        .bind(install)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Deletes expired mutes.
@@ -324,5 +389,74 @@ mod tests {
         }
         assert_eq!(Mode::parse("maybe"), None);
         assert_eq!(Mode::parse("ON"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_muted_mention_gets_one_note_per_person_per_mute() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_mute_notes", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            assert!(muting(&pool, install, "C1", "1.1").await?.is_none());
+            mute(&pool, install, "C1", None, None, "U9").await?;
+            let channel = muting(&pool, install, "C1", "1.1").await?.expect("muted");
+            assert_eq!(channel.0, "");
+            // A thread mute in another channel does not cover this one.
+            mute(&pool, install, "C2", Some("5.5"), None, "U9").await?;
+            assert!(muting(&pool, install, "C2", "6.6").await?.is_none());
+            assert_eq!(
+                muting(&pool, install, "C2", "5.5")
+                    .await?
+                    .expect("thread")
+                    .0,
+                "5.5"
+            );
+            // One note per person per mute.
+            assert!(first_mute_note(&pool, install, "C1", &channel, "U1").await?);
+            assert!(!first_mute_note(&pool, install, "C1", &channel, "U1").await?);
+            assert!(first_mute_note(&pool, install, "C1", &channel, "U2").await?);
+            // A newer mute starts over.
+            mute(&pool, install, "C1", None, None, "U9").await?;
+            let again = muting(&pool, install, "C1", "1.1").await?.expect("muted");
+            assert!(first_mute_note(&pool, install, "C1", &again, "U1").await?);
+            assert!(!first_mute_note(&pool, install, "C1", &again, "U1").await?);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_quiet_keeps_one_persons_messages_out_of_ambient() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_quiet", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            let message = |user: &str| super::super::Message {
+                user: user.into(),
+                conversation: "C1".into(),
+                thread: "1.1".into(),
+                in_thread: false,
+                text: "some channel talk".into(),
+                direct: false,
+                mention: false,
+                mentions_other: false,
+            };
+            let kept = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_ambient_messages")
+                    .fetch_one(&pool)
+                    .await
+            };
+            set_quiet(&pool, install, "U1", true).await?;
+            set_quiet(&pool, install, "U1", true).await?;
+            super::super::ambient::keep_for_test(&pool, install, "E1", &message("U1"), "1.1")
+                .await?;
+            super::super::ambient::keep_for_test(&pool, install, "E2", &message("U2"), "1.2")
+                .await?;
+            assert_eq!(kept(pool.clone()).await?, 1);
+            set_quiet(&pool, install, "U1", false).await?;
+            super::super::ambient::keep_for_test(&pool, install, "E3", &message("U1"), "1.3")
+                .await?;
+            assert_eq!(kept(pool.clone()).await?, 2);
+            Ok(())
+        })
+        .await
     }
 }
