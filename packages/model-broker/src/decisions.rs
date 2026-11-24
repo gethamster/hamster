@@ -32,8 +32,12 @@ const MODELS: &[(&str, &str)] = &[("jev-1.14.0", "typesafe/jev-1.14")];
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// The operator sets this on the broker; without it the route answers `not_configured`.
+/// The platform key: Hamster pays OpenRouter, so each call is credit-checked and billed.
 const OPENROUTER_KEY_ENV: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
+/// An install's own key (Standalone, local dev): the operator pays OpenRouter, so a call has
+/// no credit check and no receipt, like a team key. Used only on a broker with no platform key
+/// and no billing authority; otherwise the route answers `not_configured`.
+const INSTALL_KEY_ENV: &str = "MODEL_BROKER_INSTALL_OPENROUTER_API_KEY";
 /// The response header that names the call's billing receipt, so Studio can keep it with
 /// the decision.
 pub(crate) const EVENT_HEADER: &str = "x-billing-event-id";
@@ -52,6 +56,29 @@ pub(crate) const UPSTREAM_HEADER: &str = "x-decision-upstream";
 pub(crate) struct Upstream<'a> {
     pub endpoint: &'a str,
     pub key: &'a str,
+    /// The platform key: credit-checked and charged. An install key is not.
+    pub billed: bool,
+}
+
+/// The broker's own key and whether its calls are billed. Never infers "unbilled" from a
+/// missing billing setting: the install key must be named, and is refused next to a platform
+/// key or a billing authority, so a hosted broker cannot give free calls by mistake.
+fn own_key(
+    platform: Option<String>,
+    install: Option<String>,
+    billing_url: bool,
+) -> Option<(String, bool)> {
+    match (platform, install) {
+        (Some(key), None) => Some((key, true)),
+        (None, Some(key)) if !billing_url => Some((key, false)),
+        (None, None) => None,
+        _ => {
+            tracing::warn!(
+                "{INSTALL_KEY_ENV} is set beside a platform key or a billing authority; decision calls answer not_configured"
+            );
+            None
+        }
+    }
 }
 
 pub(crate) async fn decide(
@@ -59,10 +86,15 @@ pub(crate) async fn decide(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    let key = std::env::var(OPENROUTER_KEY_ENV).ok();
-    let upstream = key.as_deref().map(|key| Upstream {
+    let own = own_key(
+        std::env::var(OPENROUTER_KEY_ENV).ok(),
+        std::env::var(INSTALL_KEY_ENV).ok(),
+        std::env::var_os("MODEL_SESSION_BILLING_URL").is_some(),
+    );
+    let upstream = own.as_ref().map(|(key, billed)| Upstream {
         endpoint: OPENROUTER,
         key,
+        billed: *billed,
     });
     relay(&broker, &headers, &bytes, upstream).await
 }
@@ -88,12 +120,20 @@ pub(crate) async fn relay(
     };
     let endpoint = upstream.as_ref().map_or(OPENROUTER, |u| u.endpoint);
     let upstream = match team {
-        Some(key) => Some(Upstream { endpoint, key }),
+        Some(key) => Some(Upstream {
+            endpoint,
+            key,
+            billed: false,
+        }),
         None => upstream.filter(|u| usable(u.key)),
     };
     let Some(upstream) = upstream else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_configured");
     };
+    if team.is_none() && !upstream.billed && tenant.billing.is_some() {
+        tracing::warn!(tenant = %tenant.binding.id, "{INSTALL_KEY_ENV} is set for a billed tenant; decision calls answer not_configured");
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_configured");
+    }
     let attribution = match headers.get(ATTRIBUTION_HEADER).map(|v| v.to_str()) {
         None => attribution(&Value::Null),
         Some(Ok(text)) => serde_json::from_str(text)
@@ -114,7 +154,7 @@ pub(crate) async fn relay(
         Ok(permit) => permit,
         Err(status) => return refuse(status, "rate_limited"),
     };
-    if team.is_none()
+    if upstream.billed
         && let Err((status, error)) = gate(&tenant).await
     {
         return refuse(status, error);
@@ -152,7 +192,7 @@ pub(crate) async fn relay(
         return refuse(StatusCode::BAD_GATEWAY, "upstream_unavailable");
     };
     let event = match nanos(&body["usage"]) {
-        _ if team.is_some() => None,
+        _ if !upstream.billed => None,
         Some(nanos) if status.is_success() => charge(&tenant, nanos, attribution).await,
         None if status.is_success() => {
             tracing::warn!(tenant = %tenant.binding.id, "An answered decision call reported no usage; the call needs reconciliation");
@@ -481,6 +521,7 @@ mod tests {
             Some(Upstream {
                 endpoint: &endpoint,
                 key: KEY,
+                billed: true,
             })
         };
         // Studio's call carries its four tags; a Studio from before attribution sends none.
@@ -576,6 +617,7 @@ mod tests {
         let upstream = Upstream {
             endpoint: &endpoint,
             key: KEY,
+            billed: true,
         };
         let (status, _, body) =
             send(&fixture, headers, &request("jev-1.14.0"), Some(upstream)).await;
@@ -618,6 +660,7 @@ mod tests {
                 Some(Upstream {
                     endpoint: &endpoint,
                     key: KEY,
+                    billed: true,
                 }),
             )
             .await;
@@ -626,6 +669,75 @@ mod tests {
         }
         assert!(pending(directory.path()).is_empty(), "nothing is charged");
         billing.verify().await;
+    }
+
+    /// An install's own key (Standalone, local dev) reaches OpenRouter with no credit check
+    /// and no receipt, though the tenant has a receipt directory. The same key on a billed
+    /// tenant, or beside a platform key or a billing authority, is refused.
+    #[tokio::test]
+    async fn an_install_key_is_never_charged_and_never_beside_billing() {
+        let fixture = crate::tests::Fixture::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let table = fixture.broker.table();
+        let mut copy = Tenant::fixture(&table.tenants[0].binding.id, fixture.studio.uri());
+        copy.decisions = Some(Arc::new(
+            Outbox::open(directory.path().join("decisions"), Settled::Remove).unwrap(),
+        ));
+        *fixture.broker.state.write().unwrap() = Arc::new(crate::reload::State {
+            table: Arc::new(crate::config::Table {
+                inputs: Default::default(),
+                tenants: vec![Arc::new(copy)],
+                skipped: Vec::new(),
+            }),
+            rejected_sha256: None,
+        });
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/systemone"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .and(body_json(sent("typesafe/jev-1.14")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let endpoint = format!("{}/api/v1/systemone", upstream.uri());
+        let install = || {
+            Some(Upstream {
+                endpoint: &endpoint,
+                key: KEY,
+                billed: false,
+            })
+        };
+        let (status, event, body) = call(
+            &fixture,
+            "authority-only",
+            &request("jev-1.14.0"),
+            install(),
+        )
+        .await;
+        assert_eq!((status, event), (StatusCode::OK, None), "{body}");
+        assert!(pending(directory.path()).is_empty(), "nothing is charged");
+
+        // A billed tenant never runs on the install key.
+        let billing = MockServer::start().await;
+        billed(&fixture, &billing, directory.path());
+        let (status, _, body) = call(
+            &fixture,
+            "authority-only",
+            &request("jev-1.14.0"),
+            install(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({"error":"not_configured"}));
+        upstream.verify().await;
+
+        let key = |v: &str| Some(v.to_owned());
+        assert_eq!(own_key(key("p"), None, true), Some(("p".into(), true)));
+        assert_eq!(own_key(None, key("i"), false), Some(("i".into(), false)));
+        assert_eq!(own_key(key("p"), key("i"), false), None);
+        assert_eq!(own_key(None, key("i"), true), None);
+        assert_eq!(own_key(None, None, false), None);
     }
 
     /// Credits are checked before every call, as for a Vertex session. An instance whose
@@ -644,6 +756,7 @@ mod tests {
             Some(Upstream {
                 endpoint: &endpoint,
                 key: KEY,
+                billed: true,
             })
         };
         // No billing authority at all.
@@ -701,6 +814,7 @@ mod tests {
             Some(Upstream {
                 endpoint: &endpoint,
                 key: KEY,
+                billed: true,
             })
         };
         let refused = Mock::given(method("POST"))
@@ -827,6 +941,7 @@ mod tests {
             let upstream = key.map(|key| Upstream {
                 endpoint: &endpoint,
                 key,
+                billed: true,
             });
             let (status, _, body) = call(&fixture, token, &body, upstream).await;
             assert_eq!(status, want, "{body}");
@@ -852,6 +967,7 @@ mod tests {
         let upstream = Upstream {
             endpoint: OPENROUTER,
             key: &key,
+            billed: true,
         };
         let (status, event, answer) = send(
             &fixture,

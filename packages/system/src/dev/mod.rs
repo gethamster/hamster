@@ -11,6 +11,7 @@ mod integrations;
 mod layout;
 mod leftovers;
 mod login;
+mod model_broker;
 mod orphans;
 mod our_git;
 mod preparation;

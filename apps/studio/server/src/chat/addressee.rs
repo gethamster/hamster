@@ -423,9 +423,7 @@ mod tests {
 
     #[test]
     fn only_a_missing_model_is_unconfigured() {
-        assert!(is_unconfigured(
-            "not_configured: decision calls need the model broker"
-        ));
+        assert!(is_unconfigured("not_configured: no broker authority"));
         for error in [
             "transport: timed out",
             "status 500: boom",

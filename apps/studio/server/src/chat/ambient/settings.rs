@@ -141,19 +141,16 @@ pub(super) fn build_provider(row: &Choice) -> Result<Box<dyn DecisionProvider>, 
     })
 }
 
-/// Jev with no stored choice: through the model broker (hosted Studio), else not configured.
-/// There is no direct path: an installation without a broker has no decision model by default.
-fn default_resolved() -> Result<Resolved, String> {
-    if studio_core::env::var("STUDIO_VERTEX_TRANSPORT").as_deref() != Ok("broker") {
-        return Err("not_configured: decision calls need the model broker".into());
-    }
-    Ok(Resolved {
+/// Jev with no stored choice, always through the model broker. There is no direct path: an
+/// installation without a broker authority fails the call with `not_configured`.
+fn default_resolved() -> Resolved {
+    Resolved {
         provider: Box::new(Jev {
             model: jev::MODEL.into(),
             thresholds: jev::DEFAULT_THRESHOLDS,
         }),
         key: None,
-    })
+    }
 }
 
 fn row_of(r: &sqlx::postgres::PgRow) -> Choice {
@@ -211,7 +208,7 @@ pub(crate) async fn resolve(
             .map_err(|e| unknown(format!("settings: {e}")))?;
     }
     let Some(row) = row else {
-        return default_resolved().map_err(unknown);
+        return Ok(default_resolved());
     };
     let failed = |message: String| Failure {
         provider: Some(row.provider.clone()),

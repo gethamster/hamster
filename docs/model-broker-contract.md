@@ -286,6 +286,17 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   (16 to 512 visible ASCII bytes, else `400 invalid_request`). The broker uses it instead of
   the platform key, with no credit check and no receipt: the team pays OpenRouter. Studio
   sends it when an organization stores a key for Jev.
+- An install's own key: on a broker with no platform key, `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`
+  (Standalone from its operator key file, local dev from `.env`) is the broker's key. Like a
+  team key, it has no credit check and no receipt: the operator pays OpenRouter. The broker
+  never infers this from a missing billing setting. Beside `MODEL_BROKER_OPENROUTER_API_KEY`,
+  beside `MODEL_SESSION_BILLING_URL`, or for a tenant with a `billing` entry, the route answers
+  `503 not_configured` and logs a warning, so a hosted broker cannot give free calls by mistake.
+  A team key still wins over it.
+- Studio's broker address: `STUDIO_VERTEX_BROKER_URL` (an origin; default the hosted
+  `https://model-broker.platform-models.svc.cluster.local`) and `STUDIO_VERTEX_BROKER_CA_FILE`
+  (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
+  address only (local dev, no CA read). A trailing `/` is dropped.
 - Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
   Vertex session (`/api/internal/billing/model-session` for the tenant). No credits (a
   refusal) is `402 payment_required`. No billing authority, or one that does not answer,

@@ -583,6 +583,14 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     })?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    if let Some(binary) = &artifacts.model_broker {
+        let (mut broker, authority) = super::model_broker::prepare(layout, binary)?;
+        supervisor.spawn("model-broker", &mut broker)?;
+        wait_for(&mut supervisor, "model-broker", || {
+            listening(ports().model_broker)
+        })?;
+        studio.envs(super::model_broker::studio_environment(authority));
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);
