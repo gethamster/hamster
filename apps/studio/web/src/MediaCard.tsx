@@ -32,7 +32,7 @@ function VideoTile({ tile }: { tile: MediaTileImage }) {
 const FRAME = "block w-full overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
 /** A thread's media as one row on the timeline rail: who shared what, then the images as thumbnails in a row that
- * wraps, each at one height in its own proportions, in a tile wide enough for its caption on one line (in full on hover). An image opens
+ * wraps, each at one height in its own proportions, in a tile wide enough for its caption on one line (smaller on a phone, so two sit side by side) (in full on hover). An image opens
  * full size, and the viewer moves through the card's images; a video plays in place, on its own line. A
  * walkthrough's card says "Walkthrough"; a message's own media (`bare`) show without a heading. */
 export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?: boolean }) {
@@ -56,9 +56,9 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
     </div>
     : <div key={run[0].key} className="flex flex-wrap items-start gap-3">
       {run.map(tile => (
-        <figure key={tile.key} className="m-0 grid min-w-40 gap-1.5">
+        <figure key={tile.key} className="m-0 grid min-w-32 gap-1.5 sm:min-w-40">
           <button type="button" className={cn(FRAME, "cursor-zoom-in hover:border-stroke-hover")} aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
-            <img className="mx-auto block h-28 w-auto max-w-64 object-contain" src={tile.src} alt={tile.name} loading="lazy" />
+            <img className="mx-auto block h-20 w-auto max-w-40 object-contain sm:h-28 sm:max-w-64" src={tile.src} alt={tile.name} loading="lazy" />
           </button>
           <figcaption className="w-0 min-w-full truncate text-xs text-secondary-foreground" dir="auto" title={tile.name}>{tile.name}</figcaption>
         </figure>
