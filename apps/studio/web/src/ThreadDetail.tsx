@@ -53,7 +53,7 @@ import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { sameMessageAuthor } from "./message-author.mjs";
 import { timestampBefore } from "./chat-timestamp.mjs";
-import { ChatTimestamp } from "./components/ChatTimestamp";
+import { CHAT_TIMESTAMP, ChatTimestamp } from "./components/ChatTimestamp";
 import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
@@ -539,7 +539,7 @@ export function Detail({
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={pageCoversChat}>
-          <PageContent width="conversation" className="conversation-header">
+          <PageContent width="conversation" className="conversation-header shrink-0">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -575,14 +575,14 @@ export function Detail({
               </>
             }
           />
-          {!pageCoversChat && <UncertainLines className="thread-uncertain" />}
+          {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">
               {inbox}
               {conversation.handoff && (conversation.object?.kind !== "artifact"
-                ? <p className="thread-handoff">{conversation.handoff}</p>
+                ? <p className="mb-5 text-sm whitespace-pre-wrap text-secondary-foreground">{conversation.handoff}</p>
                 : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} omitTitle={conversation.title} content={conversation.handoff} />
               )}
               {displayedConversation.messages.map(
@@ -594,7 +594,7 @@ export function Detail({
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {placedAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
-                  {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
+                  {timestamp && <p className={CHAT_TIMESTAMP} role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
@@ -688,7 +688,7 @@ export function Detail({
                     <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
                   )}
                   {/* Stored but not delivered: the answer's sentence until the read's own Retry row takes over. */}
-                  {message.notice && <p className="message-undelivered" role="status">{message.notice}</p>}
+                  {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
                 </Fragment>
               ))}
               <FailedTurn message={failedTurn} />
@@ -701,7 +701,7 @@ export function Detail({
               {ownConversation && !(workInPanel && !stacked) && threadWork(false)}
               </PageContent>
             </div>
-            <PageContent width="conversation" className="conversation-composer">
+            <PageContent width="conversation" className="conversation-composer shrink-0">
             {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}
             {!(ownConversation && workEnded) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
             <ChatComposer
@@ -884,7 +884,7 @@ export function Detail({
               </Button>
             </div>
           </div>
-          {pageCoversChat && <UncertainLines className="thread-uncertain" />}
+          {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
@@ -980,10 +980,13 @@ const START_DELIVERY = "Start delivery for this idea.";
 /** A sent message with what the person typed since, as one draft. */
 const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
 
+/** A message's delivery notice, under its bubble at the bubble's side. */
+const UNDELIVERED = "message-undelivered mb-3 flex flex-wrap items-center justify-end gap-2 text-xs text-destructive";
+
 /** Under a message whose delivery is not settled: why, what the last Retry may have done, and Retry. */
 function RetryRow({ sentence, uncertain, disabled, onRetry }: { sentence: string; uncertain?: string; disabled: boolean; onRetry: () => void }) {
   return (
-    <p className="message-undelivered" role="status">
+    <p className={UNDELIVERED} role="status">
       {sentence}
       {uncertain && ` ${uncertain}`}
       <Button variant="outline" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>

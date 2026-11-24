@@ -44,13 +44,16 @@
   line-height: var(--text-meta--line-height);
   color: var(--text-muted);
 }
-textarea {
-  font: inherit;
-  resize: vertical;
-}
-/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
-@media (pointer: coarse) {
-  input:where(:not([type="checkbox"], [type="radio"])), textarea { font-size: var(--text-prose); }
+/* Element defaults in the base layer, below component utilities (see index.css). */
+@layer base {
+  textarea {
+    font: inherit;
+    resize: vertical;
+  }
+  /* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
+  @media (pointer: coarse) {
+    input:where(:not([type="checkbox"], [type="radio"])), textarea { font-size: var(--text-prose); }
+  }
 }
 .brief-copy {
   color: var(--text-secondary);

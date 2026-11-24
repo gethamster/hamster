@@ -1,6 +1,9 @@
-import "./page-header.css";
 import type { ReactNode, Ref } from "react";
+import { cn } from "cn";
 
+/** The page's one heading row: an optional leading control, the title on one line, an optional count and accessory,
+ * then the page's actions at the end; a subtitle and any children under it. The `page-*` classes are hooks for the
+ * pane layout (reorderable-panels.css), not styles. */
 export function PageHeader({
   title,
   titleAccessory,
@@ -23,19 +26,21 @@ export function PageHeader({
   children?: ReactNode;
 }) {
   return (
-    <header className="page-header" data-align={align}>
-      <div className="page-header-row">
-        <div className="page-heading">
+    <header className="page-header mb-4" data-align={align}>
+      <div className="flex flex-wrap items-center justify-between gap-3 in-data-[panel-id=chat]:flex-nowrap">
+        <div className={cn("page-heading flex min-w-0 flex-1 items-center gap-3 has-[>.back-button-flush]:gap-1 [&>:not(h1)]:shrink-0",
+          align === "center" && "justify-center text-center")}>
           {leading}
-          <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined} title={typeof title === "string" ? title : undefined}>
+          <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined} title={typeof title === "string" ? title : undefined}
+            className="m-0 min-w-0 truncate font-heading text-title-compact font-semibold tracking-tight">
             {title}
           </h1>
-          {count !== undefined && <span className="page-count">{count}</span>}
+          {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
           {titleAccessory}
         </div>
-        {actions && <div className="page-actions">{actions}</div>}
+        {actions && <div className="page-actions ml-auto flex shrink-0 items-center justify-end gap-0.5">{actions}</div>}
       </div>
-      {subtitle && <div className="page-subtitle">{subtitle}</div>}
+      {subtitle && <div className="mt-2 text-sm text-muted-foreground">{subtitle}</div>}
       {children}
     </header>
   );

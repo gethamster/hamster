@@ -359,9 +359,9 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   const textLink = 'relative h-auto border-0 p-0 after:absolute after:-inset-1';
   // The filled submit paints under its transparent border so its edges meet the bordered inputs above it.
   const submitButton = 'mt-2 bg-clip-border';
-  return <main className="flex min-h-dvh flex-col items-center justify-center bg-[var(--surface-page)] px-5 py-10">
+  return <main className="flex min-h-dvh flex-col items-center justify-center bg-surface-page px-5 py-10">
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
-    <section className="grid w-full max-w-[400px] gap-6 rounded-2xl border border-border bg-[var(--surface-panel)] p-6 sm:p-8">
+    <section className="grid w-full max-w-100 gap-6 rounded-2xl border border-border bg-surface-panel p-6 sm:p-8">
     <header className="grid gap-1">
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}

@@ -20,6 +20,10 @@ and resolve its references from that directory. It is the same skill every Hamst
 instance serves in its agent kit; this entry point only adds oss-system's own rules:
 
 - **Before a push**, follow [pre-pr](../pre-pr/SKILL.md).
+- **Studio UI** is built from shadcn/ui components and Tailwind tokens
+  ([apps/studio/web/AGENTS.md](../../../apps/studio/web/AGENTS.md)): use the shadcn component first (the shadcn
+  MCP server is in the repository's MCP config), add no hand-written CSS file and no one-off pixel value. Post
+  light, dark and phone-width screenshots of a changed screen on the thread.
 - **Push to Our Git, never GitHub.** Push the branch to the Foundry remote (`origin`).
   Do not open a GitHub pull request or push to a GitHub remote for this repository.
 - **Hooks.** This repository ships the kit's session hooks itself
