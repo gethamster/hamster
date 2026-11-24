@@ -367,11 +367,12 @@ point to an OpenShell installation supporting the `our-git` provider profile.
 Source lists read the native Our Git branch and commit-metadata APIs. Studio's
 own Our Git traffic (these API reads, and every Git fetch and `ls-remote` it
 runs with an installation credential) goes to an internal address when there
-is one, not out through the public origin and back. When Studio runs the Git
-service itself (`STUDIO_OUR_GIT_PROGRAM` with a loopback `STUDIO_GIT_AUTH_URL`),
-that address is the service's loopback origin, which `/git/` on the public
-origin forwards to. The operator may instead set `STUDIO_OUR_GIT_API_URL` to a
-private origin ending in `/`. Either applies only to repositories whose stored
+is one, not out through the public origin and back. With a loopback
+`STUDIO_GIT_AUTH_URL`, that address is the Git service's loopback origin, which
+`/git/` on the public origin forwards to. The operator may instead set
+`STUDIO_OUR_GIT_API_URL` to a private origin ending in `/`, or to the public
+Our Git base to turn the internal route off. Studio logs the route it uses
+once at start ("Studio reaches Our Git internally"). Either applies only to repositories whose stored
 origin matches the installation's Our Git base. Stored repository identities and
 URLs remain canonical: Git rewrites the address per command. Plain HTTP for the
 internal address is limited to loopback. It must serve the same repositories and

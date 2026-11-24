@@ -93,16 +93,14 @@ pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
 }
 
 /// Where Studio reaches this installation's Our Git without going out through its public
-/// origin: `STUDIO_OUR_GIT_API_URL`, else the Git service Studio runs itself on loopback
-/// (`STUDIO_OUR_GIT_PROGRAM` with a loopback `STUDIO_GIT_AUTH_URL`), which is what `/git/`
-/// on the public origin forwards to. Repository paths join onto it without the `/git/`
-/// prefix. `None`: Studio uses the public address.
+/// origin: `STUDIO_OUR_GIT_API_URL`, else the Git service on loopback that `/git/` on the
+/// public origin forwards to (a loopback `STUDIO_GIT_AUTH_URL`), whether Studio runs it as
+/// its child or the installation runs it beside Studio. Repository paths join onto it
+/// without the `/git/` prefix. `None`: Studio uses the public address. Setting
+/// `STUDIO_OUR_GIT_API_URL` to the public Our Git base turns the internal route off.
 pub(crate) fn internal_base() -> Option<String> {
     let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
-    set("STUDIO_OUR_GIT_API_URL").or_else(|| {
-        set("STUDIO_OUR_GIT_PROGRAM")?;
-        child_base(&set("STUDIO_GIT_AUTH_URL")?)
-    })
+    set("STUDIO_OUR_GIT_API_URL").or_else(|| child_base(&set("STUDIO_GIT_AUTH_URL")?))
 }
 
 fn child_base(auth: &str) -> Option<String> {
@@ -158,6 +156,14 @@ static LISTENING: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLoc
 /// Record where Studio listens, so its own pushes reach its `/git/` route over loopback.
 pub fn listening_on(address: std::net::SocketAddr) {
     let _ = LISTENING.set(address);
+    let config = internal_git_config();
+    if !config.is_empty() {
+        let read = internal_base().unwrap_or_default();
+        let push = own_git_base()
+            .map(|url| url.to_string())
+            .unwrap_or_default();
+        tracing::info!(read = %read, push = %push, "Studio reaches Our Git internally");
+    }
 }
 
 /// `/git/` on Studio's own listener over loopback, or `None` before Studio binds or when it
@@ -817,7 +823,8 @@ mod internal_tests {
             &internal,
             Some(&own),
         );
-        let server = std::thread::spawn(move || {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut head = [0; 4096];
             let read = stream.read(&mut head).unwrap();
@@ -826,7 +833,7 @@ mod internal_tests {
                 .unwrap();
             let head = String::from_utf8_lossy(&head[..read]).into_owned();
             let line = head.lines().next().unwrap_or_default();
-            vec![line.split(' ').nth(1).unwrap_or_default().to_owned()]
+            let _ = sent.send(vec![line.split(' ').nth(1).unwrap_or_default().to_owned()]);
         });
         let directory = tempfile::tempdir().unwrap();
         let git = || {
@@ -847,7 +854,9 @@ mod internal_tests {
         );
         let status = git().args(&config).args(args).output().unwrap();
         assert!(!status.status.success());
-        server.join().unwrap()
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("Git never reached the loopback listener: the rewrite did not apply")
     }
 
     #[test]
@@ -906,6 +915,14 @@ mod internal_tests {
             ),
             ["/git/team/app.git/info/refs?service=git-receive-pack"]
         );
+    }
+
+    #[test]
+    fn the_public_base_as_internal_base_turns_the_route_off() {
+        let public = parse_installation_base("https://studio.example/git/").unwrap();
+        assert!(rewrites(&public, &public, None).is_empty());
+        let url = url::Url::parse("https://studio.example/git/team/app.git").unwrap();
+        assert_eq!(super::moved(&url, &public, &public), url);
     }
 
     #[test]
