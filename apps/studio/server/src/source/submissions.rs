@@ -395,16 +395,19 @@ pub(super) async fn approve_as(
     Ok(json!({"id":id}))
 }
 
-/// Hold a member's raised change that conflicts with its base. Only a pending raised change
-/// moves, so a thread's own change is never held here.
+/// Hold a member's raised change that conflicts with its base, and keep the conflicting
+/// `paths` on its record (`file_stats.conflicts`) so a read that fetches no Git names them.
+/// No paths keeps those already kept. Only a pending or held raised change moves, so a
+/// thread's own change is never held here.
 pub(super) async fn hold_raised(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     id: Uuid,
+    paths: &[String],
 ) -> AppResult<()> {
-    sqlx::query("UPDATE source_submissions s SET state='held',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='pending' AND s.source_branch IS NOT NULL")
-        .bind(id).bind(project).bind(org).execute(&state.pool).await?;
+    sqlx::query("UPDATE source_submissions s SET state='held',file_stats=CASE WHEN cardinality($4::text[])>0 THEN COALESCE(s.file_stats,'{}'::jsonb)||jsonb_build_object('conflicts',to_jsonb($4::text[])) ELSE s.file_stats END,updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
+        .bind(id).bind(project).bind(org).bind(paths).execute(&state.pool).await?;
     Ok(())
 }
 
@@ -418,7 +421,7 @@ pub(super) async fn release_raised(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Option<String>> {
-    let released = sqlx::query_scalar("UPDATE source_submissions s SET state=CASE WHEN s.approved_by IS NULL THEN 'pending' ELSE 'approved' END,merge_sha=NULL,updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='held' AND s.source_branch IS NOT NULL RETURNING s.state")
+    let released = sqlx::query_scalar("UPDATE source_submissions s SET state=CASE WHEN s.approved_by IS NULL THEN 'pending' ELSE 'approved' END,merge_sha=NULL,file_stats=s.file_stats-'conflicts',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='held' AND s.source_branch IS NOT NULL RETURNING s.state")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?;
     Ok(released)
 }

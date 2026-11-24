@@ -129,8 +129,8 @@ async fn reconcile_submission(
             // kept on this tick and pushed on the next, like the first one.
             let rebuilt = match commit(&checkout, &actual, &head, &tree, id, date).await? {
                 Built::Commit(rebuilt) => rebuilt,
-                Built::Held => {
-                    hold(tx, id).await?;
+                Built::Held(paths) => {
+                    hold(tx, id, &paths).await?;
                     return Ok(());
                 }
             };
@@ -200,7 +200,7 @@ async fn reconcile_submission(
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
         if current != head {
-            hold(tx, id).await?;
+            hold(tx, id, &[]).await?;
             return Ok(());
         }
         // A base that moved after the change was frozen is merged with it, as long as the
@@ -208,7 +208,7 @@ async fn reconcile_submission(
         match commit(&checkout, &actual, &head, &tree, id, date).await? {
             // Commit identity is durable on this tick; push happens on the next.
             Built::Commit(merge) => keep(tx, id, &merge).await?,
-            Built::Held => hold(tx, id).await?,
+            Built::Held(paths) => hold(tx, id, &paths).await?,
         }
     }
     Ok(())
@@ -225,9 +225,16 @@ async fn keep(
         .await?;
     Ok(())
 }
-async fn hold(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE source_submissions SET state='held',updated_at=now() WHERE id=$1")
+/// Hold an approved change. A raised change keeps the paths that conflict with its base on its
+/// record, so its reads name them.
+async fn hold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    paths: &[String],
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions SET state='held',file_stats=CASE WHEN source_branch IS NOT NULL AND cardinality($2::text[])>0 THEN COALESCE(file_stats,'{}'::jsonb)||jsonb_build_object('conflicts',to_jsonb($2::text[])) ELSE file_stats END,updated_at=now() WHERE id=$1")
         .bind(id)
+        .bind(paths)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -236,9 +243,9 @@ async fn hold(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid) -> AppRe
 enum Built {
     /// The merge commit to push.
     Commit(String),
-    /// The head conflicts with the base, or the base already contains it: the change is
-    /// held, and its read names why.
-    Held,
+    /// The head conflicts with the base in these paths, or the base already contains it
+    /// (no paths): the change is held, and its read names why.
+    Held(Vec<String>),
 }
 
 /// The merge commit of `base` and the approved `head`. Its tree is the head's own when the
@@ -260,7 +267,8 @@ async fn commit(
     }
     let landed = match landing(checkout, base, head).await? {
         Landing::Tree(landed) => landed,
-        Landing::Merged | Landing::Conflict(_) => return Ok(Built::Held),
+        Landing::Merged => return Ok(Built::Held(Vec::new())),
+        Landing::Conflict(paths) => return Ok(Built::Held(paths)),
     };
     checkout
         .run(

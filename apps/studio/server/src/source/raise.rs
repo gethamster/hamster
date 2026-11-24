@@ -251,9 +251,9 @@ async fn freeze(
     }
     // A branch behind its base is pending all the same when the two merge cleanly: approving
     // it merges the head into the base as it is then. Only a conflict holds it.
-    let state = match super::landing::landing(&checkout, &base, &head).await {
-        Ok(Landing::Tree(_)) => "pending",
-        Ok(Landing::Conflict(_)) => "held",
+    let (state, conflicts) = match super::landing::landing(&checkout, &base, &head).await {
+        Ok(Landing::Tree(_)) => ("pending", Vec::new()),
+        Ok(Landing::Conflict(paths)) => ("held", paths),
         // The base already contains the whole branch: there is nothing to merge.
         Ok(Landing::Merged) => return Err(no_commits()),
         Err(_) => {
@@ -267,9 +267,16 @@ async fn freeze(
         .await?;
     // The counts and the summary the thread page shows, kept now for a held change too: it
     // waits for its member, so nothing reads it again. A count that fails is read later.
+    // A held change keeps its conflicting files, so its reads name them (`file_stats.conflicts`).
     let file_stats = super::changes::our_git::kept_stats(&checkout, &base, &head, others, title)
         .await
-        .ok();
+        .ok()
+        .map(|mut stats| {
+            if !conflicts.is_empty() {
+                stats["conflicts"] = serde_json::json!(conflicts);
+            }
+            stats
+        });
     Ok(Frozen {
         base,
         head,

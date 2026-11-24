@@ -471,7 +471,7 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(
             change.blockers,
             [
-                "max/step-4 conflicts with main. Merge main into max/step-4, resolve the conflicts, push, and raise it again."
+                "max/step-4 conflicts with main in max-step-4.txt. Merge main into max/step-4, resolve the conflicts, push, and raise it again."
             ]
         );
     }

@@ -18,7 +18,7 @@ pub(super) mod reconcile;
 pub(super) mod status;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(rows.iter().map(project_submission).collect())
 }
@@ -154,7 +154,14 @@ fn project_submission(row: &Value) -> Change {
     let thread = row["thread"].as_str().and_then(|v| v.parse().ok());
     let raised = row["sourceBranch"].as_str();
     let blockers = match (state, raised) {
-        ("held", Some(branch)) => vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"), &[])],
+        ("held", Some(branch)) => {
+            // The conflicting files Studio found when it held the change.
+            let paths: Vec<String> = row["conflicts"]
+                .as_array()
+                .map(|paths| paths.iter().filter_map(|path| path.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"), &paths)]
+        }
         ("held", None) => vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()],
         _ => Vec::new(),
     };
@@ -199,7 +206,7 @@ async fn recorded_submission(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(project_submission(&row))
 }
@@ -404,9 +411,7 @@ async fn settle_raised(
             }
         }
         Landing::Conflict(paths) => {
-            if change.state == "pending" {
-                submissions::hold_raised(state, org, project, id).await?;
-            }
+            submissions::hold_raised(state, org, project, id, &paths).await?;
             change.state = "held".into();
             change.can_approve = false;
             change.can_review = false;

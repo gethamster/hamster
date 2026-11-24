@@ -373,8 +373,8 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
             }
         };
         match (recorded.as_str(), landing) {
-            ("pending", Landing::Conflict(_)) => {
-                submissions::hold_raised(state, org, project, id).await?;
+            ("pending", Landing::Conflict(paths)) => {
+                submissions::hold_raised(state, org, project, id, &paths).await?;
             }
             ("held", Landing::Tree(_)) => {
                 submissions::release_raised(state, org, project, id).await?;
