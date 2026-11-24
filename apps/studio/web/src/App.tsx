@@ -38,7 +38,7 @@ import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
 import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
-import { navigateReleases } from "./release-changes";
+import { navigateReleases, releaseLocation } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
@@ -157,6 +157,12 @@ function WorkspaceApp() {
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const openReleases = () => {
+    // On Releases with an item open, the remembered hash is the current hash and fires no hashchange: return to the list instead.
+    const open = section === "Releases" ? releaseLocation() : null;
+    if (open && (open.change || open.file || open.imported || open.build)) navigateReleases(releaseProject, { change: null, file: null, imported: false, build: null });
+    else window.location.hash = pageRoutes.current.Releases;
+  };
   const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
@@ -427,7 +433,7 @@ function WorkspaceApp() {
         onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
         onSignals={() => { setSection("Signals"); setSelected(null); window.location.hash=pageRoutes.current.Signals; }}
         signalsActive={section === "Signals"}
-        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = pageRoutes.current.Releases; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? openReleases : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => selected === target.id)}

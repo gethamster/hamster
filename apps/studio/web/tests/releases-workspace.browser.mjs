@@ -166,6 +166,14 @@ try {
  await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.getByRole('button',{name:/Bring release review/}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
+ assert.match(page.url(),/change=/);
+ await page.locator('nav[aria-label="Releases"] button').click();
+ await page.getByRole('table',{name:'Changes',exact:true}).waitFor();
+ await page.getByLabel('Change review').waitFor({state:'detached'});
+ assert.doesNotMatch(page.url(),/change=/,'the left-nav Releases click clears the open change');
+ assert.match(page.url(),/project=project-1/,'the left-nav Releases click keeps the project');
+ await page.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
  await page.getByRole('button',{name:/src\/release-state.ts/}).click();
  assert.match(page.url(),/file=src%2Frelease-state.ts/);
  await page.getByLabel('Diff for src/release-state.ts',{exact:true}).waitFor();
