@@ -367,6 +367,7 @@ fn effect(operation: &str) -> Effect {
         // Following a thread or not, taking someone off its people list, a comment and a
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
+        | "threads.comment"
         | "threads.unsubscribe"
         | "threads.participants.remove"
         | "knowledge.comment"
@@ -517,6 +518,7 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.comment",
             "threads.subscribe",
             "team.retry",
             "chief.start",
@@ -1251,6 +1253,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "threads.entry",
             json!({"threadId":D,"entryId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/comments?key=k1&media={D}"),
+            Some("Looks good"),
+            "threads.comment",
+            json!({"threadId":D,"operationId":"k1","body":"Looks good","mediaIds":[D]}),
         ),
         (
             Verb::Create,

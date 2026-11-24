@@ -338,7 +338,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 119] = [
+pub(super) static ROUTES: [Route; 120] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -495,6 +495,17 @@ pub(super) static ROUTES: [Route; 119] = [
         &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation"), ENTRY],
         "threads.entry",
     ),
+    // A person's comment on a thread, as Studio's comment box posts it; it starts no work.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("media", "mediaIds")],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
+            "threads.comment",
+        )
+    },
     Route {
         verb: Verb::Create,
         key: Some("operationId"),

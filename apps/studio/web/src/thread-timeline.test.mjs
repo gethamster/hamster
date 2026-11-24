@@ -212,3 +212,18 @@ test('a rejected change names who rejected it', () => {
     .find(event => event.key === 'change:submission:b:rejected');
   assert.equal(named.text, 'Max rejected a change');
 });
+
+test('a comment on the thread is a bubble with its images; a comment on a proposal stays a line', () => {
+  const commented = { ...talked, conversation: [
+    ...talked.conversation,
+    { entryId: 'c1', kind: 'comment', at: '2026-11-24T09:20:00Z', summary: 'Max commented on the thread with an image', body: 'Shipped behind a flag.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: { mediaIds: ['m-1'] } },
+    { entryId: 'c2', kind: 'comment', at: '2026-11-24T09:21:00Z', summary: 'Edwin added an image to the thread', body: null, by: { memberId: 'ed', name: 'Edwin' }, to: [], about: null, data: { mediaIds: ['m-2'] } },
+  ] };
+  const bubbles = exchangeMessages(commented).filter(message => message.id.startsWith('entry:c'));
+  assert.deepEqual(bubbles.map(b => [b.author, b.outgoing, b.text, b.metadata, b.mediaIds]), [
+    ['Max', true, 'Shipped behind a flag.', null, ['m-1']],
+    ['Edwin', false, '', null, ['m-2']],
+  ]);
+  const lines = timelineEvents(commented).map(event => event.key);
+  assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
+});

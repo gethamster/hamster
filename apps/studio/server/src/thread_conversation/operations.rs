@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The operations this module serves.
-pub const OPERATIONS: [&str; 8] = [
+pub const OPERATIONS: [&str; 9] = [
     "threads.conversation",
+    "threads.comment",
     "threads.entry",
     "threads.subscribe",
     "threads.unsubscribe",
@@ -34,6 +35,7 @@ pub(crate) async fn execute(
     match operation {
         "threads.conversation" => conversation(state, grant, parse(args)?).await,
         "threads.entry" => entry(state, grant, parse(args)?).await,
+        "threads.comment" => comment_thread(state, grant, parse(args)?).await,
         "threads.subscribe" => follow(state, grant, args, true).await,
         "threads.unsubscribe" => follow(state, grant, args, false).await,
         "threads.participants.remove" => remove_participant(state, grant, parse(args)?).await,
@@ -126,6 +128,62 @@ async fn with_reader_media(
         entry["media"] = json!(items);
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentThread {
+    thread_id: Uuid,
+    operation_id: String,
+    body: String,
+    media_ids: Option<Vec<Uuid>>,
+}
+
+/// A person's comment on a thread, as Studio's comment box posts it: words and media for the
+/// people on the thread. It starts and steers no agent work; `message threads/<threadId>`
+/// steers a running delivery.
+async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        thread,
+        crate::workspace::Command {
+            operation_id: input.operation_id.clone(),
+            expected_version: None,
+            action: "comment".into(),
+            payload: json!({"text": input.body, "mediaIds": input.media_ids.unwrap_or_default()}),
+        },
+    )
+    .await?;
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(grant.org_id)
+            .bind(crate::workspace::comment_operation(
+                grant.actor_id,
+                &input.operation_id,
+            ))
+            .fetch_one(&state.pool)
+            .await?;
+    let mut read = entry(
+        state,
+        grant,
+        EntryRead {
+            thread_id: Some(thread),
+            entry_id: id,
+        },
+    )
+    .await?;
+    read["guidance"] = json!(
+        "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
+    );
+    Ok(read)
 }
 
 #[derive(Deserialize)]

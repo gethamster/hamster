@@ -464,6 +464,49 @@ mod postgres {
         )
         .await;
         assert_eq!(again["you"]["subscribed"], true, "{again}");
+
+        // A comment on the thread starts no work: it is an entry its followers hear of, and
+        // its author now follows the thread.
+        let before = heard(&bob_hears).len();
+        let commented = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            commented["summary"], "Cara commented on the thread",
+            "{commented}"
+        );
+        assert_eq!(
+            commented["body"], "Three retries works for me.",
+            "{commented}"
+        );
+        let replay = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            replay["entryId"], commented["entryId"],
+            "a retry posts once"
+        );
+        tests::sweep_and_settle(&state).await?;
+        let bob_heard = wait(&bob_hears, before + 1).await;
+        assert_eq!(
+            bob_heard
+                .last()
+                .map(|(c, s)| (c.as_str(), s.contains("Three retries"))),
+            Some(("comment", true)),
+            "{bob_heard:?}"
+        );
+        let delivered: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(delivered, 0, "a comment reaches no agent");
         Ok(())
     }
 }
