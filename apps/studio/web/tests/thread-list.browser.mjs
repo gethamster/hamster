@@ -79,7 +79,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
 try {
  const base=server.resolvedUrls.local[0];
  await page.goto(`${base}tests/thread-list.html`);
- const forwardedRow=page.getByRole('button',{name:/Forwarded thread/});
+ const forwardedRow=page.getByRole('row',{name:/Forwarded thread/});
  await forwardedRow.waitFor();
  assert.equal(await forwardedRow.locator('.list-row-trailing').innerText(),'New message','a summary’s forwarded latest message marks its row');
  // Threads shows only threads: a thread's documents, prototype, release and discussions open inside it, never as rows.
@@ -88,9 +88,9 @@ try {
  assert.deepEqual((await rows.allInnerTexts()).map(text=>text.split('\n')[0]).sort(),['Documented thread','Forwarded thread','Question thread','Quiet thread'],'the list has one row per thread and nothing else');
  for(const stray of [/^Result: /,/^A thread carries its conversation/,/Pricing talk/,/^Prototype/,/^Release/])assert.equal(await page.getByRole('button',{name:stray}).count(),0,`no ${stray} row`);
  assert.equal(reads.detail,0,'the list reads no thread detail');
- const questionRow=page.getByRole('button',{name:/^Question thread/});
+ const questionRow=page.getByRole('row',{name:/^Question thread/});
  assert.equal(await questionRow.locator('.list-row-trailing').innerText(),'Question for you','an unopened thread’s summary gives its row the question for the viewer');
- const quietRow=page.getByRole('button',{name:/^Quiet thread/});
+ const quietRow=page.getByRole('row',{name:/^Quiet thread/});
  assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress');
 
  // Goals, initiatives and measures are knowledge records, not threads: the list page never reads them.

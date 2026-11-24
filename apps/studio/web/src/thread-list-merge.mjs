@@ -63,6 +63,9 @@ export function summaryOf(detail, listed) {
     stage: listed ? listed.stage : detail.stage,
     state: listed ? listed.state : detail.state,
     teamWork: listed ? listed.teamWork : { attention: detail.teamWork.attention, ...(detail.teamWork.activity === undefined ? {} : { activity: detail.teamWork.activity }) },
+    creatorId: listed?.creatorId ?? null,
+    creator: listed?.creator ?? detail.members.find(member => member.role === 'owner')?.name ?? null,
+    ...(listed?.updatedAt === undefined ? {} : { updatedAt: listed.updatedAt }),
     lastMessage: detail.messages.at(-1) ?? null,
     discussions: detail.discussions.map(({ id, ownerId, parentId, title, handoff, pinned, messages }) =>
       ({ id, ownerId, parentId, title, handoff, pinned, lastMessage: messages.at(-1) ?? null })),

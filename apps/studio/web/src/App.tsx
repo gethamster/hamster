@@ -9,7 +9,7 @@ import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } f
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { THREAD_SLOT } from "./thread-shapes";
-import { ListRow } from "./components/ListRow";
+import { ThreadTable, type ThreadSort } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
@@ -28,7 +28,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
-import { filterThreads } from "./threads.mjs";
+import { filterByOwner, filterThreads, sortThreads } from "./threads.mjs";
 import { ApiError, request, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
@@ -135,6 +135,8 @@ function WorkspaceApp() {
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState<string[]>([]);
   const [group,setGroup] = useState("None");
+  const [owners,setOwners] = useState<string[]>([]);
+  const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
@@ -299,7 +301,7 @@ function WorkspaceApp() {
   if(linesThread!==openId){setLinesThread(openId);uncertain.onThread(openId);}
   // A link to a thread beyond the loaded pages, a search or a filter loads further pages, so
   // each covers every thread as one whole list did.
-  const narrowed=!!query.trim()||filter.length>0;
+  const narrowed=!!query.trim()||filter.length>0||owners.length>0;
   useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
@@ -389,8 +391,11 @@ function WorkspaceApp() {
   }
   const listItems=threadRows(conversationRows(conversations,items,session.user.id)).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
-  const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
-  const visible:ListItem[]=listItems.filter(row=>matchingIds.has(row.id));
+  const matchingIds=new Set<string>(filterByOwner(filterThreads(listItems,filter,query),owners).map(row=>row.id));
+  const visible:ListItem[]=sortThreads(listItems.filter(row=>matchingIds.has(row.id)),sort);
+  // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
+  const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
+  function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="title"?"asc":"desc"});}
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
@@ -459,29 +464,22 @@ function WorkspaceApp() {
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
-          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} onAskChief={openChief}>
-              {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
+              {groupLabels.map((label,index) => [label, grouped.get(label) || [], index] as [string, typeof visible, number]).map(([label, rows, index]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
-              {rows.map(t => {
-                const owner=items.find(item=>item.id===t.ownerId);
-                const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
-                return (
-                  <ListRow key={t.id}
-                    icon={<MessageCircle size={20} aria-hidden="true" />}
-                    title={t.title}
-                    subtitle={t.description}
-                    trailing={activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
-                    onClick={() => openThread(t.id)}
-                  />
-                );
-              })}
+              <ThreadTable label={label?`${label} threads`:"Threads"} sort={sort} onSort={sortBy} showHead={index===0} onOpen={openThread}
+                rows={rows.map(t => {
+                  const owner=items.find(item=>item.id===t.ownerId);
+                  const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
+                  return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
+                })} />
               </section>)}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !listFailure && !visible.length && (listItems.length
-                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); } }} />
+                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setOwners([]); setGroup("None"); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
           </ThreadInbox>
         )}
