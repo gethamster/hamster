@@ -1804,7 +1804,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let attention = &shaping["structuredContent"]["attention"];
     assert_eq!(
         (&attention["stage"], &attention["state"]),
-        (&json!("Shape the idea"), &json!("Needs you"))
+        (&json!("Shape the idea"), &json!("Open"))
     );
 
     // A failed execution whose sources this viewer can't read: its status hides the outcome

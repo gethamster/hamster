@@ -474,7 +474,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.list",
             object(
-                json!({"q":{"type":"string","maxLength":200},"state":{"type":"string","enum":["working","needsYou","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                json!({"q":{"type":"string","maxLength":200},"state":{"type":"string","enum":["working","needsYou","open","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
                 &[],
             ),
         ),

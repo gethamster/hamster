@@ -716,6 +716,9 @@ pub(crate) fn thread_attention(
     attention
 }
 
+/// The state of a thread that waits for nobody and has no work under way.
+pub(crate) const OPEN: &str = "Open";
+
 /// The stage and state a person sees for a thread, from its phase, its execution's status, its
 /// team work's attention and whether an open execution question is assigned to the viewer
 /// (`asked`). A viewer who can't read the execution's sources sees neither its outcome, its
@@ -745,10 +748,11 @@ pub(crate) fn lifecycle<'a>(
             "review" => ("Release review", "Needs you"),
             "released" => ("Released", "Done"),
             // Delegated team work keeps the discovery phase; its own attention says whether
-            // it is in progress or what it is waiting for.
+            // it is in progress or what it is waiting for. A thread with neither team work nor
+            // outside work (a quiet record thread) waits for nobody: it is open.
             _ => match (attention["stage"].as_str(), attention["state"].as_str()) {
                 (Some(stage), Some(state)) => (stage, state),
-                _ => ("Shape the idea", "Needs you"),
+                _ => ("Shape the idea", OPEN),
             },
         },
     }
@@ -883,7 +887,8 @@ mod lifecycle_tests {
                 false,
                 ("Released", "Done"),
             ),
-            // In discovery, team work's attention decides; without it the idea is being shaped.
+            // In discovery, team work's attention decides; without it the thread is open and
+            // waits for nobody (Foundry, 24 November 2026: record threads read "Needs you").
             (
                 "discovery",
                 None,
@@ -898,7 +903,7 @@ mod lifecycle_tests {
                 &none,
                 true,
                 false,
-                ("Shape the idea", "Needs you"),
+                ("Shape the idea", "Open"),
             ),
             (
                 "discovery",
@@ -906,7 +911,16 @@ mod lifecycle_tests {
                 &json!({"stage":"Working"}),
                 true,
                 false,
-                ("Shape the idea", "Needs you"),
+                ("Shape the idea", "Open"),
+            ),
+            // Foundry's record thread with a local session: outside attention says in progress.
+            (
+                "discovery",
+                None,
+                &json!({"stage":"In progress","state":"Working","waitingFor":null}),
+                true,
+                false,
+                ("In progress", "Working"),
             ),
         ];
         for (phase, execution, attention, access, asked, expected) in cases {
