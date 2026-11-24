@@ -317,7 +317,7 @@ async fn notify_in_organization(
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
          AND ($2::uuid IS NULL OR c.org_id=$2) \
-         AND (s.origin='studio' OR s.event='setup.updated') \
+         AND (s.origin='studio' OR s.event='setup.updated') AND s.origin<>'chat' \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)

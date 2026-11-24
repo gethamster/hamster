@@ -4,7 +4,7 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; updateAvailable: boolean; appUserId: string | null; projectId: string | null; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; updateAvailable: boolean; appUserId: string | null; projectId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`).
@@ -23,6 +23,10 @@ export const disconnectChat = (org: string, provider: ChatProvider) => request<v
 /** The project asks from this provider's app run in. */
 export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, projectId: string) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) });
+
+/** Whether the app sends each linked member the questions that wait for them in a direct message. */
+export const chooseChatDirectMessages = <Setup,>(org: string, provider: ChatProvider, enabled: boolean) =>
+  request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/direct-messages`, { method: 'PUT', body: JSON.stringify({ enabled }) });
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>

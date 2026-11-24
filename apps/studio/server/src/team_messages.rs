@@ -375,6 +375,13 @@ impl Reach {
                     "{name}'s agent subscribed to messages itself, so it hears of the message while it is running; otherwise {name} sees it the next time they use it."
                 ),
             )
+        } else if origin == crate::system_mcp::events::chat::ORIGIN {
+            (
+                "chat_direct_message",
+                format!(
+                    "{name} linked the team's chat app, so the message comes to them as a direct message there, and {name} can answer it there."
+                ),
+            )
         } else if host == "api.anthropic.com" && url.contains("/routines/") {
             (
                 "claude_routine",
@@ -1125,6 +1132,10 @@ mod tests {
         assert_eq!(
             landing(at("studio", "https://hooks.example/1")),
             Some("webhook")
+        );
+        assert_eq!(
+            landing(at("chat", "chat:00000000-0000-0000-0000-000000000001")),
+            Some("chat_direct_message")
         );
         assert_eq!(landing(reach(true, false, false)), None);
         let routine = at(

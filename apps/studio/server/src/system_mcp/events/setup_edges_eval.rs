@@ -321,6 +321,7 @@ async fn delivery_repair(pool: PgPool) -> anyhow::Result<()> {
                 secret: &format!("whsec_{}", "e".repeat(48)),
                 expires_at: None,
                 seen: &store::Seen::default(),
+                origin: "client",
             },
         )
         .await?,

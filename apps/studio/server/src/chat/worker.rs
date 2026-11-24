@@ -44,6 +44,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
+                Err(error) => tracing::error!(%error, "chat prompt post stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::ambient::step(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
@@ -77,6 +83,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
         .execute(pool)
         .await?;
     super::ambient::prune(pool).await?;
+    super::prompts::prune(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
@@ -137,7 +144,7 @@ async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()>
 }
 
 /// Answers in the message's thread, where everyone in the conversation sees it.
-async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
+pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     install
         .provider
         .post(install, &message.conversation, Some(&message.thread), text)
@@ -196,6 +203,10 @@ async fn act(
     let Some(install) = install(state, install_id).await? else {
         return Ok(false);
     };
+    // A button click on a prompt is not a message.
+    if let Some(click) = super::prompts::Click::of(envelope) {
+        return super::prompts::click(state, &install, click, event_id).await;
+    }
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(false);
     };
@@ -293,6 +304,13 @@ async fn act(
             "Write your question in the message, and I will ask your team's agent.",
         )
         .await?;
+        return Ok(true);
+    }
+    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    if let Some(sentence) =
+        super::prompts::reply(state, &install, &message, &grant, event_id).await?
+    {
+        say(&install, &message, &sentence).await?;
         return Ok(true);
     }
     // A reply while a delivery question is open answers that question, rather than starting
@@ -425,7 +443,7 @@ fn answer_in_studio(state: &AppState) -> String {
 
 /// The sender's link and grant on `project`. When there is no usable link, sends a new link
 /// offer privately and returns `None`.
-async fn linked(
+pub(super) async fn linked(
     state: &AppState,
     install: &Install,
     message: &Message,
@@ -504,7 +522,12 @@ const ASK_HOLD: Duration = Duration::from_secs(2);
 
 /// Runs one Discovery operation as the grant, exactly as `create` and `read discovery` do over
 /// MCP: an ask sent while Chief's workspace starts is queued and sent once it is up.
-async fn run(state: &AppState, grant: &Grant, operation: &str, args: Value) -> AppResult<Value> {
+pub(super) async fn run(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: Value,
+) -> AppResult<Value> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
     external_agents::call(
         state,
@@ -607,16 +630,33 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             ask.post_once(state, &install, ask.state, "failed", &text)
                 .await?;
         }
-        // Questions are answered in Studio; the thread gets them once.
+        // The thread gets the questions once. One open request is asked there, and the
+        // starter's reply answers it (`prompts`); several are answered in Studio.
         Some("input_required") if ask.state == "working" => {
-            ask.post_once(
-                state,
-                &install,
-                "working",
-                "waiting",
-                &questions(&result, state.config.origin()),
-            )
-            .await?;
+            let starter: Option<String> =
+                sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
+                    .bind(link)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let here = match starter {
+                Some(starter) => {
+                    super::prompts::ask_in_thread(
+                        &state.pool,
+                        install.id,
+                        &ask.conversation,
+                        &ask.thread,
+                        &starter,
+                        invocation,
+                        &result,
+                        state.config.origin().trim_end_matches('/'),
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
+            ask.post_once(state, &install, "working", "waiting", &text)
+                .await?;
         }
         // Still working: refresh the status before the provider drops it.
         Some("working") if ask.state == "working" && stale_status => {

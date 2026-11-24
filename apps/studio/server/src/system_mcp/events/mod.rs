@@ -25,6 +25,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 mod activity;
+pub(crate) mod chat;
 mod message;
 pub mod observe;
 pub mod settings;
@@ -669,6 +670,7 @@ pub async fn subscribe(
             secret: secret_text,
             expires_at,
             seen: &seen,
+            origin: "client",
         },
     )
     .await
@@ -837,4 +839,4 @@ mod liveness_tests;
 #[cfg(test)]
 pub(crate) mod roleplay_eval;
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

@@ -10,6 +10,8 @@
 //!
 //! - `/hamster quiet on|off`: the person's own messages stay out of ambient engagement. Mentions and
 //!   direct messages still work. It affects only the person who runs it.
+//! - `/hamster dm off|on`: whether the app sends this person questions and messages that wait
+//!   for them in a direct message (`prompts`). It works anywhere, a direct message included.
 //!
 //! Slack cannot run a slash command inside a thread and sends no thread id, so a thread is named
 //! by a link to any message in it.
@@ -31,7 +33,8 @@ pub(crate) const USAGE: &str = "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
     • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
-    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.";
+    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.
+    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -48,6 +51,8 @@ pub(crate) enum Command {
     Unmute(Scope),
     /// `/hamster quiet on|off`: the person's own messages stay out of ambient engagement.
     Quiet(bool),
+    /// Direct-message prompts on or off for the person who ran it.
+    Dm(bool),
 }
 
 /// Reads the text after `/hamster`. The error is the sentence to show the person.
@@ -65,6 +70,11 @@ pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
             (Some("on"), None) => Ok(Command::Quiet(true)),
             (Some("off"), None) => Ok(Command::Quiet(false)),
             _ => Err("Say `/hamster quiet on` or `/hamster quiet off`.".into()),
+        },
+        Some("dm") => match (words.next().map(str::to_lowercase).as_deref(), words.next()) {
+            (Some("on"), None) => Ok(Command::Dm(true)),
+            (Some("off"), None) => Ok(Command::Dm(false)),
+            _ => Err("Say `/hamster dm off` or `/hamster dm on`.".into()),
         },
         Some(verb @ ("mute" | "unmute")) => {
             let mute = verb == "mute";
@@ -166,6 +176,15 @@ pub(crate) async fn run(
         Ok(command) => command,
         Err(sentence) => return Ok(sentence),
     };
+    if let Command::Dm(on) = command {
+        return Ok(
+            match super::prompts::set_dm(&state.pool, install, user, on).await? {
+                None => "Link your account first: send me a direct message, and I will send you the link.".into(),
+                Some(()) if on => "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop.".into(),
+                Some(()) => "I will not send you questions in a direct message. Find them in Supabuild. Run `/hamster dm on` to start again.".into(),
+            },
+        );
+    }
     if provider.private_conversation(conversation) {
         return Ok("Commands work in channels. In a direct message I answer every message.".into());
     }
@@ -216,6 +235,8 @@ pub(crate) async fn run(
                 "Quiet is off. I may reply unasked to your messages again.".into()
             })
         }
+        // Answered before the channel check above.
+        Command::Dm(_) => unreachable!("dm is handled before the channel check"),
         Command::Unmute(scope) => {
             let thread = thread_of(&scope);
             let was = channels::unmute(&state.pool, install, conversation, thread).await?;
