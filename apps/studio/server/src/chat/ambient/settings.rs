@@ -51,7 +51,7 @@ pub(super) const DEFAULT_COOLDOWN_MINUTES: i32 = 30;
 const MAX_COOLDOWN_MINUTES: i32 = 1440;
 
 /// The organization's cooldown in minutes: its row, else the default. 0 is off.
-pub(super) async fn cooldown_minutes(pool: &sqlx::PgPool, org: Uuid) -> AppResult<i32> {
+pub(in crate::chat) async fn cooldown_minutes(pool: &sqlx::PgPool, org: Uuid) -> AppResult<i32> {
     let stored: Option<i32> =
         sqlx::query_scalar("SELECT cooldown_minutes FROM chat_ambient_settings WHERE org_id=$1")
             .bind(org)

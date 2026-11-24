@@ -7,9 +7,10 @@ export type ChatProvider = 'slack';
 export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; verifyUrl: string | null; updateAvailable: boolean; appUserId: string | null; projectId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
- * `setup` is what the provider's setup page shows (Slack: `{ manifest }`).
+ * `setup` is what the provider's setup page shows (Slack: `{ manifest }`). `cooldownMinutes` is the organization's
+ * quiet time after an unprompted post (0 is off).
  */
-export type ChatSettings<Setup = unknown> = { provider: ChatProvider; available: boolean; requestUrl: string; setup: Setup; install: ChatInstall | null; pending: ChatPending | null };
+export type ChatSettings<Setup = unknown> = { provider: ChatProvider; available: boolean; requestUrl: string; setup: Setup; install: ChatInstall | null; pending: ChatPending | null; cooldownMinutes: number };
 /** An app Studio made in the provider that waits for an admin to allow it. `failure` says why the last try did not finish. */
 export type ChatPending = { appId: string; failure: string | null; createdAt: string };
 
@@ -27,6 +28,10 @@ export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, p
 /** Whether the app sends each linked member the questions that wait for them in a direct message. */
 export const chooseChatDirectMessages = <Setup,>(org: string, provider: ChatProvider, enabled: boolean) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/direct-messages`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+
+/** Minutes the bot stays quiet in a channel after an unprompted post, 0 to 1440 (0 is off). Mentions and direct messages still get answers. */
+export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
+  request<{ cooldownMinutes: number }>(`/api/v1/admin/organizations/${org}/chat/decisions/cooldown`, { method: 'PUT', body: JSON.stringify({ cooldownMinutes }) });
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
