@@ -16,7 +16,7 @@ const checks = [];
 page.on('pageerror', error => failures.push(error.name));
 try {
   await page.goto('/');
-  await page.getByRole('form', { name: /^Sign in to / }).waitFor();
+  await page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
   const configResponse = await context.request.get('/auth/config');
   assert.equal(configResponse.status(), 200);
   const config = await configResponse.json();
@@ -42,7 +42,7 @@ try {
   const logout = await context.request.post('/auth/session/end', { headers: { Origin: origin, 'X-Studio-CSRF': session.csrfToken }, data: {} });
   assert.equal(logout.status(), 200);
   await page.goto('/');
-  await page.getByRole('form', { name: /^Sign in to / }).waitFor();
+  await page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
   assert.equal((await context.request.get('/auth/session')).status(), 401);
   checks.push('upstream and Studio session logout');
   assert.deepEqual(failures, [], 'Browser exceptions occurred.');

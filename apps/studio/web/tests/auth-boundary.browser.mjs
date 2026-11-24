@@ -199,13 +199,13 @@ try {
       assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0, 'no message was kept');
 
       await page.getByRole('button', { name: 'Create an account', exact: true }).click();
-      await page.getByRole('form', { name: 'Create your account', exact: true }).waitFor();
+      await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
       await noSessionSentence(page, 'account creation says nothing about the session');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await notice.waitFor();
 
       await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
-      await page.getByRole('form', { name: 'Recover your account', exact: true }).waitFor();
+      await page.getByRole('form', { name: 'Recover password', exact: true }).waitFor();
       await noSessionSentence(page, 'recovery says nothing about the session');
       await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
       await notice.waitFor();
@@ -311,12 +311,12 @@ try {
     await promise.waitFor();
     assert.equal(await page.getByText(endedSentence, { exact: true }).count(), 0, 'never both sentences');
     await page.getByRole('button', { name: 'Create an account', exact: true }).click();
-    await page.getByRole('form', { name: 'Create your account', exact: true }).waitFor();
+    await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
     assert.equal(await promise.count(), 0, 'account creation makes no promise about the message');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await promise.waitFor();
     await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
-    await page.getByRole('form', { name: 'Recover your account', exact: true }).waitFor();
+    await page.getByRole('form', { name: 'Recover password', exact: true }).waitFor();
     assert.equal(await promise.count(), 0, 'recovery makes no promise about the message');
     console.log('PASS a kept message is promised on the sign-in screen only');
   } finally { await kept.context.close(); }
@@ -360,7 +360,7 @@ try {
         await owner.page.getByRole('button', { name: 'Create an account', exact: true }).waitFor();
         await owner.page.getByRole('button', { name: 'Create an account', exact: true }).click();
       }
-      await owner.page.getByRole('form', { name: 'Create your account', exact: true }).waitFor();
+      await owner.page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
       const tokenField = owner.page.getByLabel('Setup token', { exact: true });
       assert.equal(await tokenField.inputValue(), hash ? setupToken : '');
       if (!hash) await tokenField.fill(setupToken);
@@ -378,9 +378,9 @@ try {
     hash: `#setup=${setupToken}`,
   });
   try {
-    await initialized.page.getByRole('form', { name: /^Sign in to / }).waitFor();
+    await initialized.page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
     assert.equal(await initialized.page.getByRole('button', { name: 'Create an account', exact: true }).count(), 0);
-    assert.equal(await initialized.page.getByRole('form', { name: 'Create your account', exact: true }).count(), 0);
+    assert.equal(await initialized.page.getByRole('form', { name: 'Sign up', exact: true }).count(), 0);
   } finally { await initialized.context.close(); }
   assert.deepEqual(failures, []);
 } finally {

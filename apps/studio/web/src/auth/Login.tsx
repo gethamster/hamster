@@ -365,7 +365,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
     <section className="grid w-full max-w-100 gap-6 rounded-2xl border border-border bg-surface-panel p-6 sm:p-8">
     <header className="grid gap-1">
-      <h1 id="signin-title" tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
+      <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
     {!passwordError && !codeError && (error || sessionMessage) &&
@@ -384,7 +384,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
         {hamster && <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(hamster, true)}>Use another Hamster account</Button>}
         <Button variant="outline" size="lg" disabled={busy} onClick={() => changeScreen('login')}>Back to sign in</Button>
       </div>}
-      {showForm && <form onSubmit={submit} aria-labelledby="signin-title">
+      {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset
           disabled={busy}
           aria-describedby={!passwordError && !codeError && (error || sessionMessage)
@@ -435,7 +435,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       {alternatives && !accessDenied && <>
         {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
         <div className="grid gap-3">
-          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Use a passkey</Button>}
+          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
           {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}

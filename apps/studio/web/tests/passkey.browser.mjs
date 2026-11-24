@@ -34,7 +34,7 @@ async function logout() {
 }
 try {
   await page.goto(origin);
-  await page.getByRole('form', { name: /^Sign in to / }).waitFor();
+  await page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
   const config = await (await context.request.get(`${origin}/auth/config`)).json();
   if (config.setupAvailable && user.setupTokenFile) {
     await page.getByRole('button', { name: 'Create an account', exact: true }).click();
@@ -65,7 +65,7 @@ try {
   checks.push('live discoverable passkey registration');
   await logout();
   assert.equal(await page.getByLabel('Email', { exact: true }).inputValue(), '');
-  await page.getByRole('button', { name: 'Use a passkey', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
   await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
   await page.getByRole('button', { name: /^Account menu for / }).waitFor();
   assert.equal((await session()).user.id, firstSession.user.id);

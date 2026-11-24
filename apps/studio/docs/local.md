@@ -48,7 +48,7 @@ identity service issues a discoverable credential challenge, identifies the
 selected account, and verifies its assertion in one browser confirmation before
 creating a session. New passkeys request discoverable credentials. For an older
 passkey that does not appear in autofill, enter the account email before choosing
-**Use a passkey**, or add a new passkey in **Settings → Security**.
+**Sign in with a passkey**, or add a new passkey in **Settings → Security**.
 
 Sign-in can return the member to the page that sent them. `/auth/login?next=<path>`
 accepts only an agent's pending consent, `/oauth/authorize?…`, or a thread
