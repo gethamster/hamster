@@ -143,7 +143,10 @@ impl CardState {
         let (name, _, _) = stage(change, data);
         if self.timeline.last().map(|(last, _)| last.as_str()) != Some(name) {
             self.timeline.push((name.to_owned(), now));
-            if self.timeline.len() > TIMELINE {
+            // Keep the first stage and the latest ones; never two of the same side by side.
+            while self.timeline.len() > TIMELINE
+                || self.timeline.len() > 1 && self.timeline[0].0 == self.timeline[1].0
+            {
                 self.timeline.remove(1);
             }
         }
@@ -323,20 +326,7 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         return Ok(());
     };
     let key = super::worker::bridge_key(change, data);
-    let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL",
-    )
-    .bind(delivery)
-    .fetch_all(&state.pool)
-    .await?;
-    for row in rows {
-        let origin = Origin {
-            install: row.get("connection_id"),
-            key: row.get("thread_key"),
-            conversation: row.get("origin_channel"),
-            thread: row.get("origin_thread"),
-            starter: row.get("starter"),
-        };
+    for origin in origins(&state.pool, delivery).await? {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
@@ -396,6 +386,26 @@ async fn handle(
     }
     save(pool, origin, &card, Some(key)).await?;
     Ok(true)
+}
+
+/// The chat threads that started `delivery`, with the chat user who started each.
+async fn origins(pool: &sqlx::PgPool, delivery: Uuid) -> AppResult<Vec<Origin>> {
+    let rows = sqlx::query(
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL",
+    )
+    .bind(delivery)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Origin {
+            install: row.get("connection_id"),
+            key: row.get("thread_key"),
+            conversation: row.get("origin_channel"),
+            thread: row.get("origin_thread"),
+            starter: row.get("starter"),
+        })
+        .collect())
 }
 
 /// One chat thread that started a delivery.

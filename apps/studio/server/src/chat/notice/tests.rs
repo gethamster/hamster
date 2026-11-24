@@ -220,9 +220,11 @@ fn the_timeline_keeps_the_first_and_latest_stages() {
     {
         state.record(change, &format!("{change}::"), &data, n as i64);
     }
-    assert_eq!(state.timeline.len(), TIMELINE);
-    assert_eq!(state.timeline[0].0, "Working");
-    assert_eq!(state.timeline.last().unwrap().0, "Merged");
+    let names: Vec<&str> = state.timeline.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.len() <= TIMELINE, "{names:?}");
+    assert_eq!(names.first(), Some(&"Working"));
+    assert_eq!(names.last(), Some(&"Merged"));
+    assert!(names.windows(2).all(|pair| pair[0] != pair[1]), "{names:?}");
 }
 
 /// Slack as the card flow sees it: every call is recorded; `chat.update` answers `edit`.
@@ -314,7 +316,7 @@ async fn stored(
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow::Result<()> {
     let (url, calls, mode) = stub_slack().await;
-    // SAFETY: only these tests point Studio at a Slack stub.
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
     studio_db::test_util::isolated("chat_notice_card", |pool| async move {
         let (install, origin) = origin_row(&pool).await?;
@@ -448,7 +450,7 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
 
         // Slack is unreachable: the claim is released and the state is as before.
         let before = stored(&pool, &origin).await?;
-        // SAFETY: as above.
+        // SAFETY: as above; this ignored test runs alone in its process.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:9") };
         let mut failed = data.clone();
         failed["change"] = json!("failed");
