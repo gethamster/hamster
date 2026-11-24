@@ -296,9 +296,12 @@ pub(super) async fn submit_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_write")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
-    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING")
+    // Described by what its delivery reported, when it already reported.
+    let description =
+        crate::team_work::completion::delivered_description(&mut tx, input.thread_id).await?;
+    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).execute(&mut *tx).await?;
+        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).bind(description).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
             .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)

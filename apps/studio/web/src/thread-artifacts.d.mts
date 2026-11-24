@@ -20,7 +20,7 @@ export type KnowledgeArtifact = {
   href: string | null;
   proposal: KnowledgeProposal | null;
 };
-export type ChangeArtifact = { kind: 'change'; key: string; title: string; meta: string; state: string; label: string; tone: ArtifactTone | null;
+export type ChangeArtifact = { kind: 'change'; key: string; title: string; description: string | null; meta: string; state: string; label: string; tone: ArtifactTone | null;
   /** Still waiting for a person or a merge; a settled change (merged, rejected, closed) is not. */
   open: boolean; origin: ChangeOrigin; href: string };
 export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; status: string | null; summary: string | null; report: string | null; href: string | null; linkLabel: string | null };

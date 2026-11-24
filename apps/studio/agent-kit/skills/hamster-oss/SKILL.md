@@ -87,7 +87,7 @@ started: <YYYY-MM-DD>
 - <mediaId> <caption> (thread, evidence, before)
 
 ## Close-out
-- [ ] Branch pushed and raised as a change on the thread
+- [ ] Branch pushed and raised as a change on the thread, with its own title and description
 - [ ] Evidence attached to the change
 - [ ] Lessons saved
 - [ ] Stale terms or decisions flagged
@@ -278,10 +278,16 @@ lists documents in `published`, put each on the thread with
    says the person cannot push here, tell them they need Write Git on the project.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
-   with the repository's id from `read source`, the pushed commit as `head`, and a
-   one-line title of what this branch does (up to 200 characters, URL-encoded), so
-   each change on the thread reads as its own work. An instance that refuses `title`
-   as unknown is older: raise without it, under a new key. A
+   with the repository's id from `read source`, the pushed commit as `head`, and always
+   both of these, so each change on the thread reads as its own work, not as the thread:
+   - `title`: one line of what this branch does (up to 200 characters, URL-encoded),
+     never the thread's name.
+   - The body: a short description in 2–4 lines of plain Markdown (up to 1,000
+     characters): what changed, why, and how it was checked.
+
+   Raising again with a new body replaces the description. An instance that refuses
+   `title` as unknown, or the body as unexpected, is older: raise without it, under a
+   new key. A
    refusal's `recovery` names the next step (for example, push the branch first).
    Raising the same branch again with a new head updates the same change.
    A base that moved after raising needs nothing: approving the change merges its

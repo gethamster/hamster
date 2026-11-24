@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChangeReviewHeader } from "@/ChangeReviewHeader";
+import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
@@ -165,6 +166,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "change-review": data => <section className="release-detail" aria-label="Change review">
     <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
   </section>,
+  /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
+  "change-list": data => <ChangeCollection changes={(data as { changes: ReleaseChange[] }).changes} loading={false} error={false} projectId="fixture" orgId="fixture" />,
   /** A Releases build's Evidence, added by hand. */
   "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */

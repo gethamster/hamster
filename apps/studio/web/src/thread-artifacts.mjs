@@ -7,7 +7,7 @@ import { changeLabels } from './change-labels.mjs';
 import { knowledgeHash } from './knowledge.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { previewLine } from './preview-line.mjs';
-import { changeMeta, changeOrigin, changeTitle } from './change-title.mjs';
+import { changeDescription, changeMeta, changeOrigin, changeTitle } from './change-title.mjs';
 import { sandboxStatus, sandboxSummary } from './sandbox-summary.mjs';
 import { kindLabel, knowledgeKind } from './knowledge-kind.mjs';
 
@@ -102,7 +102,7 @@ function changes(thread) {
   return (thread.teamWork?.sourceChanges ?? []).map(change => {
     const origin = changeOrigin(change);
     return {
-      kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title),
+      kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title), description: changeDescription(change),
       meta: [changeMeta(change), decidedBy(change)].filter(Boolean).join(' · '), state: change.state,
       label: changeLabels[change.state] ?? change.state, tone: CHANGE_TONES[change.state] ?? null, open: !SETTLED.has(change.state), origin,
       href: `#releases?${new URLSearchParams({ project: thread.projectId, change: change.id })}`,

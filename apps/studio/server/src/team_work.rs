@@ -16,7 +16,7 @@ pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
-mod completion;
+pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
 pub(crate) use completion::pull_request as delivery_pull_request;
@@ -534,6 +534,8 @@ struct Submitter {
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The change's own summary, kept with its file counts (`our_git::kept_stats`).
     subject: Option<String>,
+    /// The change's short description, when its raiser or its delivery gave one.
+    description: Option<String>,
     raised_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     rejected_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -542,7 +544,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -553,7 +555,13 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
-            subject: row.get("subject"),
+            // The change's own title, as every surface names it (`source::change_title`).
+            subject: crate::source::change_title::own_title(
+                row.get::<Option<String>, _>("subject").as_deref(),
+                row.get::<Option<String>, _>("subject_from").as_deref(),
+                row.get::<Option<String>, _>("delivered_title").as_deref(),
+            ),
+            description: row.get("description"),
             raised_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
             rejected_at: row.get("rejected_at"),
@@ -597,6 +605,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         }
         if let Some(subject) = &submission.subject {
             change["subject"] = json!(subject);
+        }
+        if let Some(description) = &submission.description {
+            change["description"] = json!(description);
         }
     }
 }
@@ -3179,6 +3190,7 @@ mod tests {
                 approved_by: None,
                 approved_at: None,
                 subject: None,
+                description: None,
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
@@ -3190,6 +3202,7 @@ mod tests {
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
                 subject: Some("feat(studio): name who merged".into()),
+                description: Some("Names who merged.".into()),
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
@@ -3207,6 +3220,7 @@ mod tests {
         // The thread page's timeline places and names the change by these.
         assert_eq!(changes[0]["raisedAt"], "2026-11-11T00:54:00Z");
         assert_eq!(changes[0]["subject"], "feat(studio): name who merged");
+        assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
     }

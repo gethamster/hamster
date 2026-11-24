@@ -6,7 +6,7 @@
 // words, so they show as message bubbles (`exchangeMessages`), not as lines.
 import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
-import { changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
+import { changeDescription, changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
@@ -130,7 +130,7 @@ function changes(thread) {
     return [{
       key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
       since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
-      text, status, change: changeTitle(change, work, thread.title), href: changeHref(thread.projectId, change.id),
+      text, status, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });

@@ -303,6 +303,8 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
             row["number"].as_u64().unwrap_or_default()
         ),
         provider: "github".into(),
+        thread_title: None,
+        description: None,
         title: row["title"].as_str().unwrap_or("Pull request").into(),
         repository_id: repository.binder.repository_id.to_string(),
         repository: repository.binder.full_name.clone(),

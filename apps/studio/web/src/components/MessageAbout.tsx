@@ -29,8 +29,8 @@ export function AboutPill({ about, onOpenArtifact }: { about: MessageAbout; onOp
   return <Badge variant="outline" className={pill} title={about.text}>{label}</Badge>;
 }
 
-/** A long message clamped to six lines, with Show more and Show less. */
-export function ClampedText({ children }: { children: ReactNode }) {
+/** Long text clamped to six lines (or one, for a row's description), with Show more and Show less. */
+export function ClampedText({ children, lines = 6 }: { children: ReactNode; lines?: 1 | 6 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -39,7 +39,7 @@ export function ClampedText({ children }: { children: ReactNode }) {
     if (element && !open) setLong(element.scrollHeight > element.clientHeight + 1);
   }, [children, open]);
   return <>
-    <div ref={ref} className={cn("message-clamp", !open && "line-clamp-6")}>{children}</div>
+    <div ref={ref} className={cn("message-clamp", !open && (lines === 1 ? "line-clamp-1" : "line-clamp-6"))}>{children}</div>
     {(long || open) && <Button type="button" variant="link" size="xs" className="message-clamp-toggle mt-1 h-auto px-0 text-muted-foreground"
       onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
   </>;

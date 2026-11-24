@@ -610,3 +610,25 @@ fn delivered_reads_the_optional_title_and_repositories() {
         assert!(delivered(&bad).is_err(), "{bad}");
     }
 }
+
+/// A delivery sandbox's change takes the session's details first, else its summary, cut at a
+/// line end to 1,000 characters with an ellipsis.
+#[test]
+fn a_delivery_describes_its_change_in_at_most_1000_characters() {
+    assert_eq!(change_description(None, None), None);
+    assert_eq!(
+        change_description(Some("  "), Some(" Summary ")).as_deref(),
+        Some("Summary")
+    );
+    assert_eq!(
+        change_description(Some("Details"), Some("Summary")).as_deref(),
+        Some("Details")
+    );
+    let long = format!("{}\n{}", "a".repeat(700), "b".repeat(700));
+    let cut = change_description(None, Some(&long)).unwrap();
+    assert_eq!(cut, format!("{}…", "a".repeat(700)));
+    let one_line = "c".repeat(1500);
+    let cut = change_description(Some(&one_line), None).unwrap();
+    assert_eq!(cut.chars().count(), 1000);
+    assert!(cut.ends_with('…'));
+}
