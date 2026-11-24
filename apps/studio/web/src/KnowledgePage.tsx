@@ -7,7 +7,7 @@ import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, LIST_STANDINGS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
@@ -183,7 +183,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
         </>}
         search={<SearchInput label="Search knowledge" placeholder="Search knowledge…" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
         filters={[
-          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: STANDING_GROUPS.map(([value, label]) => ({ value, label })) },
+          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },
           { ariaLabel: "Filter knowledge type", singularLabel: "Type", pluralLabel: "Types", values: filters.types, onChange: types => changeFilters({ ...filters, types, includeSystem: filters.includeSystem || types.includes("term") }), options: [...new Set([...types, ...filters.types])].sort().map(value => ({ value, label: knowledgeTypeLabel(value) })) },
         ]}
         toolbarActions={<ListDisplay view={layout === "grid" ? "grid" : "table"} onView={value => setLayout(value === "grid" ? "grid" : "table")}
