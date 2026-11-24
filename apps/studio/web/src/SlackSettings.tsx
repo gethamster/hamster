@@ -12,6 +12,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+import { authorizeInPopup } from './authorization-window.mjs';
 import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, saveChatCooldown, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
@@ -74,23 +75,33 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const start = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
-    void act(async () => {
-      const { authorizeUrl } = await startChatApp(orgId, 'slack', token, projectId || undefined);
-      window.location.assign(authorizeUrl);
-    });
+    const flow = authorizeInPopup(
+      startChatApp(orgId, 'slack', token, projectId || undefined).then(({ authorizeUrl }) => authorizeUrl),
+      () => { void load(); },
+    );
+    void act(async () => { await flow; });
   };
   const update = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
-    void act(async () => {
-      const { authorizeUrl } = await updateChatApp(orgId, 'slack', token);
-      if (authorizeUrl) { window.location.assign(authorizeUrl); return; }
-      toast.success('Slack app updated.', { id: 'slack:update' });
-      if (mounted.current) setMode(null);
-      await load();
-    });
+    const flow = authorizeInPopup(
+      updateChatApp(orgId, 'slack', token).then(({ authorizeUrl }) => {
+        if (!authorizeUrl) {
+          toast.success('Slack app updated.', { id: 'slack:update' });
+          if (mounted.current) setMode(null);
+          void load();
+          return null;
+        }
+        return authorizeUrl;
+      }),
+      () => { void load(); },
+    );
+    void act(async () => { await flow; });
   };
-  const resume = () => void act(async () => { window.location.assign((await resumeChatApp(orgId, 'slack')).authorizeUrl); }, 'slack:resume');
+  const resume = () => {
+    const flow = authorizeInPopup(resumeChatApp(orgId, 'slack').then(({ authorizeUrl }) => authorizeUrl), () => { void load(); });
+    void act(async () => { await flow; }, 'slack:resume');
+  };
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
