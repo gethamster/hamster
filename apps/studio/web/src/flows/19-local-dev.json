@@ -286,6 +286,134 @@
       "falsifier": "The pushed branch never appears as a change, appears without the thread, or Studio writes a commit to or deletes Priya's branch"
     },
     {
+      "id": "each-change-has-its-own-title",
+      "label": "Each change named",
+      "title": "Each change on the thread shows its own title and a short description",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:1",
+                "provider": "our_git",
+                "title": "Save a cart to come back to later",
+                "threadTitle": "Saved carts",
+                "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                "repository": "tesseralabs/tessera-app",
+                "branch": "priya/saved-carts",
+                "baseBranch": "main",
+                "headSha": "4f2a9c1e7b3d",
+                "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                "author": "Priya",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:2",
+                "provider": "our_git",
+                "title": "Count items in a saved cart",
+                "threadTitle": "Saved carts",
+                "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                "repository": "tesseralabs/tessera-app",
+                "branch": "priya/cart-count",
+                "baseBranch": "main",
+                "headSha": "9b1e3d5f2a7c",
+                "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                "author": "Priya",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              }
+            ]
+          }
+        },
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/saved-carts",
+                  "sourceBranch": "priya/saved-carts",
+                  "requestedBy": "Priya",
+                  "subject": "Save a cart to come back to later",
+                  "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                  "raisedAt": "2026-11-25T01:10:00Z",
+                  "updatedAt": "2026-11-25T01:10:00Z"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/cart-count",
+                  "sourceBranch": "priya/cart-count",
+                  "requestedBy": "Priya",
+                  "subject": "Count items in a saved cart",
+                  "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                  "raisedAt": "2026-11-25T01:40:00Z",
+                  "updatedAt": "2026-11-25T01:40:00Z"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's agent raised two branches on the Saved carts thread, each with its own title and a 2–4 line description of what changed, why and how it was checked",
+      "when": "Lena opens Releases, a change's review and the thread, and her bot reads the changes",
+      "then": "each change shows its own title, with \"on Saved carts\" as context; the review shows its description under the title, the thread's Changes rows and timeline show it on one line with Show more, and read changes returns title, description and threadTitle",
+      "falsifier": "Either change shows the thread's name as its title, the two read the same, or a description is missing where it was given"
+    },
+    {
       "id": "a-merge-shows-merged-at-once",
       "label": "Merged at once",
       "title": "Approve and merge shows the change Merged without a refresh",

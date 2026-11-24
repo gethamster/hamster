@@ -276,6 +276,17 @@
           }
         },
         {
+          "id": "D48",
+          "label": "Each change shows its own title and description",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "each-change-has-its-own-title"
+          }
+        },
+        {
           "id": "D40",
           "label": "A merge shows Merged at once",
           "actor": "you",
