@@ -39,13 +39,12 @@ import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
-import { ThreadInbox } from "./ThreadInbox";
+import { ThreadInbox, ThreadListGroup } from "./ThreadInbox";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
-import "./knowledge.css";
 import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
@@ -107,9 +106,9 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "thread-list": data => {
     const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
     return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
-      <section className="thread-list-group">
+      <ThreadListGroup>
         {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
-      </section>
+      </ThreadListGroup>
     </ThreadInbox>;
   },
   /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its

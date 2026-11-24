@@ -5,6 +5,9 @@ import { toast } from "./components/ui/sonner";
 import { runAction } from "./run-action";
 import "./uncertain-line.css";
 import { Button } from "./components/ui/button";
+import { Field, FieldLabel } from "./components/ui/field";
+import { Input } from "./components/ui/input";
+import { Textarea } from "./components/ui/textarea";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { describeChange, changeDetail, canUndo, names } from "./vocabulary-feed.mjs";
@@ -65,7 +68,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
       setReload(v => v + 1);
     } finally { setPending(""); }
   }
-  return <section className="vocabulary-changes" aria-label="Vocabulary changed">
+  return <section className="vocabulary-changes grid gap-3" aria-label="Vocabulary changed">
     <div className="docked-page-heading"><PanelContentHeader title="Vocabulary changed" /><Button variant="ghost" size="icon-sm" aria-label="Close vocabulary changes" onClick={onClose}><X size={16} /></Button></div>
     {status && <p className="muted-note" role="status">
       {status.paused ? "Learning is paused for this project." : `Learning is on${status.lastRunAt ? `; last run ${new Date(status.lastRunAt).toLocaleString()}` : ""}.`}
@@ -75,15 +78,15 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     {uncertain && <p className="uncertain-line" role="alert">{uncertain.message}</p>}
     {!changes && !error && <LoadingPulse label="Loading…" />}
     {changes?.length === 0 && <p className="muted-note">No vocabulary changes yet.</p>}
-    <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
-      <div>
-        <button type="button" className="link-button" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</button>
+    <ol role="list" className="vocabulary-feed m-0 grid list-none gap-3 p-0">{(changes ?? []).map(change => <li key={change.id} className="grid gap-2 border-b pb-3 data-[undone=true]:opacity-60" data-undone={change.undoneAt ? "true" : undefined}>
+      <div className="grid gap-1">
+        <Button variant="link" size="inline" className="justify-start text-left whitespace-normal" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</Button>
         {changeDetail(change) && <p className="muted-note">{changeDetail(change)}</p>}
-        <time dateTime={change.at}>{new Date(change.at).toLocaleString()}</time>
-        {change.evidenceCount > 0 && <span className="muted-note"> · from {change.evidenceCount} piece{change.evidenceCount === 1 ? "" : "s"} of evidence</span>}
-        {change.undoneAt && <span className="muted-note"> · undone by {change.undoneBy}</span>}
+        <p className="text-xs text-muted-foreground"><time dateTime={change.at}>{new Date(change.at).toLocaleString()}</time>
+          {change.evidenceCount > 0 && <> · from {change.evidenceCount} piece{change.evidenceCount === 1 ? "" : "s"} of evidence</>}
+          {change.undoneAt && <> · undone by {change.undoneBy}</>}</p>
       </div>
-      {canEdit && <div className="vocabulary-feed-actions">
+      {canEdit && <div className="flex flex-wrap gap-2">
         {canUndo(change, canEdit) && <Button size="sm" variant="secondary" disabled={!!pending} onClick={() => void act(`undo:${change.id}`, "undo", `/api/v1/projects/${projectId}/vocabulary/changes/${change.id}/undo`)}>Undo</Button>}
         {!change.undoneAt && change.operation !== "not_a_term" && <Button size="sm" variant="ghost" disabled={!!pending} onClick={() => void act(`nat:${change.id}`, "not_a_term", `/api/v1/projects/${projectId}/vocabulary/terms/${change.termId}/not-a-term`)}>Not a term</Button>}
         {!change.undoneAt && <Button size="sm" variant="ghost" disabled={!!pending} onClick={() => { setCorrectError(""); setCorrecting(change); }}>Correct</Button>}
@@ -100,12 +103,12 @@ function CorrectForm({ change, pending, error, onSave, onCancel }: { change: Cha
   const [avoid, setAvoid] = useState("");
   const [definition, setDefinition] = useState(change.summary.definition || "");
   const errorId = useId();
-  return <form className="vocabulary-correct" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); onSave({ preferred, aliases: names(aliases), avoid: names(avoid).map(name => ({ name, reason: "Corrected by a person." })), definition }); }}>
-    <label>Use<input autoFocus value={preferred} onChange={event => setPreferred(event.target.value)} required maxLength={64} /></label>
-    <label>Also called<input value={aliases} onChange={event => setAliases(event.target.value)} placeholder="comma separated" /></label>
-    <label>Never say<input value={avoid} onChange={event => setAvoid(event.target.value)} placeholder="comma separated" /></label>
-    <label>Means<textarea value={definition} onChange={event => setDefinition(event.target.value)} required maxLength={600} /></label>
-    {error && <p id={errorId} role="alert">{error}</p>}
-    <div className="vocabulary-feed-actions"><Button size="sm" type="submit" disabled={pending}>Save correction</Button><Button size="sm" variant="ghost" type="button" onClick={onCancel}>Cancel</Button></div>
+  return <form className="vocabulary-correct grid gap-3" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); onSave({ preferred, aliases: names(aliases), avoid: names(avoid).map(name => ({ name, reason: "Corrected by a person." })), definition }); }}>
+    <Field className="gap-1.5"><FieldLabel htmlFor={`${errorId}-use`} className="text-xs">Use</FieldLabel><Input id={`${errorId}-use`} autoFocus value={preferred} onChange={event => setPreferred(event.target.value)} required maxLength={64} /></Field>
+    <Field className="gap-1.5"><FieldLabel htmlFor={`${errorId}-aliases`} className="text-xs">Also called</FieldLabel><Input id={`${errorId}-aliases`} value={aliases} onChange={event => setAliases(event.target.value)} placeholder="comma separated" /></Field>
+    <Field className="gap-1.5"><FieldLabel htmlFor={`${errorId}-avoid`} className="text-xs">Never say</FieldLabel><Input id={`${errorId}-avoid`} value={avoid} onChange={event => setAvoid(event.target.value)} placeholder="comma separated" /></Field>
+    <Field className="gap-1.5"><FieldLabel htmlFor={`${errorId}-means`} className="text-xs">Means</FieldLabel><Textarea id={`${errorId}-means`} className="pointer-coarse:text-base" value={definition} onChange={event => setDefinition(event.target.value)} required maxLength={600} /></Field>
+    {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+    <div className="flex flex-wrap gap-2"><Button size="sm" type="submit" disabled={pending}>Save correction</Button><Button size="sm" variant="ghost" type="button" onClick={onCancel}>Cancel</Button></div>
   </form>;
 }

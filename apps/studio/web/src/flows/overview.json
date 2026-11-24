@@ -901,6 +901,17 @@
         },
         {
           "id": "E17",
+          "label": "Browse threads and knowledge that line up at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-lists-line-up"
+          }
+        },
+        {
+          "id": "E18",
           "label": "Hear of a proposal once",
           "actor": "system",
           "built": true,
@@ -911,7 +922,7 @@
           }
         },
         {
-          "id": "E18",
+          "id": "E19",
           "label": "See who stopped a delivery and why",
           "actor": "you",
           "built": true,

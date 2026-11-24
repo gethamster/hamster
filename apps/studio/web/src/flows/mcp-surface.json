@@ -11184,6 +11184,26 @@
           {
             "kind": "system",
             "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the Threads list and Knowledge from its shared components: rows line up with the search box, every Knowledge status is a pill with a dot, a proposal's review uses the shared fields, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-lists-line-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E18": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
             "surface": "bot",
             "text": "Lena's proposal waits on Marcus, who may approve: his bot hears it once, as decision.requested, and not again as the thread entry; Priya, named but unable to approve, hears the thread entry.",
             "id": "move-1",
@@ -11199,7 +11219,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "E18": {
+      "E19": {
         "moves": [
           {
             "kind": "system",

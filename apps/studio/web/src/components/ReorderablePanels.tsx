@@ -43,6 +43,9 @@ type PanelProps = {
   contentWidth?: "standard" | "wide" | "full" | "conversation";
   /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
   surface?: "panel" | "page" | "plain";
+  /** A list page that scrolls inside itself: its content is a flex column with no overflow of its own, and while
+   * the pane is alone it has no border or inset, so it reads as the page. */
+  fill?: boolean;
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;
@@ -324,6 +327,7 @@ export function ReorderablePanels({
             <section
               data-panel-id={id}
               data-surface={panel.props.surface ?? "panel"}
+              data-fill={panel.props.fill || undefined}
               data-position={visible.indexOf(id)}
               hidden={panel.props.hidden}
               aria-label={`${panel.props.label} pane`}

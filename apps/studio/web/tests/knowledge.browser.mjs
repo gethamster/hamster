@@ -188,7 +188,7 @@ try{
   await page.getByRole('button',{name:'Use as guidance',exact:true}).waitFor({state:'detached'});
   // Accepted guidance reads as title and body; stopping it sits in the collapsed Guidance settings.
   assert.equal(await reason.isVisible(),false,'an accepted document shows no Reason box until Guidance settings is opened');
-  await page.locator('.knowledge-document-details summary').click();
+  await page.getByRole('button',{name:'Guidance settings',exact:true}).click();
   await page.getByRole('button',{name:'Stop using as guidance',exact:true}).waitFor();
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
