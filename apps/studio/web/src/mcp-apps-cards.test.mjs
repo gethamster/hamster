@@ -299,8 +299,8 @@ test("a turn that saved a document and recorded the decision on it still reads t
     assert.match(sentence, /saved/);
     assert.doesNotMatch(sentence, /waiting|to review|proposed/i);
   }
-  assert.equal(CAPTURE_WORDS.saved, "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.");
-  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.");
+  assert.equal(CAPTURE_WORDS.saved, "Chief saved this. Every agent on the team follows it once it's accepted.");
+  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this, then stopped with an error, so don't capture it again. Every agent on the team follows it once it's accepted.");
 });
 
 test("a capture Chief declines because a proposal already waits says only that this turn saved nothing", () => {

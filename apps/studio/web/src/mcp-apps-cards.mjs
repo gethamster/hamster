@@ -1099,8 +1099,8 @@ export function fence(value) {
  * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
 export const CAPTURE_WORDS = {
   savedTitle: "Saved to the project's knowledge",
-  saved: "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.",
-  savedThenFailed: "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  saved: "Chief saved this. Every agent on the team follows it once it's accepted.",
+  savedThenFailed: "Chief saved this, then stopped with an error, so don't capture it again. Every agent on the team follows it once it's accepted.",
   savedNothing: "Chief saved nothing to the project's knowledge this time. Here is what Chief said:",
   savedNothingSilent: "Chief saved nothing to the project's knowledge this time.",
 };
