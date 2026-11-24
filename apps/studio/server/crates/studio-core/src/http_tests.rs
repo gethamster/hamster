@@ -130,3 +130,13 @@ fn a_request_without_a_socket_has_no_address() {
     let request = Request::builder().body(Body::empty()).unwrap();
     assert_eq!(client_address(&request), None);
 }
+
+#[test]
+fn service_routes_do_not_share_an_address_window() {
+    // A host proxy sends edge authorization subrequests and service calls from loopback.
+    assert!(!super::counted("/internal/git/authorize"));
+    assert!(!super::counted("/internal/managed-releases/t/p/execution"));
+    assert!(super::counted("/api/v1/threads"));
+    assert!(super::counted("/git/owner/repo.git/info/refs"));
+    assert!(super::counted("/internalish"));
+}
