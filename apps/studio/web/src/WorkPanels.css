@@ -264,7 +264,9 @@
 @container work-pane (max-width: 620px) {
   .workspace-panes .docked-page-heading {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: repeat(2, minmax(var(--height-control), auto));
+    /* A second row only while a document's toolbar fills it: an empty slot reserves nothing. */
+    grid-template-rows: minmax(var(--height-control), auto);
+    grid-auto-rows: minmax(var(--height-control), auto);
   }
   .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
   .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }

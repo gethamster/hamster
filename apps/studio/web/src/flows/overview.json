@@ -824,6 +824,17 @@
         },
         {
           "id": "E15",
+          "label": "Read a thread that lines up at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "one-rail-at-any-width"
+          }
+        },
+        {
+          "id": "E16",
           "label": "Share a document with a teammate",
           "actor": "you",
           "built": true,

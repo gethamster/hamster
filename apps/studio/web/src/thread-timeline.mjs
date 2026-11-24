@@ -268,18 +268,20 @@ const firstLine = text => String(text ?? '').replace(MEDIA_MARK, '').trim().spli
 function aboutOf(thread, entry) {
   const about = entry.about;
   if (entry.kind === 'comment' && about?.kind === 'change') {
-    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null };
+    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null, artifactId: null };
   }
   if (entry.kind === 'comment' && about?.kind === 'document') {
     const href = thread?.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: about.id })}` : null;
-    return { kind: 'document', text: about.title || 'A proposal', href, targetId: null };
+    // A document on this thread opens in its side panel (`artifactId`), else by its Knowledge link.
+    const artifact = (thread?.records?.artifacts ?? []).find(record => [record.id, record.documentId, record.fileId].includes(about.id));
+    return { kind: 'document', text: about.title || 'A proposal', href, targetId: null, artifactId: artifact?.id ?? null };
   }
   const replyTo = entry.data?.replyTo;
   if (entry.kind === 'message' && replyTo) {
     const answered = (thread?.conversation ?? []).find(other => other?.kind === 'message' && other.about?.id === replyTo);
     if (!answered) return null;
     const words = firstLine(answered.body);
-    return { kind: 'message', text: `${answered.by?.name ?? 'A teammate'}${words ? `: ${words}` : ''}`, href: null, targetId: `entry:${answered.entryId}` };
+    return { kind: 'message', text: `${answered.by?.name ?? 'A teammate'}${words ? `: ${words}` : ''}`, href: null, targetId: `entry:${answered.entryId}`, artifactId: null };
   }
   return null;
 }

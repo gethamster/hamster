@@ -344,6 +344,9 @@ function WorkspaceApp() {
   const navigationGeneration = organizationGeneration.current;
   function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
+    // A thread's document opens in that thread's side panel, beside its timeline (`selectedRecordId`), not as a
+    // conversation of its own.
+    if(kind==="artifact"&&conversations.some(node=>node.id===ownerId)){openThread(ownerId);setRecordTarget({section:"Artifacts",threadId:ownerId,id,title:""});return;}
     const node=conversationForRecord(conversations,ownerId,kind,id);
     if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
     openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
@@ -522,7 +525,8 @@ function WorkspaceApp() {
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
-                  recordTarget && conversation!.recordIds.includes(recordTarget.id)
+                  recordTarget && (conversation!.recordIds.includes(recordTarget.id)
+                    || (recordTarget.section === "Artifacts" && recordTarget.threadId === thread.id && conversation!.id === thread.id))
                     ? recordTarget.id
                     : undefined
                 }

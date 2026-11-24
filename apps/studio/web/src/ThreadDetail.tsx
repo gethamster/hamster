@@ -35,6 +35,7 @@ import {
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
 import {
+  ArrowLeft,
   Link,
   UserPlus,
   X,
@@ -84,6 +85,7 @@ import {
   mentionSegments,
 } from "./mentions.mjs";
 import { userMessage } from "./api-errors.mjs";
+import { readPanelOpen, writePanelOpen } from "./panel-preference.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -173,7 +175,7 @@ export function Detail({
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} /> }));
+    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={openDocument} answering={{ threadId: thread.id, command, currentUserId }} /> }));
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -268,8 +270,10 @@ export function Detail({
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
     if (selectedRecordId) {
+      // A document opened from elsewhere (a pin, a link) opens in the thread's side panel.
       setRecordId(selectedRecordId);
-      setView(defaultView);
+      setArtifactBrowsing(false);
+      setView(conversation.object ? defaultView : "artifacts");
     }
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
@@ -330,6 +334,22 @@ export function Detail({
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
+  // The side panel stays open or closed as this viewer last left it, across reloads and threads.
+  // Stacked panes cover the chat, so a phone never opens it by itself and never records it.
+  const panelViewer = apiSession()?.user.id;
+  const panelChanged = useRef(false);
+  useLayoutEffect(() => {
+    panelChanged.current = false;
+    if (stacked || conversation.object) return;
+    const open = readPanelOpen(browserStorage(), panelViewer);
+    if (open === true && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
+    if (open === false && view !== "conversation") setView("conversation");
+  }, [conversation.id]);
+  useEffect(() => {
+    // The first pass shows the panel as remembered; only what the viewer does next is recorded.
+    if (!panelChanged.current) { panelChanged.current = true; return; }
+    if (!stacked && !conversation.object) writePanelOpen(browserStorage(), panelViewer, view !== "conversation");
+  }, [view]);
   // Stacked panes show one at a time: the work page then covers the chat, its header included.
   const pageCoversChat = stacked && view !== "conversation";
   const panelRecordId = view === "artifacts" && !artifactBrowsing
@@ -371,6 +391,13 @@ export function Detail({
     }
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
+  }
+  /** Opens a thread document in the side panel, in place of the list: the timeline stays beside it, and the panel's
+   * back returns to the list. A phone shows it full width over the chat, with the same back. */
+  function openDocument(id: string) {
+    setArtifactBrowsing(false);
+    setRecordId(id);
+    setView("artifacts");
   }
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
    * which the next good Retry dismisses; an uncertain one says so at its Retry row (`retryUncertain`,
@@ -512,8 +539,8 @@ export function Detail({
   const workInPanel = (view === "artifacts" && !panelRecordId) || view === "people";
   /** The thread's work, the one presentation under the timeline and in the side panel. */
   const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel}
-    onOpenArtifact={id => onOpenRecord("artifact", id)}
-    onOpenGuidance={id => { setArtifactBrowsing(false); setRecordId(id); setView("artifacts"); }}
+    onOpenArtifact={openDocument}
+    onOpenGuidance={openDocument}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
     // The composer posts comments now, so it no longer carries a request to Chief to start delivery.
     onStartDelivery={undefined}
@@ -598,7 +625,7 @@ export function Detail({
                   <MessageBubble
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
-                    about={m.about ? <AboutPill about={m.about} /> : undefined}
+                    about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     // A teammate message on the thread says who it was for.
@@ -660,7 +687,7 @@ export function Detail({
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}
-                      onOpen={(id) => onOpenRecord("artifact", id)}
+                      onOpen={openDocument}
                     />
                     </> : undefined}
                   </MessageBubble>
@@ -836,8 +863,13 @@ export function Detail({
           minHeight={240}
           hidden={view === "conversation"}
         >
-          <div className="docked-page-heading">
-            <PanelActions
+          <div className="docked-page-heading border-b pb-1.5">
+            {panelRecordId ? (
+              <Button variant="ghost" size="sm" className="justify-self-start text-muted-foreground"
+                onClick={() => setArtifactBrowsing(true)}>
+                <ArrowLeft aria-hidden="true" />Back
+              </Button>
+            ) : <PanelActions
               items={[
                 {
                   label: "Links",
@@ -863,7 +895,7 @@ export function Detail({
                   onClick: () => navigate("release"),
                 }] : []),
               ]}
-            />
+            />}
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
             <div className="panel-toolbar-actions">
               <PanelActions ariaLabel="Thread context" items={[
@@ -889,7 +921,7 @@ export function Detail({
             <PageContent spacing="responsive" align="start">
             <Journey
               thread={thread}
-              onOpenArtifact={(id) => onOpenRecord("artifact", id)}
+              onOpenArtifact={openDocument}
             />
             </PageContent>
           )}
@@ -900,11 +932,7 @@ export function Detail({
               thread={thread}
               browsing={artifactBrowsing}
               selectedRecordId={panelRecordId}
-              onOpenRecord={(id) => {
-                setArtifactBrowsing(false);
-                setRecordId(id);
-                onOpenRecord("artifact", id);
-              }}
+              onOpenRecord={openDocument}
               command={command} currentUserId={currentUserId}
             />
           )}
@@ -926,7 +954,7 @@ export function Detail({
             <PageContent spacing="responsive">
             <ReleaseReview
               toolbar={artifactToolbar}
-              onOpenArtifact={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
+              onOpenArtifact={openDocument}
               onFollowUp={(text) =>
                 onCreateChild(
                   text.slice(0, 85),
@@ -972,6 +1000,9 @@ export function Detail({
     </article>
   );
 }
+
+/** The browser's local storage, or nothing where the browser refuses it. */
+const browserStorage = () => { try { return window.localStorage; } catch { return undefined; } };
 
 /** What the empty artifacts list's Start delivery puts in the composer. */
 const START_DELIVERY = "Start delivery for this idea.";

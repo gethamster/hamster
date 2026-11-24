@@ -17,12 +17,12 @@ export function ListRow({ icon, title, subtitle, subtitleLead, subtitleName, tra
   singleLine?: boolean;
 }) {
   return (
-    <Item size="sm" className="list-row -mx-2 w-auto rounded-md px-2 in-[.work-group]:mx-0 in-[.divided-list-card]:mx-0 hover:bg-hover-solid focus-visible:bg-hover-solid focus-visible:ring-0 max-sm:flex-wrap"
+    <Item size="sm" className="list-row -mx-2 w-[calc(100%+--spacing(4))] rounded-md px-2 text-left in-[.divided-list-card]:mx-0 in-[.divided-list-card]:w-full hover:bg-hover-solid focus-visible:bg-hover-solid focus-visible:ring-0 max-sm:flex-wrap"
       render={href ? <a href={href} target="_blank" rel="noreferrer" /> : <button type="button" onClick={onClick} />}>
       <ItemMedia className="h-5 w-5 self-start text-muted-foreground">{icon}</ItemMedia>
       <ItemContent className="min-w-0 gap-0.5">
-        <ItemTitle className={cn("list-row-title w-full", singleLine ? "truncate" : "line-clamp-none wrap-anywhere")} dir="auto">{title}</ItemTitle>
-        {subtitle && <ItemDescription className="list-row-subtitle flex min-w-0 items-center gap-1 truncate text-xs" dir="auto" title={subtitle}>
+        <ItemTitle className={cn("list-row-title w-full", singleLine ? "block truncate" : "line-clamp-none wrap-anywhere")} title={singleLine ? title : undefined} dir="auto">{title}</ItemTitle>
+        {subtitle && <ItemDescription className={cn("list-row-subtitle min-w-0 truncate text-xs", (subtitleLead || subtitleName) && "flex items-center gap-1")} dir="auto" title={subtitle}>
           {subtitleLead}
           {subtitleLead || subtitleName ? <span className="min-w-0 truncate" aria-hidden={subtitleName ? true : undefined}>{subtitle}</span> : subtitle}
           {subtitleName && <span className="sr-only">{subtitleName}</span>}
