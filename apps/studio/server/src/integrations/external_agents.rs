@@ -248,6 +248,7 @@ fn select_threads(threads: Value, args: &Value) -> Value {
     let wanted = args["state"].as_str().map(|state| match state {
         "needsYou" => "Needs you",
         "working" => "Working",
+        "open" => crate::workspace::OPEN,
         _ => "Done",
     });
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -569,6 +570,12 @@ mod select_threads_tests {
                 &json!({"state":"needsYou"})
             )),
             ["b", "d"]
+        );
+        // A record thread with nothing under way and nothing waiting is open, not "Needs you".
+        let with_open = json!([{"id":"a","state":"Needs you"},{"id":"e","state":"Open"}]);
+        assert_eq!(
+            ids(select_threads(with_open, &json!({"state":"open"}))),
+            ["e"]
         );
         assert_eq!(
             ids(select_threads(

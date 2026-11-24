@@ -10203,6 +10203,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D45": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "At session start the kit says to join the work file's thread first; your coding agent joins it and the kit records that it joined.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "20-agent-kit.json",
+                "step": "the-session-joins-its-thread-first"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D46": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "After a commit or a saved screenshot the kit asks once for a progress comment or to share it, your coding agent posts it on the thread, and the stop hook blocks once when nothing reached the thread since the last commit.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "20-agent-kit.json",
+                "step": "progress-goes-on-the-thread-as-it-goes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D11": {
         "moves": [
           {
@@ -10669,7 +10709,7 @@
             "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "Your coding agent asks once, then puts each working state on the idea's thread with create media and curl --upload-file, and lists it in its work file.",
+            "text": "Your coding agent puts each working state on the idea's thread with create media and curl --upload-file as it goes, unless the developer said no, and lists it in its work file.",
             "id": "move-1",
             "references": [
               {
@@ -10716,6 +10756,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "a-thread-is-a-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A thread with no delivery reads In progress while someone works on it, Open while nobody does, and Needs you only when a person must act.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-record-thread-waits-for-nobody"
               }
             ]
           }

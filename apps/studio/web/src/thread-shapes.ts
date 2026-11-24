@@ -13,7 +13,8 @@ import type { ThreadMedia } from "./media-card.mjs";
 
 export type ThreadPhase = "discovery" | "building" | "prototype" | "review" | "released";
 /** The attention state a status maps to, as the filter tabs read it. */
-export type AttentionState = "Needs you" | "Working" | "Done";
+/** "Open": nothing is under way and nothing waits for anyone (a quiet record thread). */
+export type AttentionState = "Needs you" | "Working" | "Open" | "Done";
 
 /** A thread message as people read it (`projection.rs::message`), with its forwarding address. */
 export interface ThreadMessage {
