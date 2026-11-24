@@ -1,13 +1,15 @@
 import { post, request } from './api';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
-export type ModelRole = 'system' | 'discovery' | 'delivery';
+export type ModelRole = 'system' | 'discovery' | 'delivery' | 'decisions';
 export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId: string; modelId: string };
 export type EffectiveModel = { provider: string; modelId: string; source: ProviderScope | 'installation' };
 /** A connected provider that cannot serve Studio's agent; `category` comes from the provider library. */
 export type UnusableConnection = { name: string; scope: ProviderScope; category: string };
 export type ModelSettingsConnection = ProviderConnection & { usable: boolean; unusableReason?: string; unusableMessage?: string };
-export type ModelSettings = { defaults: ModelDefault[]; connections: ModelSettingsConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null;
+/** What the Decisions job offers: the platform choice, the instance connections that can serve a decision model, and the models. */
+export type DecisionOptions = { platformConnectionId: string; connections: (ModelSettingsConnection & { billed?: boolean })[]; models: { id: string; name: string; libraryId: string }[] };
+export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptions; connections: ModelSettingsConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null;
   reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions> };
 export type AvailableModel = { id: string; name: string; contextWindowTokens?: number };
 /** How much a model reasons before it answers, in the provider index's own words. */
@@ -24,6 +26,7 @@ export async function loadModelSettings(signal?: AbortSignal) {
         || (connection.usable === false && (typeof connection.unusableReason !== 'string' || typeof connection.unusableMessage !== 'string')))
       || !Array.isArray(settings.unusable) || typeof settings.canManageInstance !== 'boolean'
       || !Array.isArray(settings.reasoning) || !(['personal', 'instance'] as const).every(scope => Array.isArray(settings.reasoningOptions?.[scope]?.supported))
+      || !Array.isArray(settings.decisions?.connections) || !Array.isArray(settings.decisions?.models) || typeof settings.decisions?.platformConnectionId !== 'string'
       || !('installationDefault' in settings)
       || (settings.installationDefault !== null && (typeof settings.installationDefault?.provider !== 'string'
         || typeof settings.installationDefault?.modelId !== 'string' || settings.installationDefault?.source !== 'installation'))) {

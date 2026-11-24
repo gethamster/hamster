@@ -2988,13 +2988,12 @@ CREATE TABLE public.provider_model_defaults (
     scope text NOT NULL,
     owner_user_id uuid,
     role text NOT NULL,
-    connection_id uuid NOT NULL,
+    connection_id uuid,
     model_id text NOT NULL,
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
     CONSTRAINT provider_model_defaults_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
-    CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
@@ -5596,11 +5595,32 @@ ALTER TABLE ONLY public.provider_model_calls
     ADD CONSTRAINT provider_model_calls_pkey PRIMARY KEY (id);
 
 --
+-- Name: provider_model_defaults provider_model_defaults_decisions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_check CHECK (((role = 'decisions'::text) OR (connection_id IS NOT NULL))) NOT VALID;
+
+--
+-- Name: provider_model_defaults provider_model_defaults_decisions_instance_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_instance_check CHECK (((role <> 'decisions'::text) OR (scope = 'instance'::text))) NOT VALID;
+
+--
 -- Name: provider_model_defaults provider_model_defaults_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text, 'decisions'::text]))) NOT VALID;
 
 --
 -- Name: provider_model_defaults provider_model_defaults_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
