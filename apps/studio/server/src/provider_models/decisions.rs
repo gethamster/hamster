@@ -61,8 +61,12 @@ pub(crate) struct Chosen {
 /// that is gone, revoked or no longer serves decisions is an error, not the platform key:
 /// the team chose to pay OpenRouter itself.
 pub(crate) async fn chosen(pool: &sqlx::PgPool) -> AppResult<Option<Chosen>> {
+    // No tenant means no model settings at all (local dev): nothing is chosen.
+    let Ok(tenant) = tenant() else {
+        return Ok(None);
+    };
     let Some(row) = sqlx::query("SELECT d.model_id,d.connection_id,p.provider_name,p.library_id,p.state,p.scope FROM provider_model_defaults d LEFT JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.scope='instance' AND d.role=$2")
-        .bind(tenant()?).bind(ROLE).fetch_optional(pool).await? else {
+        .bind(tenant).bind(ROLE).fetch_optional(pool).await? else {
         return Ok(None);
     };
     let model: String = row.get("model_id");
@@ -90,6 +94,15 @@ pub(crate) async fn chosen(pool: &sqlx::PgPool) -> AppResult<Option<Chosen>> {
     }
 }
 
+/// Saved provider keys are read through the credential relay. Without one a chosen key can
+/// never be exported, so it cannot be chosen.
+fn relay_missing() -> bool {
+    studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none()
+}
+
+const NO_RELAY: &str =
+    "This installation cannot read saved provider keys. Choose Hamster (platform).";
+
 fn unavailable() -> AppError {
     AppError::Unavailable(
         "The model chosen for Decisions is unavailable. Update Models in Settings.".into(),
@@ -113,7 +126,15 @@ pub(super) fn offer(connections: &[Value]) -> AppResult<Value> {
         connections
             .iter()
             .filter(|c| c["scope"] == "instance" && c["libraryId"].as_str().is_some_and(serves))
-            .cloned(),
+            .cloned()
+            .map(|mut c| {
+                if relay_missing() && c["usable"] == true {
+                    c["usable"] = json!(false);
+                    c["unusableReason"] = json!("credential_relay_missing");
+                    c["unusableMessage"] = json!(NO_RELAY);
+                }
+                c
+            }),
     );
     let models: Vec<_> = MODELS
         .iter()
@@ -167,6 +188,9 @@ pub(super) async fn save(
         if let Some(reason) = selection::hosted_provider_unusable_reason(&library)? {
             return Err(reason.error());
         }
+        if relay_missing() {
+            return Err(invalid(NO_RELAY));
+        }
         Some(connection)
     };
     sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,'instance',NULL,$2,$3,$4,$5) ON CONFLICT(tenant_id,scope,owner_user_id,role) DO UPDATE SET connection_id=EXCLUDED.connection_id,model_id=EXCLUDED.model_id,updated_by=EXCLUDED.updated_by,updated_at=now()")
@@ -201,6 +225,7 @@ mod tests {
         studio_db::migrate(&pool).await?;
         unsafe {
             std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "decisions-test");
+            std::env::remove_var("STUDIO_PROVIDER_CREDENTIALS_CONFIG");
         }
         let (state, _app, _cookie, session) = seed(pool.clone()).await?;
         let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
@@ -261,6 +286,19 @@ mod tests {
         assert!(save("instance", Some(other), true).await.is_err());
         assert!(save("instance", Some(personal), true).await.is_err());
         let own = add("instance", "openrouter", "active", "Team key").await?;
+        // Without a credential relay a chosen key could never be read, so it cannot be chosen.
+        assert!(save("instance", Some(own), true).await.is_err());
+        let listed = super::super::settings_for(&state, actor, true).await?;
+        assert_eq!(
+            listed["decisions"]["connections"][1]["usable"],
+            json!(false)
+        );
+        unsafe {
+            std::env::set_var(
+                "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+                "/nonexistent/relay.json",
+            );
+        }
         let input = Save {
             scope: "instance".into(),
             role: ROLE.into(),

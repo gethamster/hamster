@@ -743,6 +743,15 @@ mod tests {
 
     async fn decisions_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         studio_db::migrate(&pool).await?;
+        // No tenant (local dev): nothing is chosen and the broker's own key serves, as before.
+        unsafe {
+            std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
+        }
+        let resolved = resolve(&pool, Uuid::new_v4(), None)
+            .await
+            .ok()
+            .expect("no tenant");
+        assert!(resolved.key.is_none());
         unsafe {
             std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "decisions-test");
             // A relay that cannot be read: any attempt to export a key fails.

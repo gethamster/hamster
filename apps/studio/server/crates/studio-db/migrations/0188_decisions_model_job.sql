@@ -4,7 +4,9 @@
 ALTER TABLE provider_model_defaults DROP CONSTRAINT provider_model_defaults_role_check;
 ALTER TABLE provider_model_defaults ADD CONSTRAINT provider_model_defaults_role_check
     CHECK (role IN ('system', 'discovery', 'delivery', 'decisions')) NOT VALID;
--- Only Decisions rows may be NULL (the check below); the older jobs' readers join the connection.
+-- Only Decisions rows may be NULL (the check below). This Studio's readers of the older jobs join
+-- the connection; an older Studio reading the defaults row without a join would not expect NULL,
+-- so roll back only after clearing the Decisions choice.
 -- squawk-ignore ban-drop-not-null
 ALTER TABLE provider_model_defaults ALTER COLUMN connection_id DROP NOT NULL;
 ALTER TABLE provider_model_defaults ADD CONSTRAINT provider_model_defaults_decisions_check
