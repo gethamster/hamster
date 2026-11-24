@@ -496,7 +496,7 @@ async fn callback(
     } else {
         "Sign-in could not be completed. Return to Supabuild and try again."
     };
-    let mut response = Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Provider sign-in</title><p>{message}</p></html>")).into_response();
+    let mut response = Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Provider sign-in</title><p>{message}</p><script>const n=\"studio-authorization\",d=\"studio-authorization-done\";if(window.name===n&&window.opener){{window.opener.postMessage({{type:d}},window.location.origin);window.close();}}</script></html>")).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         "no-store".parse().expect("static header"),

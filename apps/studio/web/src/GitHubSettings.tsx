@@ -20,6 +20,7 @@ import {
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
 } from './github';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { authorizeInPopup } from './authorization-window.mjs';
 import { toast } from './components/ui/sonner';
 import { runAction, type RunActionOptions } from './run-action';
 
@@ -134,7 +135,10 @@ export function GitHubAccount() {
         <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
           meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
           actions={!disconnecting && <>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); }, 'github:connect')}>{data.account ? 'Reconnect' : 'Connect'}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => {
+              const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+              void act(async () => { await flow; }, 'github:connect');
+            }}>{data.account ? 'Reconnect' : 'Connect'}</Button>
             {data.account && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDisconnecting(true)}>Disconnect</Button>}
           </>}
           panel={disconnecting && <ConfirmInline label="Disconnect GitHub account" message="Your threads lose access through your GitHub account. Connect again to restore access."
@@ -352,7 +356,10 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
-    {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
+    {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={() => {
+      const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+      void act(async () => { await flow; }, 'github-installations:connect');
+    }}>Connect installations</Button>}
     {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}
   </div>;
   const repositoriesUnavailable = data?.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>;
@@ -394,7 +401,10 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
       </div>}
       {repositoriesUnavailable}
       {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
-      {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); }, 'github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
+      {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
+        const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+        void act(async () => { await flow; }, 'github-installations:reconnect');
+      }}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the App installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in Studio, so these repositories get no GitHub access. To bind a repository to yourself, select Choose, keep it selected, then Save; you need write access to it on GitHub.</p>}
       {pendingRepositories.some(r => r.waiting === 'binder_not_linked') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_not_linked').map(r => r.fullName).join(', ')} must connect their GitHub account. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}

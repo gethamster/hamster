@@ -36,7 +36,7 @@ async function run(theme) {
     if (path.endsWith('/github') || path.startsWith('/api/v1/admin/github')) return reply(route, { configured: false, appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [], projects: [], available: false, app: null, connected: { installations: 0, members: 0 } });
     return reply(route, []);
   });
-  const slack = page.getByRole('region', { name: 'Slack' });
+  const slack = page.getByRole('region', { name: 'Slack', exact: true });
   const open = async () => { await page.goto(`${base}#settings/integrations`); await page.reload(); await slack.waitFor(); };
   try {
     // Not connected: one token, with the page that makes it one click away.
@@ -45,8 +45,11 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Connect' }).click();
     assert.equal(await slack.getByRole('link', { name: /api\.slack\.com\/apps/ }).count() > 0, true, 'the token step links the page that makes the token');
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-1-fixture');
-    await slack.getByRole('button', { name: 'Continue to Slack' }).click();
-    await page.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
+    const [slackPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      slack.getByRole('button', { name: 'Continue to Slack' }).click(),
+    ]);
+    await slackPopup.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
     assert.deepEqual(writes.at(-1), { path: `${settingsPath}/app`, method: 'PUT', body: { providerToken: 'xoxe.xoxp-1-fixture', projectId: 'project-1' } }, 'the token goes to Studio once, under the provider-neutral name');
 
     // Waiting for consent: why the last try failed, and the way back to Slack.
