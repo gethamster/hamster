@@ -616,6 +616,52 @@ class ProgressTest(Base):
         self.assertIn("progress comment", text)
         self.assertNotIn("join it first", text)
 
+    def marker(self, minutes_before):
+        path = self.repo / ".hamster-oss" / hooks.IDLE_MARKER
+        path.touch()
+        at = (NOW - dt.timedelta(minutes=minutes_before)).timestamp()
+        os.utime(path, (at, at))
+        return path
+
+    def idle_call(self, at=NOW):
+        return self.bash("cargo build --release", at)
+
+    def test_thirty_quiet_minutes_remind_once_then_the_clock_restarts(self):
+        self.work()
+        self.marker(31)
+        text = self.idle_call()
+        self.assertIn("nothing from this session has reached the thread for about 31 minutes",
+                      text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=5)))
+        self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=30)))
+
+    def test_sharing_keeps_the_idle_reminder_quiet(self):
+        self.work()
+        self.marker(29)
+        self.assertIsNone(self.idle_call())
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(minutes=1))
+        self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=25)))
+        self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=31)))
+
+    def test_no_idle_reminder_before_joining_without_a_clock_or_with_progress_no(self):
+        self.marker(60)
+        self.assertIsNone(self.idle_call())  # not joined
+        self.work()
+        (self.repo / ".hamster-oss" / hooks.IDLE_MARKER).unlink()
+        self.assertIsNone(self.idle_call())  # no clock yet
+        self.shared(f"threads/{THREAD}/participants?key=j1")  # the join starts it
+        self.assertIn("about 40 minutes", self.idle_call(NOW + dt.timedelta(minutes=40)))
+        self.work(extra="progress: no\n")
+        self.marker(60)
+        self.assertIsNone(self.idle_call())
+
+    def test_a_joined_session_start_restarts_the_idle_clock(self):
+        self.work()
+        marker = self.marker(120)
+        self.context()
+        self.assertLess(dt.datetime.now().timestamp() - marker.stat().st_mtime, 60)
+
     def test_a_commit_before_joining_also_asks_to_join(self):
         self.commit("a.rs")
         text = self.bash("cd x && git -C . commit -m a")
@@ -936,9 +982,15 @@ class PostHookCommandTest(unittest.TestCase):
                          "BashOutput"):
                 self.assertFalse(pattern.search(tool), (name, tool))
 
-    def run_command(self, name, payload):
+    def run_command(self, name, payload, marker_minutes=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            if marker_minutes is not None:
+                marker = root / ".hamster-oss" / ".shared"
+                marker.parent.mkdir()
+                marker.touch()
+                at = dt.datetime.now().timestamp() - marker_minutes * 60
+                os.utime(marker, (at, at))
             script = root / "apps/studio/agent-kit/scripts/hooks.py"
             script.parent.mkdir(parents=True)
             script.write_text(FAKE_HOOKS)
@@ -952,6 +1004,12 @@ class PostHookCommandTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             log = Path(str(script) + ".log")
             return json.loads(log.read_text()) if log.exists() else None
+
+    def test_an_idle_marker_30_minutes_old_starts_python_for_a_quiet_call(self):
+        quiet = self.QUIET[0]
+        for name in self.CONFIGS:
+            self.assertEqual(self.run_command(name, quiet, marker_minutes=31), quiet, name)
+            self.assertIsNone(self.run_command(name, quiet, marker_minutes=5), name)
 
     def test_prefilter_starts_python_only_when_the_call_can_matter(self):
         for name in self.CONFIGS:

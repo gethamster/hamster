@@ -8,7 +8,9 @@ claude|codex` runs after a shell command or an instance write (the clients' matc
 the hook command's shell check found a commit, a push, a media file name or a thread write
 in the call, and keeps the thread current while the session works: after a commit or push it asks for a short progress comment on the thread, and after
 a screenshot or recording is saved it asks to share it as media, at most once per commit
-and once every `NUDGE_MINUTES`. It stays quiet once the session shares: it notices the
+and once every `NUDGE_MINUTES`; and when `IDLE_MINUTES` pass with nothing shared while the
+session keeps working, it asks once for a comment (the shell check starts Python for a quiet
+call only when the work folder's idle marker is that old). It stays quiet once the session shares: it notices the
 session's own posts to the thread and records `joined:` (a join) and `last-shared:` (a
 comment, media, a document or a change) in the work file. After a commit it also checks the
 branch for design-choice signals (design.py: a new dependency, migration, agent-rule file,
@@ -72,6 +74,10 @@ OLD_WORK_DIR = ".supabuild"
 WORK_FILE = "work.md"
 NAGS_FILE = ".nags.json"
 PROGRESS_FILE = ".progress.json"
+# Touched whenever the session puts something on the thread (or is reminded to): the hook
+# command's shell check starts Python for a quiet call only when this is IDLE_MINUTES old.
+IDLE_MARKER = ".shared"
+IDLE_MINUTES = 30
 # At most one progress nudge per commit and per this many minutes; none while the session
 # shared something on the thread this recently.
 NUDGE_MINUTES = 10
@@ -791,6 +797,8 @@ def work_context(root, home=None):
     unsaved = open_items(work, "lessons")
     if fields.get("thread") and fields["thread"] != "none":
         joined = is_yes(fields.get("joined"))
+        if joined:  # a new session starts its own idle clock
+            touch_marker(root, dt.datetime.now(dt.timezone.utc))
         return " ".join([
             *([] if joined else [join_line(root, branch, fields["thread"], home)]),
             f"Resume the work file {label} (thread: {fields['thread']}; "
@@ -1020,9 +1028,7 @@ def thread_work(client, root, home, project_hook):
 def post_context(client, root, home, now, payload, project_hook=False):
     """After a tool call: record what the session shared on the thread, or nudge it once
     to share progress. Returns the context for the agent, or None."""
-    event = tool_event(payload)
-    if event is None:
-        return None
+    event = tool_event(payload) or ("idle", [])
     work, thread = thread_work(client, root, home, project_hook)
     if not work or not thread:
         return None
@@ -1032,6 +1038,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
             set_fields(work["path"], {"proposed": stamp(now)})
         except OSError:
             pass
+        touch_marker(root, now)
         return None
     if event[0] == "posted":
         if about_thread(event[1], thread) and not refused(event[2]):
@@ -1044,6 +1051,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
                 set_fields(work["path"], updates)
             except OSError:
                 pass
+            touch_marker(root, now)
         return None
     state_path = work_dir(root) / PROGRESS_FILE
     state = _load_json(state_path)
@@ -1055,7 +1063,10 @@ def post_context(client, root, home, now, payload, project_hook=False):
     if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
                                   Path(payload.get("cwd") or root))
+    if not line:
+        line = idle_nudge(root, work, thread, now)
     if line:
+        touch_marker(root, now)
         try:
             _write_json(state_path, state)
         except OSError:
@@ -1063,6 +1074,47 @@ def post_context(client, root, home, now, payload, project_hook=False):
         if not is_yes(work["fields"].get("joined")):
             line = join_line(root, current_branch(root), thread, home) + " " + line
     return line
+
+
+def marker_age_minutes(folder, now):
+    """Minutes since the idle marker in `folder` was touched, or None without one."""
+    try:
+        touched = (Path(folder) / IDLE_MARKER).stat().st_mtime
+    except OSError:
+        return None
+    return (now.timestamp() - touched) / 60
+
+
+def idle_due(cwd, now):
+    """The quiet path's check, without git: is the checkout's idle marker due?"""
+    age = marker_age_minutes(Path(cwd) / WORK_DIR, now)
+    return age is not None and age >= IDLE_MINUTES
+
+
+def touch_marker(root, now):
+    """Start the idle clock again: the session shared something, or was just reminded."""
+    path = ensure_work_dir(root) / IDLE_MARKER
+    try:
+        path.touch()
+        os.utime(path, (now.timestamp(), now.timestamp()))
+    except OSError:
+        pass
+
+
+def idle_nudge(root, work, thread, now):
+    """One reminder when IDLE_MINUTES pass with nothing shared while the session works.
+    Off until the session joined the thread (the join starts the clock)."""
+    if not is_yes(work["fields"].get("joined")) or is_no(work["fields"].get("progress")):
+        return None
+    age = marker_age_minutes(work_dir(root), now)
+    if age is None or age < IDLE_MINUTES:
+        return None
+    return (
+        f"Progress ({SKILL} skill): nothing from this session has reached the thread for "
+        f"about {int(age)} minutes while you keep working. People follow the work there: post "
+        f"a short comment now (create threads/{thread}/comments?key=<key>) with what you are "
+        "doing, what is done and what is next, in plain words. Then carry on."
+    )
 
 
 def commit_nudge(root, work, thread, now, state):
@@ -1363,7 +1415,8 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:
         payload = {}
-    if args.event == "post" and tool_event(payload) is None:
+    if args.event == "post" and tool_event(payload) is None and not idle_due(
+            payload.get("cwd") or os.getcwd(), now):
         return None  # most tool calls: decided without git or files
     root = repo_root(payload.get("cwd") or os.getcwd())
     if root is None:

@@ -191,7 +191,8 @@ is older than local joins: check live claim notes as
 `create threads/<threadId>/comments?key=<key>` with two or three plain sentences, what is
 done and what is next, and `&media=<mediaId>,…` for screenshots already on the thread. One
 comment per step of the work, not one per small commit. The session hooks remind you after a
-commit or a saved screenshot when nothing reached the thread yet, and stop you once before
+commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
+of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
 
