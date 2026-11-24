@@ -280,7 +280,7 @@
           "label": "Each change shows its own title and description",
           "actor": "bot",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "19-local-dev.json",
             "step": "each-change-has-its-own-title"
