@@ -20,7 +20,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,10 +30,60 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/admin/organizations/{org}/chat/decisions",
-        get(status).put(save).delete(remove),
+    Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/chat/decisions",
+            get(status).put(save).delete(remove),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/chat/decisions/cooldown",
+            put(save_cooldown),
+        )
+}
+
+/// Minutes the bot stays quiet in a channel after an unprompted post or reaction, when the
+/// organization sets nothing.
+pub(super) const DEFAULT_COOLDOWN_MINUTES: i32 = 30;
+const MAX_COOLDOWN_MINUTES: i32 = 1440;
+
+/// The organization's cooldown in minutes: its row, else the default. 0 is off.
+pub(super) async fn cooldown_minutes(pool: &sqlx::PgPool, org: Uuid) -> AppResult<i32> {
+    let stored: Option<i32> =
+        sqlx::query_scalar("SELECT cooldown_minutes FROM chat_ambient_settings WHERE org_id=$1")
+            .bind(org)
+            .fetch_optional(pool)
+            .await?;
+    Ok(stored.unwrap_or(DEFAULT_COOLDOWN_MINUTES))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveCooldown {
+    cooldown_minutes: i32,
+}
+
+async fn save_cooldown(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<SaveCooldown>,
+) -> AppResult<Json<Value>> {
+    authorize(&state, &user, org).await?;
+    if !(0..=MAX_COOLDOWN_MINUTES).contains(&input.cooldown_minutes) {
+        return Err(invalid(
+            "The cooldown must be from 0 to 1440 minutes. 0 turns it off.",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO chat_ambient_settings(org_id,cooldown_minutes,updated_by) VALUES($1,$2,$3) \
+         ON CONFLICT (org_id) DO UPDATE SET cooldown_minutes=$2,updated_by=$3,updated_at=now()",
     )
+    .bind(org)
+    .bind(input.cooldown_minutes)
+    .bind(user.user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({"cooldownMinutes": input.cooldown_minutes})))
 }
 
 /// A stored choice, as the table keeps it.
@@ -334,6 +384,8 @@ async fn status(
             "addressee": jev::DEFAULT_THRESHOLDS.addressee,
         },
         "providers": catalog(),
+        "cooldownMinutes": cooldown_minutes(&state.pool, org).await?,
+        "defaultCooldownMinutes": DEFAULT_COOLDOWN_MINUTES,
         "organization": organization.as_ref().map(view),
         "project": project.as_ref().map(view),
     })))

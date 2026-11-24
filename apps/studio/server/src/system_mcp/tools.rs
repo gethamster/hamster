@@ -512,6 +512,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid()}), &["threadId"]),
         ),
         (
+            "threads.participants.add",
+            object(
+                json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
+                &["threadId", "memberId", "operationId"],
+            ),
+        ),
+        (
             "threads.participants.remove",
             object(
                 json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
@@ -1893,7 +1900,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "threads.entry" | "threads.comment" => {
             &["by", "to", "about", "body", "data", "summary", "media"]
         }
-        "threads.participants.remove" => &["involved"],
+        "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" => &["reviewers"],
         // The raised branch's name is the member's own words.
