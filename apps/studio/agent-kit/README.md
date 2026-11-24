@@ -52,14 +52,21 @@ works, not only at close-out. They speak only when the work file names a thread 
   and that progress goes on the thread as the session goes: a short comment after each
   commit and each screenshot of a working state as media. The change is raised once, when
   the work is done.
-- **After each tool call** (`hooks.py post`; Claude Code's `PostToolUse` for `Bash`, `Write`
-  and MCP tools, Codex's `PostToolUse`):
+- **After a shell command or an instance write** (`hooks.py post`, from `PostToolUse` in both
+  clients with the matcher `^(Bash|mcp__.+__(create|update|message))$`; both clients name
+  their shell tool `Bash` and an MCP tool `mcp__<server>__<tool>`). The hook command first
+  reads its input in POSIX `sh` and starts Python only when it holds `git commit`,
+  `git push`, an image or video file name (`.png .jpg .jpeg .webp .gif .mp4 .webm .mov`) or
+  a thread write (`threads/`, `thread:`, `thread=`); anything else ends in about a
+  millisecond with no output. Measured on the same scripted session (two commits, one
+  screenshot): Claude Code went from 14 hook runs and 14 Python starts to 11 and 10, Codex
+  from 21 and 21 to 17 and 12, with the same reminders and posts.
   - a successful instance `create` that puts something on the thread (a join, a comment,
     media aimed at it, a document or a change) is recorded: `last-shared: <time>` in the
     work file, and `joined: yes` for a join. Nothing is said.
   - a `git commit` or `git push` asks for a short progress comment, once per commit, at most
     once every 10 minutes, and not while the session shared something in the last 10.
-  - a screenshot or recording saved in the last 5 minutes (named by a `Write`, a command or
+  - a screenshot or recording saved in the last 5 minutes (named by a command or
     its output) asks to share it as media, once per file and at most once every 10 minutes.
     `media: no` silences it.
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.

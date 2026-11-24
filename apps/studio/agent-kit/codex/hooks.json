@@ -17,10 +17,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": hamster-oss-kit; command -v python3 >/dev/null 2>&1 && python3 \"{{HOOKS_PY}}\" post --client codex || true",
+            "command": ": hamster-oss-kit; p=$(cat); case $p in *'git commit'*|*'git push'*|*.png*|*.jpg*|*.jpeg*|*.webp*|*.gif*|*.mp4*|*.webm*|*.mov*|*'threads/'*|*'thread:'*|*'thread='*) command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"{{HOOKS_PY}}\" post --client codex ;; esac; true",
             "timeout": 10
           }
-        ]
+        ],
+        "matcher": "^(Bash|mcp__.+__(create|update|message))$"
       }
     ],
     "Stop": [

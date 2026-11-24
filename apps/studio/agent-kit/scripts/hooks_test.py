@@ -5,6 +5,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -697,6 +698,77 @@ class ProgressTest(Base):
         self.assertIn("join it first", reason)
         self.work(joined="joined: yes\nprogress: no\n")
         self.assertIsNone(self.run_hook("stop", session="s2"))
+
+
+REPO = Path(__file__).resolve().parents[4]
+POST_MATCHER = "^(Bash|mcp__.+__(create|update|message))$"
+FAKE_HOOKS = "import sys\nopen(sys.argv[0] + '.log', 'a').write(sys.stdin.read().strip() + '\\n')\n"
+
+
+class PostHookCommandTest(unittest.TestCase):
+    """The after-tool hook runs only for shell commands and instance writes, and its shell
+    prefilter starts Python only for a commit, a push, media or a thread write."""
+
+    CONFIGS = {
+        "claude": REPO / "apps/studio/agent-kit/claude/plugin/hooks/hooks.json",
+        "codex": REPO / "apps/studio/agent-kit/codex/hooks.json",
+        "claude-project": REPO / ".claude/settings.json",
+        "codex-project": REPO / ".codex/hooks.json",
+    }
+    STARTS = [
+        {"tool_name": "Bash", "tool_input": {"command": "git commit -qm a"}},
+        {"tool_name": "Bash", "tool_input": {"command": "git push -u origin feature"}},
+        {"tool_name": "Bash", "tool_input": {"command": "agent-browser screenshot shots/a.png"}},
+        {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "demo.webm"}},
+        {"tool_name": "mcp__foundry__create",
+         "tool_input": {"path": "threads/t1/comments?key=c1", "body": "done"}},
+        {"tool_name": "mcp__foundry__create",
+         "tool_input": {"path": "media?key=m&type=image/png&size=1&sha256=a&target=thread:t1"}},
+    ]
+    QUIET = [
+        {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+        {"tool_name": "Bash", "tool_input": {"command": "cargo test"}, "tool_response": {"stdout": "ok"}},
+        {"tool_name": "mcp__foundry__create", "tool_input": {"path": "discovery?key=d1"}},
+    ]
+
+    def post_group(self, name):
+        return json.loads(self.CONFIGS[name].read_text())["hooks"]["PostToolUse"][0]
+
+    def test_matcher_is_shell_and_instance_writes_only(self):
+        for name in self.CONFIGS:
+            matcher = self.post_group(name)["matcher"]
+            self.assertEqual(matcher, POST_MATCHER, name)
+            pattern = re.compile(matcher)
+            for tool in ("Bash", "mcp__foundry__create", "mcp__hamster__update",
+                         "mcp__foundry__message"):
+                self.assertTrue(pattern.search(tool), (name, tool))
+            for tool in ("Write", "Edit", "Read", "mcp__foundry__read", "mcp__foundry__search",
+                         "BashOutput"):
+                self.assertFalse(pattern.search(tool), (name, tool))
+
+    def run_command(self, name, payload):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "apps/studio/agent-kit/scripts/hooks.py"
+            script.parent.mkdir(parents=True)
+            script.write_text(FAKE_HOOKS)
+            (root / "scripts").symlink_to(script.parent)
+            sh(root, "git", "init", "-q")
+            command = self.post_group(name)["hooks"][0]["command"]
+            command = command.replace("{{HOOKS_PY}}", str(script))
+            env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(root)}
+            done = subprocess.run(["/bin/sh", "-c", command], cwd=root, env=env, text=True,
+                                  input=json.dumps(payload), capture_output=True, timeout=10)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            log = Path(str(script) + ".log")
+            return json.loads(log.read_text()) if log.exists() else None
+
+    def test_prefilter_starts_python_only_when_the_call_can_matter(self):
+        for name in self.CONFIGS:
+            for payload in self.STARTS:
+                self.assertEqual(self.run_command(name, payload), payload, (name, payload))
+            for payload in self.QUIET:
+                self.assertIsNone(self.run_command(name, payload), (name, payload))
 
 
 class KitTest(Base):

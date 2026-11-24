@@ -17,10 +17,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client codex --project-hook || true",
+            "command": ": hamster-oss; p=$(cat); case $p in *'git commit'*|*'git push'*|*.png*|*.jpg*|*.jpeg*|*.webp*|*.gif*|*.mp4*|*.webm*|*.mov*|*'threads/'*|*'thread:'*|*'thread='*) root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && printf '%s\\n' \"$p\" | python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" post --client codex --project-hook ;; esac; true",
             "timeout": 10
           }
-        ]
+        ],
+        "matcher": "^(Bash|mcp__.+__(create|update|message))$"
       }
     ],
     "Stop": [

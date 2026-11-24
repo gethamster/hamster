@@ -350,7 +350,7 @@
         ],
         "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from this branch and installed for both, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
         "departs": "The founder stood in for Priya. The change was not raised here: this stack's Our Git needs sandboxes to store a repository credential; raising at close-out is unchanged and was used for this work's own change on Foundry.",
-        "note": "A first Claude Code run showed a join counting as shared progress and hiding the first commit's reminder; a join no longer counts. Claude Code shared its screenshot before the reminder fired, from the start context alone. Screenshots: light, dark and 390 px of both threads, on the Foundry thread of this work.",
+        "note": "A first Claude Code run showed a join counting as shared progress and hiding the first commit's reminder; a join no longer counts. Claude Code shared its screenshot before the reminder fired, from the start context alone. Screenshots: light, dark and 390 px of both threads, on the Foundry thread of this work. Rerun on 2026-11-24 after the hook was narrowed to shell commands and instance writes, with a shell check that starts Python only for a commit, a push, a media file name or a thread write: the same scripted task (two commits, one screenshot) on fresh threads went from 14 hook runs and 14 Python starts to 11 and 10 in Claude Code, and from 21 and 21 to 17 and 12 in Codex, with the same reminders (one after the first commit, one after the screenshot) and the same comments and image on each thread.",
         "recorded": {
           "at": "2026-11-24",
           "on": "test instance"
