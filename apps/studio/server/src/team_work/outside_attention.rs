@@ -82,9 +82,9 @@ pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
         return Some(action(
             viewer,
             Some(held.requested_by),
-            "Merge the base into your change",
+            "Resolve the conflicts in your change",
             "Change held",
-            json!({"kind":"change_held","message":"The change's base branch moved. Who raised it merges the base, pushes and raises it again."}),
+            json!({"kind":"change_held","message":"The change conflicts with its base branch. Who raised it merges the base, resolves the conflicts, pushes and raises it again."}),
         ));
     }
     if outside.changes.iter().any(|c| c.state == "approved") {

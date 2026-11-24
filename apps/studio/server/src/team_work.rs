@@ -644,9 +644,16 @@ async fn admit_external(
         // (`thread_conversation`): the newest entries; the conversation path pages back.
         {
             let mut conn = state.pool.acquire().await?;
-            status["conversation"] = json!(
-                crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?
+            // Told as the timeline tells it: one entry per change with its results, joins
+            // merged into the person's first action, long runs of system entries folded.
+            let results = crate::thread_conversation::quiet::results_by_change(
+                &status["sourceChanges"],
+                &status["knowledge"],
             );
+            status["conversation"] = json!(crate::thread_conversation::quiet::quieter(
+                crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?,
+                &results,
+            ));
             status["following"] =
                 crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id).await?;
         }

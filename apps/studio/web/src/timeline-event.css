@@ -42,3 +42,27 @@
 /* The delivery sandbox entry in the artifacts list: its plain summary in primary ink. */
 .sandbox-summary { margin: 0; color: var(--text-primary); }
 .sandbox-repositories { display: grid; gap: var(--space-1); margin: var(--space-2) 0; padding: 0; list-style: none; }
+/* Two levels: system activity (raised, merged, dropped, joined, published, people added or
+   removed) reads as a small muted line, so people's words and decisions stay first. */
+.timeline-event[data-level="system"] {
+  gap: var(--space-2);
+  margin: var(--space-1) 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.timeline-event[data-level="system"] .timeline-event-icon { margin-top: 3px; }
+.timeline-event[data-level="system"] .timeline-event-body { gap: var(--space-1); }
+.timeline-event[data-level="system"] .timeline-event-line a,
+.timeline-event[data-level="system"] .timeline-event-link { color: var(--text-secondary); }
+.timeline-event-status { white-space: nowrap; }
+/* A folded run of system lines: one summary line that opens to show them all. */
+.timeline-fold > summary { cursor: pointer; list-style: none; }
+.timeline-fold > summary::-webkit-details-marker { display: none; }
+.timeline-fold > summary:is(:hover, :focus-visible) { color: var(--text-secondary); }
+.timeline-fold-chevron { transition: transform 120ms ease; }
+.timeline-fold[open] .timeline-fold-chevron { transform: rotate(90deg); }
+.timeline-fold-lines { padding-inline-start: calc(14px + var(--space-2)); }
+.timeline-event[data-level="system"] .evidence-disclosure { font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.timeline-event[data-level="system"] .evidence-disclosure summary { padding: var(--space-0_5) var(--space-2); }
+.timeline-event[data-level="system"] .evidence-disclosure > div { padding: var(--space-2) var(--space-2) 0; }

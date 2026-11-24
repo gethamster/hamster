@@ -1,6 +1,6 @@
 //! A member raises a branch they pushed to Our Git as a change on a thread that has no
-//! delivery sandbox, and Studio reviews, holds, rejects and merges it without ever writing
-//! to or deleting that branch.
+//! delivery sandbox, and Studio reviews, merges it past a base that moved, holds it on a
+//! conflict, rejects and merges it without ever writing to or deleting that branch.
 use super::integration_tests::{commit, git, http_fixture};
 use super::*;
 use crate::source::{
@@ -11,7 +11,7 @@ use crate::source::{
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
-async fn postgres_a_raised_branch_is_reviewed_held_and_merged_but_never_written()
+async fn postgres_a_raised_branch_merges_past_a_moved_base_and_is_held_only_on_conflict()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("changes_raised_branch", exercise).await
 }
@@ -149,8 +149,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ("pending", second.as_str(), None)
     );
 
-    // The base moves before the approved change merges: it is held with the member's next
-    // step, and neither the merge worker nor the thread pass writes to the branch.
+    // The base moves with an unrelated commit before the approved change merges: the approved
+    // head merges into the base as it is now, and nobody writes to the branch.
     approve_as(
         &state,
         actor,
@@ -166,18 +166,67 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     std::fs::write(repo.join("base.txt"), "base moved")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "--quiet", "-m", "base moved"])?;
+    let moved = git(&repo, &["rev-parse", "HEAD"])?;
     git(&repo, &["checkout", "-q", "scratch"])?;
-    crate::source::merge::reconcile(&state).await?;
     reconcile::pass(&state).await?;
-    let held = submission(&state, org, project, id, true).await?;
-    assert_eq!(held.state, "held");
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    let merged: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(merged, "merged");
     assert_eq!(
-        held.blockers,
-        ["Merge the base branch into max/raise-me, push, and raise it again."]
+        git(&repo, &["rev-parse", "main^1", "main^2"])?,
+        format!("{moved}\n{second}"),
+        "the merge commit joins the moved base and the approved head"
+    );
+    assert_eq!(
+        git(&repo, &["show", "main:base.txt"])?,
+        "base moved",
+        "the base's own commit is kept"
     );
     assert_eq!(
         git(&repo, &["rev-parse", branch])?,
         second,
+        "Studio never writes to the branch"
+    );
+
+    // The member goes on, and the base changes the same file: the change is held, its blocker
+    // names the conflicting file, approving it records the hold, and the branch is untouched.
+    git(&repo, &["checkout", "-q", branch])?;
+    let third = commit(&repo, "third change")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    commit(&repo, "main edit")?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let conflicting = raise_as(&state, actor, org, project, raise("r3", branch, &third)).await?;
+    assert_ne!(conflicting, id);
+    let held = submission(&state, org, project, conflicting, true).await?;
+    assert_eq!(held.state, "held");
+    assert_eq!(
+        held.blockers,
+        [
+            "max/raise-me conflicts with main in file with spaces.txt. Merge main into max/raise-me, resolve the conflicts, push, and raise it again."
+        ]
+    );
+    let refusal = approve_as(
+        &state,
+        actor,
+        org,
+        project,
+        conflicting,
+        Approval {
+            head_sha: third.clone(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refusal, Err(AppError::ConflictWithRecovery { .. })),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", branch])?,
+        third,
         "Studio never writes to the branch"
     );
 
@@ -187,27 +236,31 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         actor,
         org,
         project,
-        &format!("submission:{id}"),
+        &format!("submission:{conflicting}"),
         RejectInput {
             operation_id: Uuid::new_v4(),
-            head_sha: second.clone(),
+            head_sha: third.clone(),
         },
     )
     .await?;
     assert_eq!(rejected.state, "rejected");
     assert_eq!(
         git(&repo, &["rev-parse", branch])?,
-        second,
+        third,
         "rejection keeps the branch"
     );
 
-    // The member merges the base and raises it again: a new change, which merges into main.
+    // The member merges the base, resolves the conflict and raises it again: a new change,
+    // which merges into main.
     git(&repo, &["checkout", "-q", branch])?;
-    git(&repo, &["merge", "--quiet", "--no-edit", "main"])?;
-    let third = git(&repo, &["rev-parse", "HEAD"])?;
+    let _ = git(&repo, &["merge", "--quiet", "--no-edit", "main"]);
+    std::fs::write(repo.join("file with spaces.txt"), "resolved")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "--quiet", "--no-edit"])?;
+    let resolved = git(&repo, &["rev-parse", "HEAD"])?;
     git(&repo, &["checkout", "-q", "scratch"])?;
-    let again = raise_as(&state, actor, org, project, raise("r3", branch, &third)).await?;
-    assert_ne!(again, id);
+    let again = raise_as(&state, actor, org, project, raise("r4", branch, &resolved)).await?;
+    assert_ne!(again, conflicting);
     approve_as(
         &state,
         actor,
@@ -215,7 +268,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         project,
         again,
         Approval {
-            head_sha: third.clone(),
+            head_sha: resolved.clone(),
         },
     )
     .await?;
@@ -226,12 +279,99 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(merged, "merged");
-    git(&repo, &["merge-base", "--is-ancestor", &third, "main"])?;
+    git(&repo, &["merge-base", "--is-ancestor", &resolved, "main"])?;
     assert_eq!(
         git(&repo, &["rev-parse", branch])?,
-        third,
+        resolved,
         "merging keeps the branch"
     );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_review_loads_after_its_base_moves_and_says_whether_it_merges()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_review_moved_base", review_moved_base).await
+}
+
+/// A change's review reads after main moves under it, with its diff, and says whether its head
+/// still merges with main as it is now, or which files conflict.
+async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    let write = |path: &str, text: &str| -> anyhow::Result<String> {
+        std::fs::write(repo.join(path), text)?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "--quiet", "-m", text])?;
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let branch = "max/review-me";
+    git(&repo, &["checkout", "-q", "-b", branch])?;
+    let head = write("totals.txt", "branch totals")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let id = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v4(),
+            thread_id: thread,
+            repository_id: repository,
+            branch: branch.into(),
+            head_sha: head.clone(),
+            title: None,
+        },
+    )
+    .await?;
+    let merge = |change: &Change| change.merge.clone().map(|m| (m.clean, m.conflicts));
+
+    // Main moves with a file the branch does not touch: the review loads, with its diff,
+    // and says the head merges cleanly.
+    let moved = write("unrelated.txt", "unrelated")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let review = submission(&state, org, project, id, true).await?;
+    assert!(
+        review
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&review), Some((true, Vec::new())));
+    assert_eq!(
+        review.merge.as_ref().map(|m| m.base_sha.as_str()),
+        Some(moved.as_str())
+    );
+
+    // Main changes the same file: the review still loads and names the conflicting file.
+    git(&repo, &["checkout", "-q", "main"])?;
+    write("totals.txt", "main totals")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let review = submission(&state, org, project, id, true).await?;
+    assert!(
+        review
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&review), Some((false, vec!["totals.txt".to_owned()])));
     server.abort();
     Ok(())
 }
@@ -365,9 +505,10 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await;
     assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
 
-    // Main moves: a branch raised behind it is held and keeps its counts and name at raise.
+    // Main changes the file step 4 adds: a branch raised behind it that conflicts is held and
+    // keeps its counts and name at raise.
     git(&repo, &["checkout", "-q", "main"])?;
-    std::fs::write(repo.join("base.txt"), "base moved")?;
+    std::fs::write(repo.join("max-step-4.txt"), "base moved")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "--quiet", "-m", "base moved"])?;
     let four = step("max/step-4", "max/step-3", &["feat: evidence"])?;
@@ -416,7 +557,9 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(change.files.as_ref().map(Vec::len), Some(4));
         assert_eq!(
             change.blockers,
-            ["Merge the base branch into max/step-4, push, and raise it again."]
+            [
+                "max/step-4 conflicts with main in max-step-4.txt. Merge main into max/step-4, resolve the conflicts, push, and raise it again."
+            ]
         );
     }
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), before);

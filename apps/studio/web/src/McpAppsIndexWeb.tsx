@@ -50,7 +50,9 @@ import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
-import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type TimelineEvent } from "./thread-timeline.mjs";
+import { foldedNodes } from "./TimelineFold";
+import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
@@ -122,15 +124,17 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     const thread = data as ThreadDetail;
     // People's words read as bubbles: thread messages and teammate messages that name the thread,
     // by time, the viewer's own on the right.
-    const messages = [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
-      .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? ""));
-    const placed = timelinePlacements(messages, timelineEvents(thread));
+    // A person's local-session join rides on their first action; long runs of system lines fold.
+    const joined = mergeJoins(timelineEvents(thread), [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
+      .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? "")));
+    const messages = joined.messages;
+    const placed = timelinePlacements(messages, joined.events);
     const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
-    const at = (index: number) => inTimeOrder([
+    const at = (index: number) => foldedNodes(inTimeOrder<{ at?: string | null; node: ReactNode; event?: TimelineEvent }>([
       ...placed.filter(entry => entry.index === index)
-        .map(entry => ({ at: entry.event.at, node: <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} /> })),
+        .map(entry => ({ at: entry.event.at, event: entry.event, node: <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} /> })),
       ...media.filter(entry => entry.index === index).map(entry => ({ at: entry.at, node: <MediaCard key={entry.card.key} card={drawn(entry.card)} /> })),
-    ]).map(entry => entry.node);
+    ]));
     const own = (message: (typeof messages)[number]) => {
       const card = messageMediaCard(message, thread.media);
       return card ? <MediaCard card={drawn(card)} bare /> : undefined;
@@ -138,9 +142,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     return <>
       {messages.map((message, index) => <div key={message.id}>
         {at(index)}
-        <MessageBubble author={message.author} attachments={own(message)}
+        <MessageBubble id={"exchange" in message ? message.id : undefined} author={message.author} attachments={own(message)}
+          about={"about" in message && message.about ? <AboutPill about={message.about} /> : undefined}
           outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}
-          metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{message.text}</MessageBubble>
+          metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{"exchange" in message ? <ClampedText>{message.text}</ClampedText> : message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
       <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />

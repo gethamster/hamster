@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
+import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
-import { eventTime, type TimelineEvent } from "./thread-timeline.mjs";
+import { eventTime, timeSpan, type TimelineEvent } from "./thread-timeline.mjs";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import "./timeline-event.css";
 
@@ -22,19 +22,25 @@ const ENTRY_ICONS: Record<string, typeof Box> = {
  */
 export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
   const entry = "entry" in event ? event.entry : undefined;
-  const Icon = event.kind === "change" ? (event.key.endsWith(":merged") ? GitMerge : GitPullRequest) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
+  const Icon = event.kind === "change" ? changeIcon(event.state) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
+  // System activity reads as a small muted line; people's words, proposals and outcomes full size.
+  const system = "system" in event && event.system;
   return (
-    <div className="timeline-event" data-kind={event.kind} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
-      <Icon size={16} aria-hidden="true" className="timeline-event-icon" />
+    <div className="timeline-event" data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
+      <Icon size={system ? 14 : 16} aria-hidden="true" className="timeline-event-icon" />
       <div className="timeline-event-body">
         <p className="timeline-event-line">
           <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
           {event.kind === "change" && <> · {event.href ? <a href={event.href}>{event.change}</a> : <span>{event.change}</span>}</>}
+          {event.kind === "change" && event.status && <> · <span className="timeline-event-status">{event.status}</span></>}
           {event.kind === "knowledge" && <> · {event.artifactId
             ? <button type="button" className="timeline-event-link" onClick={() => onOpenArtifact(event.artifactId!)}>{event.change}</button>
             : event.href ? <a href={event.href}>{event.change}</a> : <span>{event.change}</span>}</>}
-          {event.at && <time className="timeline-event-time" dateTime={event.at}>{eventTime(event.at)}</time>}
+          {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
+        {/* A join merged into this, their first action on the thread. */}
+        {"joined" in event && event.joined && !("join" in event && event.join) && <p className="timeline-event-detail">{event.joined}</p>}
+        {event.kind === "change" && event.results.length > 0 && <ChangeResults results={event.results} onOpenArtifact={onOpenArtifact} />}
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className="timeline-event-detail" title={event.title}>{event.detail}</p>}
         {(event.kind === "knowledge" || event.kind === "conversation") && event.detail && <p className="timeline-event-detail">{event.detail}</p>}
         {/* A comment's, review note's or decision reason's own words. */}
@@ -47,6 +53,29 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
       </div>
     </div>
   );
+}
+
+const changeIcon = (state: string | null) => state === "merged" ? GitMerge : state === "rejected" ? GitPullRequestClosed : GitPullRequest;
+
+/** When it happened: a change spans from when it was raised to its latest event ("7:09 → 7:12 AM"). */
+function EventTime({ at, since }: { at: string; since: string | null }) {
+  return <time className="timeline-event-time" dateTime={at}>{since ? timeSpan(since, at) : eventTime(at)}</time>;
+}
+
+type ChangeEvent = Extract<TimelineEvent, { kind: "change" }>;
+
+/** The result notes about a change, on its line: "1 result", opened to list them. */
+function ChangeResults({ results, onOpenArtifact }: { results: ChangeEvent["results"]; onOpenArtifact: (id: string) => void }) {
+  return <EvidenceDisclosure label={results.length === 1 ? "1 result" : `${results.length} results`}>
+    <ul className="timeline-event-list" aria-label="Results">
+      {results.map(result => <li key={result.key}>
+        {result.artifactId
+          ? <button type="button" className="timeline-event-link" onClick={() => onOpenArtifact(result.artifactId!)}>{result.title}</button>
+          : result.href ? <a href={result.href}>{result.title}</a> : result.title}
+        {" "}<time className="timeline-event-time" dateTime={result.at}>{eventTime(result.at)}</time>
+      </li>)}
+    </ul>
+  </EvidenceDisclosure>;
 }
 
 type QuestionEvent = Extract<TimelineEvent, { kind: "question" }>;
