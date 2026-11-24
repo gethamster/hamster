@@ -17,7 +17,7 @@ import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
-import { authorizeInPopup, closeAuthorizationWindow } from './authorization-window.mjs';
+import { openAuthorizationWindow } from './authorization-window.mjs';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
@@ -45,6 +45,7 @@ export function Providers() {
   const [saving,setSaving] = useState(false);
   const [copied,setCopied] = useState(false);
   const [code,setCode] = useState('');
+  const signInWindow = useRef<Window|null>(null);
   const operation = useRef(crypto.randomUUID());
   const mounted = useRef(true);
   const busyRef = useRef(false);
@@ -67,15 +68,15 @@ export function Providers() {
       try {
         const result=await providerSignInStatus(attemptId!,controller.signal);
         if(controller.signal.aborted)return;
-        if(result.status==='connected') {closeAuthorizationWindow();setSignIn(undefined);close();await reload();return;}
-        if(result.status==='cancelled') {closeAuthorizationWindow();setSignIn(undefined);return;}
+        if(result.status==='connected') {signInWindow.current?.close();setSignIn(undefined);close();await reload();return;}
+        if(result.status==='cancelled') {signInWindow.current?.close();setSignIn(undefined);return;}
         setSaving(result.status==='saving');
         if(result.status==='error')throw new Error(result.message||'Sign-in didn’t finish. Try again.');
         timer=setTimeout(()=>void poll(),1000);
-      }catch(failure){if(!controller.signal.aborted){setSignIn(undefined);closeAuthorizationWindow();setError(userMessage(failure));}}
+      }catch(failure){if(!controller.signal.aborted){setSignIn(undefined);signInWindow.current?.close();setError(userMessage(failure));}}
     }
     void poll();
-    return()=>{setSaving(false);setCopied(false);controller.abort();clearTimeout(timer);closeAuthorizationWindow();void cancelProviderSignIn(attemptId).catch(()=>{});};
+    return()=>{setSaving(false);setCopied(false);controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(attemptId).catch(()=>{});};
   },[attemptId]);
   async function refresh(signal?: AbortSignal) {
     const generation=++loadGeneration.current;
@@ -117,22 +118,16 @@ export function Providers() {
   const selectedMethod=provider?.methods.find(item=>item.id===method);
   const matches=data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()))??[];
   const signingIn=!!signIn;
-  function beginSignIn(){
-    const flow = authorizeInPopup(
-      (async () => {
-        if (busyRef.current) return null;
-        busyRef.current = true; setBusy(true); setError('');
-        try {
-          const attempt = await startProviderSignIn(provider!, method, scope, name, operation.current, existing);
-          setCode(''); setSignIn(attempt);
-          return attempt.authorizationUrl;
-        } finally {
-          busyRef.current = false; if (mounted.current) setBusy(false);
-        }
-      })(),
-      () => { void reload(); },
-    );
-    void flow.catch(failure => { if (mounted.current) setError(userMessage(failure)); });
+  async function beginSignIn(){
+    // A blocked popup keeps this page, which takes the code back; "Open sign-in" opens the link.
+    const popup=openAuthorizationWindow();
+    signInWindow.current=popup;
+    await act(async()=>{try{
+      const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);
+      if(popup)popup.location.href=attempt.authorizationUrl;
+      setCode('');
+      setSignIn(attempt);
+    }catch(failure){popup?.close();throw failure;}});
   }
   async function submitCode(){
     if(!signIn)return;
@@ -142,7 +137,7 @@ export function Providers() {
       if(result.status==='retry'){setSignIn(current=>current&&{...current,authorizationUrl:result.authorizationUrl});setError(result.message);}
     });
   }
-  async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);closeAuthorizationWindow();setSignIn(undefined);}
+  async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);signInWindow.current?.close();setSignIn(undefined);}
   return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
     <PanelContentHeader title={provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
