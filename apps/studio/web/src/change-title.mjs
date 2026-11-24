@@ -74,6 +74,21 @@ export function releaseTitle(change) {
   return { title, thread: thread && thread !== String(change?.title ?? '').trim() ? thread : null };
 }
 
+/** Markdown read as one line of plain text, for a list row: no emphasis marks, code ticks or link targets. */
+export function plainText(markdown) {
+  return String(markdown ?? '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~]+/g, '')
+    .replace(/^\s*(#+|[-+>]|\d+\.)\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Markdown as plain text that keeps its lines, for a quiet description under a row or a timeline line. */
+export function plainLines(markdown) {
+  return String(markdown ?? '').split('\n').map(plainText).filter(Boolean).join('\n');
+}
+
 /** The change's secondary line: its repository, then where it came from. */
 export function changeMeta(change) {
   return [repositoryLabel(change.repository), changeOrigin(change).words].filter(Boolean).join(' · ');

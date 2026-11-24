@@ -8,6 +8,7 @@ import { paragraphs } from "./sandbox-summary.mjs";
 import { eventTime, timeSpan, type TimelineEvent } from "./thread-timeline.mjs";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import { ClampedText } from "./components/MessageAbout";
+import { plainLines } from "./change-title.mjs";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 
@@ -44,8 +45,8 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
         {/* A join merged into this, their first action on the thread. */}
         {"joined" in event && event.joined && !("join" in event && event.join) && <p className={DETAIL}>{event.joined}</p>}
         {/* The change's own description, one line until opened. */}
-        {event.kind === "change" && event.description && <div className={cn("change-description", DETAIL)}>
-          <ClampedText lines={1}><MarkdownView compact frontmatter={false} content={event.description} /></ClampedText>
+        {event.kind === "change" && event.description && <div className={cn("change-description whitespace-pre-line", DETAIL)}>
+          <ClampedText lines={1}>{plainLines(event.description)}</ClampedText>
         </div>}
         {event.kind === "change" && event.results.length > 0 && <ChangeResults results={event.results} onOpenArtifact={onOpenArtifact} />}
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className={DETAIL} title={event.title}>{event.detail}</p>}

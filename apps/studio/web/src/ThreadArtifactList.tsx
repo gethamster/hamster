@@ -11,6 +11,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { StatusPill } from "./components/StatusPill";
 import { WorkGroup } from "./components/WorkGroup";
 import { displayTitle } from "./display-title.mjs";
+import { plainLines } from "./change-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
 import type { KnowledgeKind } from "./knowledge-kind.mjs";
@@ -88,8 +89,8 @@ function ChangeRow({ change }: { change: ChangeArtifact }) {
     icon={<GitPullRequest size={18} aria-hidden="true" />}
     title={change.title}
     meta={change.meta}
-    children={change.description ? <div className="change-description text-xs text-muted-foreground">
-      <ClampedText lines={1}><MarkdownView compact frontmatter={false} content={change.description} /></ClampedText>
+    children={change.description ? <div className="change-description text-xs whitespace-pre-line text-muted-foreground">
+      <ClampedText lines={1}>{plainLines(change.description)}</ClampedText>
     </div> : undefined}
     actions={<>
       <StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>

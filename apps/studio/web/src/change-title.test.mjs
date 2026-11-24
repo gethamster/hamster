@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changeDescription, releaseTitle } from './change-title.mjs';
+import { changeDescription, plainLines, plainText, releaseTitle } from './change-title.mjs';
 import { threadChanges } from './thread-artifacts.mjs';
 import { timelineEvents } from './thread-timeline.mjs';
 
@@ -28,4 +28,13 @@ test('a change shows its own description on the thread and its timeline, or none
   const lines = timelineEvents(thread).filter(event => event.kind === 'change');
   assert.deepEqual(lines.map(line => [line.change, line.description]),
     [['Show the change title', 'Titles in Releases.'], ['Describe each change', null]]);
+});
+
+test('a list row reads a description as one line of plain text', () => {
+  assert.equal(plainText('Adds **Save for later** and `count()`.\n\n- See [the cart](https://x.test/cart)'),
+    'Adds Save for later and count(). See the cart');
+});
+
+test('a description under a row keeps its lines as plain text', () => {
+  assert.equal(plainLines('Adds **Save for later**.\n\nChecked with `npm test`.'), 'Adds Save for later.\nChecked with npm test.');
 });

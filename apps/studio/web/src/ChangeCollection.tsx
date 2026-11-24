@@ -12,7 +12,7 @@ import { EmptyList } from './components/EmptyList';
 import { useListLayout } from './components/useListLayout';
 import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
-import { releaseTitle } from './change-title.mjs';
+import { plainText, releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
 
 const stages: { title: string; states: ReleaseChange['state'][] }[] = [
@@ -59,7 +59,7 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
         <TableBody>{matches.map(change => { const named = releaseTitle(change); return <TableRow key={change.id} onClick={() => open(change)}>
           <TableCell><Button variant="ghost" className="release-table-title" onClick={event => { event.stopPropagation(); open(change); }}>{icon(change)}<span>{named.title}</span></Button>
             <div className="release-table-meta" title={change.repository}>{[named.thread && `on ${named.thread}`, repositoryLabel(change.repository)].filter(Boolean).join(' · ')}</div>
-            {change.description && <div className="release-table-meta change-description line-clamp-1 whitespace-normal" title={change.description}>{change.description}</div>}</TableCell>
+            {change.description && <div className="change-description mt-1 line-clamp-1 max-w-60 pl-6 sm:max-w-xl text-xs whitespace-normal text-muted-foreground" title={plainText(change.description)}>{plainText(change.description)}</div>}</TableCell>
           <TableCell>{status(change)}</TableCell><TableCell><span className="release-branch" title={`${change.branch} → ${change.baseBranch}`}>{change.branch} → {change.baseBranch}</span><code className="release-table-meta" title={change.headSha}>{change.headSha.slice(0, 7)}</code></TableCell>
           <TableCell>{change.author || '—'}</TableCell>
         </TableRow>; })}</TableBody></Table>}
