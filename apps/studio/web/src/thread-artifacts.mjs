@@ -85,7 +85,7 @@ function knowledge(thread) {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,
         title: titleOf(proposal.file?.content, proposal.file?.path), path: proposal.file?.path ?? null,
         type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], tone: STANDING_TONES[standing] ?? null, artifactId: null,
-        href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null,
+        href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId })}` : null,
         proposal: standing === 'proposed' ? proposal : null,
       };
     }),

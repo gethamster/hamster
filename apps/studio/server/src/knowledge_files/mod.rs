@@ -1067,7 +1067,7 @@ fn publication_receipt(
         "revision":revision,
         "manifest":manifest,
         "studioUrl":crate::system_mcp::links::knowledge_page(origin, project),
-        "changed":changed_links(origin, project, revision, base, files),
+        "changed":changed_links(origin, project, base, files),
     })
 }
 
@@ -1076,21 +1076,14 @@ fn publication_receipt(
 fn changed_links(
     origin: &str,
     project: Uuid,
-    revision: Uuid,
     base: &[(Uuid, String, String, ObjectRef)],
     files: &[File],
 ) -> Vec<Value> {
-    let revision = revision.to_string();
     files
         .iter()
         .filter(|file| !base.iter().any(|b| b.0 == file.id && b.2 == file.content))
         .map(|file| {
-            let url = crate::system_mcp::links::document(
-                origin,
-                project,
-                &file.id.to_string(),
-                Some(&revision),
-            );
+            let url = crate::system_mcp::links::document(origin, project, &file.id.to_string());
             json!({"id":file.id,"path":file.path,"studioUrl":url})
         })
         .collect()

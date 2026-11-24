@@ -629,8 +629,7 @@ pub(super) async fn observe<K: Observed>(
                 data["studioUrl"] = json!(links::document(
                     &origin,
                     grant.project_id,
-                    &resource.to_string(),
-                    status["revision"].as_str(),
+                    &resource.to_string()
                 ));
             }
             finish_summary(&mut data);

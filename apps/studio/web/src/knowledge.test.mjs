@@ -8,9 +8,18 @@ const doc = "7b1d2f3e-1111-4222-8333-944455566677";
 test("routes round-trip and reject non-UUID identifiers", () => {
   const hash = knowledgeHash({ project, doc });
   assert.ok(isKnowledgeHash(`#${hash}`));
-  assert.deepEqual(knowledgeRoute(`#${hash}`), { project, doc, revision: null });
-  assert.deepEqual(knowledgeRoute("#knowledge&project=../x&doc=1"), { project: null, doc: null, revision: null });
+  assert.deepEqual(knowledgeRoute(`#${hash}`), { project, doc, version: null, pinned: false });
+  assert.deepEqual(knowledgeRoute("#knowledge&project=../x&doc=1"), { project: null, doc: null, version: null, pinned: false });
   assert.equal(isKnowledgeHash("#thread=abc"), false);
+});
+
+test("a pinned revision opens the current version; only a version link names one", () => {
+  // The decision.requested link Edwin opened on 24 Nov 2026.
+  const old = "#knowledge&project=6347876f-a50f-4660-8610-786d3694b582&doc=cbf9e11e-1f1f-405e-9d7e-15d8221d7caf&revision=5da60d5a-ab5a-4d4e-80a8-b80caa2d9cc2";
+  assert.deepEqual(knowledgeRoute(old), { project: "6347876f-a50f-4660-8610-786d3694b582", doc: "cbf9e11e-1f1f-405e-9d7e-15d8221d7caf", version: null, pinned: true });
+  const version = knowledgeHash({ project, doc, version: doc });
+  assert.equal(new URLSearchParams(version).has("revision"), false);
+  assert.deepEqual(knowledgeRoute(`#${version}`), { project, doc, version: doc, pinned: false });
 });
 
 test("standing labels distinguish guidance from proposals and history", () => {

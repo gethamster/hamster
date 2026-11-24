@@ -598,7 +598,7 @@ async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate)
 fn link(cite: &Candidate, origin: &str, project: Uuid) -> String {
     use crate::system_mcp::links;
     match cite.source {
-        Source::Knowledge => links::document(origin, project, &cite.id, None),
+        Source::Knowledge => links::document(origin, project, &cite.id),
         Source::Thread => links::thread(origin, &cite.id),
         Source::Signals => links::signals_issue(origin, project, &cite.id),
     }

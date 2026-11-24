@@ -1,8 +1,8 @@
 export type Standing = "accepted" | "proposed" | "historical" | "reference";
-export type KnowledgeRoute = { project: string | null; doc: string | null; revision: string | null };
+export type KnowledgeRoute = { project: string | null; doc: string | null; version: string | null; pinned: boolean };
 export function isKnowledgeHash(hash: string): boolean;
 export function knowledgeRoute(hash: string): KnowledgeRoute;
-export function knowledgeHash(route?: { project?: string | null; doc?: string | null; revision?: string | null; filters?: KnowledgeFilters }): string;
+export function knowledgeHash(route?: { project?: string | null; doc?: string | null; version?: string | null; filters?: KnowledgeFilters }): string;
 export function standingLabel(standing: Standing | string): string;
 export const STANDING_GROUPS: [Standing, string][];
 export const FROM_A_CARD: string;

@@ -69,7 +69,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   current.current = { active, route };
   useEffect(() => () => { current.current = { ...current.current, active: false }; }, []);
   useEffect(() => { const timer = setTimeout(() => setSearch(filters.query.trim()), 250); return () => clearTimeout(timer); }, [filters.query]);
-  useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc, route.revision]);
+  useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc]);
   useEffect(() => {
     if (!active) return;
     const onHash = () => {
@@ -110,11 +110,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     queryFn: ({ signal, pageParam }) => request<KnowledgePageResult>(knowledgeListPath(route.project!, { ...filters, query: search }, pageParam), { signal }),
     getNextPageParam: (page): PageCursor | undefined => page.nextOffset === null ? undefined : { offset: page.nextOffset, revision: page.revision },
   });
-  const documentOptions = (id: string, revision?: string | null) => ({
-    queryKey: [...scope, "document", id, revision || "current"],
-    queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}${revision ? `?revision=${revision}` : ""}`, { signal }),
+  // A document always opens on its current version; old versions are read in its version history.
+  const documentOptions = (id: string) => ({
+    queryKey: [...scope, "document", id, "current"],
+    queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}`, { signal }),
   });
-  const document = useQuery({ ...documentOptions(route.doc || "", route.revision), enabled: active && allowed && !!route.doc });
+  const document = useQuery({ ...documentOptions(route.doc || ""), enabled: active && allowed && !!route.doc });
   const documentOutcome = document.error ? failedReadOutcome(document.error, { shown: !!document.data, started: false }) : "silent";
   const listOutcome = list.error ? failedReadOutcome(list.error, { shown: !!list.data, started: false }) : "silent";
   const documentFailed = documentOutcome === "refused" || documentOutcome === "in-place";
@@ -135,15 +136,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
     window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
   }
-  const show = (doc: string, revision?: string) => {
+  const show = (doc: string) => {
     if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return false;
-    setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, revision, filters });
+    setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, filters });
     return true;
   };
-  const open = (doc: string, revision?: string) => {
-    if (!show(doc, revision)) return;
+  const open = (doc: string) => {
+    if (!show(doc)) return;
     // Opening is the person's read: a stale cached document shows at once while this refetch runs.
-    const options = documentOptions(doc, revision);
+    const options = documentOptions(doc);
     void client.fetchQuery(options).catch(failure => {
       const outcome = failedReadOutcome(failure, { shown: client.getQueryData(options.queryKey) !== undefined, started: true });
       if (outcome === "toast") toast.error(userMessage(failure, "The document is unavailable. Refresh the page."), { id: "knowledge:document" });
@@ -208,7 +209,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={480}>
       {creating && allowed && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { void refresh(); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}`} version={route.version} pinned={route.pinned} projectId={route.project} view={view} onClose={close}
           onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
           rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
         : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>

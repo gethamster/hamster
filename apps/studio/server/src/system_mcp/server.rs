@@ -1060,8 +1060,7 @@ impl SystemMcp {
         receipt["studioUrl"] = serde_json::json!(links::document(
             self.state.config.origin(),
             project,
-            &file_id.to_string(),
-            None,
+            &file_id.to_string()
         ));
         Ok(receipt)
     }
