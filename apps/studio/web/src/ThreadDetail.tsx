@@ -578,7 +578,7 @@ export function Detail({
               {inbox}
               {conversation.handoff && (conversation.object?.kind !== "artifact"
                 ? <p className="thread-handoff">{conversation.handoff}</p>
-                : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} content={conversation.handoff} />
+                : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} omitTitle={conversation.title} content={conversation.handoff} />
               )}
               {displayedConversation.messages.map(
                 (m, index) => {
