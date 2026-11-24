@@ -232,7 +232,7 @@
           }
         },
         {
-          "id": "D41",
+          "id": "D43",
           "label": "Your coding agent joins its thread first",
           "actor": "bot",
           "built": true,
@@ -243,7 +243,7 @@
           }
         },
         {
-          "id": "D42",
+          "id": "D44",
           "label": "Your coding agent shares progress as it goes",
           "actor": "bot",
           "built": true,
