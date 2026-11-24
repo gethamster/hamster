@@ -335,6 +335,19 @@ async fn document(
         json!({"id":id,"revision":revision}),
     )
     .await?;
+    // A pending version of this document (`supabuild.revises`): it shows here, with its diff,
+    // and is accepted or rejected from here.
+    let pending = found["links"]["backlinks"].as_array().and_then(|links| {
+        links
+            .iter()
+            .find(|link| link["rel"] == okf::REVISES && link["document"]["standing"] == "proposed")
+    });
+    if let Some(id) = pending.and_then(|link| link["document"]["id"].as_str()) {
+        // One the viewer may not read is left out, not an error for the whole page.
+        if let Ok(read) = run(&state, &user, project, "knowledge.get", json!({"id":id})).await {
+            found["pending"] = json!({"id":id,"revision":read["revision"],"content":read["document"]["content"],"rationale":read["document"]["rationale"]});
+        }
+    }
     let org = authority(&state, &user, project).await?;
     found["history"] = versions(&state, project, id, &Storage::configured()?).await?;
     // The history holds every version only while the project has no more publications than

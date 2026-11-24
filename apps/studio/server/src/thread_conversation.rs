@@ -772,7 +772,11 @@ pub fn summary(entry: &Value) -> String {
                 .as_str()
                 .map(|who| format!(", answering {who}"))
                 .unwrap_or_default();
-            format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+            if data["pending"] == true {
+                format!("{by} proposed changes to{title}{asked}")
+            } else {
+                format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+            }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
         "proposal" => {

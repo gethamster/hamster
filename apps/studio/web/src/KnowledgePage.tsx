@@ -155,17 +155,18 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     const outcome = failedReadOutcome(failure, { shown: true, started: true });
     if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
   });
-  async function decide(action: "accept" | "reject" | "retire") {
+  /** `file` decides a pending version of the open document instead of the document itself. */
+  async function decide(action: "accept" | "reject" | "retire", file?: string) {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
       setRationale("");
       // The server's standing for a decision (okf.rs `standing`): rejected and retired documents are historical.
       const revision = decided.revision ?? view.revision;
       // The action is the decision the server just confirmed, so this standing is the one it accepted.
-      client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
+      if (!file) client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();

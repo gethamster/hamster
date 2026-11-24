@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { ArrowLeft, Copy, FileCheck2, History } from "lucide-react";
-import { KnowledgeVersions, versionLabel } from "./KnowledgeVersions";
+import { KnowledgeVersions, VersionDiff, versionLabel } from "./KnowledgeVersions";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
 import { receiptSentence } from "./knowledge.mjs";
@@ -18,18 +18,20 @@ import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
 
 type View = "document" | "activity" | "people" | "links";
-export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, decisionError, pending, open, decide, version = null, pinned = false, active = true }: {
+export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
   /** The link named a revision, as links did before: the page notes it shows the current version. */ pinned?: boolean;
-  open: (id: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
+  open: (id: string) => void; decide: (action: "accept" | "reject" | "retire", file?: string) => Promise<void>;
 }) {
   const [section, setSection] = useState<View>("document");
   const decisionErrorId = useId();
   const draft = useKnowledgeDraft(projectId, view, onSaved);
   const [versions, setVersions] = useState(() => !!version);
   useEffect(() => { if (version) setVersions(true); }, [version]);
+  const [showPending, setShowPending] = useState(false);
+  const pending = view.pending;
   // The page always shows the current version; old versions are read only in the history.
   const decidable = view.canDecide && view.document.standing === "proposed";
   const retirable = view.canDecide && view.document.standing === "accepted";
@@ -62,17 +64,27 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} omitTitle={draft.title} />} />
+      {pending && <section className="document-pending" aria-label="Changes proposed">
+        <div className="document-pending-bar"><strong>Changes proposed</strong><span className="knowledge-meta">The accepted text stays current until a person accepts them.</span>
+          <Button variant="ghost" size="sm" aria-expanded={showPending} onClick={() => setShowPending(value => !value)}>{showPending ? "Hide diff" : "View diff"}</Button></div>
+        {pending.rationale && <p className="knowledge-meta">{pending.rationale}</p>}
+        {showPending && <VersionDiff before={splitFrontmatter(view.document.content).body} after={splitFrontmatter(pending.content).body} />}
+        {view.canDecide && <>
+          {reasonField}
+          <div className="document-review-actions"><Button disabled={busy || unsaved} onClick={() => void decide("accept", pending.id)}>Accept changes</Button><Button variant="outline" disabled={busy || unsaved} onClick={() => void decide("reject", pending.id)}>Reject changes</Button></div>
+        </>}
+      </section>}
       {decidable && <>
         <p className="document-review-prompt">Use this version as guidance for agents working on this project?</p>
         {reasonField}
-        <div className="document-review-actions"><Button disabled={pending || unsaved} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending || unsaved} onClick={() => void decide("reject")}>Reject proposal</Button></div>
+        <div className="document-review-actions"><Button disabled={busy || unsaved} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={busy || unsaved} onClick={() => void decide("reject")}>Reject proposal</Button></div>
       </>}
       <details className="knowledge-document-details"><summary>Document details</summary>
         <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
         <Button variant="ghost" size="sm" onClick={() => void copyId()}><Copy size={16} />Copy document ID</Button>
         {retirable && <>
           {reasonField}
-          <div className="document-review-actions"><Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Stop using as guidance</Button><span>Stopping keeps its history.</span></div>
+          <div className="document-review-actions"><Button variant="outline" disabled={busy} onClick={() => void decide("retire")}>Stop using as guidance</Button><span>Stopping keeps its history.</span></div>
         </>}
       </details>
     </>}

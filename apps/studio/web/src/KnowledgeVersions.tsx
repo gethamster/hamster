@@ -98,7 +98,7 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
   </Sheet>;
 }
 
-function VersionDiff({ before, after }: { before: string; after: string }) {
+export function VersionDiff({ before, after }: { before: string; after: string }) {
   const lines = lineDiff(before, after);
   if (!lines.some(line => line.kind !== "same")) return <p className="knowledge-meta">The text did not change. Only the status changed.</p>;
   return <pre className="knowledge-version-diff" aria-label="Changes from the previous version">{lines.map((line, index) =>

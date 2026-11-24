@@ -26,5 +26,7 @@ export type DocumentView = {
   history: HistoryEntry[];
   /** The history holds every version, so versions may be numbered. */
   historyComplete?: boolean;
+  /** A pending version of this accepted document: accepting it makes it the current version. */
+  pending?: { id: string; revision: string; content: string; rationale?: string | null };
   receipts: Receipt[];
 };

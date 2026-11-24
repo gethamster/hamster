@@ -323,7 +323,41 @@ async fn record_tx(
         .unwrap_or_default();
     let mut upserts = vec![(node.id, node.path.clone(), content)];
     let mut superseded = Vec::new();
-    if status == Status::Accepted {
+    // Accepting a pending version writes it into the accepted document it revises: same id,
+    // new version. The pending file itself ends superseded by that document.
+    let revised = (status == Status::Accepted)
+        .then(|| {
+            graph
+                .outgoing(node.id)
+                .find(|e| e.rel == okf::REVISES && graph.status(e.to) == Some(Status::Accepted))
+                .map(|e| e.to)
+        })
+        .flatten();
+    if let Some(target) = revised {
+        let target = &graph.nodes[&target];
+        authorize_file(state, &authority, target.id, "approve").await?;
+        let folded = okf::with_lifecycle(
+            &as_version_of(&original, target.id)?,
+            Status::Accepted,
+            &fields,
+        )
+        .map_err(invalid)?;
+        let pending = okf::with_lifecycle(
+            &node.content,
+            Status::Superseded,
+            &[
+                ("superseded_by", text(target.id.to_string())),
+                ("superseded_at", text(decided_at.clone())),
+            ],
+        )
+        .map_err(invalid)?;
+        upserts = vec![
+            (target.id, target.path.clone(), folded),
+            (node.id, node.path.clone(), pending),
+        ];
+        // Its receipt also shows on the document it changed (`receipts`).
+        superseded.push(target.id);
+    } else if status == Status::Accepted {
         for edge in graph.outgoing(node.id).filter(|e| e.rel == "supersedes") {
             let target = &graph.nodes[&edge.to];
             if graph.status(edge.to) != Some(Status::Accepted) {
@@ -396,6 +430,19 @@ async fn record_tx(
     Ok(
         json!({"fileId":input.file_id,"action":action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false,"repaired":outcome.repair}),
     )
+}
+
+/// A pending version's text as the next version of `target`: without `revises`, and with
+/// `target`'s id where the frontmatter names one.
+fn as_version_of(content: &str, target: Uuid) -> AppResult<String> {
+    let (mut meta, body) = okf::split(content).map_err(invalid)?;
+    if meta.contains_key("id") {
+        meta.insert("id".into(), text(target.to_string()));
+    }
+    if let Some(Yaml::Mapping(ext)) = meta.get_mut(okf::EXTENSION) {
+        ext.remove(okf::REVISES);
+    }
+    okf::compose(&meta, &body).map_err(invalid)
 }
 
 /// The member's own human authority for `action` in the grant's project, never the grant's:

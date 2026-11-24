@@ -20,6 +20,8 @@
 .document-activity li > div { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
 .document-activity time, .document-activity span { color: var(--text-muted); font-size: var(--text-meta); }
 .document-activity strong { font-size: var(--text-body); font-weight: var(--weight-medium); }
+.document-pending { display: grid; gap: var(--space-3); margin: var(--space-4) 0; padding: var(--space-4); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--muted); }
+.document-pending-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .document-current-note { margin: 0 0 var(--space-4); }
 .knowledge-versions-body { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: var(--space-4); min-height: 0; flex: 1; padding: 0 var(--space-4) var(--space-4); overflow: hidden; }
 @media (max-width: 640px) { .knowledge-versions-body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }

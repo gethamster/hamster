@@ -1,8 +1,9 @@
 //! A wording fix to a published document, from a person's own agent, with no Chief turn.
 //! The edits apply to the document's body at the exact revision the caller read, all or
-//! none. An accepted document is never changed in place (ADR 0007): the result is a
-//! replacement proposal that supersedes it, as Chief publishes one. A proposal is amended in
-//! place and stays proposed, as Chief amends one. Both publish under the person's own edit
+//! none. An accepted document amended by someone who may approve it gets the fix as a new
+//! version in place; anyone else's fix becomes its pending version (`pending_version`), and the
+//! accepted text stays current until a person accepts it (decision 8a7ff55c, rule 5). A
+//! proposal is amended in place and stays proposed. All publish under the person's own edit
 //! permission (`publish`), so `proposedBy` names them.
 use super::*;
 use serde_yaml::Value as Yaml;
@@ -67,13 +68,38 @@ pub(super) async fn amend(
         .ok_or(AppError::NotFound)?;
     let status = okf::parse(content).ok().and_then(|c| c.status);
     let file = match status {
+        // A wording fix by someone who may approve is a new version of the accepted document.
+        // It keeps the decision's record, so it is written as a decision is, not published.
+        Some(okf::Status::Accepted) if may_approve(state, grant, *id).await? => {
+            let content = amended_proposal(content, rationale, &amendment.edits)?;
+            let mut tx = state.pool.begin().await?;
+            let (revision, _) = apply_system_tx(
+                state,
+                &mut tx,
+                grant.project_id,
+                grant.actor_id,
+                &input.operation_id,
+                Some(input.revision),
+                vec![(*id, path.clone(), content)],
+                storage,
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(json!({"documentId":id,"path":path,"revision":revision}));
+        }
+        // Anyone else's becomes a pending version: the accepted text stays until it is accepted.
         Some(okf::Status::Accepted) => {
-            let new_id = replacement_id(grant.project_id, &input.operation_id);
-            File {
-                id: new_id,
-                path: replacement_path(path, new_id),
-                content: replacement(content, *id, new_id, rationale, &amendment.edits)?,
-            }
+            let (meta, body) = okf::split(content).map_err(invalid)?;
+            let body = apply(&body, &amendment.edits)?;
+            pending_version(
+                grant.project_id,
+                &input.operation_id,
+                *id,
+                path,
+                meta,
+                &body,
+                rationale,
+            )?
         }
         Some(okf::Status::Proposed) => File {
             id: *id,
@@ -103,9 +129,65 @@ pub(super) async fn amend(
     let mut receipt =
         json!({"documentId":file.id,"path":file.path,"revision":published["revision"]});
     if file.id != *id {
-        receipt["supersedes"] = json!(id);
+        receipt["revises"] = json!(id);
     }
     Ok(receipt)
+}
+
+/// Whether the caller may decide `document`, so a wording fix applies to it in place. An
+/// agent acts on the member's own approve permission, as a decision over MCP does.
+async fn may_approve(state: &AppState, grant: &Authority<'_>, document: Uuid) -> AppResult<bool> {
+    let member = match grant.grant {
+        Some(agent) => acceptance::member_may(state, agent, "approve")
+            .await?
+            .is_some(),
+        None => authorize(state, grant, "approve").await.is_ok(),
+    };
+    Ok(member
+        && authorize_file(state, grant, document, "approve")
+            .await
+            .is_ok())
+}
+
+/// A pending version of the accepted document `source`: a proposal at a path of its own,
+/// marked `revises: <source>`, that accepting writes into `source` (`acceptance`). `meta` is
+/// the new version's frontmatter; what only a decision writes, and any `supersedes`, is dropped.
+/// The id comes from the key, so a retry publishes the same pending version.
+pub(super) fn pending_version(
+    project: Uuid,
+    operation: &str,
+    source: Uuid,
+    source_path: &str,
+    mut meta: serde_yaml::Mapping,
+    body: &str,
+    rationale: &str,
+) -> AppResult<File> {
+    let id = replacement_id(project, operation);
+    acceptance::strip_lifecycle(&mut meta, false);
+    if meta.contains_key("id") {
+        meta.insert("id".into(), Yaml::String(id.to_string()));
+    }
+    let mut ext = extension(&meta);
+    ext.remove("supersedes");
+    ext.insert("status".into(), Yaml::String("proposed".into()));
+    if !rationale.trim().is_empty() {
+        ext.insert("rationale".into(), Yaml::String(rationale.into()));
+    }
+    ext.insert(okf::REVISES.into(), Yaml::String(source.to_string()));
+    if let Some(Yaml::Sequence(links)) = ext.get_mut("links") {
+        links.retain(|link| {
+            !matches!(
+                link.get("rel").and_then(Yaml::as_str),
+                Some("supersedes" | okf::REVISES)
+            )
+        });
+    }
+    meta.insert(okf::EXTENSION.into(), Yaml::Mapping(ext));
+    Ok(File {
+        id,
+        path: replacement_path(source_path, id),
+        content: okf::compose(&meta, body).map_err(invalid)?,
+    })
 }
 
 /// The replacement's stable ID, derived from the key so a retry publishes the same document.
@@ -116,38 +198,11 @@ fn replacement_id(project: Uuid, operation: &str) -> Uuid {
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 
-/// `decisions/x.md` becomes `decisions/x-amendment-<8 hex of the new id>.md`.
+/// `decisions/x.md` becomes `decisions/x-pending-<8 hex of the new id>.md`.
 fn replacement_path(path: &str, id: Uuid) -> String {
     let stem = path.strip_suffix(".md").unwrap_or(path);
     let tag = &id.simple().to_string()[..8];
-    format!("{stem}-amendment-{tag}.md")
-}
-
-/// The accepted document's text with the edits, as a new proposal that supersedes it. Keeps
-/// its type, title, `applies_to`, `deciders` and other frontmatter; drops what only a decision
-/// writes and any `supersedes` it carried.
-fn replacement(
-    content: &str,
-    source: Uuid,
-    id: Uuid,
-    rationale: &str,
-    edits: &[Edit],
-) -> AppResult<String> {
-    let (mut meta, body) = okf::split(content).map_err(invalid)?;
-    let body = apply(&body, edits)?;
-    acceptance::strip_lifecycle(&mut meta, false);
-    if meta.contains_key("id") {
-        meta.insert("id".into(), Yaml::String(id.to_string()));
-    }
-    let mut ext = extension(&meta);
-    ext.insert("status".into(), Yaml::String("proposed".into()));
-    ext.insert("rationale".into(), Yaml::String(rationale.into()));
-    ext.insert("supersedes".into(), Yaml::String(source.to_string()));
-    if let Some(Yaml::Sequence(links)) = ext.get_mut("links") {
-        links.retain(|link| link.get("rel").and_then(Yaml::as_str) != Some("supersedes"));
-    }
-    meta.insert(okf::EXTENSION.into(), Yaml::Mapping(ext));
-    okf::compose(&meta, &body).map_err(invalid)
+    format!("{stem}-pending-{tag}.md")
 }
 
 /// The proposal's text with the edits, still proposed. The amendment's rationale is added to
@@ -395,49 +450,62 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_document_becomes_a_replacement_that_supersedes_it() {
+    fn an_accepted_document_gets_a_pending_version_that_revises_it() {
         let source = Uuid::new_v4();
-        let id = Uuid::new_v4();
+        let project = Uuid::new_v4();
         let deciders = Uuid::new_v4();
         let content = format!(
             "---\nid: {source}\ntype: decision\ntitle: Cooldown\nsupabuild:\n  status: accepted\n  decided_by: someone\n  decided_at: '2026-11-01'\n  rationale: Old reason.\n  applies_to: [retries]\n  deciders: ['{deciders}']\n  supersedes: {old}\n  links:\n  - rel: supersedes\n    target: {old}\n  - rel: references\n    target: {old}\n---\n{BODY}",
             old = Uuid::new_v4()
         );
-        let out = replacement(
-            &content,
+        let (meta, body) = okf::split(&content).unwrap();
+        let body = apply(&body, &[old("Wait 5 minutes.", "Wait 10 minutes.")]).unwrap();
+        let file = pending_version(
+            project,
+            "k",
             source,
-            id,
+            "features/x.md",
+            meta,
+            &body,
             "Fix the wait.",
-            &[old("Wait 5 minutes.", "Wait 10 minutes.")],
         )
         .unwrap();
-        let concept = okf::parse(&out).unwrap();
+        let concept = okf::parse(&file.content).unwrap();
+        assert_eq!(file.id, replacement_id(project, "k"));
+        assert!(
+            file.path.starts_with("features/x-pending-"),
+            "{}",
+            file.path
+        );
         assert_eq!(concept.status, Some(okf::Status::Proposed));
         assert_eq!(concept.rationale.as_deref(), Some("Fix the wait."));
         assert_eq!(concept.title, "Cooldown");
         assert_eq!(concept.applies_to, ["retries"]);
         assert_eq!(concept.deciders, [deciders.to_string()]);
-        let supersedes: Vec<_> = concept
+        let rels: Vec<_> = concept
             .links
             .iter()
-            .filter(|l| l.rel == "supersedes")
-            .map(|l| l.target.clone())
+            .map(|l| (l.rel.as_str(), l.target.clone()))
             .collect();
-        assert_eq!(supersedes, [source.to_string()]);
+        assert!(
+            !rels.iter().any(|(rel, _)| *rel == "supersedes"),
+            "{rels:?}"
+        );
+        assert!(
+            rels.contains(&(okf::REVISES, source.to_string())),
+            "{rels:?}"
+        );
         assert_eq!(
-            concept
-                .links
-                .iter()
-                .filter(|l| l.rel == "references")
-                .count(),
+            rels.iter().filter(|(rel, _)| *rel == "references").count(),
             1
         );
         assert!(
-            out.contains(&format!("id: {id}")) && !out.contains("decided_by"),
-            "{out}"
+            file.content.contains(&format!("id: {}", file.id))
+                && !file.content.contains("decided_by"),
+            "{}",
+            file.content
         );
         assert!(concept.body.contains("Wait 10 minutes.") && concept.body.contains("Retry twice."));
-        assert!(replacement_path("features/x.md", id).starts_with("features/x-amendment-"));
     }
 
     #[test]
