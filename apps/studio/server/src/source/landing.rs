@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 /// The most conflicting paths a landing names.
 const PATHS_MAX: usize = 50;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Landing {
     /// The tree the merge commit of the base and the head has. When the head contains the
     /// base, it is the head's own tree.
@@ -81,4 +81,25 @@ fn is_oid(value: &str) -> bool {
 
 fn unreadable() -> AppError {
     AppError::Unavailable("Our Git revision could not be read. Refresh to try again.".into())
+}
+
+/// The conflicting paths as a blocker names them: the first five, then how many more.
+pub(crate) fn listed(paths: &[String]) -> String {
+    let listed = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    match paths.len().saturating_sub(5) {
+        0 => listed,
+        more => format!("{listed} and {more} more"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listed_names_five_paths_then_a_count() {
+        let paths: Vec<String> = (1..=7).map(|n| format!("f{n}")).collect();
+        assert_eq!(listed(&paths[..2]), "f1, f2");
+        assert_eq!(listed(&paths), "f1, f2, f3, f4, f5 and 2 more");
+    }
 }

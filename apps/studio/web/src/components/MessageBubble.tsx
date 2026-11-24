@@ -14,7 +14,13 @@ export function MessageBubble({
   metadata,
   showAuthor = true,
   attachments,
+  about,
+  id,
 }: {
+  /** What the message is about, as a pill above the bubble (`AboutPill`). */
+  about?: ReactNode;
+  /** The element id a reply's pill scrolls to. */
+  id?: string;
   actions?: ReactNode;
   metadata?: ReactNode;
   showAuthor?: boolean;
@@ -27,6 +33,7 @@ export function MessageBubble({
   const name = author.replace(/\s*·\s*demo$/i, "");
   return (
     <article
+      id={id}
       aria-label={showAuthor ? undefined : author}
       className={`chat-message${outgoing ? " chat-message-outgoing" : ""}${assistant ? " chat-message-assistant" : ""}`}
     >
@@ -35,6 +42,7 @@ export function MessageBubble({
         {showAuthor && metadata && <span className="chat-message-metadata"> · {metadata}</span>}
         {actions}
       </div>}
+      {about}
       {attachments}
       {children != null && children !== false && <div className="chat-message-body" dir="auto">{children}</div>}
     </article>

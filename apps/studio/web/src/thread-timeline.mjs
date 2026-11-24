@@ -6,7 +6,7 @@
 // words, so they show as message bubbles (`exchangeMessages`), not as lines.
 import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
-import { changeTitle, changeOrigin } from './change-title.mjs';
+import { changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
@@ -60,8 +60,9 @@ function sessions(thread) {
   return (Array.isArray(thread.localSessions) ? thread.localSessions : []).filter(session => session && valid(session.at)).map(session => {
     const where = [session.repository && repositoryLabel(session.repository), session.branch].filter(Boolean).join(' ');
     return {
-      key: `session:${session.memberId ?? ''}:${session.branch ?? ''}`, kind: 'person', at: session.at,
-      text: `${session.name || 'A teammate'} joined from a local session${where ? ` on ${where}` : ''}`,
+      key: `session:${session.memberId ?? ''}:${session.branch ?? ''}`, kind: 'person', at: session.at, system: true, join: true,
+      actor: session.name || null, text: `${session.name || 'A teammate'} joined from a local session${where ? ` on ${where}` : ''}`,
+      joined: `Joined from a local session${where ? ` on ${where}` : ''}`,
     };
   });
 }
@@ -69,7 +70,7 @@ function sessions(thread) {
 /** Each delivery sandbox start, with the image it started from. */
 function starts(work) {
   return (work?.startImages ?? []).filter(start => start && valid(start.at)).map(start => ({
-    key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', at: start.at, text: 'Delivery sandbox started',
+    key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', system: true, at: start.at, text: 'Delivery sandbox started',
     detail: startImageLine(start), title: start.image,
   }));
 }
@@ -78,7 +79,7 @@ function starts(work) {
 function pause(work) {
   const workspace = work?.workspace;
   if (work?.state === 'stopped' || workspace?.phase !== 'suspended' || !valid(workspace.observedAt)) return [];
-  return [{ key: `pause:${workspace.generation ?? 0}`, kind: 'sandbox', at: workspace.observedAt, text: 'Delivery sandbox paused', detail: 'Private draft saved' }];
+  return [{ key: `pause:${workspace.generation ?? 0}`, kind: 'sandbox', system: true, at: workspace.observedAt, text: 'Delivery sandbox paused', detail: 'Private draft saved' }];
 }
 
 /** Each result a delivery reported, with its title, its own words and the checks it cites. */
@@ -103,21 +104,62 @@ function ending(work) {
   return [{ key: `end:${work.state}`, kind: 'sandbox', at: work.updatedAt, text: work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed' }];
 }
 
-/** Each change's moves: raised, then merged, rejected or held. */
+/**
+ * Each change as one line that updates in place, at its latest event: "Max merged · <title> ·
+ * 7:09 → 7:12 AM", "Max dropped · <title>" when rejected, or "Max · <title> · Awaiting review"
+ * while it waits. Result notes about the change attach to it (`attachResults`).
+ */
 function changes(thread) {
   const work = thread.teamWork;
   return (work?.sourceChanges ?? []).flatMap(change => {
-    const title = changeTitle(change, work, thread.title);
-    const href = changeHref(thread.projectId, change.id);
-    const from = changeOrigin(change);
-    const line = (suffix, at, text) => valid(at) ? [{ key: `change:${change.id}:${suffix}`, kind: 'change', at, text, change: title, href }] : [];
-    const raisedBy = from.raisedBy ?? change.requestedBy;
-    return [
-      ...line('raised', change.raisedAt, `${raisedBy ? `${raisedBy} raised` : 'Raised'} a change`),
-      ...(change.state === 'merged' ? line('merged', change.approvedAt ?? change.updatedAt, `${change.approvedBy ? `${change.approvedBy} merged` : 'Merged'} a change`) : []),
-      ...(change.state === 'rejected' ? line('rejected', change.rejectedAt ?? change.updatedAt, `${change.rejectedBy ? `${change.rejectedBy} rejected` : 'Rejected'} a change`) : []),
-      ...(change.state === 'held' ? line('held', change.updatedAt, 'Change held: its base branch moved') : []),
-    ];
+    const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
+    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, null]
+      : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
+        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · it conflicts with its base branch']
+          : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
+    if (!valid(at)) return [];
+    const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
+    return [{
+      key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
+      since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
+      text, status, change: changeTitle(change, work, thread.title), href: changeHref(thread.projectId, change.id),
+      raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
+    }];
+  });
+}
+
+const RESULT = /^results?$/i;
+
+/** Whether a result note names the change: its id, branch, or the first seven or more characters of its head or merge commit. */
+function names(note, change) {
+  const text = `${note.title ?? ''}\n${note.content ?? ''}`;
+  if ((change.branch && text.includes(change.branch)) || text.includes(change.id)) return true;
+  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) => change.heads.some(head => head.startsWith(sha)));
+}
+
+/** The change a result note is about: the one it names, else the latest its author raised before publishing it. */
+function resultHome(note, lines) {
+  const raised = line => Date.parse(line.since ?? line.at);
+  return lines.find(line => names(note.result, line))
+    ?? lines.filter(line => note.actor && line.raisedBy === note.actor && raised(line) <= Date.parse(note.at))
+      .sort((a, b) => raised(b) - raised(a))[0]
+    ?? null;
+}
+
+/**
+ * Result notes about a change ride on its line ("1 result") instead of their own; a note about
+ * no change stays a line.
+ */
+function attachResults(events) {
+  const lines = events.filter(event => event.kind === 'change');
+  const home = new Map(events.filter(event => event.result).flatMap(note => {
+    const line = resultHome(note, lines);
+    return line ? [[note.key, line.key]] : [];
+  }));
+  return events.filter(event => !home.has(event.key)).map(event => event.kind !== 'change' ? event : {
+    ...event,
+    results: events.filter(note => home.get(note.key) === event.key)
+      .map(note => ({ key: note.key, title: note.change, artifactId: note.artifactId, href: note.href, at: note.at })),
   });
 }
 
@@ -136,13 +178,21 @@ function knowledge(thread) {
     const title = displayTitle({ title: artifact.title, path: artifact.path }, 'Document');
     const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
     const verb = type === 'decision' || proposal ? 'proposed' : 'published';
+    const by = artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy;
     const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId)) : null;
     return [
       // Dated by the document's own first publication; a document put on the thread later also
       // says so, quietly, at that time.
-      ...line('on', artifact.publishedAt ?? artifact.at, said(artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy, verb, kindWithArticle(type))).map(event => ({ ...event, detail: waiting })),
-      ...line('accepted', artifact.acceptedAt ?? proposal?.acceptedAt, accepted(artifact.acceptedBy ?? proposal?.acceptedBy, type)),
-      ...(addedLater(artifact) ? line('added', artifact.attachedAt, said(artifact.attachedBy, 'added', `the ${type} to this thread`)).map(event => ({ ...event, quiet: true })) : []),
+      // A published note is system activity; a proposal is a person's ask, shown full size. A
+      // published result may ride on its change's line (`attachResults`).
+      ...line('on', artifact.publishedAt ?? artifact.at, said(by, verb, kindWithArticle(type))).map(event => ({
+        ...event, detail: waiting, system: verb === 'published', actor: by ?? null,
+        ...(verb === 'published' && RESULT.test(type) ? { result: { title, content: artifact.content ?? '' } } : {}),
+      })),
+      ...line('accepted', artifact.acceptedAt ?? proposal?.acceptedAt, accepted(artifact.acceptedBy ?? proposal?.acceptedBy, type))
+        .map(event => ({ ...event, actor: artifact.acceptedBy ?? proposal?.acceptedBy ?? null })),
+      ...(addedLater(artifact) ? line('added', artifact.attachedAt, said(artifact.attachedBy, 'added', `the ${type} to this thread`))
+        .map(event => ({ ...event, quiet: true, system: true, actor: artifact.attachedBy ?? null })) : []),
     ];
   });
   const brought = proposals.filter(proposal => !shown.has(proposal.fileId)).flatMap(proposal => {
@@ -153,8 +203,9 @@ function knowledge(thread) {
     const entry = proposalEntry(thread, proposal.fileId);
     const line = (suffix, at, text, detail = null) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href, detail }] : [];
     return [
-      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry)),
-      ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)),
+      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry))
+        .map(event => ({ ...event, actor: entry?.by?.name ?? null })),
+      ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)).map(event => ({ ...event, actor: proposal.acceptedBy ?? null })),
     ];
   });
   return [...documents, ...brought];
@@ -181,14 +232,15 @@ function waitingOn(entry) {
  */
 function conversation(thread) {
   return (thread.conversation ?? []).filter(entry => entry && valid(entry.at)).flatMap(entry => {
-    const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null };
+    const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
     switch (entry.kind) {
       case 'participant_added':
       case 'participant_removed':
-        return [{ ...base, kind: 'person' }];
-      // A comment on the thread itself is a person's words: a bubble (`exchangeMessages`).
+        return [{ ...base, kind: 'person', system: true }];
+      // A comment, on the thread or on one of its changes or proposals, is a person's words: a
+      // bubble (`exchangeMessages`), with what it is about above it.
       case 'comment':
-        return entry.about ? [{ ...base, quote: entry.body ?? null }] : [];
+        return [];
       case 'review_requested':
         return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
@@ -205,25 +257,53 @@ function conversation(thread) {
 
 const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;
 
+/** The first line of a message, as a pill shows what a reply answers. */
+const firstLine = text => String(text ?? '').replace(MEDIA_MARK, '').trim().split('\n')[0].trim();
+
 /**
- * Teammate messages that name the thread, and comments on the thread itself, as the thread's bubbles show people's words:
- * the author, who it was for, and the words. `outgoing` is the viewer's own.
+ * What a person's message or comment is about, shown as a pill above its bubble that links to
+ * it: the change or proposal a comment is on, or the message a reply answers. Null otherwise.
+ */
+function aboutOf(thread, entry) {
+  const about = entry.about;
+  if (entry.kind === 'comment' && about?.kind === 'change') {
+    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null };
+  }
+  if (entry.kind === 'comment' && about?.kind === 'document') {
+    const href = thread?.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: about.id })}` : null;
+    return { kind: 'document', text: about.title || 'A proposal', href, targetId: null };
+  }
+  const replyTo = entry.data?.replyTo;
+  if (entry.kind === 'message' && replyTo) {
+    const answered = (thread?.conversation ?? []).find(other => other?.kind === 'message' && other.about?.id === replyTo);
+    if (!answered) return null;
+    const words = firstLine(answered.body);
+    return { kind: 'message', text: `${answered.by?.name ?? 'A teammate'}${words ? `: ${words}` : ''}`, href: null, targetId: `entry:${answered.entryId}` };
+  }
+  return null;
+}
+
+/**
+ * Teammate messages that name the thread, and comments on the thread and on its changes and
+ * proposals, as the thread's bubbles show people's words: the author, who it was for, what it is
+ * about (`about`, a pill above the bubble), and the words. `outgoing` is the viewer's own.
  */
 export function exchangeMessages(thread) {
   const viewer = thread?.viewerId;
   const said = entry => (entry?.kind === 'message' && entry.body)
-    || (entry?.kind === 'comment' && !entry.about && (entry.body || entry.data?.mediaIds?.length));
+    || (entry?.kind === 'comment' && (entry.body || entry.data?.mediaIds?.length));
   return (thread?.conversation ?? []).filter(entry => said(entry) && valid(entry.at)).map(entry => {
     const to = (entry.to ?? []).map(member => member?.name).filter(Boolean);
     const verb = entry.data?.replyTo ? 'Reply to' : 'To';
     // Images are stored by id (`[media:<id>]`); the bubble shows them as the thread's media.
     const marked = [...String(entry.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
     const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
+    const about = aboutOf(thread, entry);
     return {
       id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
       text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
       metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
-      ...(mediaIds.length ? { mediaIds } : {}),
+      ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
     };
   });
 }
@@ -272,18 +352,49 @@ function questions(thread) {
   });
 }
 
-/** Every line, oldest first; an open question last. */
+/** Every line, oldest first; an open question last. Each change is one line, carrying its results. */
 export function timelineEvents(thread) {
   if (!thread) return [];
   const work = thread.teamWork;
-  const timed = [
+  const timed = attachResults([
     ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(work),
     ...changes(thread), ...knowledge(thread), ...conversation(thread), ...questions(thread),
-  ];
+  ]);
   return [
     ...timed.filter(event => event.at).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     ...timed.filter(event => !event.at),
   ];
+}
+
+/**
+ * A person's local-session join merges into their first action on the thread after it: a line
+ * they did, or a message they wrote, says "Joined from a local session on …". A join stays its
+ * own line only while they have done nothing else yet. Returns both lists, the inputs unchanged.
+ */
+export function mergeJoins(events, messages) {
+  const joins = events.filter(event => event.join && event.actor);
+  // A change's line stands at its latest move, but it was the person's action when it was raised.
+  const began = item => Date.parse(item.since ?? item.at);
+  const after = join => item => began(item) >= Date.parse(join.at);
+  const firsts = joins.map(join => {
+    const line = events.filter(event => !event.join && (event.kind === 'change' ? event.raisedBy : event.actor) === join.actor && event.at && after(join)(event))
+      .sort((a, b) => began(a) - began(b))[0];
+    const message = messages.find(item => item.author === join.actor && item.at && after(join)(item));
+    const first = [line, message].filter(Boolean).sort((a, b) => began(a) - began(b))[0];
+    return { join, first };
+  }).filter(pair => pair.first);
+  const noteFor = item => firsts.filter(pair => pair.first === item).map(pair => pair.join.joined);
+  const merged = new Set(firsts.map(pair => pair.join.key));
+  return {
+    events: events.filter(event => !merged.has(event.key)).map(event => {
+      const notes = noteFor(event);
+      return notes.length ? { ...event, joined: notes.join(' · ') } : event;
+    }),
+    messages: messages.map(message => {
+      const notes = noteFor(message);
+      return notes.length ? { ...message, metadata: [message.metadata, ...notes].filter(Boolean).join(' · ') } : message;
+    }),
+  };
 }
 
 /**
@@ -304,4 +415,21 @@ export function eventTime(at, now = new Date()) {
   if (date.toDateString() === now.toDateString()) return time;
   const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
   return `${day}, ${time}`;
+}
+
+/** "Nov 23, 7:09 AM" as its day ("Nov 23", or "" today) and its time ("7:09 AM"). */
+const dayAndTime = text => {
+  const at = text.lastIndexOf(', ');
+  return at === -1 ? ['', text] : [text.slice(0, at), text.slice(at + 2)];
+};
+
+/** From one time to another, saying a shared day and AM or PM once: "7:09 → 7:12 AM", "Nov 23, 9:43 PM → Nov 24, 12:05 AM". */
+export function timeSpan(from, to, now = new Date()) {
+  const [start, end] = [eventTime(from, now), eventTime(to, now)];
+  if (!start || start === end) return end;
+  const [[startDay, startTime], [endDay, endTime]] = [dayAndTime(start), dayAndTime(end)];
+  if (startDay !== endDay) return `${start} → ${end}`;
+  const half = /\s(AM|PM)$/;
+  const shortStart = startTime.match(half)?.[1] === endTime.match(half)?.[1] ? startTime.replace(half, '') : startTime;
+  return `${startDay ? `${startDay}, ` : ''}${shortStart} → ${endTime}`;
 }
