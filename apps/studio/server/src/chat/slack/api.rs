@@ -8,7 +8,8 @@ pub(crate) fn base() -> String {
 }
 
 /// Slack's `markdown_text` holds at most this many characters; a longer answer goes as `text`.
-const MARKDOWN_TEXT_MAX: usize = adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
+pub(crate) const MARKDOWN_TEXT_MAX: usize =
+    adam_channel_slack::limits::SLACK_MARKDOWN_TEXT_MAX_LENGTH;
 /// Slack refuses a longer message text; long answers are cut, leaving room for the note.
 const MAX_TEXT: usize = adam_channel_slack::limits::SLACK_MESSAGE_TEXT_MAX_LENGTH - 1_000;
 
@@ -173,16 +174,19 @@ pub(crate) fn bounded_section(text: &str) -> String {
 }
 
 /// A message in `channel` (a user id opens the app's DM with them) with Block Kit `blocks`
-/// below `text`, which is also what a person sees where blocks do not show. Returns the
-/// conversation and `ts` it landed at, so a reply under it can be matched to it.
+/// below `text`, which is also what a person sees where blocks do not show, in the thread
+/// `thread_ts` when given. Returns the conversation and `ts` it landed at, so a reply under it
+/// can be matched to it and the message edited later ([`update_blocks`]).
 pub(crate) async fn post_blocks(
     token: &str,
     channel: &str,
+    thread_ts: Option<&str>,
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<(String, String)> {
     use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.thread_ts = thread_ts.map(str::to_owned);
     options.unfurl_links = false;
     options.unfurl_media = false;
     if blocks.is_empty() {
@@ -200,6 +204,36 @@ pub(crate) async fn post_blocks(
         _ => Err(AppError::Unavailable(
             "Slack did not say where the message was posted.".into(),
         )),
+    }
+}
+
+/// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
+/// not notify anyone). `Ok(false)` when the message can no longer be edited (deleted, too old,
+/// or not the app's own): the caller posts a new one. Any other refusal, a rate limit included,
+/// is an error, so a failed edit never turns into a new post.
+pub(crate) async fn update_blocks(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<bool> {
+    let response = request(
+        token,
+        "chat.update",
+        json!({"channel": channel, "ts": ts, "text": bounded(&plain(text)), "blocks": blocks}),
+    )
+    .await?;
+    update_outcome(&response)
+}
+
+fn update_outcome(response: &Value) -> AppResult<bool> {
+    if response["ok"] == json!(true) {
+        return Ok(true);
+    }
+    match response["error"].as_str().unwrap_or("unknown") {
+        "message_not_found" | "cant_update_message" | "edit_window_closed" => Ok(false),
+        code => Err(slack_refused("chat.update", code)),
     }
 }
 
@@ -313,6 +347,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(other.contains("message_not_found"), "{other}");
+    }
+
+    #[test]
+    fn an_edit_falls_back_only_when_the_message_cannot_be_edited() {
+        assert!(update_outcome(&json!({"ok": true})).unwrap());
+        for gone in [
+            "message_not_found",
+            "cant_update_message",
+            "edit_window_closed",
+        ] {
+            assert!(!update_outcome(&json!({"ok": false, "error": gone})).unwrap());
+        }
+        for other in ["ratelimited", "channel_not_found", "invalid_auth"] {
+            let error = update_outcome(&json!({"ok": false, "error": other}))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(other), "{error}");
+        }
     }
 
     #[test]
