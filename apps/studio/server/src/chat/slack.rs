@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 5;
+pub(crate) const MANIFEST_VERSION: i64 = 6;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 10] = [
+const BOT_SCOPES: [&str; 13] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -27,6 +27,11 @@ const BOT_SCOPES: [&str; 10] = [
     "users:read",
     "reactions:write",
     "commands",
+    // Since version 6: who is in a channel or group DM, for inline media
+    // (`private_members`). An older app is refused these calls and keeps media as links.
+    "channels:read",
+    "groups:read",
+    "mpim:read",
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
@@ -204,6 +209,100 @@ pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResul
 /// `D`. Group DMs (`G…`, `C…`) and channels hold other people.
 pub(crate) fn private_conversation(conversation: &str) -> bool {
     conversation.starts_with('D')
+}
+
+/// The members of a private channel or group DM, app included, or `None` when anyone in the
+/// workspace can read it (a public channel), it is shared with another organization, or it
+/// has more than `max` members. Needs `channels:read`, `groups:read` and `mpim:read`.
+pub(crate) async fn private_members(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
+    let info = api::call(
+        token,
+        "conversations.info",
+        json!({ "channel": conversation }),
+    )
+    .await?;
+    if !closed_audience(&info["channel"]) {
+        return Ok(None);
+    }
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut body = json!({ "channel": conversation, "limit": 200 });
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        let page = api::call(token, "conversations.members", body).await?;
+        members.extend(
+            page["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|member| member.as_str().map(str::to_owned)),
+        );
+        if members.len() > max {
+            return Ok(None);
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if cursor.is_empty() {
+            return Ok(Some(members));
+        }
+    }
+}
+
+/// Whether only the conversation's members can read it: a private channel or a group DM,
+/// not shared with another organization.
+fn closed_audience(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    (flag("is_private") || flag("is_mpim"))
+        && !flag("is_shared")
+        && !flag("is_ext_shared")
+        && !flag("is_org_shared")
+        && !flag("is_pending_ext_shared")
+}
+
+/// The blocks for a post of `text` with `images` below it: the text as one `markdown` block
+/// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
+/// its caption as alt text and title. `None` when there are no images or the text is longer
+/// than a `markdown` block holds; the post then goes as text alone.
+pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option<Vec<Value>> {
+    if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
+        return None;
+    }
+    let caption = |text: &str| text.chars().take(2000).collect::<String>();
+    let mut blocks = vec![json!({"type": "markdown", "text": text})];
+    blocks.extend(images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "image_url": image.url,
+            "alt_text": caption(&image.caption),
+            "title": {"type": "plain_text", "text": caption(&image.caption)},
+        })
+    }));
+    Some(blocks)
+}
+
+/// Whether Slack refused a post for its blocks: an image it could not fetch or read
+/// (`invalid_blocks`, "downloading image failed") or blocks it does not take. Nothing was
+/// posted, so the same text can go without them.
+pub(crate) fn refused_blocks(error: &AppError) -> bool {
+    let error = error.to_string();
+    error.contains("invalid_blocks")
+}
+
+/// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
+pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
+    if user == "USLACKBOT" {
+        return Ok(true);
+    }
+    let response = api::call(token, "users.info", json!({ "user": user })).await?;
+    Ok(response["user"]["is_bot"] == json!(true))
 }
 
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
@@ -603,6 +702,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_private_channel_or_group_dm_has_a_closed_audience() {
+        assert!(closed_audience(&json!({"is_private": true})));
+        assert!(closed_audience(
+            &json!({"is_mpim": true, "is_private": true})
+        ));
+        assert!(
+            !closed_audience(&json!({"is_channel": true, "is_private": false})),
+            "public"
+        );
+        assert!(!closed_audience(&json!({})), "unknown");
+        assert!(
+            !closed_audience(&json!({"is_private": true, "is_ext_shared": true})),
+            "Slack Connect"
+        );
+        assert!(!closed_audience(
+            &json!({"is_private": true, "is_shared": true})
+        ));
+    }
+
+    #[test]
     fn only_a_direct_message_is_private() {
         assert!(private_conversation("D0123ABC"));
         for shared in ["C0123ABC", "G0123ABC", ""] {
@@ -696,7 +815,8 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        assert_eq!(BOT_SCOPES.len(), 10);
+        // Version 6 reads who is in a channel, for inline media, and posts nothing new.
+        assert_eq!(BOT_SCOPES.len(), 13);
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
