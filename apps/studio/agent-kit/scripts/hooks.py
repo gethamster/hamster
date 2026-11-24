@@ -10,9 +10,14 @@ in the call, and keeps the thread current while the session works: after a commi
 a screenshot or recording is saved it asks to share it as media, at most once per commit
 and once every `NUDGE_MINUTES`. It stays quiet once the session shares: it notices the
 session's own posts to the thread and records `joined:` (a join) and `last-shared:` (a
-comment, media, a document or a change) in the work file. `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
+comment, media, a document or a change) in the work file. After a commit it also checks the
+branch for design-choice signals (design.py: a new dependency, migration, agent-rule file,
+MCP route or ontology section, top-level area, or many removed files) and asks once per new
+set for a decision proposal on the thread; a published proposal is recorded as `proposed:`.
+`hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
 once per reason and session, to join larger work's thread, to share progress when nothing
-reached the thread since the last commit, to keep lessons and close-out current, and to
+reached the thread since the last commit, to propose a decision when the branch shows
+design-choice signals and the work has no proposal, to keep lessons and close-out current, and to
 attach evidence when a UI change was raised without any.
 
 Both speak only in a repository that is switched on (see `switched_on`): one of its git
@@ -852,7 +857,12 @@ def progress_context(work):
         "only at the end: after each commit, post a short comment on the thread (create "
         f"threads/{found}/comments?key=<key>, with what is done and what is next in plain "
         f"words){screenshots}. Raise the branch as a change once, when the work is done "
-        "(close-out)."
+        "(close-out).",
+        "If the planned work is itself a design choice (a new library, a migration, a new "
+        "agent rule, route or area, or removing a subsystem), publish a decision proposal "
+        f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
+        ", front matter type: decision and supabuild: status: proposed, so people can "
+        "accept it), then build. Small fixes need none.",
     ]
 
 
@@ -899,7 +909,7 @@ def media_context(root, work):
 def tool_event(payload):
     """What a finished tool call means for the thread, decided from the payload alone (no
     git, no files) so the hook returns at once for everything else:
-    ("posted", path, reply) for a create call on the instance, ("commit", candidate paths)
+    ("posted", path, reply, body) for a create call on the instance, ("commit", candidate paths)
     for a git commit or push, ("media", candidate paths) for a call that may have saved a
     screenshot or recording, or None. Candidate paths are files with an image or video
     suffix the call named; a command that commits may also have saved one."""
@@ -910,7 +920,7 @@ def tool_event(payload):
     reply_text = reply if isinstance(reply, str) else json.dumps(reply, default=str)
     path = given.get("path")
     if isinstance(path, str) and re.search(r"(?:^|__|[./:])create$", name):
-        return ("posted", path, reply_text)
+        return ("posted", path, reply_text, str(given.get("body") or ""))
     command = given.get("command") or given.get("cmd") or ""
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
@@ -1008,6 +1018,8 @@ def post_context(client, root, home, now, payload, project_hook=False):
             # A join is not progress: it records `joined` and leaves `last-shared` alone.
             joining = event[1].lstrip("/").startswith(f"threads/{thread}/participants")
             updates = {"joined": "yes"} if joining else {"last-shared": stamp(now)}
+            if is_proposal(event[1], event[3]):
+                updates["proposed"] = stamp(now)
             try:
                 set_fields(work["path"], updates)
             except OSError:
@@ -1018,6 +1030,8 @@ def post_context(client, root, home, now, payload, project_hook=False):
     line = None
     if event[0] == "commit":
         line, state = commit_nudge(root, work, thread, now, state)
+        design, state = design_nudge(root, work, thread, state)
+        line = " ".join(part for part in (line, design) if part) or None
     if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
                                   Path(payload.get("cwd") or root))
@@ -1125,7 +1139,7 @@ def stop_reasons(client, root, home, now, project_hook=False):
         )]
     if work["fields"].get("scale") == "small":
         return []
-    reasons = progress_reasons(root, home, work)
+    reasons = progress_reasons(root, home, work) + design_reasons(root, work)
     unsaved = open_items(work, "lessons")
     if unsaved:
         thread = work["fields"].get("thread")
@@ -1184,6 +1198,75 @@ def progress_reasons(root, home, work):
             "work is done.",
         ))
     return reasons
+
+
+# ------------------------------------------------------------ design choices
+
+
+def is_proposal(path, body):
+    """A decision proposal published by this session (create knowledge/decisions/… or a
+    document whose front matter says `type: decision`)."""
+    path = path.lstrip("/")
+    return path.startswith("knowledge/") and (
+        path.startswith("knowledge/decisions/") or re.search(r"(?m)^type:\s*decision\b", body))
+
+
+def design_signals(root):
+    """{key: description} of the design-choice signals on this branch (design.py)."""
+    base = merge_base(root)
+    if not base:
+        return {}
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import design  # noqa: PLC0415 - only the commit and stop paths need it
+
+        return design.signals(root, base)
+    except Exception:  # noqa: BLE001 - a signal check never breaks the session
+        return {}
+
+
+def uncovered_signals(root, work):
+    """The branch's signals while no proposal of this work is recorded (`proposed:`, written
+    when the session publishes one) and the developer has not settled it (`decision: none`).
+    A proposal made first, before the dependency or migration lands, covers it too."""
+    fields = work["fields"]
+    if has_field(work, "proposed") or str(fields.get("decision") or "").strip().lower() == "none":
+        return {}
+    return design_signals(root)
+
+
+def design_line(thread, found):
+    names = "; ".join(sorted(found.values())[:4])
+    more = f" and {len(found) - 4} more" if len(found) > 4 else ""
+    return (
+        f"Design choice ({SKILL} skill): this looks like a design choice ({names}{more}). "
+        "Publish a decision proposal on the thread for people to weigh in before going "
+        "further: the choice, the options considered, why this one, and the consequences "
+        f"(create knowledge/decisions/<slug>.md?key=<key>&thread={thread}, front matter "
+        "type: decision and supabuild: status: proposed, so people can accept it). If the choice is already settled, say so to the developer and "
+        "write 'decision: none' in the work file."
+    )
+
+
+def design_nudge(root, work, thread, state):
+    """Once per new set of signals after a commit."""
+    found = uncovered_signals(root, work)
+    fresh = {k: v for k, v in found.items() if k not in set(state.get("designNudged") or [])}
+    if not fresh:
+        return None, state
+    nudged = sorted(set(state.get("designNudged") or []) | set(found))
+    return design_line(thread, found), {**state, "designNudged": nudged}
+
+
+def design_reasons(root, work):
+    """The stop gate: signals and no proposal from this session, once per signal set."""
+    thread = thread_id(work["fields"].get("thread") or "")
+    if not thread:
+        return []
+    found = uncovered_signals(root, work)
+    if not found:
+        return []
+    return [("design:" + digest(sorted(found)), design_line(thread, found))]
 
 
 def digest(items):

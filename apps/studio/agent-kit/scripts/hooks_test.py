@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_kit  # noqa: E402
 import git_credential  # noqa: E402
+import design  # noqa: E402
 import hooks  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
@@ -698,6 +699,182 @@ class ProgressTest(Base):
         self.assertIn("join it first", reason)
         self.work(joined="joined: yes\nprogress: no\n")
         self.assertIsNone(self.run_hook("stop", session="s2"))
+
+
+class DesignSignalTest(Base):
+    """Each design-choice signal, found in tracked changes since the base."""
+
+    def setUp(self):
+        super().setUp()
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^18"},
+                                               "scripts": {"build": "vite"}}, indent=2))
+        self.write("Cargo.toml", '[package]\nname = "app"\n\n[dependencies]\nserde = "1"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\nauthors = ["A"]\n'
+                   'dependencies = [\n  "requests>=2",\n]\n')
+        self.write("go.mod", "module example.com/app\n\nrequire (\n\tgithub.com/a/b v1.0.0\n)\n")
+        self.write("server/migrations/0001_init.sql", "create table a();")
+        self.write("server/src/system_mcp/ontology.md", "# Ontology\n\n## threads\n")
+        self.write("server/src/lib.rs")
+        self.write("apps/web/index.ts")
+        for n in range(12):
+            self.write(f"old/f{n}.txt")
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", "base")
+        sh(self.repo, "git", "checkout", "-q", "-b", "work")
+        self.base = hooks.merge_base(self.repo) or "main"
+
+    def found(self):
+        return design.signals(self.repo, "main")
+
+    def commit_all(self):
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", "change")
+
+    def test_a_quiet_branch_has_no_signals(self):
+        self.write("server/src/lib.rs", "fn main() {}")
+        self.write("apps/web/index.ts", "export {}")
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^19"},
+                                               "scripts": {"build": "vite", "dev": "vite"}}))
+        self.write("Cargo.toml", '[package]\nname = "app"\nversion = "2"\n\n[dependencies]\nserde = "2"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\nauthors = ["A", "B"]\n'
+                   'dependencies = [\n  "requests>=3",\n]\n')
+        self.commit_all()
+        self.write("shots/home.png")  # untracked: never a signal
+        self.write("notes/scratch.md")
+        self.assertEqual(self.found(), {})
+
+    def test_new_dependencies_in_each_manifest(self):
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^18"},
+                                               "devDependencies": {"shadcn": "^2"}}))
+        self.write("Cargo.toml", '[package]\nname = "app"\n\n[dependencies]\nserde = "1"\n'
+                   'tokio = { version = "1" }\n\n[dev-dependencies.insta]\nversion = "1"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\ndependencies = ["requests>=2", '
+                   '"httpx"]\n\n[tool.poetry.dependencies]\npython = "^3.11"\nrich = "*"\n')
+        self.write("go.mod", "module example.com/app\n\nrequire (\n\tgithub.com/a/b v1.0.0\n"
+                   "\tgithub.com/c/d v0.2.0\n)\nrequire golang.org/x/e v1.1.0\n")
+        self.write("apps/web/package.json", json.dumps({"dependencies": {"zod": "3"}}))
+        self.commit_all()
+        keys = set(self.found())
+        self.assertEqual(keys, {
+            "dependency:package.json:shadcn", "dependency:Cargo.toml:tokio",
+            "dependency:Cargo.toml:insta", "dependency:pyproject.toml:httpx",
+            "dependency:pyproject.toml:rich", "dependency:go.mod:github.com/c/d",
+            "dependency:go.mod:golang.org/x/e", "dependency:apps/web/package.json:zod",
+        })
+
+    def test_an_uncommitted_dependency_counts(self):
+        self.write("package.json", json.dumps({"dependencies": {"react": "^18", "lodash": "4"}}))
+        self.assertEqual(set(self.found()), {"dependency:package.json:lodash"})
+
+    def test_new_migration(self):
+        self.write("server/migrations/0002_add.sql", "alter table a add b int;")
+        self.write("server/migrations/0001_init.sql", "create table a(b int);")  # edit: no
+        self.commit_all()
+        self.assertEqual(set(self.found()), {"migration:server/migrations/0002_add.sql"})
+
+    def test_new_config_and_agent_rule_files(self):
+        for path in ("AGENTS.md", "web/components.json", ".mcp.json", ".claude/settings.json",
+                     ".codex/hooks.json", "plugin/hooks/hooks.json", "web/CLAUDE.md"):
+            self.write(path, "{}")
+        self.commit_all()
+        configs = {k for k in self.found() if k.startswith("config:")}
+        self.assertEqual(configs, {
+            "config:AGENTS.md", "config:web/components.json", "config:.mcp.json",
+            "config:.claude/settings.json", "config:.codex/hooks.json",
+            "config:plugin/hooks/hooks.json", "config:web/CLAUDE.md"})
+
+    def test_new_mcp_route_or_ontology_section(self):
+        self.write("server/src/system_mcp/ontology.md", "# Ontology\n\n## threads\n\n## widgets\n")
+        self.write("server/src/system_mcp/routes/widgets.rs", "// route")
+        self.commit_all()
+        self.assertEqual(set(self.found()), {
+            "mcp:server/src/system_mcp/ontology.md:widgets",
+            "mcp:server/src/system_mcp/routes/widgets.rs"})
+
+    def test_new_top_level_area(self):
+        self.write("billing/src/lib.rs")
+        self.write("apps/admin/main.ts")
+        self.write("apps/web/new.ts")  # existing area
+        self.write("server/src/new.rs")  # existing area
+        self.write("README.md")  # a root file is no area
+        self.commit_all()
+        self.assertEqual(set(self.found()), {"area:billing", "area:apps/admin"})
+
+    def test_removed_subsystem_but_not_a_rename(self):
+        sh(self.repo, "git", "mv", "old", "renamed")
+        self.commit_all()
+        self.assertNotIn("removed", " ".join(self.found()))
+        sh(self.repo, "git", "rm", "-q", "-r", "renamed")
+        self.commit_all()
+        self.assertIn("removed:12", self.found())
+
+
+class DesignNudgeTest(Base):
+    """The commit nudge, the proposal record and the stop gate for design choices."""
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.write(".hamster-oss/work.md",
+                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+                   "joined: yes\nchange: none\n\n## Lessons\n")
+
+    def post(self, at=NOW, **payload):
+        body = json.dumps({"cwd": str(self.repo), "session_id": "s1", **payload})
+        out = hooks.main(["post", "--client", "claude"], io.StringIO(body), self.home, at)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def commit(self, name, text="x"):
+        self.write(name, text)
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", name)
+        return self.post(tool_name="Bash", tool_input={"command": f"git commit -m {name}"})
+
+    def propose(self, at=NOW):
+        return self.post(at, tool_name="mcp__foundry__create",
+                         tool_input={"path": f"knowledge/decisions/ui-kit.md?key=d1&thread={THREAD}",
+                                     "body": "---\ntype: decision\n---\n# Use shadcn"},
+                         tool_response='{"documentId":"d1"}')
+
+    def test_a_dependency_nudges_once_for_a_proposal(self):
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertIn("this looks like a design choice (new dependency shadcn in package.json)",
+                      text)
+        self.assertIn("the choice, the options considered, why this one, and the consequences",
+                      text)
+        self.assertIn(f"knowledge/decisions/<slug>.md?key=<key>&thread={THREAD}", text)
+        later = self.commit("src.ts", "export {}")
+        self.assertNotIn("design choice", later or "")
+        again = self.commit("README.md", "more")
+        self.assertNotIn("design choice", again or "")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2", "zod": "3"}}))
+        self.assertIn("new dependency zod", text)
+
+    def test_a_proposal_made_first_covers_the_later_dependency(self):
+        self.assertIsNone(self.propose())
+        fields = hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+        self.assertEqual(fields["proposed"], "2026-11-20T00:00:00Z")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertNotIn("design choice", text or "")
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+
+    def test_small_fixes_get_nothing(self):
+        text = self.commit("src.ts", "export {}")
+        self.assertNotIn("design choice", text or "")
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+
+    def test_stop_blocks_once_without_a_proposal_and_decision_none_settles_it(self):
+        self.commit("server/migrations/0001.sql", "create table a();")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("new migration server/migrations/0001.sql", reason)
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+        hooks.set_fields(self.repo / ".hamster-oss/work.md", {"decision": "none"})
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop", session="s2")))
+
+    def test_start_says_propose_first_for_a_design_choice(self):
+        self.assertIn("publish a decision proposal on the thread first", self.context())
 
 
 REPO = Path(__file__).resolve().parents[4]
