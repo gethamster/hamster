@@ -99,6 +99,7 @@ try {
   // A device-code sign-in shows its code and takes nothing back.
   await choose('Codex');
   await providers.getByText('ABCD-1234', { exact: true }).waitFor();
+  assert.equal(await providers.getByText('Entire instance', { exact: true }).count(), 0, 'a member who cannot share with the instance is not asked who gets access');
   assert.equal(await providers.getByRole('textbox', { name: /Paste the code/ }).count(), 0);
   assert.equal(await providers.getByRole('button', { name: 'Continue', exact: true }).count(), 0);
   await providers.getByRole('button', { name: 'Copy code', exact: true }).click();
