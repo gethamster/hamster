@@ -914,7 +914,11 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // works on this thread, so accepting its change could not move it on.
     let deep = deep_fetches();
     let conflict = detail(format!("thread:{conflicting}")).await?.0;
-    assert_eq!(deep_fetches(), deep, "a conflict is found from three commits");
+    assert_eq!(
+        deep_fetches(),
+        deep,
+        "a conflict is found from three commits"
+    );
     assert_eq!(conflict.state, "held");
     assert_eq!(conflict.held_reason.as_deref(), Some("conflict"));
     assert!(
@@ -971,7 +975,10 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A thread nobody submitted, which the pass keeps current from here on.
     let tidy = thread_on("Tidy the notes").await?;
     let on = git(&repo, &["symbolic-ref", "--short", "HEAD"])?;
-    git(&repo, &["checkout", "-q", "-b", &format!("threads/{tidy}"), "main"])?;
+    git(
+        &repo,
+        &["checkout", "-q", "-b", &format!("threads/{tidy}"), "main"],
+    )?;
     write(&repo, "TIDY.md", "tidy")?;
     git(&repo, &["checkout", "-q", &on])?;
     let again = write(&repo, "NOTES.md", "notes")?;
@@ -1027,12 +1034,21 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(git(&repo, &["rev-parse", &format!("{tidy_head}^2")])?, main);
     let transfers = git_transfers();
     let opened = detail(format!("thread:{tidy}")).await?.0;
-    assert_eq!(git_transfers(), transfers, "its first open downloads nothing");
+    assert_eq!(
+        git_transfers(),
+        transfers,
+        "its first open downloads nothing"
+    );
     assert_eq!(
         (opened.state.as_str(), opened.head_sha.as_str()),
         ("available", tidy_head.as_str())
     );
-    let files: Vec<_> = opened.files.unwrap().iter().map(|f| f["path"].clone()).collect();
+    let files: Vec<_> = opened
+        .files
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].clone())
+        .collect();
     assert_eq!(files, vec![json!("TIDY.md")]);
     let refrozen = detail(accepted.id.clone()).await?.0;
     assert_eq!(deep_fetches(), deep);

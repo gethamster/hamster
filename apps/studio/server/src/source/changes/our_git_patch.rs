@@ -100,7 +100,16 @@ pub(in crate::source) async fn keep_from(
         tracing::debug!(%repository, "A change's merge base was not one commit; nothing kept");
         return;
     };
-    keep_counted(state, checkout, repository, (base, head), &merge_base, files, landed).await;
+    keep_counted(
+        state,
+        checkout,
+        repository,
+        (base, head),
+        &merge_base,
+        files,
+        landed,
+    )
+    .await;
 }
 
 /// `keep_from` when their one merge base is known: `checkout` may then hold only the three
@@ -113,7 +122,16 @@ pub(super) async fn keep_at(
     merge_base: &str,
     landed: Option<&Landing>,
 ) {
-    keep_counted(state, checkout, repository, (base, head), merge_base, None, landed).await;
+    keep_counted(
+        state,
+        checkout,
+        repository,
+        (base, head),
+        merge_base,
+        None,
+        landed,
+    )
+    .await;
 }
 
 async fn keep_counted(

@@ -497,8 +497,8 @@ async fn current_without_download(
     };
     let base = heads.get(&binding.base_branch)?.clone();
     let head = heads.get(&change.branch)?.clone();
-    let landed = landing_without_download(state, binding, repository, &base, &change.head_sha)
-        .await?;
+    let landed =
+        landing_without_download(state, binding, repository, &base, &change.head_sha).await?;
     Some((base, head, Some(landed)))
 }
 
@@ -1193,6 +1193,10 @@ mod integration_tests;
 #[cfg(test)]
 #[path = "our_git_raise_tests.rs"]
 mod raise_tests;
+
+#[cfg(test)]
+#[path = "our_git_pool_tests.rs"]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

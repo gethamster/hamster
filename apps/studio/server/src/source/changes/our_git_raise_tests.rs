@@ -438,7 +438,10 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let review = submission(&state, org, project, id, true).await?;
     assert_eq!(merge(&review), Some((true, Vec::new())));
     let read = super::integration_tests::deep_fetches();
-    assert_eq!(read, deep, "a base that moved back is merged from three commits");
+    assert_eq!(
+        read, deep,
+        "a base that moved back is merged from three commits"
+    );
     let again = submission(&state, org, project, id, true).await?;
     assert_eq!(merge(&again), Some((true, Vec::new())));
     assert_eq!(super::integration_tests::deep_fetches(), read);
@@ -1031,7 +1034,10 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let mut firsts = Vec::new();
     for branch in [raised, threaded.as_str()] {
         git(&repo, &["checkout", "-q", "-b", branch, "main"])?;
-        firsts.push(write(&format!("{}.txt", branch.replace('/', "-")), "first")?);
+        firsts.push(write(
+            &format!("{}.txt", branch.replace('/', "-")),
+            "first",
+        )?);
     }
     git(&repo, &["checkout", "-q", "main"])?;
     write("main.txt", "main one")?;
@@ -1068,12 +1074,18 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let deep = super::integration_tests::deep_fetches();
     let review = submission(&state, org, project, id, true).await?;
-    assert!(super::integration_tests::deep_fetches() > deep, "read in full");
+    assert!(
+        super::integration_tests::deep_fetches() > deep,
+        "read in full"
+    );
     assert_eq!(review.merge.map(|m| m.clean), Some(true));
 
     let deep = super::integration_tests::deep_fetches();
     let read = super::thread(&state, org, project, thread, Some(repository), true).await?;
-    assert!(super::integration_tests::deep_fetches() > deep, "read in full");
+    assert!(
+        super::integration_tests::deep_fetches() > deep,
+        "read in full"
+    );
     let merged = git(&repo, &["rev-parse", &threaded])?;
     assert_eq!(
         (read.state.as_str(), read.head_sha.as_str()),

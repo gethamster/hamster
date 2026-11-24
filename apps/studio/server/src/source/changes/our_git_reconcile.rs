@@ -360,12 +360,11 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
         {
             continue;
         }
-        let landed = match super::landing_without_download(state, &binding, repository, base, &head)
-            .await
-        {
-            Some(landed) => Ok(landed),
-            None => land_from_checkout(state, &binding, repository, &branch, &head).await,
-        };
+        let landed =
+            match super::landing_without_download(state, &binding, repository, base, &head).await {
+                Some(landed) => Ok(landed),
+                None => land_from_checkout(state, &binding, repository, &branch, &head).await,
+            };
         let landing = match landed {
             Ok(landing) => landing,
             Err(error) => {
@@ -499,11 +498,12 @@ async fn resolving(
         return Ok(Update::Working);
     }
     let mut tx = state.pool.begin().await?;
-    let accepted = match Latest::read(&mut tx, thread, project, repository).await? {
+    let latest = Latest::read(&mut tx, thread, project, repository).await?;
+    drop(tx);
+    let accepted = match latest {
         Some(latest) => latest.state == "held" && latest.follows(checkout, &head).await,
         None => false,
     };
-    drop(tx);
     let accepted =
         accepted && base_conflict::asked(&state.pool, thread, repository, &base, &head).await?;
     Ok(match accepted {
@@ -583,7 +583,9 @@ pub(super) async fn held_checkout(
         .and_then(|kept| Some((kept.base.as_str(), kept.merge_base.as_deref()?)));
     let merge_base = metadata::merge_base(binding, &branch.base, &branch.head, hint)
         .await
-        .inspect_err(|error| tracing::debug!(%thread, %error, "A thread's merge base could not be shown"))
+        .inspect_err(
+            |error| tracing::debug!(%thread, %error, "A thread's merge base could not be shown"),
+        )
         .ok()??;
     let checkout = commits_checkout(binding, branch, &merge_base).await?;
     Some((checkout, merge_base))
@@ -644,6 +646,12 @@ impl Latest {
         }))
     }
 
+    /// Whether a decision on this submission keeps the thread at `head`: it is approved, so
+    /// its approved head merges as it is, or rejected at that head.
+    pub(super) fn stays(&self, head: &str) -> bool {
+        self.state == "approved" || (self.state == "rejected" && self.head == head)
+    }
+
     /// Whether this submission still stands for a thread now at `head`: it is open and
     /// names that head, or it is held and the thread moved on from the head it names.
     async fn follows(&self, checkout: &Checkout, head: &str) -> bool {
@@ -693,7 +701,6 @@ async fn bring_up_to_date_in(
         .repository_id
         .parse()
         .map_err(|_| AppError::NotFound)?;
-    let branch = format!("threads/{thread}");
     let base = checkout
         .run(&["rev-parse", "refs/heads/base"], None, None)
         .await?;
@@ -729,47 +736,42 @@ async fn bring_up_to_date_in(
         }
         Merge::Merged => return Ok(Brought::only(outcome)),
     };
+    // Read, then let go: the push below holds no database connection.
     let mut tx = state.pool.begin().await?;
     submissions::require_live(&mut tx, org, project, binding).await?;
     let latest = Latest::read(&mut tx, thread, project, repository).await?;
-    if let Some(latest) = &latest
-        && (latest.state == "approved" || (latest.state == "rejected" && latest.head == head))
-    {
+    tx.commit().await?;
+    if latest.as_ref().is_some_and(|latest| latest.stays(&head)) {
         return Ok(Brought::only(Merge::Current));
     }
     // The lease makes this a compare-and-swap on the thread's head; the commit descends
     // from that head, so the host's fast-forward protection still applies.
-    checkout
-        .run(
-            &[
-                "push",
-                "--porcelain",
-                &format!("--force-with-lease=refs/heads/{branch}:{head}"),
-                "origin",
-                &format!("{commit}:refs/heads/{branch}"),
-            ],
-            None,
-            None,
-        )
-        .await?;
+    if !push_thread(checkout, thread, (&head, commit)).await? {
+        // Another pass or the thread's own sandbox moved it first; the next pass reads it.
+        return Ok(Brought::only(Merge::Current));
+    }
     studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
-    let frozen = match &latest {
-        Some(latest) if latest.follows(checkout, &head).await => {
-            latest.freeze(&mut tx, &head, &base, commit, tree).await?;
-            true
-        }
-        _ => false,
+    let replaced = match record_pushed(
+        state,
+        (project, thread, repository),
+        checkout,
+        binding,
+        (&base, &head),
+        (commit, tree),
+    )
+    .await?
+    {
+        Pushed::Back => return Ok(Brought::only(Merge::Current)),
+        Pushed::Frozen(old) => Some(old),
+        Pushed::Unsubmitted => None,
     };
-    tx.commit().await?;
     // The merge commit's review is kept whether or not it was submitted, so its first open
     // downloads nothing. The commit's second parent is the base, its merge base with it.
     keep_review(state, binding, checkout, (&base, commit), tree).await;
     // What was kept for the head it replaced is read by nothing that no submission names.
     super::patch::replaced(state, repository, &head).await;
-    if let (true, Some(latest)) = (frozen, &latest)
-        && latest.head != head
-    {
-        super::patch::replaced(state, repository, &latest.head).await;
+    if let Some(old) = replaced.filter(|old| *old != head) {
+        super::patch::replaced(state, repository, &old).await;
     }
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
     // The thread's own work is current for the first time, so its change may now be ready
@@ -841,6 +843,105 @@ async fn conflict(
         announce(state, thread).await;
     }
     Ok(asked)
+}
+
+/// Move the thread branch from `from` to `to`, only while it is still at `from`. Returns
+/// false when another writer moved it first: then nothing was pushed.
+async fn push_thread(
+    checkout: &Checkout,
+    thread: Uuid,
+    (from, to): (&str, &str),
+) -> AppResult<bool> {
+    let branch = format!("threads/{thread}");
+    let (code, output) = checkout
+        .exit(
+            &[
+                "push",
+                "--porcelain",
+                &format!("--force-with-lease=refs/heads/{branch}:{from}"),
+                "origin",
+                &format!("{to}:refs/heads/{branch}"),
+            ],
+            None,
+            None,
+        )
+        .await?;
+    if code == 0 {
+        return Ok(true);
+    }
+    // A lease refused by Git or by the server reads the same: the branch is no longer at
+    // `from`, because another pass or the thread's own sandbox moved it first.
+    let now = checkout
+        .run(
+            &[
+                "ls-remote",
+                "--heads",
+                "origin",
+                &format!("refs/heads/{branch}"),
+            ],
+            None,
+            None,
+        )
+        .await?;
+    if now.split_whitespace().next() != Some(from) {
+        return Ok(false);
+    }
+    tracing::debug!(%thread, %output, "A thread push was refused");
+    Err(AppError::Conflict(
+        "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+    ))
+}
+
+/// After the thread moved from `head` to its merge `commit` with `base`, freeze its latest
+/// submission at the merge, deciding from the row as it is now. A change approved or
+/// rejected at `head` while the push ran takes the thread back to `head`, as if it never
+/// moved.
+pub(super) async fn record_pushed(
+    state: &AppState,
+    (project, thread, repository): (Uuid, Uuid, Uuid),
+    checkout: &Checkout,
+    binding: &RepositoryBinding,
+    (base, head): (&str, &str),
+    (commit, tree): (&str, &str),
+) -> AppResult<Pushed> {
+    let mut tx = state.pool.begin().await?;
+    let latest = Latest::read(&mut tx, thread, project, repository).await?;
+    match &latest {
+        Some(now) if now.stays(head) => {
+            tx.commit().await?;
+            // The approval or rejection is of `head`: the thread goes back to it. A thread
+            // that moved again in between keeps its new head; an approval of an older head
+            // is then held by the merge worker, and the person approves again.
+            if push_thread(checkout, thread, (commit, head))
+                .await
+                .unwrap_or(false)
+            {
+                studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
+            }
+            tracing::info!(%thread, state = %now.state, "A thread change was decided while it was brought up to date; the thread is back at its head");
+            Ok(Pushed::Back)
+        }
+        Some(now) if now.follows(checkout, head).await => {
+            now.freeze(&mut tx, head, base, commit, tree).await?;
+            tx.commit().await?;
+            Ok(Pushed::Frozen(now.head.clone()))
+        }
+        _ => {
+            tx.commit().await?;
+            Ok(Pushed::Unsubmitted)
+        }
+    }
+}
+
+/// What [`record_pushed`] did.
+#[derive(Debug, PartialEq)]
+pub(super) enum Pushed {
+    /// The change was decided at the old head; the thread is back at it.
+    Back,
+    /// The submission was frozen at the merge; it named this head before.
+    Frozen(String),
+    /// No open submission follows the thread.
+    Unsubmitted,
 }
 
 /// Keep the review of a thread just brought to `head` on `base`, from the checkout that holds
