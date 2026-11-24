@@ -73,6 +73,31 @@ works, not only at close-out. They speak only when the work file names a thread 
 - **Stop** blocks once per session and reason when the session has not joined, or when the
   branch has a commit of its own and nothing reached the thread since that commit.
 
+## Design choices go up as proposals
+
+Decisions are what invite people to weigh in, so the hooks ask for one when the session's
+own changes look like a design choice (`scripts/design.py`; the decision "The agent kit
+spots design-choice signals in a session's own diff"). After a commit, and at Stop, they
+compare the branch's tracked files with its base (untracked files never count):
+
+| Signal | What counts |
+|---|---|
+| New dependency | a name added to the dependencies of a `package.json`, `Cargo.toml`, `pyproject.toml` or `go.mod`; a version bump does not count |
+| New migration | an added file under a `migrations/` folder |
+| New config or agent-rule file | an added `AGENTS.md`, `CLAUDE.md`, `components.json`, `.mcp.json`, `hooks.json`, `.claude/settings.json` or `.codex/hooks.json` |
+| New MCP route or ontology section | an added `## ` heading in an `ontology*.md`, or an added file under a `system_mcp/` or `mcp/` folder |
+| New top-level area | an added file in a top-level directory, or one directly under `apps/`, `packages/`, `crates/` or `services/`, that did not exist at the base |
+| Removed subsystem | 10 or more files deleted; renames do not count |
+
+After a commit with signals it has not named before, the agent is asked once to publish a
+decision proposal on the thread: the choice, the options considered, why, and the
+consequences. At Stop it blocks once per set of signals while the work has no proposal. A
+proposal the session publishes (`create knowledge/decisions/…` or a document of type
+`decision`, with the thread) is recorded as `proposed: <time>` in the work file and settles
+both, including signals that land after it (propose first, then build). `decision: none` in
+the work file settles it when the choice is already made. Session start says to propose first
+when the planned work is itself a design choice. A branch with no signals gets nothing.
+
 `progress: no` in the work file silences the comment nudges and the stop gate (the developer
 asked not to post). Inside delivery sandboxes all of this stays off, as every hook does.
 

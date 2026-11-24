@@ -97,9 +97,11 @@ On an instance without threads to join (see the fallback in step 1), the work fi
 records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
 "Claim released or refreshed".
 
-Tick items as they finish. The session hooks write two lines themselves: `joined: yes`
-when a join succeeds, and `last-shared: <time>` each time the session puts something on
-the thread. Add `progress: no` only if the developer asks you not to post progress.
+Tick items as they finish. The session hooks write three lines themselves: `joined: yes`
+when a join succeeds, `last-shared: <time>` each time the session puts something on the
+thread, and `proposed: <time>` when it publishes a decision proposal there. Add
+`progress: no` only if the developer asks you not to post progress, and `decision: none`
+when a design choice the hooks point out was already settled.
 
 ## 0. Setup check
 
@@ -204,8 +206,14 @@ lists documents in `published`, put each on the thread with
   and what is only suspected, linked to related decisions and code. Then mark it saved.
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
-  ([notes](references/notes.md#decision)). Never bury them in a note or a commit
-  message. Tell the developer it is waiting for a decision and who can make it.
+  ([notes](references/notes.md#decision)), published with the thread. When the planned work
+  is itself the choice, propose first, then build: a new library or component kit, a
+  migration, a new agent rule or config file, a new route or area, or removing a subsystem.
+  Cover the choice, the options considered, why this one, and the consequences. Never bury
+  it in a note or a commit message. Tell the developer it is waiting for a decision and who
+  can make it. The session hooks ask once when a commit shows such a change and no proposal
+  is on the thread yet; if the choice was already settled, write `decision: none` in the
+  work file.
 - **Media as you go.** After a screenshot or short recording that shows a working
   state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
