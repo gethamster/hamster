@@ -1,0 +1,891 @@
+//! A thread carries its conversation (decision "A thread carries its conversation", v2): one
+//! attributed record of what happened around a thread, who follows it, and what each follower
+//! hears through the `thread.activity` event.
+//!
+//! An entry says who did what, about what, and for whom: a member joined, was added or
+//! removed; a teammate message named the thread; a comment on a proposal or a change; a
+//! proposal's revision; a review request; a proposal brought to the thread; a decision; a
+//! change raised, merged or rejected; the delivery's outcome. An entry about a document has no
+//! thread of its own: it is on the thread the document is on (a document is on at most one).
+//!
+//! A member follows a thread by acting on it. An explicit unsubscribe, or being removed, is
+//! kept: acting again does not undo it; joining again or subscribing does. A follower hears of
+//! every entry but their own; a member an entry addresses hears of it without following.
+//! Hearing never grants anything: each event is read again under the member's own access.
+use crate::error::{AppError, AppResult};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+pub(crate) mod operations;
+
+/// The event a member's connection subscribes to for the threads they follow.
+pub const EVENT: &str = "thread.activity";
+/// The most entries one read of a thread's conversation returns.
+pub const PAGE: i64 = 50;
+/// The longest comment or note, in characters.
+pub const BODY_MAX: usize = 4000;
+
+/// What an entry is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject<'a> {
+    Document(Uuid),
+    Change(&'a str),
+    Message(Uuid),
+    Member(Uuid),
+}
+
+impl Subject<'_> {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Document(_) => "document",
+            Self::Change(_) => "change",
+            Self::Message(_) => "message",
+            Self::Member(_) => "member",
+        }
+    }
+    fn id(self) -> String {
+        match self {
+            Self::Document(id) | Self::Message(id) | Self::Member(id) => id.to_string(),
+            Self::Change(id) => id.to_owned(),
+        }
+    }
+}
+
+/// One entry to record.
+pub struct Entry<'a> {
+    pub org: Uuid,
+    pub project: Option<Uuid>,
+    /// The thread; `None` only for an entry about a document, which is on the document's thread.
+    pub thread: Option<Uuid>,
+    /// Who did it; `None` for what Supabuild records itself.
+    pub actor: Option<Uuid>,
+    pub kind: &'static str,
+    pub subject: Option<Subject<'a>>,
+    /// Members the entry is for: they hear of it without following the thread.
+    pub addressed: Vec<Uuid>,
+    pub body: Option<&'a str>,
+    pub data: Value,
+    /// Makes the write apply once in the organization.
+    pub operation: String,
+}
+
+/// Records an entry once per operation; returns its id, or the first one's on a retry.
+pub async fn record(conn: &mut PgConnection, entry: Entry<'_>) -> AppResult<Uuid> {
+    if let Some(body) = entry.body
+        && (body.trim().is_empty() || body.chars().count() > BODY_MAX)
+    {
+        return Err(AppError::Invalid(format!(
+            "Write it in body, 1 to {BODY_MAX} characters."
+        )));
+    }
+    let mut addressed = entry.addressed;
+    addressed.sort_unstable();
+    addressed.dedup();
+    if let Some(actor) = entry.actor {
+        addressed.retain(|id| *id != actor);
+    }
+    let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,body,data,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(org_id,operation_id) DO NOTHING RETURNING id")
+        .bind(entry.org).bind(entry.project).bind(entry.thread).bind(entry.actor).bind(entry.kind)
+        .bind(entry.subject.map(Subject::kind)).bind(entry.subject.map(Subject::id))
+        .bind(&addressed).bind(entry.body.map(str::trim)).bind(&entry.data).bind(&entry.operation)
+        .fetch_optional(&mut *conn).await?;
+    match inserted {
+        Some(id) => Ok(id),
+        None => Ok(sqlx::query_scalar(
+            "SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2",
+        )
+        .bind(entry.org)
+        .bind(&entry.operation)
+        .fetch_one(&mut *conn)
+        .await?),
+    }
+}
+
+/// Why a member follows a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Started,
+    Joined,
+    Added,
+    Posted,
+    Commented,
+    Raised,
+    Decider,
+    Reviewer,
+    Addressed,
+    Subscribed,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Joined => "joined",
+            Self::Added => "added",
+            Self::Posted => "posted",
+            Self::Commented => "commented",
+            Self::Raised => "raised",
+            Self::Decider => "decider",
+            Self::Reviewer => "reviewer",
+            Self::Addressed => "addressed",
+            Self::Subscribed => "subscribed",
+        }
+    }
+    /// Whether the member chose to follow: that undoes an earlier unsubscribe or removal.
+    fn explicit(self) -> bool {
+        matches!(self, Self::Joined | Self::Added | Self::Subscribed)
+    }
+}
+
+/// Subscribes `members` to `thread`. Acting on a thread never undoes an unsubscribe; joining,
+/// being added or subscribing does.
+pub async fn subscribe(
+    conn: &mut PgConnection,
+    org: Uuid,
+    thread: Uuid,
+    members: &[Uuid],
+    reason: Reason,
+) -> AppResult<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let update = if reason.explicit() {
+        "DO UPDATE SET subscribed=true,reason=EXCLUDED.reason,updated_at=now() WHERE NOT thread_subscriptions.subscribed"
+    } else {
+        "DO NOTHING"
+    };
+    sqlx::query(&format!("INSERT INTO thread_subscriptions(thread_id,member_id,org_id,reason) SELECT $1,m,$2,$3 FROM unnest($4::uuid[]) AS m JOIN users u ON u.id=m WHERE EXISTS(SELECT 1 FROM resources r WHERE r.id=$1 AND r.org_id=$2 AND r.kind='thread') ON CONFLICT(thread_id,member_id) {update}"))
+        .bind(thread).bind(org).bind(reason.as_str()).bind(members)
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Stops `member` following `thread`, and keeps that against automatic subscription.
+pub async fn unsubscribe(
+    conn: &mut PgConnection,
+    org: Uuid,
+    thread: Uuid,
+    member: Uuid,
+    reason: &str,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO thread_subscriptions(thread_id,member_id,org_id,subscribed,reason) VALUES($1,$2,$3,false,$4) ON CONFLICT(thread_id,member_id) DO UPDATE SET subscribed=false,reason=EXCLUDED.reason,updated_at=now()")
+        .bind(thread).bind(member).bind(org).bind(reason)
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Whether `member` follows `thread`, and why.
+pub async fn subscription(conn: &mut PgConnection, thread: Uuid, member: Uuid) -> AppResult<Value> {
+    let row: Option<(bool, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT subscribed,reason,updated_at FROM thread_subscriptions WHERE thread_id=$1 AND member_id=$2",
+    )
+    .bind(thread)
+    .bind(member)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(match row {
+        Some((subscribed, reason, at)) => {
+            json!({"subscribed": subscribed, "reason": reason, "since": at})
+        }
+        None => json!({"subscribed": false, "reason": null, "since": null}),
+    })
+}
+
+/// The members following `thread`.
+pub async fn followers(conn: &mut PgConnection, thread: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT member_id FROM thread_subscriptions WHERE thread_id=$1 AND subscribed ORDER BY member_id",
+    )
+    .bind(thread)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// The thread a document is on, if any.
+pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT thread_id FROM workspace_artifacts WHERE document_id=$1")
+            .bind(document)
+            .fetch_optional(&mut *conn)
+            .await?,
+    )
+}
+
+/// Records that a change of a thread was raised, merged or rejected by `actor`, once per
+/// submission, state and head. Its raiser follows the thread.
+pub async fn record_change(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+) -> AppResult<()> {
+    let row: Option<(Uuid, Uuid, Uuid, String, Option<String>)> = sqlx::query_as("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.file_stats->>'subject' FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1")
+        .bind(submission)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((org, project, thread, head, title)) = row else {
+        return Ok(());
+    };
+    let change = format!("submission:{submission}");
+    record(
+        conn,
+        Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread),
+            actor,
+            kind: "change",
+            subject: Some(Subject::Change(&change)),
+            addressed: Vec::new(),
+            body: None,
+            data: json!({"state": state, "title": title, "headSha": head}),
+            operation: format!("change:{state}:{submission}:{head}"),
+        },
+    )
+    .await?;
+    if let (Some(actor), "raised") = (actor, state) {
+        subscribe(conn, org, thread, &[actor], Reason::Raised).await?;
+    }
+    Ok(())
+}
+
+/// Records how the thread's delivery ended: `completed`, `failed` or `stopped`, by `actor`
+/// when a member stopped it. One entry per ending.
+pub async fn record_outcome(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+) -> AppResult<()> {
+    let row: Option<(Uuid, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT r.org_id,r.project_id,now() FROM resources r WHERE r.id=$1 AND r.kind='thread'",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((org, project, at)) = row else {
+        return Ok(());
+    };
+    record(
+        conn,
+        Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor,
+            kind: "outcome",
+            subject: None,
+            addressed: Vec::new(),
+            body: None,
+            data: json!({"state": state}),
+            operation: format!("outcome:{thread}:{state}:{}", at.timestamp_micros()),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// The key a proposal's revision entry is recorded under, so the revising call can add the
+/// exchange it answers.
+pub fn revision_operation(revision: Uuid, document: Uuid) -> String {
+    format!("revision:{revision}:{document}")
+}
+
+/// What a revision changed, as a reader scans it: how many lines it added and removed, and
+/// the sections (Markdown headings) whose text changed.
+pub fn what_changed(old: &str, new: &str) -> Value {
+    fn sections(text: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = vec![(String::new(), String::new())];
+        for line in text.lines() {
+            // A level-one heading is the document's title, not a section.
+            if line.starts_with("##") {
+                out.push((
+                    line.trim_start_matches('#').trim().to_owned(),
+                    String::new(),
+                ));
+            } else if let Some(last) = out.last_mut() {
+                last.1.push_str(line.trim_end());
+                last.1.push('\n');
+            }
+        }
+        out
+    }
+    fn count(text: &str) -> std::collections::HashMap<&str, i64> {
+        let mut counts = std::collections::HashMap::<&str, i64>::new();
+        for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+            *counts.entry(line).or_default() += 1;
+        }
+        counts
+    }
+    let (before, after) = (count(old), count(new));
+    let added: i64 = after
+        .iter()
+        .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
+        .sum();
+    let removed: i64 = before
+        .iter()
+        .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
+        .sum();
+    let (old_sections, new_sections) = (sections(old), sections(new));
+    let mut changed: Vec<String> = Vec::new();
+    for (heading, text) in &new_sections {
+        let was = old_sections
+            .iter()
+            .find(|(h, _)| h == heading)
+            .map(|(_, t)| t);
+        if heading.is_empty() || was == Some(text) {
+            continue;
+        }
+        changed.push(heading.clone());
+    }
+    for (heading, _) in &old_sections {
+        if !heading.is_empty() && !new_sections.iter().any(|(h, _)| h == heading) {
+            changed.push(heading.clone());
+        }
+    }
+    changed.truncate(12);
+    let title = |text: &str| {
+        text.lines()
+            .find(|l| l.starts_with("# "))
+            .map(|l| l[2..].trim().to_owned())
+    };
+    if title(old) != title(new) {
+        changed.insert(0, "title".to_owned());
+    }
+    let mut said = format!("{added} lines added, {removed} removed");
+    if !changed.is_empty() {
+        said.push_str(&format!("; changed: {}", changed.join(", ")));
+    }
+    json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said})
+}
+
+/// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
+/// received, or a conversation entry on a thread they can read.
+pub async fn exchange(
+    state: &crate::AppState,
+    org: Uuid,
+    actor: Uuid,
+    reference: Uuid,
+) -> AppResult<Value> {
+    let message: Option<(String, DateTime<Utc>, Option<Uuid>)> = sqlx::query_as("SELECT u.name,t.created_at,t.thread_id FROM team_messages t JOIN users u ON u.id=t.sender_id WHERE t.id=$1 AND t.org_id=$2 AND (t.sender_id=$3 OR EXISTS(SELECT 1 FROM team_message_recipients r WHERE r.message_id=t.id AND r.recipient_id=$3))")
+        .bind(reference).bind(org).bind(actor)
+        .fetch_optional(&state.pool).await?;
+    if let Some((by, at, thread)) = message {
+        return Ok(
+            json!({"kind": "message", "id": reference, "by": by, "at": at, "threadId": thread}),
+        );
+    }
+    let mut conn = state.pool.acquire().await?;
+    if let Some((entry, Some(thread), _)) = entry(&mut conn, org, reference).await?
+        && state.authz.check(actor, org, thread, "read").await.is_ok()
+    {
+        return Ok(
+            json!({"kind": "entry", "id": reference, "by": entry["by"]["name"], "at": entry["at"], "threadId": thread}),
+        );
+    }
+    Err(AppError::Invalid(
+        "respondsTo is not a message or conversation entry you can read. Nothing changed. Use a messageId from read messages or an entryId from read threads/<threadId>/conversation.".into(),
+    ))
+}
+
+/// Notes on a recorded entry the exchange it answers. Whether an entry was recorded.
+pub async fn answering(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    operation: String,
+    answers: &Value,
+) -> AppResult<bool> {
+    let updated = sqlx::query("UPDATE thread_activity SET data=data||jsonb_build_object('respondsTo',$3::jsonb) WHERE org_id=$1 AND operation_id=$2")
+        .bind(org)
+        .bind(operation)
+        .bind(answers)
+        .execute(pool)
+        .await?;
+    Ok(updated.rows_affected() > 0)
+}
+
+/// How a stored message or comment refers to an image: by id, never by a link, since a link
+/// acts as the member it was issued to and expires within a day.
+const MEDIA_MARK: &str = "[media:";
+
+/// A body with each Supabuild media link (`…/m/<mediaId>/<rendition>/<expires>/<signature>`)
+/// replaced by `[media:<mediaId>]`, and the ids it referred to, in order, once each.
+pub fn media_references(body: &str) -> (String, Vec<Uuid>) {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:https?://[^\s<>()\[\]]+)?/m/([0-9a-fA-F-]{36})/[A-Za-z]+/\d+/[A-Za-z0-9_\-]+",
+        )
+        .expect("media link pattern")
+    });
+    let mut ids = Vec::new();
+    let rewritten = LINK.replace_all(body, |found: &regex::Captures<'_>| {
+        match Uuid::parse_str(&found[1]) {
+            Ok(id) => {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                format!("{MEDIA_MARK}{id}]")
+            }
+            Err(_) => found[0].to_owned(),
+        }
+    });
+    (rewritten.into_owned(), ids)
+}
+
+/// A stored body as one reader sees it: each `[media:<id>]` becomes the image's preview, with
+/// links issued to them, or a note that they cannot open it.
+pub fn inline_media(body: &str, shown: &[Value]) -> String {
+    let mut out = body.to_owned();
+    for item in shown {
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
+        let mark = format!("{MEDIA_MARK}{id}]");
+        if !out.contains(&mark) {
+            continue;
+        }
+        let caption = item["caption"].as_str().unwrap_or("image");
+        let with = match item["previewUrl"].as_str().or(item["url"].as_str()) {
+            Some(link) => format!("![{caption}]({link})"),
+            None => format!("[{caption}: you don't have access to this image]"),
+        };
+        out = out.replace(&mark, &with);
+    }
+    out
+}
+
+/// The ids a stored body refers to with `[media:<id>]`.
+pub fn marked_media(body: &str) -> Vec<Uuid> {
+    body.match_indices(MEDIA_MARK)
+        .filter_map(|(at, _)| {
+            Uuid::parse_str(body.get(at + MEDIA_MARK.len()..at + MEDIA_MARK.len() + 36)?).ok()
+        })
+        .collect()
+}
+
+/// Media items as one reader sees them: each item they can open now, with its kind and caption
+/// and links issued to them through `grant`'s connection, so their agent can show it inline;
+/// an item they cannot open shows only its caption and how to get access.
+pub async fn media_links(
+    state: &crate::AppState,
+    grant: &crate::agent_access::Grant,
+    ids: &[Uuid],
+) -> AppResult<Value> {
+    if ids.is_empty() {
+        return Ok(json!([]));
+    }
+    let links = crate::media::issue_member_links(state, grant.id, ids).await?;
+    let described: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id,kind,caption FROM media WHERE id=ANY($1) AND state='ready'")
+            .bind(ids)
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(json!(
+        ids.iter()
+            .filter_map(|id| {
+                let (_, kind, caption) = described.iter().find(|(d, _, _)| d == id)?;
+                Some(match links.iter().find(|link| link.media_id == *id) {
+                    Some(link) => json!({"id": id, "kind": kind, "caption": caption, "access": true,
+                        "url": link.url, "previewUrl": link.preview_url, "linksExpireAt": link.expires_at}),
+                    None => json!({"id": id, "kind": kind, "caption": caption, "access": false,
+                        "note": "You don't have access to this image. Ask the sender to add you to the thread it is on, or ask an admin of this instance for access to that project."}),
+                })
+            })
+            .collect::<Vec<_>>()
+    ))
+}
+
+/// Records that `uploader` added a finished image or video to each thread it is on, once per
+/// item and thread; the thread's followers hear of it with a preview.
+pub async fn record_media(conn: &mut PgConnection, media: Uuid) -> AppResult<()> {
+    let rows: Vec<(Uuid, Option<Uuid>, Uuid, Uuid, String, String)> = sqlx::query_as("SELECT r.org_id,r.project_id,r.id,m.uploader_id,m.kind,m.caption FROM media m JOIN media_attachments a ON a.media_id=m.id AND a.target_kind='thread' AND a.removed_at IS NULL JOIN resources r ON r.id::text=a.target_id AND r.kind='thread' WHERE m.id=$1 AND m.state='ready'")
+        .bind(media)
+        .fetch_all(&mut *conn)
+        .await?;
+    for (org, project, thread, uploader, kind, caption) in rows {
+        record(
+            conn,
+            Entry {
+                org,
+                project,
+                thread: Some(thread),
+                actor: Some(uploader),
+                kind: "media",
+                subject: None,
+                addressed: Vec::new(),
+                body: None,
+                data: json!({"mediaIds": [media], "kind": kind, "caption": caption}),
+                operation: format!("media:{media}:{thread}"),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Entries about `thread`: its own, and those about the documents on it.
+const ABOUT_THREAD: &str = "(e.thread_id=$1 OR (e.thread_id IS NULL AND e.subject_kind='document' AND e.subject_id IN (SELECT a.document_id::text FROM workspace_artifacts a WHERE a.thread_id=$1)))";
+
+const COLUMNS: &str = "e.id,e.thread_id,e.actor_id,u.name AS actor,e.kind,e.subject_kind,e.subject_id,e.addressed,e.body,e.data,e.created_at";
+
+/// The newest `limit` entries about `thread`, before `before` when given, oldest first.
+pub async fn thread_entries(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    before: Option<DateTime<Utc>>,
+    limit: i64,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
+        .bind(thread).bind(before).bind(limit)
+        .fetch_all(&mut *conn).await?;
+    render(conn, &rows).await
+}
+
+/// The entries about one subject (a document's or a change's discussion), oldest first.
+pub async fn subject_entries(
+    conn: &mut PgConnection,
+    org: Uuid,
+    subject: Subject<'_>,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.subject_kind=$2 AND e.subject_id=$3 ORDER BY e.created_at,e.id LIMIT 200"))
+        .bind(org).bind(subject.kind()).bind(subject.id())
+        .fetch_all(&mut *conn).await?;
+    render(conn, &rows).await
+}
+
+/// One entry, with the thread it is on (its own, or its document's).
+pub async fn entry(
+    conn: &mut PgConnection,
+    org: Uuid,
+    id: Uuid,
+) -> AppResult<Option<(Value, Option<Uuid>, Option<Uuid>)>> {
+    let row = sqlx::query(&format!("SELECT {COLUMNS},e.project_id,coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS on_thread FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.id=$2"))
+        .bind(org).bind(id)
+        .fetch_optional(&mut *conn).await?;
+    let Some(row) = row else { return Ok(None) };
+    let thread: Option<Uuid> = row.get("on_thread");
+    let project: Option<Uuid> = row.get("project_id");
+    let mut rendered = render(conn, std::slice::from_ref(&row)).await?;
+    let mut value = rendered.pop().unwrap_or(Value::Null);
+    value["threadId"] = json!(thread);
+    Ok(Some((value, thread, project)))
+}
+
+/// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
+/// recorded since they started following it, or addressed to them; never their own. A teammate
+/// message reaches its recipients as `message.updated`, which names the thread, so they do not
+/// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
+/// when). `only` keeps one thread's.
+pub async fn changed(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+        CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
+        WHERE e.org_id=$1 AND e.created_at>$2 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
+        AND ($5::uuid IS NULL OR t.thread=$5) \
+        AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
+        ORDER BY e.created_at,e.id LIMIT $6")
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit)
+        .fetch_all(pool).await?)
+}
+
+/// Entries as their readers see them: who, what, about what, for whom, and in plain words.
+async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppResult<Vec<Value>> {
+    let mut ids: Vec<Uuid> = rows
+        .iter()
+        .flat_map(|row| row.get::<Vec<Uuid>, _>("addressed"))
+        .collect();
+    ids.extend(rows.iter().filter_map(|row| {
+        (row.get::<Option<String>, _>("subject_kind").as_deref() == Some("member"))
+            .then(|| row.get::<Option<String>, _>("subject_id"))
+            .flatten()
+            .and_then(|id| Uuid::parse_str(&id).ok())
+    }));
+    ids.sort_unstable();
+    ids.dedup();
+    let names: std::collections::HashMap<Uuid, String> =
+        sqlx::query_as::<_, (Uuid, String)>("SELECT id,name FROM users WHERE id=ANY($1)")
+            .bind(&ids)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.get("id");
+        let kind: String = row.get("kind");
+        let subject_kind: Option<String> = row.get("subject_kind");
+        let subject_id: Option<String> = row.get("subject_id");
+        let data: Value = row.get("data");
+        let mut body: Option<String> = row.get("body");
+        if kind == "message"
+            && let Some(message) = subject_id.as_deref().and_then(|s| Uuid::parse_str(s).ok())
+        {
+            body = crate::team_messages::thread_message_body(conn, message).await?;
+        }
+        let by = row
+            .get::<Option<Uuid>, _>("actor_id")
+            .map(|id| json!({"memberId": id, "name": row.get::<Option<String>, _>("actor")}));
+        let to: Vec<Value> = row
+            .get::<Vec<Uuid>, _>("addressed")
+            .into_iter()
+            .map(|id| json!({"memberId": id, "name": names.get(&id)}))
+            .collect();
+        let mut about = subject_kind
+            .as_ref()
+            .map(|kind| json!({"kind": kind, "id": subject_id}));
+        if subject_kind.as_deref() == Some("member")
+            && let Some(name) = subject_id
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .and_then(|id| names.get(&id))
+            && let Some(about) = about.as_mut()
+        {
+            about["name"] = json!(name);
+        }
+        if let (Some(about), Some(title)) = (about.as_mut(), data["title"].as_str()) {
+            about["title"] = json!(title);
+        }
+        let mut entry = json!({
+            "entryId": id,
+            "kind": kind,
+            "at": row.get::<DateTime<Utc>, _>("created_at"),
+            "by": by,
+            "to": to,
+            "about": about,
+            "body": body,
+            "data": data,
+            "threadId": row.get::<Option<Uuid>, _>("thread_id"),
+        });
+        entry["summary"] = json!(summary(&entry));
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+/// An entry in plain words, as a timeline line or an event's summary says it.
+pub fn summary(entry: &Value) -> String {
+    let by = entry["by"]["name"].as_str().unwrap_or("Someone");
+    let names = |list: &Value| {
+        let names: Vec<&str> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        match names.as_slice() {
+            [] => "a teammate".to_owned(),
+            [one] => (*one).to_owned(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        }
+    };
+    let data = &entry["data"];
+    let title = entry["about"]["title"]
+        .as_str()
+        .map(|t| format!(" “{t}”"))
+        .unwrap_or_default();
+    let what = match entry["about"]["kind"].as_str() {
+        Some("change") => "the change",
+        _ => "the proposal",
+    };
+    match entry["kind"].as_str().unwrap_or_default() {
+        "joined" => {
+            let place = [data["repository"].as_str(), data["branch"].as_str()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if place.is_empty() {
+                format!("{by} joined the thread")
+            } else {
+                format!("{by} joined from a local session on {place}")
+            }
+        }
+        "participant_added" => format!(
+            "{by} added {} as {}",
+            entry["about"]["name"].as_str().unwrap_or("a teammate"),
+            match data["role"].as_str() {
+                Some("reviewer") => "a reviewer",
+                _ => "a member",
+            }
+        ),
+        "participant_removed" => format!(
+            "{by} removed {} from the thread",
+            entry["about"]["name"].as_str().unwrap_or("a teammate")
+        ),
+        "message" => {
+            let verb = if data["replyTo"].is_string() {
+                "replied to"
+            } else {
+                "messaged"
+            };
+            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
+            let with = match shown {
+                0 => String::new(),
+                1 => " with an image".to_owned(),
+                n => format!(" with {n} images"),
+            };
+            format!("{by} {verb} {}{with}", names(&entry["to"]))
+        }
+        "comment" => format!("{by} commented on {what}{title}"),
+        "revision" => {
+            let from = data["from"].as_i64().unwrap_or(1);
+            let to = data["to"].as_i64().unwrap_or(from + 1);
+            let asked = data["respondsTo"]["by"]
+                .as_str()
+                .map(|who| format!(", answering {who}"))
+                .unwrap_or_default();
+            format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+        }
+        "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "proposal" => {
+            let waiting = if entry["to"].as_array().is_some_and(|to| !to.is_empty()) {
+                format!(", waiting on {}", names(&entry["to"]))
+            } else {
+                String::new()
+            };
+            format!("{by} brought the proposal{title} to the thread{waiting}")
+        }
+        "decision" => {
+            let verb = match data["action"].as_str() {
+                Some("accept") => "accepted",
+                Some("reject") => "rejected",
+                _ => "retired",
+            };
+            format!("{by} {verb} the proposal{title}")
+        }
+        "change" => {
+            let verb = match data["state"].as_str() {
+                Some("merged") => "merged",
+                Some("rejected") => "rejected",
+                _ => "raised",
+            };
+            format!("{by} {verb} the change{title}")
+        }
+        "media" => {
+            let what = match data["kind"].as_str() {
+                Some("video") => "a video",
+                _ => "an image",
+            };
+            let caption = data["caption"]
+                .as_str()
+                .map(|c| format!(": “{c}”"))
+                .unwrap_or_default();
+            format!("{by} added {what} to the thread{caption}")
+        }
+        "outcome" => {
+            let what = match data["state"].as_str() {
+                Some("completed") => "Delivery finished",
+                Some("failed") => "Delivery failed",
+                _ => "Delivery stopped",
+            };
+            if entry["by"].is_object() {
+                format!("{what} ({by})")
+            } else {
+                what.to_owned()
+            }
+        }
+        other => format!("{by}: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary;
+    use serde_json::json;
+
+    #[test]
+    fn a_body_stores_media_by_id_and_shows_each_reader_their_own() {
+        let id = uuid::Uuid::new_v4();
+        let body = format!(
+            "Look: https://foundry.example/m/{id}/preview/1764000000/abc_DEF-123 and again /m/{id}/original/1764000000/x"
+        );
+        let (stored, ids) = super::media_references(&body);
+        assert_eq!(ids, [id]);
+        assert_eq!(stored, format!("Look: [media:{id}] and again [media:{id}]"));
+        assert!(!stored.contains("/m/"), "no link is stored: {stored}");
+        assert_eq!(super::marked_media(&stored), [id, id]);
+        let mine =
+            json!([{"id": id.to_string(), "caption": "Panel", "previewUrl": "https://s/m/mine"}]);
+        assert_eq!(
+            super::inline_media(&stored, mine.as_array().unwrap()),
+            "Look: ![Panel](https://s/m/mine) and again ![Panel](https://s/m/mine)"
+        );
+        let none = json!([{"id": id.to_string(), "caption": "Panel", "access": false}]);
+        assert!(
+            super::inline_media(&stored, none.as_array().unwrap())
+                .contains("[Panel: you don't have access to this image]")
+        );
+    }
+
+    #[test]
+    fn a_revision_says_what_changed() {
+        let old = "# Twice\n\n## Decision\n1. Retry twice.\n\n## Options\nA\n";
+        let new = "# Thrice\n\n## Decision\n1. Retry three times.\n\n## Options\nA\n";
+        let changed = super::what_changed(old, new);
+        assert_eq!(changed["linesAdded"], 2);
+        assert_eq!(changed["linesRemoved"], 2);
+        assert_eq!(changed["sections"], serde_json::json!(["title", "Decision"]));
+        assert_eq!(changed["changed"], "2 lines added, 2 removed; changed: title, Decision");
+    }
+
+    #[test]
+    fn entries_read_as_plain_attributed_lines() {
+        let by = json!({"memberId": "a", "name": "Edwin"});
+        let line = |kind: &str,
+                    about: serde_json::Value,
+                    to: serde_json::Value,
+                    data: serde_json::Value| {
+            summary(&json!({"kind": kind, "by": by, "about": about, "to": to, "data": data}))
+        };
+        assert_eq!(
+            line("message", json!(null), json!([{"name": "Max"}]), json!({})),
+            "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "revision",
+                json!({"kind": "document", "title": "Retry policy"}),
+                json!([]),
+                json!({"from": 1, "to": 2, "respondsTo": {"by": "Max"}})
+            ),
+            "Edwin revised the proposal “Retry policy”: v1 → v2, answering Max"
+        );
+        assert_eq!(
+            line(
+                "review_requested",
+                json!({"kind": "change", "title": "Fix retries"}),
+                json!([{"name": "Ana"}, {"name": "Max"}]),
+                json!({})
+            ),
+            "Edwin asked Ana and Max to review the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
+                "change",
+                json!({"kind": "change", "title": "Fix"}),
+                json!([]),
+                json!({"state": "rejected"})
+            ),
+            "Edwin rejected the change “Fix”"
+        );
+        assert_eq!(
+            line(
+                "proposal",
+                json!({"kind": "document", "title": "T"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin brought the proposal “T” to the thread, waiting on Ana"
+        );
+    }
+}

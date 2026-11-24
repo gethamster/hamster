@@ -11,7 +11,9 @@
 //! every project was observed through.
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, OFFERS, SUBSCRIPTION_HEADER,
-    THREAD_UPDATED, event_id,
+    THREAD_ACTIVITY, THREAD_UPDATED,
+    activity::{self, ActivityKey},
+    event_id,
     message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
@@ -153,6 +155,18 @@ impl Observed for MessageKey {
     }
 }
 
+impl Observed for ActivityKey {
+    fn of(status: &Value) -> Self {
+        ActivityKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        ActivityKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        activity::payload(change, status)
+    }
+}
+
 /// One signed event waiting to be sent.
 pub(super) struct Outgoing {
     subscription: Subscription,
@@ -247,6 +261,9 @@ async fn sweep_grant(
             }
             MESSAGE_UPDATED => {
                 observe::<MessageKey>(&mut scopes, subscription, now, &mut outgoing).await
+            }
+            THREAD_ACTIVITY => {
+                observe::<ActivityKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             _ => Ok(()),
         };
@@ -435,6 +452,22 @@ pub(super) async fn observe<K: Observed>(
             .await?,
             now,
         ),
+        // Entries on threads the member follows, or addressed to them, never their own.
+        THREAD_ACTIVITY => paged(
+            crate::thread_conversation::changed(
+                &pool,
+                scopes.home.org_id,
+                scopes.home.actor_id,
+                &projects,
+                only,
+                since,
+                store::CHANGED_LIMIT as i64,
+            )
+            .await?
+            .into_iter()
+            .collect(),
+            now,
+        ),
         DECISION_REQUESTED => {
             let projects = start_from(scopes, subscription, projects, only, &mut complete).await?;
             let mut changed = Vec::new();
@@ -568,6 +601,13 @@ pub(super) async fn observe<K: Observed>(
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",
+                    public_origin.trim_end_matches('/')
+                ));
+            } else if offer.name == THREAD_ACTIVITY
+                && let Some(thread) = data["threadId"].as_str()
+            {
+                data["studioUrl"] = json!(format!(
+                    "{}/#thread={thread}",
                     public_origin.trim_end_matches('/')
                 ));
             } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {

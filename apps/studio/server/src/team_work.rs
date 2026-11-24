@@ -537,11 +537,12 @@ struct Submitter {
     raised_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     rejected_at: Option<chrono::DateTime<chrono::Utc>>,
+    rejected_by: Option<String>,
 }
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -556,6 +557,7 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             raised_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
             rejected_at: row.get("rejected_at"),
+            rejected_by: row.get("rejected_by"),
         })
         .collect())
 }
@@ -587,6 +589,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         // When the change was raised and last moved, for the thread page's timeline.
         change["raisedAt"] = at(submission.raised_at);
         change["updatedAt"] = at(submission.updated_at);
+        if let Some(name) = &submission.rejected_by {
+            change["rejectedBy"] = json!(name);
+        }
         if let Some(rejected) = submission.rejected_at {
             change["rejectedAt"] = at(rejected);
         }
@@ -635,6 +640,16 @@ async fn admit_external(
         .await;
         // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
         status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What happened around it, attributed, and whether this member follows it
+        // (`thread_conversation`): the newest entries; the conversation path pages back.
+        {
+            let mut conn = state.pool.acquire().await?;
+            status["conversation"] = json!(
+                crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?
+            );
+            status["following"] =
+                crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id).await?;
+        }
         // What this member may do on the thread, so a client can tell before it writes:
         // `comment` lets them message it, `execute` lets them steer, retry or stop its work.
         let access = state
@@ -1188,6 +1203,10 @@ async fn end_in_tx(
         .bind(failure_code)
         .execute(&mut **tx)
         .await?;
+    // A merge that ends the work is the change's own entry, not an outcome.
+    if failure_code == "stopped" {
+        crate::thread_conversation::record_outcome(tx, thread, "stopped", None).await?;
+    }
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
     sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
@@ -3104,6 +3123,7 @@ mod tests {
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
+                rejected_by: None,
             },
             Submitter {
                 head: "6f795290".into(),
@@ -3114,6 +3134,7 @@ mod tests {
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
+                rejected_by: None,
             },
         ];
         let mut changes = vec![

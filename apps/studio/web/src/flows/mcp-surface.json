@@ -7522,18 +7522,47 @@
             "actor": "bot",
             "surface": "bot",
             "references": [
-              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
+              {
+                "kind": "journey",
+                "file": "13-invite.json",
+                "step": "invite-marcus-and-priya"
+              }
             ],
             "call": {
               "operation": "instance:read invitations",
               "caller": "bot",
-              "arguments": {"path": "invitations"},
-              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
-              "selection": {"result": "email"},
+              "arguments": {
+                "path": "invitations"
+              },
+              "after": {
+                "kind": "personmessage",
+                "source": "authored",
+                "screen": 0,
+                "turn": 0
+              },
+              "selection": {
+                "result": "email"
+              },
               "references": [
-                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "106-108"},
-                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "771-778"}
+                {
+                  "kind": "journey",
+                  "file": "13-invite.json",
+                  "step": "invite-marcus-and-priya"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
+                  "path": "apps/studio/server/src/system_mcp/server.rs",
+                  "lines": "106-108"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
+                  "path": "apps/studio/server/src/system_mcp/server.rs",
+                  "lines": "771-778"
+                }
               ]
             }
           },
@@ -7543,17 +7572,44 @@
             "actor": "bot",
             "surface": "bot",
             "references": [
-              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
+              {
+                "kind": "journey",
+                "file": "13-invite.json",
+                "step": "invite-marcus-and-priya"
+              }
             ],
             "call": {
               "operation": "instance:create invitations?email=<address>",
               "caller": "bot",
-              "arguments": {"path": "invitations?email=people-one@example.com", "body": "People One"},
-              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
-              "selection": {"result": "sent", "optionalInputs": ["body"]},
+              "arguments": {
+                "path": "invitations?email=people-one@example.com",
+                "body": "People One"
+              },
+              "after": {
+                "kind": "personmessage",
+                "source": "authored",
+                "screen": 0,
+                "turn": 0
+              },
+              "selection": {
+                "result": "sent",
+                "optionalInputs": [
+                  "body"
+                ]
+              },
               "references": [
-                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
+                {
+                  "kind": "journey",
+                  "file": "13-invite.json",
+                  "step": "invite-marcus-and-priya"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
+                  "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
+                  "lines": "449"
+                }
               ]
             }
           },
@@ -7563,17 +7619,44 @@
             "actor": "bot",
             "surface": "bot",
             "references": [
-              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
+              {
+                "kind": "journey",
+                "file": "13-invite.json",
+                "step": "invite-marcus-and-priya"
+              }
             ],
             "call": {
               "operation": "instance:create invitations?email=<address>",
               "caller": "bot",
-              "arguments": {"path": "invitations?email=people-two@example.com", "body": "People Two"},
-              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
-              "selection": {"result": "sent", "optionalInputs": ["body"]},
+              "arguments": {
+                "path": "invitations?email=people-two@example.com",
+                "body": "People Two"
+              },
+              "after": {
+                "kind": "personmessage",
+                "source": "authored",
+                "screen": 0,
+                "turn": 0
+              },
+              "selection": {
+                "result": "sent",
+                "optionalInputs": [
+                  "body"
+                ]
+              },
               "references": [
-                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
+                {
+                  "kind": "journey",
+                  "file": "13-invite.json",
+                  "step": "invite-marcus-and-priya"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
+                  "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
+                  "lines": "449"
+                }
               ]
             }
           }
@@ -7847,7 +7930,13 @@
             "text": "The teammate opens the link and sets a password.",
             "id": "open-invitation-and-sign-up",
             "references": [
-              {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+                "path": "apps/studio/server/src/system_mcp/ontology.md",
+                "lines": "611"
+              }
             ],
             "place": "studio",
             "owner": "ours",
@@ -7866,7 +7955,13 @@
               "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
               "departure": true,
               "references": [
-                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md",
+                  "lines": "611"
+                }
               ]
             }
           }
@@ -7883,7 +7978,13 @@
             "text": "They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate their access to others.",
             "id": "move-1",
             "references": [
-              {"kind": "source", "server": "instance", "commit": "1392c7f3efd8917e19766450a48366d5d67910a7", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "1392c7f3efd8917e19766450a48366d5d67910a7",
+                "path": "apps/studio/server/src/system_mcp/ontology.md",
+                "lines": "611"
+              }
             ]
           }
         ],
@@ -10647,7 +10748,11 @@
             "text": "The thread's side panel shows its work as the timeline's end does: changes, artifacts with their decisions, releases apart, media, the guidance it follows and its people.",
             "id": "move-1",
             "references": [
-              {"kind": "journey", "file": "19-local-dev.json", "step": "the-side-panel-is-the-threads-work"}
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "the-side-panel-is-the-threads-work"
+              }
             ]
           }
         ],
@@ -10667,6 +10772,86 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "ask-chief-for-a-thread-without-delivery"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E10": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "text": "Marcus's bot sends Lena his question with thread=, so it shows on the idea's thread to everyone who reads it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "ask-on-the-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E11": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Lena's bot revises her own proposal with respondsTo=, and the thread shows v1 → v2 answering Marcus.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-revision-answers-the-exchange"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E12": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each member who follows the thread, or is addressed on it, gets thread.activity for what others did.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "followers-hear-of-it"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E13": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Lena's bot asks Priya to review the change raised on the thread; Priya hears of it and the change lists her.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "ask-for-a-review"
               }
             ]
           }
@@ -11446,44 +11631,112 @@
         "method": "read",
         "path": "invitations",
         "pathFields": [],
-        "routeInputs": [{"name": "path", "required": true, "witnessRefs": ["operations:instance:read invitations"]}],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "operations:instance:read invitations"
+            ]
+          }
+        ],
         "resultVariants": {
           "email": {
             "fields": [
-              {"name": "sendsEmail", "witnessRefs": ["operations:instance:read invitations"]},
-              {"name": "create", "witnessRefs": ["operations:instance:read invitations"]}
+              {
+                "name": "sendsEmail",
+                "witnessRefs": [
+                  "operations:instance:read invitations"
+                ]
+              },
+              {
+                "name": "create",
+                "witnessRefs": [
+                  "operations:instance:read invitations"
+                ]
+              }
             ],
-            "witnessRefs": ["operations:instance:read invitations"]
+            "witnessRefs": [
+              "operations:instance:read invitations"
+            ]
           }
         },
         "refusals": {},
         "nestedFields": {},
-        "witnessRefs": ["operations:instance:read invitations"],
-        "sourceRefs": ["w64", "invitation-handoff-email"]
+        "witnessRefs": [
+          "operations:instance:read invitations"
+        ],
+        "sourceRefs": [
+          "w64",
+          "invitation-handoff-email"
+        ]
       },
       "instance:create invitations?email=<address>": {
         "toolSchema": "instance:create",
         "method": "create",
         "path": "invitations?email=<address>",
-        "pathFields": [{"name": "email", "location": "query", "required": true, "handlerArg": "email"}],
+        "pathFields": [
+          {
+            "name": "email",
+            "location": "query",
+            "required": true,
+            "handlerArg": "email"
+          }
+        ],
         "routeInputs": [
-          {"name": "path", "required": true, "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
-          {"name": "body", "required": false, "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "operations:instance:create invitations?email=<address>"
+            ]
+          },
+          {
+            "name": "body",
+            "required": false,
+            "witnessRefs": [
+              "operations:instance:create invitations?email=<address>"
+            ]
+          }
         ],
         "resultVariants": {
           "sent": {
             "fields": [
-              {"name": "invitationId", "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
-              {"name": "sent", "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
-              {"name": "email", "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
+              {
+                "name": "invitationId",
+                "witnessRefs": [
+                  "operations:instance:create invitations?email=<address>"
+                ]
+              },
+              {
+                "name": "sent",
+                "witnessRefs": [
+                  "operations:instance:create invitations?email=<address>"
+                ]
+              },
+              {
+                "name": "email",
+                "witnessRefs": [
+                  "operations:instance:create invitations?email=<address>"
+                ]
+              }
             ],
-            "witnessRefs": ["operations:instance:create invitations?email=<address>"]
+            "witnessRefs": [
+              "operations:instance:create invitations?email=<address>"
+            ]
           }
         },
         "refusals": {},
         "nestedFields": {},
-        "witnessRefs": ["operations:instance:create invitations?email=<address>"],
-        "sourceRefs": ["w64", "w65", "invitation-create-route", "invitation-email-result"]
+        "witnessRefs": [
+          "operations:instance:create invitations?email=<address>"
+        ],
+        "sourceRefs": [
+          "w64",
+          "w65",
+          "invitation-create-route",
+          "invitation-email-result"
+        ]
       },
       "account:create_instance": {
         "toolSchema": "account:create_instance",

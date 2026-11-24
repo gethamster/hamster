@@ -48,7 +48,7 @@ import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
-import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
@@ -118,7 +118,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
-    const messages = shownMessages(thread, thread.messages ?? []);
+    // People's words read as bubbles: thread messages and teammate messages that name the thread,
+    // by time, the viewer's own on the right.
+    const messages = [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
+      .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? ""));
     const placed = timelinePlacements(messages, timelineEvents(thread));
     const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
     const at = (index: number) => inTimeOrder([
@@ -133,7 +136,9 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     return <>
       {messages.map((message, index) => <div key={message.id}>
         {at(index)}
-        <MessageBubble author={message.author} attachments={own(message)}>{message.text}</MessageBubble>
+        <MessageBubble author={message.author} attachments={own(message)}
+          outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}
+          metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
       <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />

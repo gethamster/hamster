@@ -138,7 +138,9 @@ pub fn payload(change: &str, status: &Value) -> Value {
         "replyTo": status["replyTo"],
         "sentAt": status["sentAt"],
         "sentIn": status["sentIn"],
-        "untrusted": ["from", "to", "body", "sentIn"],
+        "thread": status["thread"],
+        "media": status["media"],
+        "untrusted": ["from", "to", "body", "sentIn", "thread", "media"],
     });
     if let Some(state) = status["yourState"].as_str() {
         data["yourState"] = json!(state);
@@ -172,15 +174,33 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
     let when = sent_ago(&data["sentAt"], Utc::now())
         .map(|ago| format!(" {ago}"))
         .unwrap_or_default();
-    // A message sent in another project than the event's names it.
-    let place = match (data["sentIn"]["name"].as_str(), &data["project"]["id"]) {
+    // A message sent in another project than the event's names it; one about a thread names it.
+    let mut place = match (data["sentIn"]["name"].as_str(), &data["project"]["id"]) {
         (Some(name), project) if data["sentIn"]["projectId"] != *project => format!(" in {name}"),
         _ => String::new(),
     };
-    let summary = format!(
+    if let Some(title) = data["thread"]["title"].as_str() {
+        place.push_str(&format!(" on the thread “{title}”"));
+    }
+    let mut summary = format!(
         "{from} {verb}{place}{when}: {}",
         quote(&data["body"], QUOTE_CHARS)
     );
+    // Images go with the message itself: show their previews, not just the thread's link.
+    let shown: Vec<&str> = data["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["previewUrl"].as_str().or(m["url"].as_str()))
+        .collect();
+    if !shown.is_empty() {
+        let what = if shown.len() == 1 { "image" } else { "images" };
+        summary.push_str(&format!(
+            " With {} {what}: {}",
+            shown.len(),
+            shown.join(" ")
+        ));
+    }
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",
@@ -549,7 +569,8 @@ mod tests {
         .await?;
         studio_db::migrate(&pool).await?;
         let after: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(t)-'digest_version' FROM team_messages t ORDER BY id",
+            // Columns added since are new, and empty on rows written before them.
+            "SELECT to_jsonb(t)-'digest_version'-'thread_id'-'media_ids' FROM team_messages t ORDER BY id",
         )
         .fetch_all(&pool)
         .await?;

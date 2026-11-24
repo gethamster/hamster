@@ -1,7 +1,9 @@
 // The thread page's timeline: what happened around the thread, as lines placed among its
-// messages by time. Built only from the thread's detail (`workspace/projection.rs`) and its
-// work status (`team_work.rs` `status_with`); nothing here asks for more. A line without a
-// time it can be placed at is left out, except an open question, which waits at the end.
+// messages by time. Built only from the thread's detail (`workspace/projection.rs`), its
+// conversation (`thread_conversation.rs`) and its work status (`team_work.rs` `status_with`);
+// nothing here asks for more. A line without a time it can be placed at is left out, except an
+// open question, which waits at the end. Teammate messages that name the thread are people's
+// words, so they show as message bubbles (`exchangeMessages`), not as lines.
 import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { changeTitle, changeOrigin } from './change-title.mjs';
@@ -113,7 +115,7 @@ function changes(thread) {
     return [
       ...line('raised', change.raisedAt, `${raisedBy ? `${raisedBy} raised` : 'Raised'} a change`),
       ...(change.state === 'merged' ? line('merged', change.approvedAt ?? change.updatedAt, `${change.approvedBy ? `${change.approvedBy} merged` : 'Merged'} a change`) : []),
-      ...(change.state === 'rejected' ? line('rejected', change.rejectedAt ?? change.updatedAt, 'Change rejected') : []),
+      ...(change.state === 'rejected' ? line('rejected', change.rejectedAt ?? change.updatedAt, `${change.rejectedBy ? `${change.rejectedBy} rejected` : 'Rejected'} a change`) : []),
       ...(change.state === 'held' ? line('held', change.updatedAt, 'Change held: its base branch moved') : []),
     ];
   });
@@ -134,10 +136,11 @@ function knowledge(thread) {
     const title = displayTitle({ title: artifact.title, path: artifact.path }, 'Document');
     const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
     const verb = type === 'decision' || proposal ? 'proposed' : 'published';
+    const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId)) : null;
     return [
       // Dated by the document's own first publication; a document put on the thread later also
       // says so, quietly, at that time.
-      ...line('on', artifact.publishedAt ?? artifact.at, said(artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy, verb, kindWithArticle(type))),
+      ...line('on', artifact.publishedAt ?? artifact.at, said(artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy, verb, kindWithArticle(type))).map(event => ({ ...event, detail: waiting })),
       ...line('accepted', artifact.acceptedAt ?? proposal?.acceptedAt, accepted(artifact.acceptedBy ?? proposal?.acceptedBy, type)),
       ...(addedLater(artifact) ? line('added', artifact.attachedAt, said(artifact.attachedBy, 'added', `the ${type} to this thread`)).map(event => ({ ...event, quiet: true })) : []),
     ];
@@ -146,13 +149,79 @@ function knowledge(thread) {
     const title = proposalTitle(proposal);
     const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
     const href = thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null;
-    const line = (suffix, at, text) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href }] : [];
+    // Who brought it, from its conversation entry; earlier proposals have none.
+    const entry = proposalEntry(thread, proposal.fileId);
+    const line = (suffix, at, text, detail = null) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href, detail }] : [];
     return [
-      ...line('proposed', proposal.proposedAt, said(null, 'proposed', kindWithArticle(type))),
+      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry)),
       ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)),
     ];
   });
   return [...documents, ...brought];
+}
+
+/** The conversation entry that brought a document to the thread as a proposal. */
+function proposalEntry(thread, fileId) {
+  return (thread.conversation ?? []).find(entry => entry?.kind === 'proposal' && entry.about?.id === fileId) ?? null;
+}
+
+/** "Waiting on Ana and Ben": the deciders a proposal names. Naming them routes it; any approver may decide. */
+function waitingOn(entry) {
+  const names = (entry?.to ?? []).map(member => member?.name).filter(Boolean);
+  if (!names.length) return null;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `Waiting on ${list}`;
+}
+
+/**
+ * What people did around the thread that no other line shows, attributed: someone added or
+ * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
+ * and the exchange it answers), a review request, and a proposal rejected or retired. Joins,
+ * changes, acceptances and outcomes have their own lines above; messages are bubbles.
+ */
+function conversation(thread) {
+  return (thread.conversation ?? []).filter(entry => entry && valid(entry.at)).flatMap(entry => {
+    const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null };
+    switch (entry.kind) {
+      case 'participant_added':
+      case 'participant_removed':
+        return [{ ...base, kind: 'person' }];
+      case 'comment':
+      case 'review_requested':
+        return [{ ...base, quote: entry.body ?? null }];
+      case 'revision': {
+        const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
+        return [{ ...base, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+      }
+      case 'decision':
+        return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
+      default:
+        return [];
+    }
+  });
+}
+
+const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;
+
+/**
+ * Teammate messages that name the thread, as the thread's message bubbles show people's words:
+ * the author, who it was for, and the words. `outgoing` is the viewer's own.
+ */
+export function exchangeMessages(thread) {
+  const viewer = thread?.viewerId;
+  return (thread?.conversation ?? []).filter(entry => entry?.kind === 'message' && valid(entry.at) && entry.body).map(entry => {
+    const to = (entry.to ?? []).map(member => member?.name).filter(Boolean);
+    const verb = entry.data?.replyTo ? 'Reply to' : 'To';
+    // Images are stored by id (`[media:<id>]`); the bubble shows them as the thread's media.
+    const marked = [...String(entry.body).matchAll(MEDIA_MARK)].map(match => match[1]);
+    const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
+    return {
+      id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
+      text: String(entry.body).replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
+      metadata: to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
+      ...(mediaIds.length ? { mediaIds } : {}),
+    };
+  });
 }
 
 /** "Max published a lesson", or "Published a lesson" without a name. */
@@ -205,7 +274,7 @@ export function timelineEvents(thread) {
   const work = thread.teamWork;
   const timed = [
     ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(work),
-    ...changes(thread), ...knowledge(thread), ...questions(thread),
+    ...changes(thread), ...knowledge(thread), ...conversation(thread), ...questions(thread),
   ];
   return [
     ...timed.filter(event => event.at).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),

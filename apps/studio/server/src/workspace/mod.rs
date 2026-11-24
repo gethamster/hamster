@@ -276,6 +276,15 @@ pub(crate) async fn create_thread_in_tx(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
+    // Whoever starts a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
+        input.org_id,
+        id,
+        &[actor],
+        crate::thread_conversation::Reason::Started,
+    )
+    .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     let opening = Uuid::new_v4();
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut **tx).await?;
