@@ -273,6 +273,21 @@ pub(super) async fn submit_as(
         }
         _ => None,
     };
+    // The review's patch and merge check too, so opening the change downloads nothing. A
+    // pending head contains its base, so it lands as its own tree.
+    let files = file_stats.as_ref().and_then(|stats| {
+        serde_json::from_value::<Vec<serde_json::Value>>(stats["files"].clone()).ok()
+    });
+    let landed = (submitted == "pending").then(|| super::landing::Landing::Tree(tree.clone()));
+    super::changes::our_git::patch::keep_from(
+        state,
+        &checkout,
+        &repository_id.to_string(),
+        (&base, &head),
+        files,
+        landed.as_ref(),
+    )
+    .await;
     let mut tx = state.pool.begin().await?;
     state
         .authz

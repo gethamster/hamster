@@ -279,7 +279,7 @@ pub(in crate::source::changes) async fn moved_past(
 
 /// The commits `branches` point at on `binding`'s repository, from Our Git's API in one round
 /// trip, or with `ls-remote` when the API can't answer for this binding.
-async fn heads(
+pub(super) async fn heads(
     binding: &RepositoryBinding,
     branches: &[&str],
 ) -> AppResult<HashMap<String, String>> {
