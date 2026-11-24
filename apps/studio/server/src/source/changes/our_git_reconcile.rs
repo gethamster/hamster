@@ -629,12 +629,17 @@ async fn bring_up_to_date_in(
             None,
         )
         .await?;
-    if let Some(latest) = &latest
-        && latest.follows(checkout, &head).await
-    {
-        latest.freeze(&mut tx, &head, &base, commit, tree).await?;
-    }
+    let frozen = match &latest {
+        Some(latest) if latest.follows(checkout, &head).await => {
+            latest.freeze(&mut tx, &head, &base, commit, tree).await?;
+            true
+        }
+        _ => false,
+    };
     tx.commit().await?;
+    if frozen {
+        keep_review(state, binding, checkout, (&base, commit), tree).await;
+    }
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
     // The thread's own work is current for the first time, so its change may now be ready
     // to submit. A later merge of the base onto Studio's own merge is no news.
@@ -707,6 +712,27 @@ async fn conflict(
     Ok(asked)
 }
 
+/// Keep the review of a submission just frozen at `head` on `base`, from the checkout that
+/// holds both, so its first review after the base moved downloads nothing. The head contains
+/// the base, so it lands as its own tree.
+async fn keep_review(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    checkout: &Checkout,
+    (base, head): (&str, &str),
+    tree: &str,
+) {
+    super::patch::keep_from(
+        state,
+        checkout,
+        &binding.repository_id,
+        (base, head),
+        None,
+        Some(&crate::source::landing::Landing::Tree(tree.to_owned())),
+    )
+    .await;
+}
+
 /// The thread contains its base. A held submission of it is a conflict its thread has
 /// resolved, or an approval the thread moved past: it is frozen at the thread's head.
 #[allow(clippy::too_many_arguments)]
@@ -737,6 +763,7 @@ async fn resolved(
         .await?;
     latest.freeze(&mut tx, head, base, head, &tree).await?;
     tx.commit().await?;
+    keep_review(state, binding, checkout, (base, head), &tree).await;
     tracing::info!(%thread, repository = %binding.repository_id, %head, "Returned a held change at its thread's head");
     announce(state, thread).await;
     Ok(())

@@ -45,6 +45,40 @@ fn merge_parents_and_incomplete_pages_preserve_ancestry() {
     assert!(!unrelated.found && unrelated.missing.is_empty());
 }
 
+/// Main `a-b-c` and the head `9` on `b` (merge base `b`, read when main was at `c`): the merge
+/// base holds while main only gains commits of its own, and not once main merged one of the
+/// head's own commits, moved back, or its history is not read yet.
+#[test]
+fn a_merge_base_holds_while_the_base_gains_none_of_the_heads_own_commits() {
+    let mut graph = Graph::default();
+    graph
+        .add(history(&[
+            ('e', &['d']),
+            ('d', &['c', '8']),
+            ('c', &['b']),
+            ('b', &['a']),
+            ('a', &[]),
+        ]))
+        .unwrap();
+    graph.add(history(&[('9', &['8']), ('8', &['b'])])).unwrap();
+    graph.add(history(&[('f', &['c'])])).unwrap();
+    let keeps = |base: char| graph.keeps_merge_base(&sha('c'), &sha(base), &sha('9'), &sha('b'));
+    assert_eq!(keeps('f'), Ok(true), "main gained only its own commit");
+    assert_eq!(keeps('c'), Ok(true));
+    assert_eq!(keeps('d'), Ok(false), "main merged the head's own commit 8");
+    assert_eq!(keeps('e'), Ok(false));
+    assert_eq!(
+        keeps('b'),
+        Ok(false),
+        "main moved back past where it was read"
+    );
+    assert_eq!(
+        graph.keeps_merge_base(&sha('c'), &sha('x'), &sha('9'), &sha('b')),
+        Err(BTreeSet::from([sha('x')])),
+        "an unread base asks for its history"
+    );
+}
+
 #[test]
 fn malformed_or_conflicting_parent_data_is_refused() {
     let mut graph = Graph::default();

@@ -594,14 +594,29 @@ that reached the base after the Thread started do not appear as removals. This
 applies to held changes too.
 
 A change's patch and line counts are kept in `source_change_patches` by
-repository, base commit, head commit and format, when the branch is raised or
-submitted, or on the first review that reads them from Our Git. A merged
-change's review then reads no Git. A pending, held or approved change, and a
-Thread change that is not held, read only their branch heads (Our Git's API,
-no objects); whether the head still merges is kept in memory by the current
-base and the head, so a new base commit fetches once. A held Thread change
-still reads in full, since that read brings the Thread up to date. A missing
-row is read from Git again, so rows can be deleted at any time.
+repository, head commit, base commit and format, when the branch is raised or
+submitted, when Studio brings a submitted Thread up to date, or on the first
+review that reads them from Our Git. A merged
+change's review then reads no Git. A merged Thread change has nothing of its
+own to show and keeps no row; an available one is kept against its base, which
+is where it last met it.
+
+Whether a change's head still merges is kept in `source_change_landings`, one
+row per head, with the base commit it was read at and the one merge base Git
+found. Every Studio replica reads it. While the base branch is still at that
+commit, a review reads only the branch heads (Our Git's API, no objects). When
+the base moved on, Studio reads the base's history from Our Git's API. If the
+base still contains the old base commit and gained none of the head's own
+commits, the merge base is unchanged: Studio fetches only the base, the head
+and the merge base, without file contents, and merges them again with
+`merge-tree --merge-base`. Otherwise, for example after the base was forced
+back, it reads the branch in full, once. A held Thread change still reads in
+full, since that read brings the Thread up to date.
+
+A missing row is read from Git again, so rows can be deleted at any time.
+Studio deletes, every hour and in batches of 500, patches of an older format,
+patches older than 30 days that no submission names, and landings written
+more than 30 days ago.
 
 **Accept** submits the exact head for review. The API is
 `POST .../source/our-git/submissions` with `operationId`, `threadId`,

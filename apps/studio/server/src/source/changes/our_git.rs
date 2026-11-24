@@ -1,7 +1,12 @@
 use super::{AppError, AppResult, Change};
 use crate::{
     AppState,
-    source::{RepositoryBinding, git::Checkout, submissions},
+    source::{
+        RepositoryBinding,
+        git::Checkout,
+        landing::{self, Landing},
+        submissions,
+    },
     team_work::base_conflict::Asked,
 };
 use futures::{StreamExt, stream};
@@ -370,45 +375,45 @@ pub(super) async fn submission(
                 return Ok(change);
             }
         }
-        let (current_base, current_head, landing) =
-            match current_without_download(&binding, &change, id, kept.is_some()).await {
-                Some(current) => current,
-                None => {
-                    let checkout = Checkout::fetch(
-                        binding.remote.as_deref().ok_or(AppError::Forbidden)?,
-                        &binding.base_branch,
-                        &change.branch,
-                    )
-                    .await?;
-                    if kept.is_none() {
-                        attach_diff(&mut change, &checkout).await?;
-                        if let (Some(files), Some(diff)) = (&change.files, &change.diff) {
-                            patch::keep(state, id, &base, &change.head_sha, (files, diff)).await;
-                        }
+        let current = match kept {
+            Some(_) => current_without_download(state, &binding, &change, id).await,
+            None => None,
+        };
+        let (current_base, current_head, landing) = match current {
+            Some(current) => current,
+            None => {
+                let checkout = Checkout::fetch(
+                    binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+                    &binding.base_branch,
+                    &change.branch,
+                )
+                .await?;
+                if kept.is_none() {
+                    attach_diff(&mut change, &checkout).await?;
+                    if let (Some(files), Some(diff)) = (&change.files, &change.diff) {
+                        patch::keep(state, id, &base, &change.head_sha, (files, diff)).await;
                     }
-                    let current_base = checkout
-                        .run(&["rev-parse", "refs/heads/base"], None, None)
-                        .await?;
-                    let current_head = checkout
-                        .run(&["rev-parse", "refs/heads/submission"], None, None)
-                        .await?;
-                    // Whether the frozen head still merges with the base as it is now, and if
-                    // not, which files conflict: the review says so whether or not the base moved.
-                    let landing = if live {
-                        let landing = crate::source::landing::landing(
-                            &checkout,
-                            &current_base,
-                            &change.head_sha,
-                        )
-                        .await?;
-                        patch::keep_landing(id, &current_base, &change.head_sha, &landing);
-                        Some(landing)
-                    } else {
-                        None
-                    };
-                    (current_base, current_head, landing)
                 }
-            };
+                let current_base = checkout
+                    .run(&["rev-parse", "refs/heads/base"], None, None)
+                    .await?;
+                let current_head = checkout
+                    .run(&["rev-parse", "refs/heads/submission"], None, None)
+                    .await?;
+                // Whether the frozen head still merges with the base as it is now, and if
+                // not, which files conflict: the review says so whether or not the base moved.
+                let landing = if live {
+                    let at = (current_base.as_str(), change.head_sha.as_str());
+                    let landing = landing::landing(&checkout, at.0, at.1).await?;
+                    let merge_base = landing::merge_base(&checkout, at.0, at.1).await;
+                    patch::keep_landing(state, id, at, merge_base.as_deref(), &landing).await;
+                    Some(landing)
+                } else {
+                    None
+                };
+                (current_base, current_head, landing)
+            }
+        };
         let head_moved = current_head != change.head_sha;
         let base_moved = Some(&current_base) != change.base_sha.as_ref();
         if let Some(landing) = &landing {
@@ -432,25 +437,54 @@ pub(super) async fn submission(
     Ok(change)
 }
 
-/// The base and head branches of a live change as they are now, read without downloading
-/// them, with what merging its frozen head into that base gives, when its patch is kept and
-/// that merge was read before. `None` means the review reads them from a checkout.
+/// The base and head branches of a live change as they are now, with what merging its frozen
+/// head into that base gives, read without downloading the branch. The kept merge check
+/// serves while the base has not moved. Once it moved on, and still shares exactly the same
+/// commits with the head, only the base, the head and their merge base are fetched, without
+/// file contents, to merge them again. `None` means the review reads them from a checkout.
 async fn current_without_download(
+    state: &AppState,
     binding: &RepositoryBinding,
     change: &Change,
     repository: Uuid,
-    patch_kept: bool,
-) -> Option<(String, String, Option<crate::source::landing::Landing>)> {
-    if !patch_kept {
-        return None;
-    }
-    let heads = status::heads(binding, &[&binding.base_branch, &change.branch])
-        .await
-        .ok()?;
+) -> Option<(String, String, Option<Landing>)> {
+    let branches = [binding.base_branch.as_str(), change.branch.as_str()];
+    let heads = match metadata::heads_with_history(binding, &branches).await {
+        Ok(heads) => heads,
+        Err(_) => status::heads(binding, &branches).await.ok()?,
+    };
     let base = heads.get(&binding.base_branch)?.clone();
     let head = heads.get(&change.branch)?.clone();
-    let landing = patch::landing(repository, &base, &change.head_sha)?;
-    Some((base, head, Some(landing)))
+    let kept = patch::landing(state, repository, &change.head_sha)
+        .await
+        .ok()??;
+    if kept.base == base {
+        return Some((base, head, Some(kept.landing)));
+    }
+    let merge_base = kept.merge_base?;
+    let same = metadata::same_merge_base(binding, &kept.base, &base, &change.head_sha, &merge_base)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "A change's merge base could not be shown"))
+        .ok()?;
+    if !same {
+        return None;
+    }
+    let landed = if merge_base == change.head_sha {
+        Landing::Merged
+    } else {
+        let checkout = Checkout::fetch_commits(
+            binding.remote.as_deref()?,
+            &[&base, &change.head_sha, &merge_base],
+        )
+        .await
+        .ok()?;
+        landing::landing_at(&checkout, &base, &change.head_sha, &merge_base)
+            .await
+            .ok()?
+    };
+    let at = (base.as_str(), change.head_sha.as_str());
+    patch::keep_landing(state, repository, at, Some(&merge_base), &landed).await;
+    Some((base, head, Some(landed)))
 }
 
 /// Settle a raised change at its frozen head against its base as it is now. One that merges
@@ -463,9 +497,8 @@ async fn settle_raised(
     project: Uuid,
     id: Uuid,
     change: &mut Change,
-    landing: crate::source::landing::Landing,
+    landing: Landing,
 ) -> AppResult<()> {
-    use crate::source::landing::Landing;
     match landing {
         Landing::Tree(_) => {
             if change.state == "held"
@@ -571,7 +604,7 @@ pub(super) async fn thread(
         &change.base_sha,
         &change.files,
         &change.diff,
-    ) && change.state != "held"
+    ) && change.state == "available"
     {
         patch::keep(state, repository, base, &change.head_sha, (files, diff)).await;
     }
@@ -649,12 +682,15 @@ async fn kept_thread(
         .await
         .ok()?
         .remove(&thread)?;
-    if matches!(branch.state, metadata::State::Held) {
-        return None;
-    }
-    let (files, diff) = patch::read(state, repository, &branch.base, &branch.head)
-        .await
-        .ok()??;
+    // A merged thread's head is in its base, so it has nothing of its own to show. An
+    // available thread's head contains its base: the base is where they last met.
+    let (files, diff) = match branch.state {
+        metadata::State::Held => return None,
+        metadata::State::Merged => (Vec::new(), String::new()),
+        metadata::State::Available => patch::read(state, repository, &branch.base, &branch.head)
+            .await
+            .ok()??,
+    };
     let mut change = project_thread_change(binding.clone(), thread, title.to_owned(), branch);
     change.files = Some(files);
     change.diff = Some(diff);
@@ -797,15 +833,35 @@ async fn read_patch(
     let merge_base = checkout
         .run(&["merge-base", base, head], None, None)
         .await?;
-    let base = merge_base.as_str();
+    patch_from(checkout, &merge_base, head, None).await
+}
+
+/// The files and patch of `head` against `merge_base`, with `files` when they were counted.
+async fn patch_from(
+    checkout: &Checkout,
+    merge_base: &str,
+    head: &str,
+    files: Option<Vec<Value>>,
+) -> AppResult<(Vec<Value>, String)> {
     let diff = checkout
         .run(
-            &["diff", "--no-ext-diff", "--no-textconv", base, head, "--"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_base,
+                head,
+                "--",
+            ],
             None,
             None,
         )
         .await?;
-    Ok((numstat(checkout, base, head).await?, diff))
+    let files = match files {
+        Some(files) => files,
+        None => numstat(checkout, merge_base, head).await?,
+    };
+    Ok((files, diff))
 }
 
 /// The per-file line counts of `head` against where it last met `base` (as `attach_diff`

@@ -33,10 +33,26 @@ impl Checkout {
         Ok(checkout)
     }
 
+    /// Only `commits`, without their history or file contents: what `merge-tree` needs when
+    /// the merge base is known. A file it reads is fetched when it reads it.
+    pub async fn fetch_commits(remote: &str, commits: &[&str]) -> AppResult<Self> {
+        let checkout = Self::empty(remote).await?;
+        checkout
+            .fetch_with(&["--depth=1", "--filter=blob:none"], commits)
+            .await?;
+        Ok(checkout)
+    }
+
+    async fn fetch_refs(&self, refspecs: &[&str]) -> AppResult<()> {
+        self.fetch_with(&["--depth=1000"], refspecs).await
+    }
+
     /// Fetch `refspecs` from origin. Our Git that can't be reached for a moment (a 5xx, a
     /// dropped connection) is tried twice more before the read reports it unavailable.
-    async fn fetch_refs(&self, refspecs: &[&str]) -> AppResult<()> {
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--depth=1000", "origin"];
+    async fn fetch_with(&self, options: &[&str], refspecs: &[&str]) -> AppResult<()> {
+        let mut args = vec!["fetch", "--quiet", "--no-tags"];
+        args.extend_from_slice(options);
+        args.push("origin");
         args.extend_from_slice(refspecs);
         let mut wait = Duration::from_millis(500);
         for attempt in 1..=FETCH_ATTEMPTS {

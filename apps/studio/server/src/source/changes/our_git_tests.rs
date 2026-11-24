@@ -607,6 +607,28 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .as_deref()
             .is_some_and(|d| d.contains("own change"))
     );
+    // The merged thread's own change has nothing left to show: however often main moves on
+    // and it is opened again, it keeps no rows and downloads nothing.
+    let rows = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_change_patches").fetch_one(&pool)
+    };
+    let (kept, transfers) = (
+        rows().await?,
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    git(&repo, &["checkout", "-q", "main"])?;
+    for n in 0..3 {
+        write(&repo, &format!("later-{n}.md"), "later")?;
+        let change = super::thread(&state, org, project, own, Some(repository), true).await?;
+        assert_eq!(change.state, "merged");
+        assert_eq!(change.files, Some(Vec::new()));
+        assert_eq!(change.diff.as_deref(), Some(""));
+    }
+    assert_eq!(rows().await?, kept, "main moving on adds no rows");
+    assert_eq!(
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers
+    );
     git(&repo, &["checkout", "-q", "--detach"])?;
     git(&repo, &["branch", "-f", &format!("threads/{own}"), &base])?;
     let transfers = git_requests.load(std::sync::atomic::Ordering::SeqCst);
@@ -758,6 +780,16 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(held.can_reject);
     assert!(held.can_review, "a change main moved past can be accepted");
+    // A held change is read from Git each time, since its read may bring the thread up to
+    // date, so its patch is not kept.
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM source_change_patches WHERE head_sha=$1 AND base_sha=$2",
+    )
+    .bind(&change)
+    .bind(held.base_sha.as_deref())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, 0, "a held change keeps no patch");
     // Accepting a thread that main moved past is not refused: the acceptance is recorded,
     // and the change stays held until Studio has brought the thread up to date.
     let operation = Uuid::new_v4();
@@ -904,7 +936,10 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     let again = write(&repo, "NOTES.md", "notes")?;
     super::reconcile::pass(&state).await?;
+    // The pass kept the refrozen change's review, so opening it downloads no history.
+    let deep = deep_fetches();
     let refrozen = detail(accepted.id.clone()).await?.0;
+    assert_eq!(deep_fetches(), deep, "a refrozen change's review is kept");
     let head = git(&repo, &["rev-parse", &branch])?;
     assert_eq!(
         (
@@ -1242,6 +1277,16 @@ async fn finished_thread_resolves_its_conflict(
     Ok(())
 }
 
+/// Requests that fetch a branch's history (`Checkout::fetch`; one fetch may take several),
+/// the download a review avoids. The database tests run one at a time, so one count serves
+/// them all.
+pub(super) static DEEP_FETCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub(super) fn deep_fetches() -> usize {
+    DEEP_FETCHES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[derive(Clone)]
 struct HttpFixture {
     root: std::path::PathBuf,
@@ -1329,6 +1374,9 @@ async fn source_http(
         Ok(body) => body,
         Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
     };
+    if body.windows(11).any(|window| window == b"deepen 1000") {
+        DEEP_FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let output = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
         use std::io::Write;
         let executable = git(&state.repo, &["--exec-path"])?;
@@ -1344,6 +1392,12 @@ async fn source_http(
             .env("CONTENT_TYPE", content_type)
             .env("CONTENT_LENGTH", body.len().to_string())
             .env("REMOTE_USER", "source")
+            // Our Git serves fetches of exact commits without file contents.
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "uploadpack.allowFilter")
+            .env("GIT_CONFIG_VALUE_0", "true")
+            .env("GIT_CONFIG_KEY_1", "uploadpack.allowAnySHA1InWant")
+            .env("GIT_CONFIG_VALUE_1", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
