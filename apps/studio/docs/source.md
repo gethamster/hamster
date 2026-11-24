@@ -365,8 +365,8 @@ point to an OpenShell installation supporting the `our-git` provider profile.
 
 
 Source lists read the native Our Git branch and commit-metadata APIs. Studio's
-own Our Git traffic (these API reads, and every Git fetch, `ls-remote` and push
-it runs with an installation credential) goes to an internal address when there
+own Our Git traffic (these API reads, and every Git fetch and `ls-remote` it
+runs with an installation credential) goes to an internal address when there
 is one, not out through the public origin and back. When Studio runs the Git
 service itself (`STUDIO_OUR_GIT_PROGRAM` with a loopback `STUDIO_GIT_AUTH_URL`),
 that address is the service's loopback origin, which `/git/` on the public
@@ -375,9 +375,9 @@ private origin ending in `/`. Either applies only to repositories whose stored
 origin matches the installation's Our Git base. Stored repository identities and
 URLs remain canonical: Git rewrites the address per command. Plain HTTP for the
 internal address is limited to loopback. It must serve the same repositories and
-enforce the same bearer authentication. Studio's own pushes there skip the
-`/git/` receive checks, which add nothing for an installation credential except
-refusing to delete the base branch.
+enforce the same bearer authentication. Studio's own pushes go to `/git/` on its
+own listener over loopback (`STUDIO_BIND`) instead, so the receive checks still
+guard the base branch and move the refs version that Releases lists read.
 
 Each list refresh reads current branch heads and performs the existing live
 permission checks, once per repository for a list. Immutable commit-parent edges are

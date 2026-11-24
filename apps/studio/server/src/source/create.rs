@@ -99,7 +99,7 @@ impl Host {
             .map_err(|e| AppError::Internal(e.into()))?;
         Ok(Self {
             http,
-            base,
+            base: our_git::internal_url(&base),
             token: credential("STUDIO_OUR_GIT_MERGE_TOKEN")?,
         })
     }
