@@ -373,7 +373,8 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
             }
         };
         match (recorded.as_str(), landing) {
-            ("pending", Landing::Conflict(paths)) => {
+            // A held change keeps the files it conflicts in now, so a listing names them.
+            (_, Landing::Conflict(paths)) => {
                 submissions::hold_raised(state, org, project, id, &paths).await?;
             }
             ("held", Landing::Tree(_)) => {
