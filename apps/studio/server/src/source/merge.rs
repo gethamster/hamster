@@ -2,6 +2,7 @@
 use super::{
     Provider,
     git::Checkout,
+    landing::{Landing, landing},
     revisions::{self, Observation},
     submissions,
 };
@@ -103,7 +104,6 @@ async fn reconcile_submission(
         &submissions::branch(thread, source_branch.clone()),
     )
     .await?;
-    let base: String = row.get("base_sha");
     let head: String = row.get("head_sha");
     let tree: String = row.get("tree_sha");
     let date: DateTime<Utc> = row.get("approved_at");
@@ -124,25 +124,29 @@ async fn reconcile_submission(
                 .0
                 == 0;
         if !applied {
-            if actual != base {
-                hold(tx, id).await?;
+            // Rebuild the merge on the base as it is now. The same base gives the same
+            // commit. A base that moved since the merge was made gives a new commit, which is
+            // kept on this tick and pushed on the next, like the first one.
+            let rebuilt = match commit(&checkout, &actual, &head, &tree, id, date).await? {
+                Built::Commit(rebuilt) => rebuilt,
+                Built::Held(paths) => {
+                    hold(tx, id, &paths).await?;
+                    return Ok(());
+                }
+            };
+            if rebuilt != merge {
+                keep(tx, id, &rebuilt).await?;
                 return Ok(());
             }
-            let rebuilt = commit(&checkout, &base, &head, &tree, id, date).await?;
-            if rebuilt != merge {
-                return Err(AppError::Conflict(
-                    "Retained merge identity does not match its approved inputs.".into(),
-                ));
-            }
-            // The lease checks the approved base atomically. The commit is a
-            // fast-forward, so the host's branch protections remain in force.
+            // The lease checks the base atomically. The commit's first parent is that base,
+            // so the host's branch protections remain in force.
             checkout
                 .run(
                     &[
                         "push",
                         "--porcelain",
                         &format!(
-                            "--force-with-lease=refs/heads/{}:{base}",
+                            "--force-with-lease=refs/heads/{}:{actual}",
                             binding.base_branch
                         ),
                         "origin",
@@ -153,6 +157,11 @@ async fn reconcile_submission(
                 )
                 .await?;
         }
+        // The tree that landed: the approved head's own, or its merge with a base that moved.
+        let landed = checkout
+            .run(&["rev-parse", &format!("{merge}^{{tree}}")], None, None)
+            .await
+            .unwrap_or(tree);
         revisions::record(
             &state.pool,
             project,
@@ -161,7 +170,7 @@ async fn reconcile_submission(
                 repository_id: binding.repository_id.clone(),
                 branch_ref: format!("refs/heads/{}", binding.base_branch),
                 commit_sha: merge.clone(),
-                tree_sha: tree,
+                tree_sha: landed,
                 approval_reference: format!("our_git:{id}"),
                 merged_at: date,
             },
@@ -187,34 +196,61 @@ async fn reconcile_submission(
             .await?;
         }
     } else {
-        if actual != base {
-            hold(tx, id).await?;
-            return Ok(());
-        }
         let current = checkout
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
         if current != head {
-            hold(tx, id).await?;
+            hold(tx, id, &[]).await?;
             return Ok(());
         }
-        let merge = commit(&checkout, &base, &head, &tree, id, date).await?;
-        // Commit identity is durable on this tick; push happens on the next.
-        sqlx::query("UPDATE source_submissions SET merge_sha=$2,updated_at=now() WHERE id=$1")
-            .bind(id)
-            .bind(merge)
-            .execute(&mut **tx)
-            .await?;
+        // A base that moved after the change was frozen is merged with it, as long as the
+        // two don't conflict: the approved head is what lands, whatever the base is now.
+        match commit(&checkout, &actual, &head, &tree, id, date).await? {
+            // Commit identity is durable on this tick; push happens on the next.
+            Built::Commit(merge) => keep(tx, id, &merge).await?,
+            Built::Held(paths) => hold(tx, id, &paths).await?,
+        }
     }
     Ok(())
 }
-async fn hold(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE source_submissions SET state='held',updated_at=now() WHERE id=$1")
+async fn keep(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    merge: &str,
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions SET merge_sha=$2,updated_at=now() WHERE id=$1")
         .bind(id)
+        .bind(merge)
         .execute(&mut **tx)
         .await?;
     Ok(())
 }
+/// Hold an approved change. A raised change keeps the paths that conflict with its base on its
+/// record, so its reads name them.
+async fn hold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    paths: &[String],
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions SET state='held',file_stats=CASE WHEN source_branch IS NOT NULL AND cardinality($2::text[])>0 THEN COALESCE(file_stats,'{}'::jsonb)||jsonb_build_object('conflicts',to_jsonb($2::text[])) ELSE file_stats END,updated_at=now() WHERE id=$1")
+        .bind(id)
+        .bind(paths)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+/// What merging the approved head into the base gives.
+enum Built {
+    /// The merge commit to push.
+    Commit(String),
+    /// The head conflicts with the base in these paths, or the base already contains it
+    /// (no paths): the change is held, and its read names why.
+    Held(Vec<String>),
+}
+
+/// The merge commit of `base` and the approved `head`. Its tree is the head's own when the
+/// head contains the base, and their clean merge when the base moved on. The same inputs
+/// always give the same commit.
 async fn commit(
     checkout: &Checkout,
     base: &str,
@@ -222,21 +258,24 @@ async fn commit(
     tree: &str,
     id: Uuid,
     date: DateTime<Utc>,
-) -> AppResult<String> {
-    checkout
-        .run(&["merge-base", "--is-ancestor", base, head], None, None)
-        .await?;
+) -> AppResult<Built> {
     let actual = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
     if actual != tree {
         return Err(AppError::Conflict("Approved source tree changed.".into()));
     }
+    let landed = match landing(checkout, base, head).await? {
+        Landing::Tree(landed) => landed,
+        Landing::Merged => return Ok(Built::Held(Vec::new())),
+        Landing::Conflict(paths) => return Ok(Built::Held(paths)),
+    };
     checkout
         .run(
-            &["commit-tree", tree, "-p", base, "-p", head],
+            &["commit-tree", &landed, "-p", base, "-p", head],
             Some(&format!("Merge approved Source submission {id}\n")),
             Some(&date.to_rfc3339()),
         )
         .await
+        .map(Built::Commit)
 }

@@ -1165,8 +1165,8 @@ async fn finished_thread_resolves_its_conflict(
         "a resolved conflict asks nothing more"
     );
 
-    // Main moves again, cleanly, after the approval and before the merge: Studio merges
-    // main into the thread and the approval stands, so the change lands with no second one.
+    // Main moves again, cleanly, after the approval and before the merge: the approved head
+    // merges into main as it is now, so the change lands with no second approval.
     let approved = changes::approve(
         State(state.clone()),
         user,
@@ -1185,24 +1185,18 @@ async fn finished_thread_resolves_its_conflict(
     // The fixture repository refuses a push to the branch it has checked out.
     git(repo, &["checkout", "-q", "--detach"])?;
     crate::source::merge::reconcile(state).await?;
-    assert_eq!(detail(returned.id.clone()).await?.0.state, "approved");
-    let merged_head = git(repo, &["rev-parse", &branch])?;
-    assert_eq!(
-        git(repo, &["rev-parse", &format!("{merged_head}^1")])?,
-        resolved
-    );
-    assert_eq!(
-        git(repo, &["rev-parse", &format!("{merged_head}^2")])?,
-        later
-    );
-    crate::source::merge::reconcile(state).await?;
     crate::source::merge::reconcile(state).await?;
     let landed = detail(returned.id.clone()).await?.0;
     assert_eq!(landed.state, "merged", "{:?}", landed.blockers);
     assert_eq!(
-        git(repo, &["rev-parse", "main^2"])?,
-        merged_head,
-        "main merged the thread at the head Studio brought up to date"
+        git(repo, &["rev-parse", "main^1", "main^2"])?,
+        format!("{later}\n{resolved}"),
+        "main merged the approved head into the base as it is now"
+    );
+    assert_eq!(
+        git(repo, &["rev-parse", &branch])?,
+        resolved,
+        "the thread branch did not have to move"
     );
     git(repo, &["checkout", "-q", "main"])?;
     Ok(())

@@ -116,7 +116,7 @@ function changes(thread) {
       ...line('raised', change.raisedAt, `${raisedBy ? `${raisedBy} raised` : 'Raised'} a change`),
       ...(change.state === 'merged' ? line('merged', change.approvedAt ?? change.updatedAt, `${change.approvedBy ? `${change.approvedBy} merged` : 'Merged'} a change`) : []),
       ...(change.state === 'rejected' ? line('rejected', change.rejectedAt ?? change.updatedAt, `${change.rejectedBy ? `${change.rejectedBy} rejected` : 'Rejected'} a change`) : []),
-      ...(change.state === 'held' ? line('held', change.updatedAt, 'Change held: its base branch moved') : []),
+      ...(change.state === 'held' ? line('held', change.updatedAt, 'Change held: it conflicts with its base branch') : []),
     ];
   });
 }
