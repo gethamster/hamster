@@ -1000,6 +1000,7 @@ pub(super) static ROUTES: [Route; 123] = [
             HEAD,
             Query::Text("title", "title"),
         ],
+        body: Body::Optional("body"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
             CHANGES_RAISE,

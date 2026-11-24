@@ -19,6 +19,8 @@ use uuid::Uuid;
 /// What a member asks to raise: `branch` in `repository` at exactly `head_sha`, on `thread`.
 /// `operation_id` names the raise, so a retry returns the same change. `title` is the change's
 /// one-line summary, when the member gives one; without it the change is named by its commits.
+/// `description` is its short Markdown description: given, it replaces the change's; absent,
+/// the change keeps the one it has.
 pub(super) struct Raise {
     pub(super) operation_id: Uuid,
     pub(super) thread_id: Uuid,
@@ -26,6 +28,7 @@ pub(super) struct Raise {
     pub(super) branch: String,
     pub(super) head_sha: String,
     pub(super) title: Option<String>,
+    pub(super) description: Option<String>,
 }
 
 /// The longest title a change keeps, as its commit subject is kept.
@@ -43,6 +46,23 @@ fn title(title: Option<&str>) -> AppResult<Option<String>> {
         )));
     }
     Ok(Some(title.to_owned()))
+}
+
+/// The longest description a change keeps.
+pub(crate) const DESCRIPTION_MAX: usize = 1000;
+
+/// The member's description as the change keeps it: trimmed Markdown of at most
+/// [`DESCRIPTION_MAX`] characters. None when they gave none.
+fn description(description: Option<&str>) -> AppResult<Option<String>> {
+    let Some(description) = description.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if description.chars().count() > DESCRIPTION_MAX || description.contains('\0') {
+        return Err(AppError::Invalid(format!(
+            "Give the description as text of up to {DESCRIPTION_MAX} characters: what changed, why, and how it was checked."
+        )));
+    }
+    Ok(Some(description.to_owned()))
 }
 
 /// The blocker of a raised change that conflicts with its base: Studio does not write to the
@@ -139,6 +159,7 @@ pub(super) async fn raise_as(
         return Err(refusal);
     }
     let title = title(raise.title.as_deref())?;
+    let description = description(raise.description.as_deref())?;
     let binding = submissions::project_repository(state, org, project, raise.repository_id)
         .await?
         .ok_or_else(|| {
@@ -166,6 +187,7 @@ pub(super) async fn raise_as(
         &binding,
         &raise,
         title.is_some(),
+        description.as_deref(),
         frozen,
     )
     .await?;
@@ -303,7 +325,8 @@ async fn freeze(
 }
 
 /// Record the frozen change: the open change of this branch frozen again, or a new one.
-/// `titled` says the member gave the change a title in this raise.
+/// `titled` says the member gave the change a title in this raise; `description` replaces the
+/// change's description when given.
 #[allow(clippy::too_many_arguments)]
 async fn record(
     state: &AppState,
@@ -313,6 +336,7 @@ async fn record(
     binding: &RepositoryBinding,
     raise: &Raise,
     titled: bool,
+    description: Option<&str>,
     frozen: Frozen,
 ) -> AppResult<Uuid> {
     let mut tx = state.pool.begin().await?;
@@ -338,6 +362,10 @@ async fn record(
                     .bind(super::changes::our_git::RAISER)
                     .execute(&mut *tx).await?;
             }
+            if let Some(description) = description {
+                sqlx::query("UPDATE source_submissions SET description=$2,updated_at=now() WHERE id=$1")
+                    .bind(id).bind(description).execute(&mut *tx).await?;
+            }
             id
         }
         Some((_, recorded, _, true)) if recorded == "approved" => {
@@ -348,17 +376,17 @@ async fn record(
             ));
         }
         Some((id, _, _, _)) => {
-            sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,updated_at=now() WHERE id=$1")
+            sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,description=COALESCE($8,description),updated_at=now() WHERE id=$1")
                 .bind(id).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
-                .bind(frozen.state).bind(&frozen.file_stats).bind(actor)
+                .bind(frozen.state).bind(&frozen.file_stats).bind(actor).bind(description)
                 .execute(&mut *tx).await?;
             id
         }
         None => {
-            let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,source_branch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
+            let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,source_branch,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING")
                 .bind(raise.operation_id).bind(project).bind(raise.thread_id).bind(raise.repository_id)
                 .bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree).bind(actor)
-                .bind(frozen.state).bind(&frozen.file_stats).bind(&raise.branch)
+                .bind(frozen.state).bind(&frozen.file_stats).bind(&raise.branch).bind(description)
                 .execute(&mut *tx).await?;
             if inserted.rows_affected() == 0 {
                 // Another raise of this branch, or of this key, won the race.
@@ -412,6 +440,18 @@ mod tests {
         assert!(title(Some(&"a".repeat(200))).unwrap().is_some());
         assert!(title(Some(&"a".repeat(201))).is_err());
         assert!(title(Some("first\nsecond")).is_err());
+    }
+
+    #[test]
+    fn a_description_is_markdown_of_up_to_1000_characters() {
+        assert_eq!(description(None).unwrap(), None);
+        assert_eq!(description(Some(" \n ")).unwrap(), None);
+        assert_eq!(
+            description(Some("  What changed.\n\nWhy.  ")).unwrap().as_deref(),
+            Some("What changed.\n\nWhy.")
+        );
+        assert!(description(Some(&"é".repeat(1000))).unwrap().is_some());
+        assert!(description(Some(&"a".repeat(1001))).is_err());
     }
 
     #[test]

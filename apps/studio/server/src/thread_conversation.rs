@@ -222,11 +222,12 @@ pub async fn record_change(
     state: &'static str,
     actor: Option<Uuid>,
 ) -> AppResult<()> {
-    let row: Option<(Uuid, Uuid, Uuid, String, Option<String>)> = sqlx::query_as("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.file_stats->>'subject' FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1")
+    type Row = (Uuid, Uuid, Uuid, String, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.file_stats->>'subject',s.description FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1")
         .bind(submission)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((org, project, thread, head, title)) = row else {
+    let Some((org, project, thread, head, title, description)) = row else {
         return Ok(());
     };
     let change = format!("submission:{submission}");
@@ -241,7 +242,7 @@ pub async fn record_change(
             subject: Some(Subject::Change(&change)),
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state, "title": title, "headSha": head}),
+            data: json!({"state": state, "title": title, "description": description, "headSha": head}),
             operation: format!("change:{state}:{submission}:{head}"),
         },
     )
