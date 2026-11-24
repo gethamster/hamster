@@ -35,6 +35,7 @@ import {
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
 import {
+  ArrowLeft,
   Link,
   UserPlus,
   X,
@@ -174,7 +175,7 @@ export function Detail({
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} /> }));
+    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={openDocument} answering={{ threadId: thread.id, command, currentUserId }} /> }));
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -269,8 +270,10 @@ export function Detail({
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
     if (selectedRecordId) {
+      // A document opened from elsewhere (a pin, a link) opens in the thread's side panel.
       setRecordId(selectedRecordId);
-      setView(defaultView);
+      setArtifactBrowsing(false);
+      setView(conversation.object ? defaultView : "artifacts");
     }
   }, [selectedRecordId]);
   const [artifactBrowsing, setArtifactBrowsing] = useState(false);
@@ -388,6 +391,13 @@ export function Detail({
     }
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
+  }
+  /** Opens a thread document in the side panel, in place of the list: the timeline stays beside it, and the panel's
+   * back returns to the list. A phone shows it full width over the chat, with the same back. */
+  function openDocument(id: string) {
+    setArtifactBrowsing(false);
+    setRecordId(id);
+    setView("artifacts");
   }
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
    * which the next good Retry dismisses; an uncertain one says so at its Retry row (`retryUncertain`,
@@ -529,8 +539,8 @@ export function Detail({
   const workInPanel = (view === "artifacts" && !panelRecordId) || view === "people";
   /** The thread's work, the one presentation under the timeline and in the side panel. */
   const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel}
-    onOpenArtifact={id => onOpenRecord("artifact", id)}
-    onOpenGuidance={id => { setArtifactBrowsing(false); setRecordId(id); setView("artifacts"); }}
+    onOpenArtifact={openDocument}
+    onOpenGuidance={openDocument}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
     // The composer posts comments now, so it no longer carries a request to Chief to start delivery.
     onStartDelivery={undefined}
@@ -615,7 +625,7 @@ export function Detail({
                   <MessageBubble
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
-                    about={m.about ? <AboutPill about={m.about} /> : undefined}
+                    about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     // A teammate message on the thread says who it was for.
@@ -677,7 +687,7 @@ export function Detail({
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}
-                      onOpen={(id) => onOpenRecord("artifact", id)}
+                      onOpen={openDocument}
                     />
                     </> : undefined}
                   </MessageBubble>
@@ -854,7 +864,12 @@ export function Detail({
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading border-b pb-1.5">
-            <PanelActions
+            {panelRecordId ? (
+              <Button variant="ghost" size="sm" className="justify-self-start text-muted-foreground"
+                onClick={() => setArtifactBrowsing(true)}>
+                <ArrowLeft aria-hidden="true" />Back
+              </Button>
+            ) : <PanelActions
               items={[
                 {
                   label: "Links",
@@ -880,7 +895,7 @@ export function Detail({
                   onClick: () => navigate("release"),
                 }] : []),
               ]}
-            />
+            />}
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
             <div className="panel-toolbar-actions">
               <PanelActions ariaLabel="Thread context" items={[
@@ -906,7 +921,7 @@ export function Detail({
             <PageContent spacing="responsive" align="start">
             <Journey
               thread={thread}
-              onOpenArtifact={(id) => onOpenRecord("artifact", id)}
+              onOpenArtifact={openDocument}
             />
             </PageContent>
           )}
@@ -918,11 +933,7 @@ export function Detail({
               thread={thread}
               browsing={artifactBrowsing}
               selectedRecordId={panelRecordId}
-              onOpenRecord={(id) => {
-                setArtifactBrowsing(false);
-                setRecordId(id);
-                onOpenRecord("artifact", id);
-              }}
+              onOpenRecord={openDocument}
               command={command} currentUserId={currentUserId}
             />
           )}
@@ -944,7 +955,7 @@ export function Detail({
             <PageContent spacing="responsive">
             <ReleaseReview
               toolbar={artifactToolbar}
-              onOpenArtifact={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
+              onOpenArtifact={openDocument}
               onFollowUp={(text) =>
                 onCreateChild(
                   text.slice(0, 85),
