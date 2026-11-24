@@ -524,7 +524,7 @@ async fn resolving(
 /// On a conflict, an accepted change is held and its thread is asked to resolve it. When
 /// the thread has (its head moved past the held submission and contains the base), the
 /// submission is frozen at the thread's head and returns for approval.
-pub(in crate::source::changes) async fn bring_up_to_date(
+async fn bring_up_to_date(
     state: &AppState,
     org: Uuid,
     project: Uuid,
@@ -562,7 +562,7 @@ pub(in crate::source::changes) async fn bring_up_to_date(
 /// `None` sends the caller to a checkout of the whole branch: when the merge base can't be
 /// shown, or when the thread's held submission names an earlier head, since whether the
 /// thread moved on from it is a question of history.
-pub(in crate::source::changes) async fn held_checkout(
+pub(super) async fn held_checkout(
     state: &AppState,
     binding: &RepositoryBinding,
     thread: Uuid,
@@ -592,7 +592,7 @@ pub(in crate::source::changes) async fn held_checkout(
 /// Only the thread's base and head and their merge base, without history or file contents,
 /// as `refs/heads/base` and `refs/heads/submission`. Git answers no ancestry question in it
 /// correctly beyond the merge commit Studio makes on top: the caller knows the merge base.
-pub(in crate::source::changes) async fn commits_checkout(
+pub(super) async fn commits_checkout(
     binding: &RepositoryBinding,
     branch: &metadata::Branch,
     merge_base: &str,
