@@ -198,7 +198,7 @@ function knowledge(thread) {
   const brought = proposals.filter(proposal => !shown.has(proposal.fileId)).flatMap(proposal => {
     const title = proposalTitle(proposal);
     const type = knowledgeKind(proposal.file?.content, proposal.file?.path);
-    const href = thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId, revision: proposal.revision })}` : null;
+    const href = thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId })}` : null;
     // Who brought it, from its conversation entry; earlier proposals have none.
     const entry = proposalEntry(thread, proposal.fileId);
     const line = (suffix, at, text, detail = null) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href, detail }] : [];

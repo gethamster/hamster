@@ -4,7 +4,7 @@
 //! Two short steps, so no claim is held while Chief works: `next_event` starts or continues an
 //! ask as the linked member and records the thread in `chat_asks`; `next_answer` reads each
 //! open ask and posts its answer once.
-use super::{Install, Message, install};
+use super::{Install, Message, channels, install};
 use crate::{
     AppState, agent_access,
     agent_access::Grant,
@@ -44,6 +44,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat answer check stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
+                Err(error) => tracing::error!(%error, "chat prompt post stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::ambient::step(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
@@ -77,6 +83,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
         .execute(pool)
         .await?;
     super::ambient::prune(pool).await?;
+    super::prompts::prune(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
@@ -110,6 +117,16 @@ pub(crate) async fn tell_direct(
     install.provider.post_direct(&install, user, text).await
 }
 
+/// The private note to a person who mentions the app where it is muted. `thread` is the mute's
+/// own thread id, empty for a channel mute.
+fn muted_note(thread: &str) -> String {
+    if thread.is_empty() {
+        "I am muted in this channel, so I did not answer. Run `/hamster unmute` here to bring me back. Direct messages still work.".into()
+    } else {
+        "I am muted in this thread, so I did not answer. Run `/hamster unmute thread <message link>` here to bring me back. Direct messages still work.".into()
+    }
+}
+
 /// Answers the sender of `message` so only they see it: in their DM, or privately in the channel.
 async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     let thread = message.in_thread.then_some(message.thread.as_str());
@@ -127,7 +144,7 @@ async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()>
 }
 
 /// Answers in the message's thread, where everyone in the conversation sees it.
-async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
+pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     install
         .provider
         .post(install, &message.conversation, Some(&message.thread), text)
@@ -186,10 +203,39 @@ async fn act(
     let Some(install) = install(state, install_id).await? else {
         return Ok(false);
     };
+    // A button click on a prompt is not a message.
+    if let Some(click) = super::prompts::Click::of(envelope) {
+        return super::prompts::click(state, &install, click, event_id).await;
+    }
     let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
         return Ok(false);
     };
-    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,l.external_user_id=$4 AS own,l.external_user_id AS starter FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
+    // message. A person who mentions it gets one private note on how to unmute.
+    if !message.direct
+        && let Some(mute) = channels::muting(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+    {
+        if message.mention
+            && channels::first_mute_note(
+                &state.pool,
+                install.id,
+                &message.conversation,
+                &mute,
+                &message.user,
+            )
+            .await?
+        {
+            tell(&install, &message, &muted_note(&mute.0)).await?;
+        }
+        return Ok(false);
+    }
+    let ask = sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS own,l.external_user_id AS starter FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install.id)
         .bind(&message.conversation)
         .bind(&message.thread)
@@ -197,6 +243,28 @@ async fn act(
         .fetch_optional(&state.pool)
         .await?;
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
+    // A stop word from the person whose ask the thread holds ends the app's turns there. Their
+    // unmentioned replies then run no turn until they mention the app again.
+    if let Some(row) = ask.as_ref().filter(|_| own && !message.direct) {
+        if message.is_stop() {
+            sqlx::query("UPDATE chat_asks SET stopped_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id)
+                .bind(&message.conversation)
+                .bind(&message.thread)
+                .execute(&state.pool)
+                .await?;
+            say(
+                &install,
+                &message,
+                "Okay, I will stay quiet in this thread. Mention me to start again.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        if !message.mention && row.get::<bool, _>("stopped") {
+            return Ok(false);
+        }
+    }
     // A plain reply in a shared thread is only for the person whose ask the thread holds.
     if !message.direct && !message.mention && (ask.is_none() || !own) {
         // Tier 1 judges and records a non-starter's reply in an ask thread. Whatever the
@@ -236,6 +304,13 @@ async fn act(
             "Write your question in the message, and I will ask your team's agent.",
         )
         .await?;
+        return Ok(true);
+    }
+    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    if let Some(sentence) =
+        super::prompts::reply(state, &install, &message, &grant, event_id).await?
+    {
+        say(&install, &message, &sentence).await?;
         return Ok(true);
     }
     // A reply while a delivery question is open answers that question, rather than starting
@@ -351,7 +426,7 @@ async fn act(
             }
             continued?;
             working(&install, &message.conversation, &message.thread, None).await?;
-            sqlx::query("UPDATE chat_asks SET state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
                 .execute(&state.pool).await?;
         }
@@ -368,7 +443,7 @@ fn answer_in_studio(state: &AppState) -> String {
 
 /// The sender's link and grant on `project`. When there is no usable link, sends a new link
 /// offer privately and returns `None`.
-async fn linked(
+pub(super) async fn linked(
     state: &AppState,
     install: &Install,
     message: &Message,
@@ -447,7 +522,12 @@ const ASK_HOLD: Duration = Duration::from_secs(2);
 
 /// Runs one Discovery operation as the grant, exactly as `create` and `read discovery` do over
 /// MCP: an ask sent while Chief's workspace starts is queued and sent once it is up.
-async fn run(state: &AppState, grant: &Grant, operation: &str, args: Value) -> AppResult<Value> {
+pub(super) async fn run(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: Value,
+) -> AppResult<Value> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
     external_agents::call(
         state,
@@ -550,16 +630,33 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             ask.post_once(state, &install, ask.state, "failed", &text)
                 .await?;
         }
-        // Questions are answered in Studio; the thread gets them once.
+        // The thread gets the questions once. One open request is asked there, and the
+        // starter's reply answers it (`prompts`); several are answered in Studio.
         Some("input_required") if ask.state == "working" => {
-            ask.post_once(
-                state,
-                &install,
-                "working",
-                "waiting",
-                &questions(&result, state.config.origin()),
-            )
-            .await?;
+            let starter: Option<String> =
+                sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
+                    .bind(link)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let here = match starter {
+                Some(starter) => {
+                    super::prompts::ask_in_thread(
+                        &state.pool,
+                        install.id,
+                        &ask.conversation,
+                        &ask.thread,
+                        &starter,
+                        invocation,
+                        &result,
+                        state.config.origin().trim_end_matches('/'),
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
+            ask.post_once(state, &install, "working", "waiting", &text)
+                .await?;
         }
         // Still working: refresh the status before the provider drops it.
         Some("working") if ask.state == "working" && stale_status => {

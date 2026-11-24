@@ -32,11 +32,16 @@
 //!    with its latest progress, refreshed until the answer (`show_working`). Where a provider
 //!    or conversation cannot show a status, a short text reply says it instead.
 //! 7. **Answer** (`worker`): the core reads each open ask and posts its answer, failure or
-//!    questions once, in the thread it came from (`post`). Questions are answered in Studio.
+//!    questions once, in the thread it came from (`post`). A question is answered in Studio,
+//!    through an MCP app, or in chat by a reply under it (`prompts`), by the member it asks.
 //!    An answer or failure that names threads lists their media (`media`): captions and
 //!    Studio links that need sign-in, and in a private conversation with the linked member
 //!    also links scoped to that member. No media bytes go to the provider.
-//! 8. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
+//! 8. **Prompt in a direct message** (`prompts`): when an admin turns it on, each item that waits
+//!    for a linked member and that a reply can settle goes to their direct conversation with the
+//!    app, once; a reply under it or a button on it answers it as them. `/hamster dm off` stops
+//!    it, and a member gets at most 20 an hour. An unlinked chat user gets nothing.
+//! 9. **Disconnect** (`setup`, `link`): removing the install revokes its secrets, links and the
 //!    members' connections; a member revoking their connection ends their link.
 //!
 //! Ambient (`ambient`): in a channel that is not off or muted, unaddressed messages are buffered
@@ -52,6 +57,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod prompts;
 pub mod setup;
 pub mod slack;
 pub mod update;
@@ -153,6 +159,23 @@ const ACKS: [&str; 7] = [
 ];
 
 impl Message {
+    /// A whole message that is a stop word. From the starter of an ask it ends the app's turns in
+    /// the thread until they mention the app again (feature note, section 3.3).
+    pub(crate) fn is_stop(&self) -> bool {
+        const STOP_WORDS: &[&str] = &[
+            "stop",
+            "cancel",
+            "never mind",
+            "nevermind",
+            "go away",
+            "shut up",
+            "be quiet",
+            "quiet",
+        ];
+        let text = self.text.trim().trim_end_matches(['.', '!']).to_lowercase();
+        STOP_WORDS.contains(&text.as_str())
+    }
+
     /// Tier 0: a reply that only acknowledges (rule 0.6), or that hands off to another person
     /// without the app (rule 0.7), is kept out of the ask. A mention of the app always runs.
     // ponytail: "no turn" only; the feature's shared history for these replies has no store yet.
@@ -290,6 +313,31 @@ impl Provider {
     fn inbound(self, body: &[u8]) -> Option<Inbound> {
         match self {
             Provider::Slack => slack::inbound(body),
+        }
+    }
+
+    /// Prompt: a button click in a verified request, as (its own id, the saved envelope).
+    fn action(self, body: &[u8]) -> Option<(String, Value)> {
+        match self {
+            Provider::Slack => slack::action(body),
+        }
+    }
+
+    /// Prompt: posts `text` to `user` in their direct conversation with the app, with a button
+    /// for each of `options` when given. Returns the conversation and the message's id there.
+    async fn post_prompt(
+        self,
+        install: &Install,
+        user: &str,
+        text: &str,
+        prompt: Uuid,
+        options: &[Value],
+    ) -> AppResult<(String, String)> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::prompt_blocks(text, prompt, options);
+                slack::api::post_blocks(&install.token, user, text, blocks).await
+            }
         }
     }
 
@@ -450,10 +498,12 @@ pub(crate) struct Install {
     pub app_user_id: String,
     pub token: String,
     pub project_id: Option<Uuid>,
+    /// The manifest version of an app Studio made; 0 for one made by hand.
+    pub app_version: i64,
 }
 
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
-    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -472,6 +522,7 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
             .unwrap_or_default(),
         token: crate::variables::secret_store::read(id, &reference).await?,
         project_id: row.get("project_id"),
+        app_version: row.get("app_version"),
     }))
 }
 
@@ -484,6 +535,8 @@ pub(crate) struct AppAddress {
     pub request_url: String,
     /// Where the provider sends the app's slash commands.
     pub command_url: String,
+    /// Where the provider sends button clicks.
+    pub actions_url: String,
     pub redirect_url: String,
 }
 
@@ -494,6 +547,7 @@ impl AppAddress {
             name: app_name(state.config.origin()),
             request_url: ingress::request_url(&origin, provider, org),
             command_url: ingress::command_url(&origin, provider, org),
+            actions_url: ingress::actions_url(&origin, provider, org),
             redirect_url: app::redirect_url(&origin, provider),
         }
     }
@@ -580,6 +634,43 @@ mod tests {
         // In a direct message every reply runs, including a thank-you or another person's name.
         assert!(!message("thanks", false, false, true).runs_no_turn());
         assert!(!message("and what about <@U2>?", false, true, true).runs_no_turn());
+    }
+
+    #[test]
+    fn only_a_whole_stop_word_message_stops() {
+        let message = |text: &str, mention: bool, mentions_other: bool, direct: bool| Message {
+            user: "U1".into(),
+            conversation: "C1".into(),
+            thread: "1.1".into(),
+            in_thread: true,
+            text: text.into(),
+            direct,
+            mention,
+            mentions_other,
+        };
+        for stop in [
+            "stop",
+            "Stop.",
+            "  never mind! ",
+            "nevermind",
+            "go away",
+            "Shut up",
+            "be quiet",
+            "quiet",
+            "cancel",
+        ] {
+            assert!(message(stop, false, false, false).is_stop(), "{stop}");
+        }
+        for not in [
+            "stop the deploy",
+            "please stop",
+            "quiet hours are 10pm",
+            "don't cancel it",
+            "",
+            "stopping",
+        ] {
+            assert!(!message(not, false, false, false).is_stop(), "{not}");
+        }
     }
 
     #[test]

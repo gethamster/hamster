@@ -531,6 +531,7 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.comment",
+            "knowledge.revise",
             "knowledge.amend",
             "knowledge.create",
             "changes.comment",

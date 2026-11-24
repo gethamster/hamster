@@ -22,6 +22,9 @@ pub struct Subscription {
     pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
+    /// `client` (events/subscribe), `studio` (Settings) or `chat` (a linked chat member's
+    /// direct-message prompts, `super::chat`).
+    pub origin: String,
 }
 
 pub struct New<'a> {
@@ -34,6 +37,8 @@ pub struct New<'a> {
     pub expires_at: Option<DateTime<Utc>>,
     /// The states a new subscription starts from, recorded without delivery.
     pub seen: &'a Seen,
+    /// `client` or `chat`; Studio-configured webhooks are written by `replace_studio`.
+    pub origin: &'a str,
 }
 
 /// What a new `decision.requested` subscription starts from: the states it records without
@@ -66,8 +71,8 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     }
     // `xmax = 0` only on a row this statement inserted, not on one it updated. SET reads the
     // row's values from before the update.
-    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
-        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at)
+    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,origin) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
+        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at).bind(new.origin)
         .fetch_one(&mut *tx).await?;
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
@@ -241,7 +246,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .await?;
     add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at,origin FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -257,6 +262,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
             created_at: row.get("created_at"),
+            origin: row.get("origin"),
         })
         .collect();
     Ok((now, subscriptions))
@@ -391,7 +397,7 @@ pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioVie
 
 /// Every subscription the grant holds, for `read help`: (event, origin, URL).
 pub async fn held(pool: &PgPool, grant_id: Uuid) -> AppResult<Vec<(String, String, String)>> {
-    Ok(sqlx::query_as("SELECT event,origin,url FROM mcp_event_subscriptions WHERE grant_id=$1 AND (expires_at IS NULL OR expires_at>now()) ORDER BY origin,event")
+    Ok(sqlx::query_as("SELECT event,origin,url FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin<>'chat' AND (expires_at IS NULL OR expires_at>now()) ORDER BY origin,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?)

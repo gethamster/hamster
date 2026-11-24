@@ -82,8 +82,7 @@ async fn overview(state: &AppState, viewer: Viewer<'_>, args: &Value) -> AppResu
                 item["studioUrl"] = json!(crate::system_mcp::links::document(
                     state.config.origin(),
                     project,
-                    &id,
-                    None
+                    &id
                 ));
                 item["mcpApp"] = json!({"tool":"show_decision","arguments":{"document_id":id}});
             }

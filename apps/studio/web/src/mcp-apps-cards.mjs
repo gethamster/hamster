@@ -58,14 +58,14 @@ export function refusal(result, kind) {
   };
 }
 
-/** A document's Studio URL, built from another URL in the same project. */
-export function documentUrl(studioUrl, id, revision) {
+/** A document's Studio URL, built from another URL in the same project. It opens the current version. */
+export function documentUrl(studioUrl, id) {
   if (!studioUrl) return "";
   try {
     const url = new URL(studioUrl);
     const { project } = knowledgeRoute(url.hash);
     if (!project) return "";
-    return `${url.origin}/#${knowledgeHash({ project, doc: id, revision })}`;
+    return `${url.origin}/#${knowledgeHash({ project, doc: id })}`;
   } catch {
     return "";
   }
@@ -175,7 +175,7 @@ export function decisionCard(data) {
     return {
       rel, direction, label, id: text(target.id), title: displayTitle(target),
       standing: text(target.standing) || "reference", status: text(target.status),
-      studioUrl: documentUrl(studioUrl, text(target.id), text(target.revision) || undefined),
+      studioUrl: documentUrl(studioUrl, text(target.id)),
     };
   };
   return {
@@ -822,7 +822,7 @@ export function guidanceCard(data) {
       id: text(value.id),
       title: displayTitle(value),
       why: whyText(value),
-      studioUrl: text(value.studioUrl) || documentUrl(studioUrl, text(value.id), text(value.revision) || undefined),
+      studioUrl: text(value.studioUrl) || documentUrl(studioUrl, text(value.id)),
     };
   };
   const selection = object(source.selection);

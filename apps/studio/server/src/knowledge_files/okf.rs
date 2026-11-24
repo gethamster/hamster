@@ -140,6 +140,10 @@ pub fn is_term(kind: &str) -> bool {
     kind.eq_ignore_ascii_case(TERM_KIND)
 }
 
+/// `supabuild.revises: <documentId>`: this proposal is a pending version of that accepted
+/// document, not a document of its own (`acceptance` folds it in on accept).
+pub const REVISES: &str = "revises";
+
 #[derive(Clone, Debug)]
 pub struct Concept {
     pub kind: String,
@@ -253,6 +257,14 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         links.push(Link {
             rel: "supersedes".into(),
             target: target.clone(),
+            cardinality: None,
+        });
+    }
+    // A pending version of an accepted document: accepting it writes it into that document.
+    for target in strings(field(REVISES)) {
+        links.push(Link {
+            rel: REVISES.into(),
+            target,
             cardinality: None,
         });
     }

@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 4;
+pub(crate) const MANIFEST_VERSION: i64 = 5;
+/// The first manifest version with interactivity: an app made from an older one gets prompts
+/// as text, without buttons, until an admin takes the update.
+pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
 const BOT_SCOPES: [&str; 10] = [
     "app_mentions:read",
@@ -33,7 +36,7 @@ pub(crate) fn setup(app: &AppAddress) -> Value {
 
 fn manifest(app: &AppAddress) -> Value {
     let (request_url, redirect_url) = (app.request_url.as_str(), app.redirect_url.as_str());
-    let command_url = app.command_url.as_str();
+    let (command_url, actions_url) = (app.command_url.as_str(), app.actions_url.as_str());
     // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
     let redirects: Vec<&str> = redirect_url
         .starts_with("https://")
@@ -51,8 +54,8 @@ fn manifest(app: &AppAddress) -> Value {
             "slash_commands": [{
                 "command": "/hamster",
                 "url": command_url,
-                "description": "Set how the team's agent joins this channel, or mute it",
-                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute",
+                "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
+                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on",
                 "should_escape": false
             }]
         },
@@ -62,6 +65,7 @@ fn manifest(app: &AppAddress) -> Value {
                 "request_url": request_url,
                 "bot_events": ["app_mention", "message.im", "message.channels", "message.groups"]
             },
+            "interactivity": {"is_enabled": true, "request_url": actions_url},
             "org_deploy_enabled": false,
             "socket_mode_enabled": false,
             "token_rotation_enabled": false
@@ -356,6 +360,79 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
     }
 }
 
+/// Prompt: a button click on a prompt (a verified `block_actions` form body), as the envelope
+/// the worker reads (`prompts::Click`), with its own id: Slack sends a click no event id, so the
+/// message, the click time and the user name it. `None` for anything else.
+pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let options = SlackWebhookParseOptions {
+        content_type: Some("application/x-www-form-urlencoded".into()),
+    };
+    let SlackWebhookPayload::BlockActions(click) =
+        parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()?
+    else {
+        return None;
+    };
+    let action = click.actions.first()?;
+    let value = action.value.as_deref()?;
+    let conversation = click.channel_id.as_deref()?;
+    let message_ts = click.message_ts.as_deref()?;
+    let clicked_at = click
+        .raw
+        .get("actions")?
+        .get(0)?
+        .get("action_ts")?
+        .as_str()?;
+    if click.user_id.is_empty() || value.len() > 256 {
+        return None;
+    }
+    let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
+    (id.len() <= 128).then(|| {
+        (
+            id,
+            json!({
+                "kind": super::prompts::Click::KIND,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "value": value,
+                "team": click.team_id,
+            }),
+        )
+    })
+}
+
+/// Prompt: the text, with one button per option below it.
+pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    if options.is_empty() {
+        return Vec::new();
+    }
+    let buttons: Vec<Value> = options
+        .iter()
+        .enumerate()
+        .map(|(n, option)| {
+            let label: String = option["label"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(70)
+                .collect();
+            json!({
+                "type": "button",
+                "action_id": format!("prompt_option_{n}"),
+                "text": {"type": "plain_text", "text": format!("{}. {label}", n + 1)},
+                "value": format!("{prompt}:{}", option["id"].as_str().unwrap_or_default()),
+            })
+        })
+        .collect();
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": buttons}),
+    ]
+}
+
 /// Command: a verified slash-command request (a form body). `None` for anything else.
 pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
     use adam_channel_slack::chat_adapter_slack::webhook::{
@@ -594,6 +671,7 @@ mod tests {
             name: super::super::app_name("https://edwin-org.tryhamster.dev"),
             request_url: request.into(),
             command_url: request.replace("/events/", "/commands/"),
+            actions_url: request.replace("/events/", "/actions/"),
             redirect_url: redirect.into(),
         };
         let m = setup(&address(
@@ -612,6 +690,13 @@ mod tests {
             "https://team.example.dev/api/v1/chat/slack/events/x"
         );
         assert_eq!(m["settings"]["socket_mode_enabled"], false);
+        // Buttons on prompts post their clicks to their own signed route; no new scope.
+        assert_eq!(m["settings"]["interactivity"]["is_enabled"], true);
+        assert_eq!(
+            m["settings"]["interactivity"]["request_url"],
+            "https://team.example.dev/api/v1/chat/slack/actions/x"
+        );
+        assert_eq!(BOT_SCOPES.len(), 10);
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(

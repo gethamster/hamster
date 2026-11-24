@@ -10,3 +10,45 @@ export function filterThreads(items, filter, query) {
  const filters = Array.isArray(filter) ? filter : filter === 'All' ? [] : [filter];
  return items.filter(item => (!filters.length || filters.some(value => value === 'Pinned' ? item.pinned : item.state === value)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
 }
+
+/** The rows an owner filter keeps: the threads whose creator is one of `owners` (none selected keeps all).
+ * @template {{ creatorId?: string | null }} Row
+ * @param {Row[]} items
+ * @param {string[]} owners */
+export function filterByOwner(items, owners) {
+ return owners.length ? items.filter(item => item.creatorId && owners.includes(item.creatorId)) : items;
+}
+
+/** The rows ordered by a column: `updated` (newest first when descending; rows without a time last) or `title`.
+ * The sort is stable and never changes `items`.
+ * @template {{ title: string, updatedAt?: string }} Row
+ * @param {Row[]} items
+ * @param {{ key: 'title' | 'updated', direction: 'asc' | 'desc' }} sort */
+export function sortThreads(items, sort) {
+ const sign = sort.direction === 'asc' ? 1 : -1;
+ /** @param {Row} row */
+ const time = row => (row.updatedAt ? Date.parse(row.updatedAt) : Number.NaN);
+ return [...items].sort((left, right) => {
+  if (sort.key === 'title') return sign * left.title.localeCompare(right.title);
+  const a = time(left), b = time(right);
+  if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) === Number.isNaN(b) ? 0 : Number.isNaN(a) ? 1 : -1;
+  return sign * (a - b);
+ });
+}
+
+/** A thread's update time as a short age (`5m ago`, `3d ago`, then the date) and the full local time for a tooltip.
+ * @param {string | undefined} iso
+ * @param {number} [now] */
+export function formatUpdated(iso, now = Date.now()) {
+ const at = iso ? Date.parse(iso) : Number.NaN;
+ if (Number.isNaN(at)) return { short: '', full: '' };
+ const full = new Date(at).toLocaleString();
+ const seconds = Math.max(0, Math.round((now - at) / 1000));
+ if (seconds < 60) return { short: 'Just now', full };
+ const units = /** @type {const} */ ([[60, 'm'], [3600, 'h'], [86400, 'd']]);
+ if (seconds < 86400 * 30) {
+  const [size, suffix] = [...units].reverse().find(([size]) => seconds >= size) ?? units[0];
+  return { short: `${Math.floor(seconds / size)}${suffix} ago`, full };
+ }
+ return { short: new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(seconds > 86400 * 330 ? { year: 'numeric' } : {}) }), full };
+}

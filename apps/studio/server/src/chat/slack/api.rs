@@ -136,6 +136,73 @@ pub(crate) async fn post(
         .map_err(|error| slack_refused("chat.postMessage", error))
 }
 
+/// `text` with each Markdown link `[label](url)` replaced by its label.
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let tail = &rest[open + 1..];
+        let link = tail.find("](").and_then(|mid| {
+            tail[mid + 2..]
+                .find(')')
+                .map(|close| (mid, mid + 2 + close))
+        });
+        match link {
+            Some((mid, close)) if !tail[..mid].contains(['[', ']']) => {
+                out.push_str(&rest[..open]);
+                out.push_str(&tail[..mid]);
+                rest = &tail[close + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Slack's section text holds at most 3000 characters.
+pub(crate) fn bounded_section(text: &str) -> String {
+    let text = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text);
+    if text.chars().count() <= 3000 {
+        return text;
+    }
+    text.chars().take(2999).collect::<String>() + "…"
+}
+
+/// A message in `channel` (a user id opens the app's DM with them) with Block Kit `blocks`
+/// below `text`, which is also what a person sees where blocks do not show. Returns the
+/// conversation and `ts` it landed at, so a reply under it can be matched to it.
+pub(crate) async fn post_blocks(
+    token: &str,
+    channel: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<(String, String)> {
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.unfurl_links = false;
+    options.unfurl_media = false;
+    if blocks.is_empty() {
+        set_markdown(&mut options, text);
+    } else {
+        // The notification and the no-blocks fallback show link labels, never a raw URL.
+        options.text = Some(bounded(&plain(text)));
+        options.blocks = Some(blocks);
+    }
+    let posted = post_slack_message(&options)
+        .await
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    match (posted.channel, posted.id) {
+        (Some(channel), ts) if !ts.is_empty() => Ok((channel, ts)),
+        _ => Err(AppError::Unavailable(
+            "Slack did not say where the message was posted.".into(),
+        )),
+    }
+}
+
 /// The thread's last `limit` messages, oldest first, as (user, text, from a bot), through
 /// adam's `fetch_slack_thread_replies` (which pages through the whole thread and keeps the
 /// newest). Needs `channels:history` or `groups:history`.

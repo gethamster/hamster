@@ -25,7 +25,7 @@ fn config() -> crate::config::Config {
     }
 }
 
-pub(in crate::system_mcp) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
+pub(crate) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         pool,
@@ -503,7 +503,7 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
 }
 
 /// Org, project and agent connection for one member, as the delivery contract tests build them.
-pub(in crate::system_mcp) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
+pub(crate) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
     let pool = &state.pool;
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
@@ -1696,12 +1696,11 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         assert!(!text.contains(instruction), "{instruction} in {text}");
     }
     assert!(
-        data["studioUrl"]
-            .as_str()
-            .is_some_and(|link| link.starts_with(&format!(
-                "http://localhost/#knowledge&project={}&doc={later}&revision=",
+        data["studioUrl"].as_str().is_some_and(|link| link
+            == format!(
+                "http://localhost/#knowledge&project={}&doc={later}",
                 decider.project_id
-            ))),
+            )),
         "{data}"
     );
     assert!(data.get("content").is_none(), "the body stays in the read");

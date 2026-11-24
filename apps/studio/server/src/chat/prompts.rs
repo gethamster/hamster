@@ -1,0 +1,942 @@
+//! Prompt in a direct message: an item that waits for a linked member goes to their direct
+//! conversation with the app, and a reply under it, or a button on it, answers it as them.
+//!
+//! - **Out.** The MCP Events sweep reads each linked member's events with their own access
+//!   (`system_mcp::events::chat`) and calls [`record`]. It keeps the items this member can
+//!   settle from a reply and inserts one `chat_prompts` row each: the unique key sends an item
+//!   once per app and chat user, also across a new link. The worker posts rows that have no
+//!   message yet ([`post_next`]), checking the app's setting and the member's opt-out again.
+//! - **Back.** A reply in the thread under a prompt, or a click on its button, answers it
+//!   ([`reply`], [`click`]) through the operation an MCP client uses (`team.answer`,
+//!   `chief.update`, `messages.respond`), with the grant of the member who replied. Proposals
+//!   and approvals carry only their Studio link.
+//! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
+//!   wait. `/hamster dm off` stops them, and the app's setting is off until an admin turns it on.
+//!   An unlinked chat user gets nothing.
+use super::{Install, Message, install, worker};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    error::{AppError, AppResult},
+    system_mcp::events::store::Subscription,
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+
+/// New prompts one member gets in an hour.
+pub(crate) const HOURLY: i64 = 20;
+/// A prompt whose post keeps failing is closed after this many tries.
+const MAX_POSTS: i32 = 5;
+/// Slack shows at most this much of a section; longer text is cut.
+const TEXT_MAX: usize = 2900;
+/// More options than this go as a numbered list without buttons.
+pub(crate) const MAX_BUTTONS: usize = 5;
+
+/// One item a member can settle from chat, as the prompt row stores it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Item {
+    pub kind: &'static str,
+    pub target: Uuid,
+    pub request: String,
+    /// What a post needs: `text`, `link`, `options` ([{id,label}]), `freeform`. Never a teammate
+    /// message's body, which is read again when the prompt is posted.
+    pub detail: Value,
+}
+
+fn uuid(value: &Value) -> Option<Uuid> {
+    value.as_str().and_then(|v| Uuid::parse_str(v).ok())
+}
+
+/// The items in one event that this member can act on: the payload says so with `answerWith`
+/// or `decideWith`, or, for a change waiting for approval, `sourceChange.canApprove`.
+pub(crate) fn items(event: &Value) -> Vec<Item> {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    let summary = data["summary"].as_str().unwrap_or_default();
+    let link = data["studioUrl"].as_str().unwrap_or_default();
+    let acts = |field: &str| data.get(field).is_some_and(|v| !v.is_null());
+    match (event["name"].as_str().unwrap_or_default(), change) {
+        // One prompt per open request, so a reply or a click names one request.
+        ("discovery.updated", "input_required") if acts("answerWith") => {
+            let Some(ask) = uuid(&data["invocationId"]) else {
+                return Vec::new();
+            };
+            data["inputRequests"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(id, request)| Item {
+                    kind: "discovery_input",
+                    target: ask,
+                    request: id.clone(),
+                    detail: json!({
+                        "text": format!("Chief needs your input:\n{}", request["prompt"].as_str().unwrap_or_default()),
+                        "link": link,
+                        "options": options(&request["options"]),
+                        "freeform": request["allowFreeform"] != false,
+                    }),
+                })
+                .collect()
+        }
+        ("thread.updated", "question") if acts("answerWith") => {
+            // answerWith names the question this member was asked.
+            let path = data["answerWith"]["arguments"]["path"]
+                .as_str()
+                .unwrap_or_default();
+            let question = path
+                .split("/questions/")
+                .nth(1)
+                .and_then(|rest| rest.split('?').next())
+                .unwrap_or_default();
+            match (uuid(&data["threadId"]), Uuid::parse_str(question).is_ok()) {
+                (Some(thread), true) => vec![Item {
+                    kind: "thread_question",
+                    target: thread,
+                    request: question.to_owned(),
+                    detail: json!({"text": summary, "link": link, "options": [], "freeform": true}),
+                }],
+                _ => Vec::new(),
+            }
+        }
+        ("message.updated", "received") if acts("answerWith") => {
+            let Some(message) = uuid(&data["messageId"]) else {
+                return Vec::new();
+            };
+            let from = data["from"]["name"].as_str().unwrap_or("A teammate");
+            vec![Item {
+                kind: "message",
+                target: message,
+                request: String::new(),
+                detail: json!({"from": from, "link": link, "options": [], "freeform": true}),
+            }]
+        }
+        // Link only: deciding a proposal from chat needs its own decision channel first.
+        ("decision.requested", "requested") if acts("decideWith") => {
+            match uuid(&data["documentId"]) {
+                Some(document) => vec![Item {
+                    kind: "proposal",
+                    target: document,
+                    request: data["revision"].as_str().unwrap_or_default().to_owned(),
+                    detail: json!({"text": summary, "link": link, "options": [], "freeform": false}),
+                }],
+                None => Vec::new(),
+            }
+        }
+        // Link only: approval stays the person's own, in Studio or on a card.
+        ("thread.updated", "submitted") if data["sourceChange"]["canApprove"] == true => {
+            match uuid(&data["threadId"]) {
+                Some(thread) => vec![Item {
+                    kind: "approval",
+                    target: thread,
+                    request: data["sourceChange"]["headSha"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    detail: json!({
+                        "text": summary,
+                        "link": data["sourceChange"]["studioUrl"].as_str().unwrap_or(link),
+                        "options": [],
+                        "freeform": false,
+                    }),
+                }],
+                None => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn options(value: &Value) -> Value {
+    Value::Array(
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| Some(json!({"id": o["id"].as_str()?, "label": o["label"].as_str().unwrap_or(o["id"].as_str()?)})))
+            .collect(),
+    )
+}
+
+/// The prompts an event shows are settled elsewhere, as (kind, target, requests still open).
+/// `None` for the requests closes every open prompt of that kind and target.
+pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<String>>)> {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    let target = |field: &str| uuid(&data[field]);
+    let mut closed = Vec::new();
+    match event["name"].as_str().unwrap_or_default() {
+        "discovery.updated" => {
+            if let Some(ask) = target("invocationId") {
+                let open = (change == "input_required").then(|| {
+                    data["inputRequests"]
+                        .as_object()
+                        .map(|m| m.keys().cloned().collect())
+                        .unwrap_or_default()
+                });
+                closed.push(("discovery_input", ask, open));
+            }
+        }
+        "thread.updated" => {
+            if let Some(thread) = target("threadId") {
+                if change == "answered" {
+                    let open = data["questions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|q| q["answer"].is_null())
+                        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+                        .collect();
+                    closed.push(("thread_question", thread, Some(open)));
+                }
+                if matches!(change, "approved" | "merged" | "rejected") {
+                    closed.push(("approval", thread, None));
+                }
+            }
+        }
+        "message.updated" => {
+            if let Some(message) = target("messageId")
+                && data["yourState"].as_str().is_some_and(|s| s != "pending")
+            {
+                closed.push(("message", message, None));
+            }
+        }
+        "decision.requested" if change != "requested" => {
+            if let Some(document) = target("documentId") {
+                closed.push(("proposal", document, None));
+            }
+        }
+        _ => {}
+    }
+    closed
+}
+
+/// The member a chat connection belongs to, while prompts reach them: (install, chat user).
+async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled",
+    )
+    .bind(connection)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Called by the sweep for each event of a chat subscription: closes what the event settles,
+/// then records a prompt for each item the member can act on. Nothing is posted here.
+pub(crate) async fn record(
+    state: &AppState,
+    subscription: &Subscription,
+    body: &str,
+) -> AppResult<()> {
+    let Some((install, user)) = reached(&state.pool, subscription.grant_id).await? else {
+        return Ok(());
+    };
+    let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    for (kind, target, open) in settles(&event) {
+        sqlx::query("UPDATE chat_prompts SET state='closed',updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND state='open' AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
+            .bind(install).bind(&user).bind(kind).bind(target).bind(open)
+            .execute(&state.pool).await?;
+    }
+    for item in items(&event) {
+        if started_in_chat(&state.pool, install, &item).await? {
+            continue;
+        }
+        insert(&state.pool, install, &user, &item).await?;
+    }
+    Ok(())
+}
+
+/// An ask or delivery that started in a chat thread of this app asks there, not in a DM.
+async fn started_in_chat(pool: &sqlx::PgPool, install: Uuid, item: &Item) -> AppResult<bool> {
+    let sql = match item.kind {
+        "discovery_input" => {
+            "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND invocation_id=$2)"
+        }
+        "thread_question" => {
+            "SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads WHERE connection_id=$1 AND resource_id=$2 AND origin_thread IS NOT NULL)"
+        }
+        _ => return Ok(false),
+    };
+    Ok(sqlx::query_scalar(sql)
+        .bind(install)
+        .bind(item.target)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// What [`insert`] did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Inserted {
+    New,
+    /// Already sent to this chat user, under this or an earlier link.
+    Again,
+    /// Over the hourly limit; one "more wait" message is recorded instead, once an hour.
+    Capped,
+}
+
+/// Records one prompt, once, within the hourly limit.
+pub(crate) async fn insert(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    item: &Item,
+) -> AppResult<Inserted> {
+    let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND request_id=$5)")
+        .bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request)
+        .fetch_one(pool).await?;
+    if sent {
+        return Ok(Inserted::Again);
+    }
+    // The sweep runs alone, so the count and the insert do not race another sweep.
+    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink') AND created_at>now()-interval '1 hour'")
+        .bind(install).bind(user).fetch_one(pool).await?;
+    if recent >= HOURLY {
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id) VALUES($1,$2,$3,'overflow',$4,to_char(date_trunc('hour',now()),'YYYY-MM-DD\"T\"HH24')) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(install).bind(user).bind(Uuid::nil())
+            .execute(pool).await?;
+        return Ok(Inserted::Capped);
+    }
+    let added = sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request).bind(&item.detail)
+        .execute(pool).await?.rows_affected();
+    Ok(if added == 1 {
+        Inserted::New
+    } else {
+        Inserted::Again
+    })
+}
+
+/// Ends each link whose connection ended (revoked or expired) on an app with prompts on, for a
+/// member who did not opt out, and records one "link again" prompt for it. The link's own id is
+/// the prompt's target, so each lapse is told once.
+pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
+         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND l.dm_prompts \
+         AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
+         AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
+         RETURNING l.id,l.install_id,l.external_user_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (link, install, user) in ended {
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)
+            .execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// "`lead` in Supabuild", with the link when there is one: a stack with no Studio origin
+/// posts no empty link.
+pub(crate) fn in_supabuild(lead: &str, link: &str) -> String {
+    if link.is_empty() {
+        format!("{lead} in Supabuild.")
+    } else {
+        format!("{lead} in [Supabuild]({link}).")
+    }
+}
+
+/// `text` without the sentence that shows `link` raw (an event's "Open in Supabuild: <url>").
+fn without_link(text: &str, link: &str) -> String {
+    let Some(at) = text.find(link).filter(|_| !link.is_empty()) else {
+        return text.to_owned();
+    };
+    let before = &text[..at];
+    let start = before.rfind(['.', '?', '!', '”', '\n']).map_or(0, |i| {
+        i + before[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let after = text[at + link.len()..].trim_start_matches('.');
+    format!("{}{after}", &text[..start]).trim_end().to_owned()
+}
+
+/// The text of a prompt, with numbered options and how to answer.
+pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
+    let mut text = match (detail["from"].as_str(), body) {
+        (Some(from), Some(body)) => format!("{from} sent you a message:\n{body}"),
+        (Some(from), None) => format!("{from} sent you a message."),
+        _ => without_link(
+            detail["text"].as_str().unwrap_or_default(),
+            detail["link"].as_str().unwrap_or_default(),
+        ),
+    };
+    if text.chars().count() > TEXT_MAX {
+        text = text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    let options = detail["options"].as_array().cloned().unwrap_or_default();
+    for (n, option) in options.iter().enumerate() {
+        text.push_str(&format!(
+            "\n{}. {}",
+            n + 1,
+            option["label"].as_str().unwrap_or_default()
+        ));
+    }
+    // "Reply in this thread" means the chat thread, so it stays plain; only Supabuild links.
+    let link = detail["link"].as_str().unwrap_or_default();
+    let reply = match (options.is_empty(), detail["freeform"] == true) {
+        (true, false) => return format!("{text}\n{}", in_supabuild("Decide this", link)),
+        (false, false) => "Reply in this thread with the number of your choice",
+        (false, true) => "Reply in this thread with a number or your own answer",
+        (true, true) => "Reply in this thread to answer",
+    };
+    if link.is_empty() {
+        format!("{text}\n{reply}.")
+    } else {
+        format!("{text}\n{reply}, or [open it in Supabuild]({link}).")
+    }
+}
+
+/// One prompt row as the worker and the reply path read it.
+#[derive(Debug)]
+pub(crate) struct Prompt {
+    pub id: Uuid,
+    pub install: Uuid,
+    pub user: String,
+    pub kind: String,
+    pub target: Uuid,
+    pub request: String,
+    pub detail: Value,
+    pub state: String,
+}
+
+const PROMPT: &str = "id,install_id,external_user_id,kind,target_id,request_id,detail,state";
+
+fn prompt(row: &sqlx::postgres::PgRow) -> Prompt {
+    Prompt {
+        id: row.get("id"),
+        install: row.get("install_id"),
+        user: row.get("external_user_id"),
+        kind: row.get("kind"),
+        target: row.get("target_id"),
+        request: row.get("request_id"),
+        detail: row.get("detail"),
+        state: row.get("state"),
+    }
+}
+
+/// Posts the next prompt that has no message yet. Returns whether there was one.
+pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
+    // A prompt whose posts keep failing ends, so it is not tried for ever.
+    sqlx::query("UPDATE chat_prompts SET state='closed',updated_at=now() WHERE state='open' AND message_ts IS NULL AND attempts>=$1")
+        .bind(MAX_POSTS).execute(&state.pool).await?;
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}"
+    ))
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    if let Err(error) = post(state, &prompt).await {
+        tracing::warn!(prompt = %prompt.id, %error, "chat prompt not posted; tried again later");
+    }
+    Ok(true)
+}
+
+/// The member's link while prompts still reach them: (link, connection).
+async fn live_link(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+) -> AppResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled")
+        .bind(install).bind(user).fetch_optional(pool).await?)
+}
+
+async fn close(pool: &sqlx::PgPool, id: Uuid, to: &str) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET state=$2,updated_at=now() WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(to)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
+    let Some(install) = install(state, prompt.install).await? else {
+        close(&state.pool, prompt.id, "closed").await?;
+        return Ok(());
+    };
+    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let (text, buttons) = if prompt.kind == "relink" {
+        // A lapsed link: one "link again" message with a new offer.
+        let Some(url) = super::link::offer(state, install.id, &prompt.user).await? else {
+            close(&state.pool, prompt.id, "closed").await?;
+            return Ok(());
+        };
+        (
+            format!(
+                "Your link between {} and Supabuild ended, so I stopped sending you questions here. Open this link while signed in to Supabuild to link again. It works once, for 15 minutes: {url}",
+                install.provider.label()
+            ),
+            Vec::new(),
+        )
+    } else {
+        // The setting or the opt-out may have changed since the sweep recorded the prompt.
+        let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
+            close(&state.pool, prompt.id, "closed").await?;
+            return Ok(());
+        };
+        if prompt.kind == "overflow" {
+            (
+                in_supabuild("More items wait for you. Open them", &origin),
+                Vec::new(),
+            )
+        } else {
+            let body = if prompt.kind == "message" {
+                match message_body(state, connection, prompt.target).await? {
+                    Some(body) => Some(body),
+                    // Answered elsewhere, or no longer readable: nothing to ask.
+                    None => {
+                        close(&state.pool, prompt.id, "closed").await?;
+                        return Ok(());
+                    }
+                }
+            } else {
+                None
+            };
+            let options = prompt.detail["options"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let buttons = if options.len() <= MAX_BUTTONS
+                && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+            {
+                options
+            } else {
+                Vec::new()
+            };
+            (text(&prompt.detail, body.as_deref()), buttons)
+        }
+    };
+    let (conversation, ts) = install
+        .provider
+        .post_prompt(&install, &prompt.user, &text, prompt.id, &buttons)
+        .await?;
+    sqlx::query(
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,updated_at=now() WHERE id=$1",
+    )
+    .bind(prompt.id)
+    .bind(conversation)
+    .bind(ts)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// A teammate's message text, read as the member, while it still waits for them.
+async fn message_body(
+    state: &AppState,
+    connection: Uuid,
+    message: Uuid,
+) -> AppResult<Option<String>> {
+    let grant = match agent_access::home_grant(state, connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match worker::run(state, &grant, "messages.get", json!({"messageId": message})).await {
+        Ok(read) if read["yourState"] == "pending" => {
+            Ok(Some(read["body"].as_str().unwrap_or_default().to_owned()))
+        }
+        Ok(_) | Err(AppError::NotFound | AppError::Forbidden) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What a member gave: typed text, or a button's option id.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Given {
+    Text(String),
+    Option(String),
+}
+
+/// Words that only acknowledge a teammate's message; they mark it seen without a reply.
+const SEEN: [&str; 8] = [
+    "ok",
+    "okay",
+    "seen",
+    "thanks",
+    "thank you",
+    "got it",
+    "👍",
+    ":+1:",
+];
+
+/// The option a typed reply names: its number, or its label.
+fn chosen(options: &[Value], text: &str) -> Option<String> {
+    let text = text.trim();
+    let by_number = text
+        .trim_end_matches('.')
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| options.get(n));
+    by_number
+        .or_else(|| {
+            options.iter().find(|o| {
+                o["label"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(text))
+            })
+        })
+        .and_then(|o| o["id"].as_str().map(str::to_owned))
+}
+
+/// Records `given` as the answer to `prompt`, through the existing operation, as `grant` (the
+/// member who replied). Returns the sentence for the reply. A refusal leaves the prompt open; an
+/// item already answered elsewhere closes it. An error the member cannot fix is returned, so the
+/// event is tried again.
+pub(crate) async fn answer(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    given: Given,
+    operation: &str,
+) -> AppResult<String> {
+    let origin = state.config.origin().trim_end_matches('/');
+    let link = prompt.detail["link"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(origin)
+        .to_owned();
+    let (call, args) = match prompt.kind.as_str() {
+        "thread_question" => {
+            let Given::Text(text) = given else {
+                return Ok("Reply in this thread with your answer.".into());
+            };
+            (
+                "team.answer",
+                json!({"threadId": prompt.target, "questionId": prompt.request, "answer": text, "operationId": operation}),
+            )
+        }
+        "discovery_input" => {
+            let options = prompt.detail["options"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let response = match given {
+                Given::Option(id) if options.iter().any(|o| o["id"] == id.as_str()) => {
+                    json!({"requestId": prompt.request, "optionId": id})
+                }
+                Given::Option(_) => return Ok("That choice is no longer offered.".into()),
+                Given::Text(text) => match chosen(&options, &text) {
+                    Some(id) => json!({"requestId": prompt.request, "optionId": id}),
+                    None if prompt.detail["freeform"] == true => {
+                        json!({"requestId": prompt.request, "text": text})
+                    }
+                    None => {
+                        return Ok(format!("Reply with a number from 1 to {}.", options.len()));
+                    }
+                },
+            };
+            (
+                "chief.update",
+                json!({"invocationId": prompt.target, "responses": [response]}),
+            )
+        }
+        "message" => {
+            let Given::Text(text) = given else {
+                return Ok("Reply in this thread to answer.".into());
+            };
+            let ack = SEEN.contains(
+                &text
+                    .trim()
+                    .trim_end_matches(['.', '!'])
+                    .to_lowercase()
+                    .as_str(),
+            );
+            let mut args = json!({"operationId": operation, "messageId": prompt.target});
+            if !ack {
+                args["body"] = json!(text);
+            }
+            ("messages.respond", args)
+        }
+        _ => return Ok(in_supabuild("Decide this", &link)),
+    };
+    match worker::run(state, grant, call, args).await {
+        Ok(_) => {
+            close(&state.pool, prompt.id, "answered").await?;
+            Ok("I recorded your answer.".into())
+        }
+        Err(AppError::Conflict(_)) => {
+            close(&state.pool, prompt.id, "closed").await?;
+            Ok("This was already answered.".into())
+        }
+        Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
+            "You cannot answer this as yourself. {}",
+            in_supabuild("Open it", &link)
+        )),
+        Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
+        Err(error) => Err(error),
+    }
+}
+
+/// The prompt a reply in `thread` answers: an open one first, else the latest.
+async fn in_thread(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+) -> AppResult<Option<Prompt>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
+        .bind(install).bind(conversation).bind(thread)
+        .fetch_optional(pool).await?;
+    Ok(row.as_ref().map(prompt))
+}
+
+/// What a reply in a thread means for prompts.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Correlated {
+    /// Not under a prompt: the reply goes on as before.
+    None,
+    /// Under an open prompt, from the member it asks.
+    Open(Uuid),
+    /// Under a prompt in a direct conversation that is already settled.
+    Settled,
+    /// Under a prompt that asks someone else.
+    NotYours,
+}
+
+/// The rule: a reply answers only the prompt it is under, only from the member it asks. In a
+/// chat thread that started the ask, a settled prompt does not stop the conversation going on.
+pub(crate) fn correlate(prompt: Option<&Prompt>, sender: &str) -> Correlated {
+    let Some(prompt) = prompt else {
+        return Correlated::None;
+    };
+    let in_thread = prompt.detail["inThread"] == true;
+    match (prompt.state == "open", prompt.user == sender) {
+        (_, false) if in_thread => Correlated::None,
+        (_, false) => Correlated::NotYours,
+        (true, true) => Correlated::Open(prompt.id),
+        (false, true) if in_thread => Correlated::None,
+        (false, true) => Correlated::Settled,
+    }
+}
+
+/// A linked member's reply in a thread. Returns the sentence to post when it was about a prompt,
+/// or `None` when the reply goes on as before.
+pub(crate) async fn reply(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    event_id: &str,
+) -> AppResult<Option<String>> {
+    if !message.in_thread {
+        return Ok(None);
+    }
+    let prompt = in_thread(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?;
+    let outcome = match correlate(prompt.as_ref(), &message.user) {
+        Correlated::None => return Ok(None),
+        Correlated::Settled => "This was already answered.".to_owned(),
+        Correlated::NotYours => "This question is for someone else.".to_owned(),
+        Correlated::Open(_) => {
+            let prompt = prompt.expect("an open prompt was found");
+            let sentence = answer(
+                state,
+                grant,
+                &prompt,
+                Given::Text(message.text.clone()),
+                &format!("chat:{event_id}"),
+            )
+            .await?;
+            resume_ask(state, &prompt).await?;
+            sentence
+        }
+    };
+    Ok(Some(outcome))
+}
+
+/// An ask that started in a chat thread goes on once its question there is answered: the
+/// worker follows it again, so its answer is posted in that thread.
+async fn resume_ask(state: &AppState, prompt: &Prompt) -> AppResult<()> {
+    if prompt.detail["inThread"] == true && prompt.kind == "discovery_input" {
+        sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now(),updated_at=now() WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'")
+            .bind(prompt.install).bind(prompt.target).execute(&state.pool).await?;
+    }
+    Ok(())
+}
+
+/// A button click, as the actions route saved it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Click {
+    pub user: String,
+    pub conversation: String,
+    pub message_ts: String,
+    pub prompt: Uuid,
+    pub option: String,
+}
+
+impl Click {
+    pub(crate) const KIND: &'static str = "prompt_action";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"] != Self::KIND {
+            return None;
+        }
+        let (prompt, option) = envelope["value"].as_str()?.split_once(':')?;
+        Some(Self {
+            user: envelope["user"].as_str()?.to_owned(),
+            conversation: envelope["conversation"].as_str()?.to_owned(),
+            message_ts: envelope["messageTs"].as_str()?.to_owned(),
+            prompt: Uuid::parse_str(prompt).ok()?,
+            option: option.to_owned(),
+        })
+    }
+}
+
+/// Loads the prompt a click names, only when the click came from that prompt's own message and
+/// its own member. An id in the button's value is never enough on its own.
+pub(crate) async fn clicked(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    click: &Click,
+) -> AppResult<Option<Prompt>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1 AND install_id=$2 AND conversation_id=$3 AND message_ts=$4 AND external_user_id=$5"))
+        .bind(click.prompt).bind(install).bind(&click.conversation).bind(&click.message_ts).bind(&click.user)
+        .fetch_optional(pool).await?;
+    Ok(row.as_ref().map(prompt))
+}
+
+/// Acts on a saved button click: answers the prompt as the member who clicked, then says so in
+/// the prompt's thread.
+pub(crate) async fn click(
+    state: &AppState,
+    install: &Install,
+    click: Click,
+    event_id: &str,
+) -> AppResult<bool> {
+    let message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(&click.conversation),
+        mention: false,
+        mentions_other: false,
+    };
+    let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
+        worker::say(install, &message, "This button is not for you.").await?;
+        return Ok(true);
+    };
+    let Some(project) = install.project_id else {
+        return Ok(false);
+    };
+    let Some((_, grant)) = worker::linked(state, install, &message, project).await? else {
+        return Ok(true);
+    };
+    let sentence = if prompt.state == "open" {
+        answer(
+            state,
+            &grant,
+            &prompt,
+            Given::Option(click.option.clone()),
+            &format!("chat:{event_id}"),
+        )
+        .await?
+    } else {
+        "This was already answered.".into()
+    };
+    worker::say(install, &message, &sentence).await?;
+    Ok(true)
+}
+
+/// Asks the question of an ask that started in a chat thread there, and records it as a prompt
+/// in that thread, so the starter's reply answers it. Only an ask with one open request: with
+/// several, one reply could not name the one it answers.
+pub(crate) async fn ask_in_thread(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+    starter: &str,
+    invocation: Uuid,
+    result: &Value,
+    link: &str,
+) -> AppResult<Option<String>> {
+    let enabled: bool =
+        sqlx::query_scalar("SELECT dm_prompts_enabled FROM chat_installs WHERE id=$1")
+            .bind(install)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(false);
+    let requests = result["inputRequests"].as_object();
+    let (Some(requests), true) = (requests, enabled) else {
+        return Ok(None);
+    };
+    let [(id, request)] = requests.iter().collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let detail = json!({
+        "text": format!("The agent has a question for you:\n{}", request["prompt"].as_str().unwrap_or_default()),
+        "link": link,
+        "options": options(&request["options"]),
+        "freeform": request["allowFreeform"] != false,
+        "inThread": true,
+    });
+    sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,'discovery_input',$6,$7,$8) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(install).bind(starter).bind(conversation).bind(thread).bind(invocation).bind(id).bind(&detail)
+        .execute(pool).await?;
+    Ok(Some(text(&detail, None)))
+}
+
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off ends their subscriptions at
+/// once. `None` when the chat user is not linked.
+pub(crate) async fn set_dm(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    on: bool,
+) -> AppResult<Option<()>> {
+    let connection: Option<Uuid> = sqlx::query_scalar("UPDATE chat_links SET dm_prompts=$3 WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id")
+        .bind(install).bind(user).bind(on).fetch_optional(pool).await?;
+    let Some(connection) = connection else {
+        return Ok(None);
+    };
+    if !on {
+        crate::system_mcp::events::chat::remove(pool, &[connection]).await?;
+    }
+    Ok(Some(()))
+}
+
+/// The app's setting, turned by an admin. Off ends every member's subscriptions at once.
+pub(crate) async fn set_enabled(pool: &sqlx::PgPool, install: Uuid, on: bool) -> AppResult<()> {
+    sqlx::query("UPDATE chat_installs SET dm_prompts_enabled=$2,updated_at=now() WHERE id=$1")
+        .bind(install)
+        .bind(on)
+        .execute(pool)
+        .await?;
+    if !on {
+        let connections: Vec<Uuid> =
+            sqlx::query_scalar("SELECT connection_id FROM chat_links WHERE install_id=$1")
+                .bind(install)
+                .fetch_all(pool)
+                .await?;
+        crate::system_mcp::events::chat::remove(pool, &connections).await?;
+    }
+    Ok(())
+}
+
+/// Deletes settled prompts after 30 days, and open ones after 30 days too: their item is old.
+pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_prompts WHERE updated_at<now()-interval '30 days'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

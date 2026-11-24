@@ -99,7 +99,8 @@ records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
 
 Tick items as they finish. The session hooks write three lines themselves: `joined: yes`
 when a join succeeds, `last-shared: <time>` each time the session puts something on the
-thread, and `proposed: <time>` when it publishes a decision proposal there. Add
+thread, and `proposed: <time>` when it publishes a decision proposal there or revises a
+document (`create knowledge/<documentId>/revisions`). Add
 `progress: no` only if the developer asks you not to post progress, and `decision: none`
 when a design choice the hooks point out was already settled.
 

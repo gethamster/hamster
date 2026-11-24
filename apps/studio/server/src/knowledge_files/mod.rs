@@ -291,15 +291,19 @@ fn lessons(files: &[File]) -> AppResult<()> {
     Ok(())
 }
 
-/// Agents author proposals only. Decided files (accepted, rejected, superseded, retired) keep
-/// their exact bytes; lifecycle changes come from human acceptance (ADR 0007).
+/// Agents author proposals only. Decided files (accepted, superseded, retired) keep their
+/// exact bytes; lifecycle changes come from human acceptance (ADR 0007). A rejected proposal
+/// may only be revised back into a proposal (decision 8a7ff55c, rule 4).
 fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -> AppResult<()> {
+    let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
     for (id, path, content, _) in base {
-        let decided = okf::parse(content)
-            .ok()
-            .and_then(|c| c.status)
-            .is_some_and(|s| s != okf::Status::Proposed);
-        if decided && !files.iter().any(|f| f.id == *id && f.content == *content) {
+        let was = status(content);
+        let decided = was.is_some_and(|s| s != okf::Status::Proposed);
+        let reopened = was == Some(okf::Status::Rejected)
+            && files
+                .iter()
+                .any(|f| f.id == *id && status(&f.content) == Some(okf::Status::Proposed));
+        if decided && !reopened && !files.iter().any(|f| f.id == *id && f.content == *content) {
             return Err(AppError::Conflict(format!(
                 "{path} is a decided record and cannot be changed or removed; author a proposal that supersedes it."
             )));
@@ -943,7 +947,16 @@ async fn publish(
     authorize(state, grant, "edit").await?;
     authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
-    record_revisions(&mut tx, grant, revision, &base, &proposed).await?;
+    record_revisions(
+        state,
+        &mut tx,
+        grant,
+        (head, revision),
+        &base,
+        &proposed,
+        storage,
+    )
+    .await?;
     tx.commit().await?;
     Ok(publication_receipt(
         state,
@@ -998,23 +1011,42 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
 /// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →
 /// v<n+1>, what changed, and who revised it (`crate::thread_conversation`).
 async fn record_revisions(
+    state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     grant: &Authority<'_>,
-    revision: Uuid,
+    (head, revision): (Option<Uuid>, Uuid),
     base: &[(Uuid, String, String, ObjectRef)],
     files: &[File],
+    storage: &Storage,
 ) -> AppResult<()> {
     use crate::thread_conversation::{self as conversation, Subject};
+    let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
     for file in files {
-        let Some(old) = base.iter().find(|b| b.0 == file.id && b.2 != file.content) else {
+        // A new version of a proposal (a rejected one reopens), or a pending version of an
+        // accepted document, which shows as a revision of that document.
+        let revises = okf::parse(&file.content).ok().and_then(|c| {
+            c.links
+                .iter()
+                .find(|l| l.rel == okf::REVISES)
+                .and_then(|l| okf::target_id(&l.target))
+        });
+        let subject = revises.unwrap_or(file.id);
+        let Some(old) = base.iter().find(|b| b.0 == subject && b.2 != file.content) else {
             continue;
         };
-        let proposed = |content: &str| {
-            okf::parse(content).ok().and_then(|c| c.status) == Some(okf::Status::Proposed)
+        let was = status(&old.2);
+        let follows = match revises {
+            Some(_) => was == Some(okf::Status::Accepted),
+            None => matches!(was, Some(okf::Status::Proposed | okf::Status::Rejected)),
         };
-        if !proposed(&old.2) || !proposed(&file.content) {
+        if !follows || status(&file.content) != Some(okf::Status::Proposed) {
             continue;
         }
+        let file = File {
+            id: subject,
+            path: old.1.clone(),
+            content: file.content.clone(),
+        };
         let Some(thread) = conversation::document_thread(tx, file.id).await? else {
             continue;
         };
@@ -1031,6 +1063,18 @@ async fn record_revisions(
         data["to"] = json!(earlier + 2);
         data["title"] = json!(title);
         data["revision"] = json!(revision);
+        if revises.is_some() {
+            data["pending"] = json!(true);
+        }
+        // Whoever wrote the text this revision changes hears of it, unless they made it.
+        let addressed: Vec<Uuid> = match head {
+            Some(head) => own::writer(state, grant.project_id, file.id, head, storage)
+                .await?
+                .filter(|writer| *writer != grant.actor_id)
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        };
         conversation::record(
             tx,
             conversation::Entry {
@@ -1040,7 +1084,7 @@ async fn record_revisions(
                 actor: Some(grant.actor_id),
                 kind: "revision",
                 subject: Some(Subject::Document(file.id)),
-                addressed: Vec::new(),
+                addressed,
                 body: None,
                 data,
                 operation: conversation::revision_operation(revision, file.id),
@@ -1067,7 +1111,7 @@ fn publication_receipt(
         "revision":revision,
         "manifest":manifest,
         "studioUrl":crate::system_mcp::links::knowledge_page(origin, project),
-        "changed":changed_links(origin, project, revision, base, files),
+        "changed":changed_links(origin, project, base, files),
     })
 }
 
@@ -1076,21 +1120,14 @@ fn publication_receipt(
 fn changed_links(
     origin: &str,
     project: Uuid,
-    revision: Uuid,
     base: &[(Uuid, String, String, ObjectRef)],
     files: &[File],
 ) -> Vec<Value> {
-    let revision = revision.to_string();
     files
         .iter()
         .filter(|file| !base.iter().any(|b| b.0 == file.id && b.2 == file.content))
         .map(|file| {
-            let url = crate::system_mcp::links::document(
-                origin,
-                project,
-                &file.id.to_string(),
-                Some(&revision),
-            );
+            let url = crate::system_mcp::links::document(origin, project, &file.id.to_string());
             json!({"id":file.id,"path":file.path,"studioUrl":url})
         })
         .collect()

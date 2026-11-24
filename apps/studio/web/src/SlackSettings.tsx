@@ -12,7 +12,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
-import { cancelChatApp, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, updateChatApp, type ChatSettings } from './chat';
+import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
@@ -207,6 +207,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
             if (mounted.current) setSettings(saved);
           }, 'slack:project')} />} />
+      <SettingsRow label="Questions in direct messages" description="Each linked person gets the questions and teammate messages that wait for them in a direct message, and answers by replying there. At most 20 an hour. A person stops them with /hamster dm off."
+        control={<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={install.directMessages} disabled={busy}
+          onChange={event => { const enabled = event.target.checked; void act(async () => {
+            const saved = await chooseChatDirectMessages<{ manifest: unknown }>(orgId, 'slack', enabled);
+            if (mounted.current) setSettings(saved);
+          }, 'slack:direct-messages'); }} />On</label>} />
     </DividedList>
   </div>);
 }

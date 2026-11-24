@@ -41,7 +41,7 @@ test('a proposal no artifact shows links to the Knowledge page at its revision; 
   assert.equal(list[0].proposal, shown);
   assert.equal(list[1].title, 'Retry checkout');
   assert.equal(list[1].label, 'Proposed');
-  assert.equal(list[1].href, '#knowledge&project=project&doc=f9&revision=r9');
+  assert.equal(list[1].href, '#knowledge&project=project&doc=f9');
   assert.equal(list[1].proposal, proposal);
   // Accepted at its revision, it reads Accepted though its file still says proposed.
   const accepted = threadArtifacts({ ...base, knowledgeProposals: [{ ...proposal, current: false, acceptedAt: '2026-11-21T13:25:00Z' }] });

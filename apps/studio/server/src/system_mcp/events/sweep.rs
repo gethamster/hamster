@@ -207,6 +207,10 @@ pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
 }
 
 async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
+    // Linked chat members' prompt subscriptions match their links before this pass reads them.
+    if let Err(error) = super::chat::ensure(state).await {
+        tracing::warn!(%error, "chat prompt subscriptions not updated this sweep");
+    }
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
@@ -217,6 +221,17 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
                         crate::chat::worker::post_bridge_event(state, &event.body).await
                     {
                         tracing::warn!(%error, "origin thread did not get the bridge event");
+                    }
+                    // A chat subscription has no webhook: the chat core records a prompt and
+                    // its worker posts it.
+                    if event.subscription.origin == super::chat::ORIGIN {
+                        if let Err(error) =
+                            crate::chat::prompts::record(state, &event.subscription, &event.body)
+                                .await
+                        {
+                            tracing::warn!(%error, "chat prompt not recorded");
+                        }
+                        continue;
                     }
                     tokio::spawn(deliver(state.pool.clone(), sender.clone(), event));
                 }
@@ -614,8 +629,7 @@ pub(super) async fn observe<K: Observed>(
                 data["studioUrl"] = json!(links::document(
                     &origin,
                     grant.project_id,
-                    &resource.to_string(),
-                    status["revision"].as_str(),
+                    &resource.to_string()
                 ));
             }
             finish_summary(&mut data);
@@ -639,9 +653,10 @@ pub(super) async fn observe<K: Observed>(
             }
         }
     }
-    for (_, mut messages) in waited {
-        if messages.len() == 1 {
-            outgoing.extend(messages.pop().map(|(event, _)| event));
+    for (_, messages) in waited {
+        // A chat prompt is one message each, so each can be answered by a reply under it.
+        if messages.len() == 1 || subscription.origin == super::chat::ORIGIN {
+            outgoing.extend(messages.into_iter().map(|(event, _)| event));
             continue;
         }
         let first = &messages[0].0.id;
