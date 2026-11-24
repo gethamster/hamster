@@ -767,6 +767,14 @@ the next step (ask the Thread to merge the base branch and resolve them, or
 reject the change). Studio retries a conflicting Thread once its head or the base
 moves.
 
+Studio holds no database connection while it fetches or pushes Git. It reads the
+submission, then lets the connection go, pushes the merge commit, and then decides
+from the submission as it is now. If the submission was approved, or rejected at
+the old head, while the push ran, Studio moves the Thread back to that head with a
+lease on its merge commit, so the decision applies to the head the person saw. A
+push that loses its lease to another writer is not an error: nothing was pushed,
+and the next read or pass sees the new head.
+
 Studio's persistent Source worker records a deterministic merge identity before
 pushing: a merge commit of the base as it is then and the approved head, whose
 tree is the head's own or, when the base moved since the change was frozen, their
@@ -777,7 +785,10 @@ retries the same identity; an
 already applied merge is recorded without pushing again, including when the base
 has moved past it since. Finalized commit and
 tree evidence goes into the Source merged-revision ledger even when managed
-Releases is disabled. For Studio-managed Our Git releases, the private
+Releases is disabled. The merge worker claims an approved change, fetches and pushes
+with no database connection held, and records the result only while the change is
+still approved at the head and merge identity it read; a worker that loses that race
+records nothing. For Studio-managed Our Git releases, the private
 `POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must
 confirm that exact ledger identity before a build can be queued.
 
