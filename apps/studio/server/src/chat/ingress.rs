@@ -37,6 +37,103 @@ pub fn router() -> Router<AppState> {
             "/api/v1/chat/{provider}/commands/{org}",
             post(receive_command).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
+        .route(
+            "/api/v1/chat/{provider}/actions/{org}",
+            post(receive_action).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+}
+
+/// The URL a provider posts button clicks to for this organization.
+pub(crate) fn actions_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/actions/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
+}
+
+/// A button click on a prompt: proved like an event, saved once under its own id before the
+/// provider gets its answer (Slack allows three seconds), and acted on by the worker. It reads
+/// and returns no Studio data.
+async fn receive_action(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match save_action(&state, provider, org, &headers, &body).await {
+        Ok(status) => status.into_response(),
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat action not accepted");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn save_action(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<StatusCode> {
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, reference, workspace)) = active else {
+        return Ok(StatusCode::UNAUTHORIZED);
+    };
+    let secret = match reference {
+        Some(reference) => Some(verification_secret(install, &reference).await?),
+        None => None,
+    };
+    let (event_id, envelope) = match click(provider, secret.as_deref(), &workspace, headers, body) {
+        Err(status) => return Ok(status),
+        Ok(None) => return Ok(StatusCode::OK),
+        Ok(Some(click)) => click,
+    };
+    let queued = sqlx::query(
+        "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+    )
+    .bind(install)
+    .bind(&event_id)
+    .bind(&envelope)
+    .execute(&state.pool)
+    .await?;
+    tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
+    Ok(StatusCode::OK)
+}
+
+/// The click a request carries, once the provider's proof checks with `secret` and the click is
+/// from the app's own workspace. Unproven or from another workspace: refused. Proven but not a
+/// click: `None`, acknowledged and not saved.
+pub(super) fn click(
+    provider: Provider,
+    secret: Option<&str>,
+    workspace: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<(String, serde_json::Value)>, StatusCode> {
+    if !provider.verify(secret, headers, body) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some((id, envelope)) = provider.action(body) else {
+        return Ok(None);
+    };
+    if envelope["team"]
+        .as_str()
+        .is_some_and(|team| team != workspace)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Some((id, envelope)))
 }
 
 /// The URL a provider posts the app's commands to for this organization.

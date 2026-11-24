@@ -29,6 +29,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/organizations/{org}/chat/{provider}/project",
             put(choose_project),
         )
+        .route(
+            "/api/v1/admin/organizations/{org}/chat/{provider}/direct-messages",
+            put(choose_direct_messages),
+        )
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
@@ -58,7 +62,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     let origin = super::public_origin(state);
     let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.dm_prompts_enabled,i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -75,6 +79,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             "linkedPeople": r.get::<i64, _>("linked"),
             "appUserId": r.get::<Option<String>, _>("app_user_id"),
             "projectId": r.get::<Option<Uuid>, _>("project_id"),
+            "directMessages": r.get::<bool, _>("dm_prompts_enabled"),
             "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
             "connectedAt": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
         })
@@ -295,6 +300,38 @@ pub(super) async fn revoke_secrets(installs: Secrets) {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectChoice {
     project_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DirectMessages {
+    enabled: bool,
+}
+
+/// Whether the app sends each linked member the questions and messages that wait for them, in a
+/// direct message (`prompts`). Off by default; off ends every member's prompts at once.
+async fn choose_direct_messages(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, provider)): Path<(Uuid, String)>,
+    Json(input): Json<DirectMessages>,
+) -> AppResult<Json<Value>> {
+    let provider = admin(&state, &user, org, &provider).await?;
+    let install: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(install) = install else {
+        return Err(AppError::Invalid(format!(
+            "Connect a {} app first.",
+            provider.label()
+        )));
+    };
+    super::prompts::set_enabled(&state.pool, install, input.enabled).await?;
+    view(&state, org, provider).await.map(Json)
 }
 
 /// The project asks from this provider run in. Each linked member must also be able to read
