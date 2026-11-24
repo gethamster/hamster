@@ -337,6 +337,11 @@ pub(super) async fn enroll_installation(
 /// repository no project of this organization has connected is unclaimed: the first
 /// project to connect it owns it. A repository another project owns needs Merge Git
 /// there too, so connecting it here does not open that project's code to this one.
+///
+/// The owner is the repository's access project when it has one, and Merge Git there is
+/// read as Git access itself reads it (`require_our_git_access_in`): an archived access
+/// project still grants it. The Foundry project move archived the old projects but kept
+/// them as their repositories' access projects, so an archived owner is ordinary.
 async fn claimable(
     state: &AppState,
     user: CurrentUser,
@@ -344,21 +349,46 @@ async fn claimable(
     project: Uuid,
     full_name: &str,
 ) -> AppResult<()> {
-    let owners: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT COALESCE(r.access_project_id,r.project_id) FROM our_git_repositories r \
-         JOIN projects p ON p.id=r.project_id AND p.org_id=$1 WHERE r.full_name=$2",
+    let refused: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT o.name,o.archived_at IS NOT NULL FROM projects o WHERE o.org_id=$1 AND o.id<>$3 \
+           AND o.id IN (SELECT COALESCE(r.access_project_id,r.project_id) FROM our_git_repositories r \
+                        JOIN projects p ON p.id=r.project_id AND p.org_id=$1 WHERE r.full_name=$2) \
+           AND NOT authz_permission_valid($1,$4,o.id,'git_merge',false,ARRAY[]::uuid[]) \
+         ORDER BY o.name,o.id",
     )
     .bind(org)
     .bind(full_name)
+    .bind(project)
+    .bind(user.user_id)
     .fetch_all(&state.pool)
     .await?;
-    for owner in owners.into_iter().filter(|owner| *owner != project) {
-        state
-            .authz
-            .check(user.user_id, org, owner, "git_merge")
-            .await?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(claim_refusal(full_name, &refused))
     }
-    Ok(())
+}
+
+/// The refusal that names each project whose Merge Git is missing, and who can grant it.
+fn claim_refusal(full_name: &str, owners: &[(String, bool)]) -> AppError {
+    let names: Vec<String> = owners
+        .iter()
+        .map(|(name, archived)| {
+            if *archived {
+                format!("the archived project {name}")
+            } else {
+                format!("the project {name}")
+            }
+        })
+        .collect();
+    let owners = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    };
+    AppError::ForbiddenBecause(format!(
+        "{full_name} is also in {owners}. To add it here, you need Merge Git there too. \
+         An admin of this instance can give it in Settings > Access."
+    ))
 }
 
 /// Whether `full_name` is under the owner Studio gives another organization

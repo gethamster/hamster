@@ -113,6 +113,18 @@
           "proof": "hosted"
         },
         {
+          "id": "B13",
+          "label": "An admin adds a repository another project holds",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "22-our-git-access.json",
+            "step": "an-admin-adds-a-repository-another-project-holds"
+          }
+        },
+        {
           "id": "B10",
           "label": "Connect your coding subscription",
           "actor": "you",

@@ -231,6 +231,21 @@
       "when": "she gives the Git service the member principal and routes /git/ to Studio",
       "then": "members' existing tokens keep working, Git connections from the kit or Settings clone and push, and the base branch and threads/ stay refused; she retires the old sign-in once nobody uses it",
       "falsifier": "anyone loses Git access during the move, a member's credential only works on some installs, or a hog_ credential reaches the Git service"
+    },
+    {
+      "id": "an-admin-adds-a-repository-another-project-holds",
+      "label": "Add held repository",
+      "title": "An Admin adds a repository another project holds to this project's Source",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The Source page adds a repository another project holds when an Admin saves it, and tells a member who lacks Merge Git there which projects hold it and that an admin can grant it in Settings > Access."
+        }
+      ],
+      "given": "Lena is an Admin of the instance. tessera/ops-tools is held by the Platform project, and its access project is an older project, archived by an earlier project move",
+      "when": "she ticks tessera/ops-tools in the Tessera storefront project's Source settings and presses Save",
+      "then": "the repository is added next to the ones already selected. A member who lacks Merge Git in a project that holds it is refused with a sentence that names each such project, says when one is archived, and says an admin of this instance can grant it in Settings > Access",
+      "falsifier": "an Admin is refused, the refusal is the generic “You do not have access to this action.”, or a member without Merge Git in the holding project can add it"
     }
   ],
   "observed": {
@@ -661,6 +676,39 @@
         "ranBy": "The same local stack, restarted with its Our Git settings in the shell (cargo dev's pass-through for an external Git service), a hand-started Git service and an nginx container in front of it",
         "recorded": {
           "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
+      {
+        "step": "an-admin-adds-a-repository-another-project-holds",
+        "title": "The Admin added a repository held through an archived project and one held by an active project; a member without Merge Git there got a sentence naming both projects",
+        "who": "Lena",
+        "given": "The founder (Admin) created a Platform project and two Our Git repositories in it, ops-tools and web-site, over MCP (create source/project, create source/our-git/repositories). ops-tools was then given an archived access project, Old ops, as Foundry's project move left oss-sre",
+        "when": "the founder ticked ops-tools and web-site in the control project's Source settings and pressed Save; then the teammate, Contributor on the knowledge project only, ticked ops-tools in that project's Source settings and pressed Save",
+        "then": "the founder's Save added both next to control-app, and read source over MCP listed all three. Before the fix the same Save answered “You do not have access to this action.” for ops-tools. The teammate's Save was refused with: “… ops-tools-… is also in the project control and the archived project Old ops. To add it here, you need Merge Git there too. An admin of this instance can give it in Settings > Access.”",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Projects > knowledge > Source",
+              "by": "Studio",
+              "title": "Our Git repositories (the teammate)",
+              "elements": [
+                "system-ffdebf90…/ops-tools-3dd00590… is also in the project control and the archived project Old ops. To add it here, you need Merge Git there too. An admin of this instance can give it in Settings > Access.",
+                "[ ] control-app",
+                "[x] ops-tools  main",
+                "[ ] web-site"
+              ],
+              "actions": [
+                "Save",
+                "Cancel"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One cargo dev stack (slot 6) on oss-system maxtuzz/tautog; the seeded founder (Admin) and teammate (Contributor on knowledge) in a headless browser; the archived access project was set in the stack's database the way the Foundry move sets it",
+        "recorded": {
+          "at": "2026-11-25",
           "on": "test instance"
         },
         "departs": null
