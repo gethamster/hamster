@@ -725,6 +725,17 @@
             "file": "3-teammate.json",
             "step": "marcuss-bot-already-knows-the-rules"
           }
+        },
+        {
+          "id": "C8",
+          "label": "See who can work on a project in Settings",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "see-the-team-in-settings"
+          }
         }
       ]
     },

@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { ApiError, request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { passwordRequirements, type PasswordPolicy } from '@/auth/identity-client';
@@ -8,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
-import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
@@ -235,7 +236,7 @@ export function PeopleSettings({
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}
-      <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
+      <SettingsSection label="Pending invitations">
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
           meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
@@ -246,7 +247,7 @@ export function PeopleSettings({
               setPrivateLink(link => link?.invitationId === invitation.id ? null : link);
               if (alive.current) setConfirmRevoke(null);
             }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
-      </section>
+      </SettingsSection>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount}>
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
@@ -266,7 +267,7 @@ export function PeopleSettings({
             {passwordPolicy ? passwordRequirements(passwordPolicy)
               : policyError || 'Loading password requirements…'}
           </p>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" />{membersLine && <p className="text-sm text-muted-foreground">{membersLine}</p>}</> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" />{membersLine && <p className="text-sm text-muted-foreground">{membersLine}</p>}</> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<Checkbox id={recoveryId} name="recovery" value="on" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}

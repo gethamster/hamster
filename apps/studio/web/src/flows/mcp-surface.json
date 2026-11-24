@@ -11142,6 +11142,42 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "C8": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Open Settings, Access for the project and read who has access and how.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "see-the-team-in-settings"
+              }
+            ],
+            "place": "studio-access",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null,
+            "verification": {
+              "status": "holds",
+              "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "see-the-team-in-settings"
+                }
+              ],
+              "departure": true
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
