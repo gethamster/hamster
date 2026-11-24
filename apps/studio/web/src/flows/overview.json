@@ -909,6 +909,28 @@
             "file": "24-thread-conversation.json",
             "step": "the-lists-line-up"
           }
+        },
+        {
+          "id": "E18",
+          "label": "Hear of a proposal once",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "one-notice-for-the-decider"
+          }
+        },
+        {
+          "id": "E19",
+          "label": "See who stopped a delivery and why",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-thread-says-how-it-ended"
+          }
         }
       ]
     }

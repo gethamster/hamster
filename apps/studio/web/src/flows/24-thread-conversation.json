@@ -1717,6 +1717,296 @@
       "when": "Max opens the Threads list, groups it by status, then opens Knowledge, searches it, switches to cards and opens a proposal beside the list",
       "then": "both lists are rows from the shared table, pills and tokens: the rows' text lines up with the search box and the heading, the heading sits one step above the toolbar, every Knowledge status is a pill with a dot (a proposal waiting, accepted guidance done), names get the widest column and a long name wraps on its own line; the proposal's review uses the shared field, text box and buttons; search, filters, grouping, cards and opening behave as before; nothing scrolls sideways at 390 px",
       "falsifier": "A list's text starts at a different edge from its search box, a status column squeezes names at phone width, a selected row loses its status pill, a page still loads its own stylesheet, or a filter, grouping or open behaves differently from before"
+    },
+    {
+      "id": "one-notice-for-the-decider",
+      "label": "One notice",
+      "title": "Marcus, who can approve, hears of Lena's proposal once, as a decision to make",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Marcus's receiver gets one decision.requested event for the proposal and no thread.activity event for the same proposal entry; Priya, named but unable to approve, gets the thread.activity entry."
+        }
+      ],
+      "given": "Lena brings a proposal to the thread naming Marcus and Priya as deciders; Marcus may approve and his bot hears decision requests, Priya may not approve",
+      "when": "the proposal starts waiting on them",
+      "then": "Marcus's bot tells him once that the proposal waits for his decision; Priya's bot tells her it was brought to the thread, waiting on her; the thread still shows the proposal line to everyone",
+      "falsifier": "Marcus hears of the same proposal twice, or Priya hears nothing"
+    },
+    {
+      "id": "the-thread-says-how-it-ended",
+      "label": "How it ended",
+      "title": "The thread says who stopped the delivery and why, or what failed",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": {
+              "state": "stopped",
+              "updatedAt": "2026-11-24T10:05:00Z",
+              "progress": "Stopped by Lena.",
+              "sourceChanges": []
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e9",
+                "kind": "outcome",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Lena stopped the delivery: Superseded by the three-retry thread",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "state": "stopped",
+                  "reason": "Superseded by the three-retry thread."
+                }
+              }
+            ]
+          }
+        },
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": {
+              "state": "failed",
+              "updatedAt": "2026-11-24T10:05:00Z",
+              "progress": "Delivery execution failed: the model budget is used up.",
+              "sourceChanges": []
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e9",
+                "kind": "outcome",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Delivery failed: the model budget is used up",
+                "by": null,
+                "to": [],
+                "data": {
+                  "state": "failed",
+                  "reason": "the model budget is used up."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A delivery runs on Lena's thread and Marcus follows it",
+      "when": "Lena stops it from her bot with a short reason (update threads/<threadId>/cancellation?key=<key>, the reason as body), or the delivery fails on its own",
+      "then": "the timeline ends with \"Lena stopped the delivery: <her reason>\" or \"Delivery failed: <what failed>\", and Marcus's bot tells him the same line",
+      "falsifier": "The thread just says \"Delivery stopped\" with no name, a failure leaves no line, or a follower is not told"
     }
   ],
   "observed": {
