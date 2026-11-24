@@ -257,3 +257,15 @@ test('a comment about a document on the thread carries its artifact, so its pill
   assert.equal(exchangeMessages(elsewhere)[0].about.artifactId, null);
   assert.equal(exchangeMessages(elsewhere)[0].about.href, '#knowledge&project=p&doc=doc-1');
 });
+
+test('a stopped or failed delivery says who stopped it and why, from its conversation entry', () => {
+  const ended = (state, conversation) => timelineEvents({ id: 't', projectId: 'p', teamWork: { state, updatedAt: '2026-11-25T10:00:00Z' }, conversation })
+    .find(event => event.key === `end:${state}`);
+  const stopped = ended('stopped', [{ entryId: 'e1', kind: 'outcome', at: '2026-11-25T09:59:00Z', by: { memberId: 'max', name: 'Max' }, data: { state: 'stopped', reason: 'Superseded by the retry thread.' }, summary: 'Max stopped the delivery: Superseded by the retry thread' }]);
+  assert.equal(stopped.text, 'Max stopped the delivery: Superseded by the retry thread');
+  assert.equal(stopped.actor, 'Max');
+  assert.equal(stopped.at, '2026-11-25T09:59:00Z');
+  const failed = ended('failed', [{ entryId: 'e2', kind: 'outcome', at: '2026-11-25T10:00:00Z', by: null, data: { state: 'failed', reason: 'The model budget is used up.' }, summary: 'Delivery failed: The model budget is used up' }]);
+  assert.equal(failed.text, 'Delivery failed: The model budget is used up');
+  assert.equal(ended('failed', []).text, 'Delivery failed');
+});

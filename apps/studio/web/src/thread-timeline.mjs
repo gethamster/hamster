@@ -98,10 +98,18 @@ function results(work) {
   });
 }
 
-/** A stop or failure ends the work at its last update. */
-function ending(work) {
+/**
+ * A stop or failure ends the work at its last update. Its conversation entry, when recorded,
+ * says who stopped it and why, or what failed.
+ */
+function ending(thread) {
+  const work = thread.teamWork;
   if (!valid(work?.updatedAt) || !['stopped', 'failed'].includes(work?.state)) return [];
-  return [{ key: `end:${work.state}`, kind: 'sandbox', at: work.updatedAt, text: work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed' }];
+  const recorded = (thread.conversation ?? []).findLast(entry => entry?.kind === 'outcome' && entry.data?.state === work.state && valid(entry.at));
+  return [{
+    key: `end:${work.state}`, kind: 'sandbox', at: recorded?.at ?? work.updatedAt, actor: recorded?.by?.name ?? null,
+    text: recorded?.summary ?? (work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed'),
+  }];
 }
 
 /**
@@ -360,7 +368,7 @@ export function timelineEvents(thread) {
   if (!thread) return [];
   const work = thread.teamWork;
   const timed = attachResults([
-    ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(work),
+    ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(thread),
     ...changes(thread), ...knowledge(thread), ...conversation(thread), ...questions(thread),
   ]);
   return [

@@ -277,6 +277,162 @@ mod postgres {
             .collect()
     }
 
+    async fn hook_with(
+        state: &crate::AppState,
+        grant: &Grant,
+        events: &[&str],
+    ) -> anyhow::Result<tests::Callback> {
+        let (url, callback) = tests::listen(true).await;
+        settings::configure(
+            state,
+            grant,
+            settings::Webhook {
+                url,
+                authorization: None,
+                events: events.iter().map(|e| (*e).to_owned()).collect(),
+            },
+            &crate::webhooks::Sender::loopback(),
+        )
+        .await?;
+        Ok(callback)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_decider_hears_of_a_proposal_once_and_endings_say_why() -> anyhow::Result<()>
+    {
+        with_secret();
+        studio_db::test_util::isolated("thread_conversation_once", once).await
+    }
+
+    async fn once(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            bob.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Retry flaky deliveries".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()?;
+        // Ana may approve and her connection hears decision requests; Cara is named too, but
+        // her connection hears only the thread.
+        let cara = roleplay_eval::teammate(&state, &ana, "Cara").await?;
+        let ana_hears = hook_with(
+            &state,
+            &ana,
+            &[THREAD_ACTIVITY, super::super::DECISION_REQUESTED],
+        )
+        .await?;
+        let cara_hears = hook_with(&state, &cara, &[THREAD_ACTIVITY]).await?;
+        for (who, op) in [(&ana, "ana-follows"), (&cara, "cara-follows")] {
+            run(
+                &state,
+                who,
+                "threads.subscribe",
+                json!({"threadId": thread, "operationId": op}),
+            )
+            .await;
+        }
+        let document = uuid::Uuid::new_v4();
+        {
+            let mut conn = pool.acquire().await?;
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: ana.org_id,
+                    project: Some(ana.project_id),
+                    thread: Some(thread),
+                    actor: Some(bob.actor_id),
+                    kind: "proposal",
+                    subject: Some(crate::thread_conversation::Subject::Document(document)),
+                    addressed: vec![ana.actor_id, cara.actor_id],
+                    body: None,
+                    data: json!({}),
+                    operation: "proposal".into(),
+                },
+            )
+            .await?;
+            // A failure and a member's stop, each with its reason.
+            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,actor_id,state,progress) SELECT $1,org_id,project_id,$2,'failed','Delivery execution failed: the model budget is used up.' FROM resources WHERE id=$1")
+                .bind(thread).bind(bob.actor_id).execute(&mut *conn).await
+                .map(|_| ()).or_else(|_| Ok::<(), sqlx::Error>(()))?;
+            crate::thread_conversation::record_outcome(&mut conn, thread, "failed", None, None)
+                .await?;
+            crate::thread_conversation::record_outcome(
+                &mut conn,
+                thread,
+                "stopped",
+                Some(bob.actor_id),
+                Some("Superseded by the retry thread."),
+            )
+            .await?;
+        }
+        tests::sweep_and_settle(&state).await?;
+        let cara_heard = wait(&cara_hears, 3).await;
+        assert_eq!(
+            cara_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["proposal", "outcome", "outcome"],
+            "{cara_heard:?}"
+        );
+        assert!(
+            cara_heard[2]
+                .1
+                .starts_with("Bob stopped the delivery: Superseded by the retry thread"),
+            "{cara_heard:?}"
+        );
+        let ana_heard = wait(&ana_hears, 2).await;
+        assert_eq!(
+            ana_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["outcome", "outcome"],
+            "Ana hears the proposal as a decision request, not twice: {ana_heard:?}"
+        );
+        // The timeline keeps every entry, with who and why.
+        let seen = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        let lines: Vec<&str> = seen["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["summary"].as_str().unwrap())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Bob brought the proposal")),
+            "{seen}"
+        );
+        assert!(
+            lines.contains(&"Bob stopped the delivery: Superseded by the retry thread"),
+            "{seen}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("Delivery failed")),
+            "{seen}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_thread_carries_its_conversation_to_followers() -> anyhow::Result<()> {
