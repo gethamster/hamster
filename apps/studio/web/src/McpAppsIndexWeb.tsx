@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from "react";
+import { ChangeReviewHeader } from "@/ChangeReviewHeader";
+import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
@@ -48,7 +50,7 @@ import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
 import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
-import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
@@ -118,7 +120,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
-    const messages = shownMessages(thread, thread.messages ?? []);
+    // People's words read as bubbles: thread messages and teammate messages that name the thread,
+    // by time, the viewer's own on the right.
+    const messages = [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
+      .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? ""));
     const placed = timelinePlacements(messages, timelineEvents(thread));
     const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
     const at = (index: number) => inTimeOrder([
@@ -133,7 +138,9 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     return <>
       {messages.map((message, index) => <div key={message.id}>
         {at(index)}
-        <MessageBubble author={message.author} attachments={own(message)}>{message.text}</MessageBubble>
+        <MessageBubble author={message.author} attachments={own(message)}
+          outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}
+          metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
       <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
@@ -150,6 +157,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   },
   /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
   "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
+  /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
+  "change-review": data => <section className="release-detail" aria-label="Change review">
+    <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
+  </section>,
   /** A Releases build's Evidence, added by hand. */
   "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */

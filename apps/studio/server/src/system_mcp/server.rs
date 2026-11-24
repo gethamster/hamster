@@ -1447,6 +1447,26 @@ impl SystemMcp {
             let mut change =
                 crate::source::change_as_member(&self.state, grant, &change_id).await?;
             linked(&mut change, &change_id);
+            // Its comments and who was asked to review it (`thread_conversation`).
+            {
+                let mut conn = self.state.pool.acquire().await?;
+                change["discussion"] = serde_json::json!(
+                    crate::thread_conversation::subject_entries(
+                        &mut conn,
+                        grant.org_id,
+                        crate::thread_conversation::Subject::Change(&change_id),
+                    )
+                    .await?
+                );
+                change["reviewers"] = serde_json::json!(
+                    crate::thread_conversation::operations::reviewers(
+                        &mut conn,
+                        grant.org_id,
+                        &change_id,
+                    )
+                    .await?
+                );
+            }
             // Its evidence, with links issued to this member; a live thread branch has none
             // of its own (its thread's read lists the thread's media).
             if let Some(target) = media_reads::change_target(&change_id) {

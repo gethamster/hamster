@@ -4,7 +4,10 @@
 //! an optional `Authorization` value is sent with every event, as the receiver expects. A
 //! grok.com automation takes no key: the signing secret its panel shows signs every event.
 //! Also serves `read help`: what this connection's client needs to receive events.
-use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_UPDATED, store, sweep};
+use super::{
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED, store,
+    sweep,
+};
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -118,6 +121,7 @@ pub(super) async fn execute_with(
                     DISCOVERY_UPDATED.into(),
                     DECISION_REQUESTED.into(),
                     MESSAGE_UPDATED.into(),
+                    THREAD_ACTIVITY.into(),
                 ]
             });
             let webhook = Webhook {
@@ -204,21 +208,24 @@ pub(super) async fn configure(
     for event in &input.events {
         match event.as_str() {
             name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | MESSAGE_UPDATED
-            | "setup.updated")
+            | THREAD_ACTIVITY | "setup.updated")
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
                 return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated and setup.updated.",
+                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated, thread.activity and setup.updated.",
                 ));
             }
         }
     }
-    // Teammates' messages always reach the webhook; the member does not choose them.
-    if !events.contains(&MESSAGE_UPDATED) {
-        events.push(MESSAGE_UPDATED);
+    // Teammates' messages, and what happens on the threads the member follows, always reach
+    // the webhook; the member does not choose them.
+    for always in [MESSAGE_UPDATED, THREAD_ACTIVITY] {
+        if !events.contains(&always) {
+            events.push(always);
+        }
     }
     test(sender, grant, url, authorization, &secret).await?;
     // Read the proposals already waiting first; the transaction that saves the webhook

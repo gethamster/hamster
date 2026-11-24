@@ -366,7 +366,17 @@ pub(super) async fn put_on_thread(
     if added {
         // A proposal waits on the thread for its decision, as one an agent brings does.
         if concept.status == Some(okf::Status::Proposed) {
-            acceptance::insert_proposal(tx, thread, file, head, project, concept).await?;
+            acceptance::insert_proposal(
+                tx,
+                authority.org_id,
+                authority.actor_id,
+                thread,
+                file,
+                head,
+                project,
+                concept,
+            )
+            .await?;
         }
     }
     if added && announce {

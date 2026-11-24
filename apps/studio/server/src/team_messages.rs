@@ -8,6 +8,11 @@
 //! A message is sent in one project, but it is for a person, not a project: a member reads,
 //! answers and hears about their messages from every project they can read, through any of
 //! their agent connections in the organization, whatever projects that connection covers.
+//!
+//! A message may name the thread it is about (`thread=`), and its replies carry the same
+//! thread. Naming a thread is a disclosure the sender chooses: the exchange then shows on the
+//! thread's conversation (`crate::thread_conversation`) to everyone who can read the thread.
+//! It still never reaches the thread's delivery sandbox, and never authorizes an action.
 use crate::{
     AppState,
     agent_access::Grant,
@@ -83,14 +88,69 @@ pub(crate) async fn execute(
     }
     let result = match operation {
         "teammates.list" => teammates(state, &mut tx, grant, parse(args)?).await,
-        "messages.send" => send(&mut tx, grant, parse(args)?).await,
+        "messages.send" => send(state, &mut tx, grant, parse(args)?).await,
         "messages.list" => list(&mut tx, grant, parse(args)?).await,
         "messages.get" => get(&mut tx, grant, parse::<Get>(args)?.message_id).await,
-        "messages.respond" => respond(&mut tx, grant, parse(args)?).await,
+        "messages.respond" => respond(state, &mut tx, grant, parse(args)?).await,
         _ => Err(AppError::Invalid("Unsupported message operation.".into())),
     }?;
     tx.commit().await?;
-    Ok(result)
+    Ok(with_media(state, grant, result).await)
+}
+
+/// Adds `media` to each message in a result that shows media: every item the reader can open
+/// now, with links issued to them through this connection, so their agent can show it inline.
+/// When links cannot be issued just now, the message keeps only its `mediaIds`.
+async fn with_media(state: &AppState, grant: &Grant, mut result: Value) -> Value {
+    fn collect(value: &Value, ids: &mut Vec<Uuid>) {
+        if let Some(media) = value.get("mediaIds").and_then(Value::as_array) {
+            ids.extend(
+                media
+                    .iter()
+                    .filter_map(|id| id.as_str()?.parse::<Uuid>().ok()),
+            );
+        }
+        for key in ["messages", "replies"] {
+            for item in value[key].as_array().into_iter().flatten() {
+                collect(item, ids);
+            }
+        }
+    }
+    fn apply(value: &mut Value, shown: &[Value]) {
+        if let Some(media) = value.get("mediaIds").and_then(Value::as_array).cloned() {
+            let mine: Vec<Value> = media
+                .iter()
+                .filter_map(|id| shown.iter().find(|item| item["id"] == *id).cloned())
+                .collect();
+            // Where the words referred to an image, the reader's own preview stands.
+            if let Some(body) = value["body"].as_str() {
+                value["body"] = json!(crate::thread_conversation::inline_media(body, &mine));
+            }
+            value["media"] = json!(mine);
+        }
+        for key in ["messages", "replies"] {
+            if let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) {
+                for item in items {
+                    apply(item, shown);
+                }
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    collect(&result, &mut ids);
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return result;
+    }
+    match crate::thread_conversation::media_links(state, grant, &ids).await {
+        Ok(shown) => apply(
+            &mut result,
+            shown.as_array().map(Vec::as_slice).unwrap_or(&[]),
+        ),
+        Err(error) => tracing::warn!(?error, "teammate message media links not issued"),
+    }
+    result
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(args: &Value) -> AppResult<T> {
@@ -245,6 +305,9 @@ struct Reach {
     listening: bool,
     /// Every such subscription's latest delivery failed.
     failing: bool,
+    /// Where the newest working message subscription delivers: its URL, and whether a client
+    /// subscribed itself (MCP Events) or Studio's webhook setting holds it.
+    receiver: Option<(String, String)>,
 }
 
 impl Reach {
@@ -292,11 +355,59 @@ impl Reach {
         }
     }
 
+    /// What kind of receiver a notified member's message goes to, and what the sender may tell
+    /// of it. `notified` means only that this receiver accepted the last event; a person sees
+    /// it where that receiver shows things, which differs by receiver.
+    fn landing(&self) -> Option<(&'static str, String)> {
+        if !self.notified() {
+            return None;
+        }
+        let name = &self.name;
+        let (origin, url) = self.receiver.as_ref()?;
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        Some(if origin == "client" {
+            (
+                "client_events",
+                format!(
+                    "{name}'s agent subscribed to messages itself, so it hears of the message while it is running; otherwise {name} sees it the next time they use it."
+                ),
+            )
+        } else if host == "api.anthropic.com" && url.contains("/routines/") {
+            (
+                "claude_routine",
+                format!(
+                    "{name}'s updates go to a Claude routine: the message opens as a run of that routine, which {name} sees in their routines, not in their chat. {name} answers it the next time they use their agent."
+                ),
+            )
+        } else if host.ends_with("x.ai") || host.contains("grok") {
+            (
+                "grok_automation",
+                format!(
+                    "{name}'s updates go to a Grok automation, which tells {name} as it is set up to. {name} answers it the next time they use their agent."
+                ),
+            )
+        } else {
+            (
+                "webhook",
+                format!(
+                    "{name}'s updates go to a webhook at {host}; it shows the message as that receiver does. {name} answers it the next time they use their agent."
+                ),
+            )
+        })
+    }
+
     fn json(&self) -> Value {
         let mut value = json!({"memberId": self.id, "name": self.name,
             "connected": self.connected, "notified": self.notified()});
         if let Some((reason, tell)) = self.reason() {
             value["reason"] = json!(reason);
+            value["tellSender"] = json!(tell);
+        }
+        if let Some((receiver, tell)) = self.landing() {
+            value["receiver"] = json!(receiver);
             value["tellSender"] = json!(tell);
         }
         value
@@ -321,7 +432,8 @@ async fn delivery_reach(
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
         EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
-        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
+        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing, \
+        (SELECT ARRAY[s.origin,s.url] FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL ORDER BY s.last_delivery_at DESC NULLS LAST LIMIT 1) AS receiver \
         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
         .bind(members).bind(org).bind(EVENT).bind(connection).bind(crate::signal_discovery::HANDOFF_CLIENT)
         .fetch_all(&mut *conn).await?;
@@ -333,6 +445,9 @@ async fn delivery_reach(
             connected: row.get("connected"),
             listening: row.get("listening"),
             failing: row.get("failing"),
+            receiver: row
+                .get::<Option<Vec<String>>, _>("receiver")
+                .and_then(|r| Some((r.first()?.clone(), r.get(1)?.clone()))),
         })
         .collect())
 }
@@ -373,6 +488,10 @@ struct Send {
     body: String,
     member_id: Option<Uuid>,
     recipient_ids: Option<Vec<String>>,
+    /// The thread the message is about; its replies carry it too.
+    thread_id: Option<Uuid>,
+    /// Media already on that thread, shown to each recipient with their own links.
+    media_ids: Option<Vec<Uuid>>,
 }
 
 impl Send {
@@ -415,6 +534,10 @@ struct Draft<'a> {
     body: &'a str,
     recipients: Vec<Uuid>,
     reply_to: Option<Uuid>,
+    /// The thread the message is about.
+    thread: Option<Uuid>,
+    /// Media on that thread the message shows.
+    media: Vec<Uuid>,
 }
 
 impl Draft<'_> {
@@ -422,11 +545,25 @@ impl Draft<'_> {
         // A reply's recipients follow from the message it answers, so a retry after a member
         // leaves still matches.
         let recipients = self.reply_to.is_none().then_some(&self.recipients);
-        json!([recipients, self.body, self.reply_to]).to_string()
+        // A message that names no thread keeps the digest earlier releases stored.
+        match self.thread {
+            Some(thread) if self.reply_to.is_none() && self.media.is_empty() => {
+                json!([recipients, self.body, self.reply_to, thread]).to_string()
+            }
+            Some(thread) if self.reply_to.is_none() => {
+                json!([recipients, self.body, self.reply_to, thread, self.media]).to_string()
+            }
+            _ => json!([recipients, self.body, self.reply_to]).to_string(),
+        }
     }
 }
 
-async fn send(conn: &mut PgConnection, grant: &Grant, input: Send) -> AppResult<Value> {
+async fn send(
+    state: &AppState,
+    conn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Grant,
+    input: Send,
+) -> AppResult<Value> {
     let recipients = input.recipients()?;
     if recipients.contains(&grant.actor_id) {
         return Err(AppError::Invalid(
@@ -434,14 +571,101 @@ async fn send(conn: &mut PgConnection, grant: &Grant, input: Send) -> AppResult<
                 .into(),
         ));
     }
+    // Media is stored by id, never by a link: a link acts as the sender and expires.
+    let (body, linked) = crate::thread_conversation::media_references(&input.body);
+    let mut media = input.media_ids.clone().unwrap_or_default();
+    for id in linked {
+        if !media.contains(&id) {
+            media.push(id);
+        }
+    }
+    shown_media(state, grant, &media).await?;
     let draft = Draft {
         project_id: grant.project_id,
         operation_id: &input.operation_id,
-        body: &input.body,
+        body: &body,
         recipients,
         reply_to: None,
+        thread: input.thread_id,
+        media,
     };
+    if let Some(thread) = draft.thread {
+        on_thread(
+            state,
+            conn,
+            grant,
+            draft.project_id,
+            thread,
+            &draft.recipients,
+        )
+        .await?;
+    }
     deliver(conn, grant, draft).await
+}
+
+/// The most media items one message shows.
+pub const MEDIA_MAX: usize = 8;
+
+/// A message shows media its sender can open now: each recipient later opens it with their
+/// own links, after their own access check.
+async fn shown_media(state: &AppState, grant: &Grant, media: &[Uuid]) -> AppResult<()> {
+    if media.len() > MEDIA_MAX {
+        return Err(AppError::Invalid(format!(
+            "A message shows up to {MEDIA_MAX} media items. Nothing was sent."
+        )));
+    }
+    for id in media {
+        crate::media::readable(state, grant.actor_id, *id).await.map_err(|_| {
+            AppError::Invalid(format!(
+                "Media {id} is not an uploaded item you can open. Nothing was sent. Add it to a thread with create media?target=thread:<threadId> and upload it first."
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// A message may name a thread of its project that its sender and every recipient can read.
+async fn on_thread(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Grant,
+    project: Uuid,
+    thread: Uuid,
+    recipients: &[Uuid],
+) -> AppResult<()> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')",
+    )
+    .bind(thread)
+    .bind(grant.org_id)
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !found {
+        return Err(AppError::Invalid(
+            "thread is not a thread of this project. Nothing was sent. Use a threadId from read threads.".into(),
+        ));
+    }
+    state
+        .authz
+        .check_in_tx(tx, grant.actor_id, grant.org_id, thread, "read")
+        .await
+        .map_err(|_| {
+            AppError::Invalid(
+                "You cannot read that thread, so the message cannot name it. Nothing was sent."
+                    .into(),
+            )
+        })?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(tx, grant.org_id, thread, recipients.to_vec(), "read")
+        .await?;
+    if let Some(missing) = recipients.iter().find(|id| !readers.contains(id)) {
+        return Err(AppError::Invalid(format!(
+            "{missing} cannot read that thread. Nothing was sent. Send it without thread, or to teammates who can read the thread."
+        )));
+    }
+    Ok(())
 }
 
 /// Stores a draft once per key and returns its receipt with each recipient's reach.
@@ -492,9 +716,10 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     let id = Uuid::new_v4();
     let sealed = seal::seal(id, draft.body)?;
     let digest = seal::digest(content.as_bytes())?;
-    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version,thread_id,media_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
         .bind(id).bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
         .bind(&sealed).bind(seal::VERSION).bind(draft.operation_id).bind(&digest).bind(seal::DIGEST_VERSION)
+        .bind(draft.thread).bind((!draft.media.is_empty()).then_some(&draft.media))
         .execute(&mut *conn).await?;
     sqlx::query(
         "INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])",
@@ -503,7 +728,55 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     .bind(&draft.recipients)
     .execute(&mut *conn)
     .await?;
+    if let Some(thread) = draft.thread {
+        use crate::thread_conversation::{self as conversation, Reason, Subject};
+        conversation::record(
+            conn,
+            conversation::Entry {
+                org: grant.org_id,
+                project: Some(draft.project_id),
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "message",
+                subject: Some(Subject::Message(id)),
+                addressed: draft.recipients.clone(),
+                body: None,
+                data: json!({"replyTo": draft.reply_to, "mediaIds": draft.media}),
+                operation: format!("message:{id}"),
+            },
+        )
+        .await?;
+        conversation::subscribe(
+            conn,
+            grant.org_id,
+            thread,
+            &[grant.actor_id],
+            Reason::Posted,
+        )
+        .await?;
+        conversation::subscribe(
+            conn,
+            grant.org_id,
+            thread,
+            &draft.recipients,
+            Reason::Addressed,
+        )
+        .await?;
+    }
     receipt(conn, grant, id, &draft.recipients, false).await
+}
+
+/// A thread message's words, for the thread's conversation: `None` for a message that names
+/// no thread, which stays private to its sender and recipients.
+pub(crate) async fn thread_message_body(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> AppResult<Option<String>> {
+    let row = sqlx::query("SELECT t.id,t.body,t.body_sealed,t.key_version FROM team_messages t WHERE t.id=$1 AND t.thread_id IS NOT NULL")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.map(|row| body(id, &row)).transpose()
 }
 
 /// Which of `ids` a message sent in `project` can reach: members of `org` who can read it.
@@ -609,7 +882,7 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
 
 /// One message as the member reads it: who sent it to whom, its words, and each answer.
 async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
+    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id LEFT JOIN workspace_threads w ON w.id=t.thread_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
         .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
     let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
@@ -641,6 +914,18 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
                    "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
     });
+    if let Some(thread) = row.get::<Option<Uuid>, _>("thread_id") {
+        // The thread is named, never its contents: reading it still needs the member's own access.
+        message["thread"] = json!({"threadId": thread, "title": row.get::<Option<String>, _>("thread_title"),
+            "note": "This exchange shows on the thread's conversation to everyone who can read the thread."});
+    }
+    // Each reader's own links are added once the read is done (`with_media`).
+    if let Some(media) = row
+        .get::<Option<Vec<Uuid>>, _>("media_ids")
+        .filter(|m| !m.is_empty())
+    {
+        message["mediaIds"] = json!(media);
+    }
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
         if yours.get::<String, _>("state") == "pending" {
@@ -697,18 +982,31 @@ struct Respond {
 
 /// A recipient's answer: a reply to everyone else on the message, or, with no body, an
 /// acknowledgement. A recipient's state moves once, from pending; later replies still send.
-async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.sender_id,t.project_id FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id AND r.recipient_id=$3 WHERE t.id=$1 AND t.org_id=$2 AND {} FOR UPDATE OF r", readable("$3")))
+async fn respond(
+    state: &AppState,
+    conn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Grant,
+    input: Respond,
+) -> AppResult<Value> {
+    let row = sqlx::query(&format!("SELECT t.sender_id,t.project_id,t.thread_id FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id AND r.recipient_id=$3 WHERE t.id=$1 AND t.org_id=$2 AND {} FOR UPDATE OF r", readable("$3")))
         .bind(input.message_id).bind(grant.org_id).bind(grant.actor_id)
-        .fetch_optional(&mut *conn).await?
+        .fetch_optional(&mut **conn).await?
         .ok_or(AppError::NotFound)?;
-    let Some(body) = input.body.as_deref() else {
+    let rewritten = input
+        .body
+        .as_deref()
+        .map(crate::thread_conversation::media_references);
+    if let Some((_, media)) = &rewritten {
+        shown_media(state, grant, media).await?;
+    }
+    let Some((body, reply_media)) = rewritten else {
         sqlx::query("UPDATE team_message_recipients SET state='acknowledged',responded_at=now() WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
-            .bind(input.message_id).bind(grant.actor_id).execute(&mut *conn).await?;
+            .bind(input.message_id).bind(grant.actor_id).execute(&mut **conn).await?;
         return get(conn, grant, input.message_id).await;
     };
     let sender: Uuid = row.get("sender_id");
     let project: Uuid = row.get("project_id");
+    let thread: Option<Uuid> = row.get("thread_id");
     let others: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE {MEMBER} AND u.id<>$3 \
          AND (u.id=$4 OR u.id IN (SELECT recipient_id FROM team_message_recipients WHERE message_id=$5)) ORDER BY u.id"
@@ -718,8 +1016,18 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
     .bind(grant.actor_id)
     .bind(sender)
     .bind(input.message_id)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut **conn)
     .await?;
+    // A reply on a thread goes only to those who can still read the thread.
+    let others = match thread {
+        Some(thread) => {
+            state
+                .authz
+                .filter_actors_in_tx(conn, grant.org_id, thread, others, "read")
+                .await?
+        }
+        None => others,
+    };
     if others.is_empty() {
         return Err(AppError::Invalid(
             "Nobody else on this message is still in the project. Send without body to acknowledge it."
@@ -730,13 +1038,15 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
     let draft = Draft {
         project_id: project,
         operation_id: &input.operation_id,
-        body,
+        body: &body,
         recipients: others,
         reply_to: Some(input.message_id),
+        thread,
+        media: reply_media,
     };
     let receipt = deliver(conn, grant, draft).await?;
     sqlx::query("UPDATE team_message_recipients SET state='replied',responded_at=now() WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
-        .bind(input.message_id).bind(grant.actor_id).execute(&mut *conn).await?;
+        .bind(input.message_id).bind(grant.actor_id).execute(&mut **conn).await?;
     Ok(receipt)
 }
 
@@ -775,6 +1085,7 @@ mod tests {
             connected,
             listening,
             failing,
+            receiver: None,
         }
     }
 
@@ -786,5 +1097,45 @@ mod tests {
         assert_eq!(reason(reach(true, true, true)), Some("delivery_failing"));
         assert_eq!(reason(reach(true, true, false)), None);
         assert!(reach(true, true, false).notified() && !reach(true, true, true).notified());
+    }
+
+    /// `notified` means only that a receiver accepted the event: the sender learns where it went.
+    #[test]
+    fn a_notified_receipt_says_where_the_message_lands() {
+        let at = |origin: &str, url: &str| Reach {
+            receiver: Some((origin.into(), url.into())),
+            ..reach(true, true, false)
+        };
+        let landing = |r: Reach| r.landing().map(|(kind, _)| kind);
+        assert_eq!(
+            landing(at(
+                "studio",
+                "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire"
+            )),
+            Some("claude_routine")
+        );
+        assert_eq!(
+            landing(at("studio", "https://api.x.ai/hooks/1")),
+            Some("grok_automation")
+        );
+        assert_eq!(
+            landing(at("client", "https://chatgpt.com/hook")),
+            Some("client_events")
+        );
+        assert_eq!(
+            landing(at("studio", "https://hooks.example/1")),
+            Some("webhook")
+        );
+        assert_eq!(landing(reach(true, false, false)), None);
+        let routine = at(
+            "studio",
+            "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire",
+        );
+        assert!(
+            routine.json()["tellSender"]
+                .as_str()
+                .unwrap()
+                .contains("not in their chat")
+        );
     }
 }

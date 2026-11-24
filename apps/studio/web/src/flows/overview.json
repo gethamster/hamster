@@ -243,6 +243,17 @@
           }
         },
         {
+          "id": "D40",
+          "label": "A merge shows Merged at once",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-merge-shows-merged-at-once"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",
@@ -688,6 +699,50 @@
           "link": {
             "file": "4-decide.json",
             "step": "anyone-can-find-what-was-decided"
+          }
+        },
+        {
+          "id": "E10",
+          "label": "Ask a teammate on the idea’s thread",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "ask-on-the-thread"
+          }
+        },
+        {
+          "id": "E11",
+          "label": "Revise your proposal in answer",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-revision-answers-the-exchange"
+          }
+        },
+        {
+          "id": "E12",
+          "label": "Everyone on the thread hears of it",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "followers-hear-of-it"
+          }
+        },
+        {
+          "id": "E13",
+          "label": "Ask a teammate to review your change",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "ask-for-a-review"
           }
         }
       ]

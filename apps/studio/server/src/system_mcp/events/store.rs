@@ -262,25 +262,33 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
     Ok((now, subscriptions))
 }
 
-/// Teammates' messages always reach a Studio-configured webhook. One saved before
-/// `message.updated` existed gets its subscription here, under the webhook's URL, header and
-/// secret, and starts from the member's oldest waiting message.
+/// Teammates' messages, and what happens on the threads a member follows, always reach a
+/// Studio-configured webhook. One saved before `message.updated` or `thread.activity` existed
+/// gets its subscription here, under the webhook's URL, header and secret; a message one
+/// starts from the member's oldest waiting message, a thread one from now.
 async fn add_message_events(pool: &PgPool) -> AppResult<()> {
+    for event in [super::MESSAGE_UPDATED, super::THREAD_ACTIVITY] {
+        add_studio_event(pool, event).await?;
+    }
+    Ok(())
+}
+
+async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
     let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header FROM mcp_event_subscriptions s \
         WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
         AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
         ORDER BY s.grant_id,s.id")
-        .bind(super::MESSAGE_UPDATED)
+        .bind(event)
         .bind(PER_GRANT)
         .fetch_all(pool)
         .await?;
     let origin = serde_json::json!({"origin": "studio"});
     for row in missing {
         let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
-        let id = super::subscription_id(grant_id, &url, super::MESSAGE_UPDATED, &origin);
+        let id = super::subscription_id(grant_id, &url, event, &origin);
         let mut tx = pool.begin().await?;
         let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now()) ON CONFLICT(id) DO NOTHING")
-            .bind(&id).bind(grant_id).bind(super::MESSAGE_UPDATED).bind(&url)
+            .bind(&id).bind(grant_id).bind(event).bind(&url)
             .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header"))
             .execute(&mut *tx).await?;
         if added.rows_affected() == 1 {

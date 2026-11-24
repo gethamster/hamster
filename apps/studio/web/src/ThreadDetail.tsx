@@ -7,7 +7,7 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
@@ -148,11 +148,13 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number]})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
     ...agentMessages.filter(message=>message.role==="assistant").map(message=>({id:message.id,author:"Chief",text:message.text,at:message.at,assistant:true})),
+    // Teammate messages that name this thread are people's words on it, so they read as bubbles too.
+    ...(conversation.id === thread.id ? exchangeMessages(thread) : []),
   ];
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
@@ -405,8 +407,38 @@ export function Detail({
       field?.setSelectionRange(field.value.length, field.value.length);
     });
   }
+  /**
+   * The thread's own composer is a comment box: a person's words and images for the people on the thread,
+   * which reach its followers. It starts and steers no agent work; a running delivery is steered over MCP.
+   */
+  const commenting = ownConversation;
+  /** What a comment shows: images and short videos, as thread media. */
+  const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
+  const [commentSending, setCommentSending] = useState(false);
+  function sendComment() {
+    const text = draft.trim();
+    const uploaded = files.uploaded;
+    if (uploaded.some(file => !file.media)) {
+      setComposerError({ message: "A comment shows images and short videos. Remove the other files." });
+      return;
+    }
+    if ((!text && !uploaded.length) || commentSending) return;
+    setCommentSending(true);
+    command("comment", { text, mediaIds: uploaded.map(file => file.id) })
+      .then(() => {
+        flushSync(() => { setDraft(""); files.clear(); setComposerError(null); });
+        const scroller = scrollRef.current;
+        if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      })
+      .catch(error => {
+        failed(error, text);
+        if (!isSessionExpired(error)) setComposerError({ message: userMessage(error) });
+      })
+      .finally(() => setCommentSending(false));
+  }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
+    if (commenting) return sendComment();
     const text = draft;
     if (agentTakes && files.uploaded.length) {
       // Files stay in the field, where they can be removed, instead of being stored and refused.
@@ -460,6 +492,9 @@ export function Detail({
     });
     if (outcome !== "ok") navigate("handoff");
   }
+  async function removeParticipant(userId: string) {
+    return await runThreadAction(async () => { await command("remove_participant", { userId }); }, { toastId: "thread:remove-participant" }) === "ok";
+  }
   async function invite(userId: string) {
     let updated: ThreadDetail | undefined;
     if (await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, { toastId: "thread:add-participant" }) !== "ok") return false;
@@ -475,8 +510,9 @@ export function Detail({
     onOpenArtifact={id => onOpenRecord("artifact", id)}
     onOpenGuidance={id => { setArtifactBrowsing(false); setRecordId(id); setView("artifacts"); }}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
-    onStartDelivery={thread.permissions?.comment === false ? undefined : startDelivery}
-    adding={{ orgId: thread.orgId, onAdd: invite, initiallyOpen: adding?.initiallyOpen ?? false }} />;
+    // The composer posts comments now, so it no longer carries a request to Chief to start delivery.
+    onStartDelivery={undefined}
+    adding={{ orgId: thread.orgId, onAdd: invite, onRemove: thread.permissions?.manage_access ? removeParticipant : undefined, initiallyOpen: adding?.initiallyOpen ?? false }} />;
   const pageTitle =
     view === "prototype"
         ? "Prototype"
@@ -555,8 +591,10 @@ export function Detail({
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
-                    showAuthor={!!timestamp || !sameMessageAuthor(previous, m)}
+                    showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
+                    // A teammate message on the thread says who it was for.
+                    metadata={m.metadata ?? undefined}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)
@@ -571,7 +609,7 @@ export function Detail({
                           : m.author === "You"
                     }
                     actions={
-                      m.text.trim() ? <ThreadMessageAction
+                      m.text.trim() && !m.exchange ? <ThreadMessageAction
                         currentId={conversation.id}
                         nodes={conversations}
                         text={m.text}
@@ -660,11 +698,13 @@ export function Detail({
             {!(ownConversation && workEnded) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
             <ChatComposer
               liftToasts
-              onFiles={agentTakes ? undefined : files.attach}
+              onFiles={commenting || !agentTakes ? files.attach : undefined}
+              accept={commenting ? COMMENT_MEDIA : undefined}
+              uploadLabel={commenting ? "Add images or video" : undefined}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
-              submitDisabled={files.busy || !!outbox.reserved}
-              submitLabel={outbox.sending ? "Sending…" : undefined}
+              submitDisabled={files.busy || !!outbox.reserved || commentSending}
+              submitLabel={commentSending ? "Posting…" : commenting ? "Post comment" : outbox.sending ? "Sending…" : undefined}
               stopAction={stopSurface === "composer" ? {
                 disabled: workActions.stopping,
                 confirming: workActions.confirmingStop,
@@ -685,8 +725,8 @@ export function Detail({
               ]}
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
-              label="Message the thread"
-              hint={toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
+              label={commenting ? "Comment on the thread" : "Message the thread"}
+              hint={!commenting && toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
@@ -698,7 +738,9 @@ export function Detail({
                 "aria-activedescendant": mentionOpen
                   ? `mention-option-${activeMention}`
                   : undefined,
-                placeholder: toChief
+                placeholder: commenting
+                  ? "Leave a comment"
+                  : toChief
                   ? "Message Chief…"
                   : thread.phase === "discovery"
                     ? "What should we build?"

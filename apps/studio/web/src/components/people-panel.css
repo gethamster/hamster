@@ -23,3 +23,4 @@
 .people-picker-person > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .people-picker-person > small { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 .people-picker-list .status-pill { flex: none; }
+.person-action { flex-shrink: 0; align-self: center; }

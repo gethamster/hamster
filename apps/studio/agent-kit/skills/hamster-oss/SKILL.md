@@ -196,6 +196,14 @@ lists documents in `published`, put each on the thread with
   in the work file's `## Media` ([media](references/media.md#as-you-go)). Ask the developer
   once, "Share screenshots on the thread as we go?"; one yes covers the session. One item
   per meaningful state, not every frame.
+- **Messages about the work name the thread.** When the developer asks to tell or ask a
+  teammate something about this work, send it with `thread=<threadId>`
+  (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
+  replies show on the thread for everyone on it. Say once that the thread's readers will see
+  it. To show screenshots in the message itself, add them to the thread as media first and
+  pass `media=<mediaId>,…`. When a reply changes a proposal this session published, revise it
+  with `update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>`, so
+  the thread shows the revision as an answer to that exchange.
 - Write nothing to the instance without the developer's go-ahead for that kind of write
   in this session. One yes to "save lessons as we go" covers later lessons.
 

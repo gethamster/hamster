@@ -152,6 +152,7 @@ pub(super) async fn reject_as(
             input.operation_id
         }
     };
+    crate::thread_conversation::record_change(&mut tx, record, "rejected", Some(actor)).await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -216,6 +217,7 @@ async fn reject_raised(
         "pending" | "held" => {
             sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$2,rejected_at=now(),updated_at=now() WHERE id=$1")
                 .bind(id).bind(actor).execute(&mut *tx).await?;
+            crate::thread_conversation::record_change(&mut tx, id, "rejected", Some(actor)).await?;
             crate::authz::Authorization::bump_in_tx(
                 &mut tx,
                 org,

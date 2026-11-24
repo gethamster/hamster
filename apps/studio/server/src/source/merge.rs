@@ -171,6 +171,12 @@ async fn reconcile_submission(
             .bind(id)
             .execute(&mut **tx)
             .await?;
+        let approver: Option<Uuid> =
+            sqlx::query_scalar("SELECT approved_by FROM source_submissions WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?;
+        crate::thread_conversation::record_change(tx, id, "merged", approver).await?;
         // A member's raised branch is not the thread's delivery: its merge ends no work.
         if source_branch.is_none() {
             crate::team_work::end_merged_in_tx(

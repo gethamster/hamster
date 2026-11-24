@@ -218,6 +218,7 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
+    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None).await?;
     Ok(())
 }
 

@@ -403,8 +403,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.revise",
             object(
-                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576},"respondsTo":uuid()}),
                 &["operationId", "id", "revision", "content"],
+            ),
+        ),
+        (
+            "knowledge.comment",
+            object(
+                json!({"operationId":key(),"id":uuid(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["operationId", "id", "body"],
             ),
         ),
         (
@@ -474,6 +481,63 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "team.get",
             object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
+            "threads.conversation",
+            object(
+                json!({"threadId":uuid(),"limit":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::PAGE},"before":{"type":"string","format":"date-time","maxLength":64}}),
+                &["threadId"],
+            ),
+        ),
+        (
+            "threads.comment",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()}}),
+                &["threadId", "operationId", "body"],
+            ),
+        ),
+        (
+            "threads.entry",
+            object(json!({"threadId":uuid(),"entryId":uuid()}), &["entryId"]),
+        ),
+        (
+            "threads.subscribe",
+            object(
+                json!({"threadId":uuid(),"operationId":key()}),
+                &["threadId", "operationId"],
+            ),
+        ),
+        (
+            "threads.unsubscribe",
+            object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
+            "threads.participants.add",
+            object(
+                json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
+                &["threadId", "memberId", "operationId"],
+            ),
+        ),
+        (
+            "threads.participants.remove",
+            object(
+                json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
+                &["threadId", "memberId", "operationId"],
+            ),
+        ),
+        (
+            "changes.comment",
+            object(
+                json!({"changeId":change(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["changeId", "operationId", "body"],
+            ),
+        ),
+        (
+            "changes.reviewers.add",
+            object(
+                json!({"changeId":change(),"operationId":key(),"memberId":uuid(),"note":{"type":"string","maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["changeId", "operationId", "memberId"],
+            ),
         ),
         (
             "team.message",
@@ -851,7 +915,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "messages.send",
             object(
-                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()}}),
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"threadId":uuid(),"mediaIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MEDIA_MAX,"items":uuid()}}),
                 &["operationId", "body"],
             ),
         ),
@@ -1291,8 +1355,10 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 15] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 16] = [
     "title",
+    // Members' names and words on the thread's conversation.
+    "conversation",
     "results",
     "progress",
     "pullRequest",
@@ -1818,11 +1884,34 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // words, and its files and patch are the code under review.
         CHANGES_LIST => &["changes", "errors"],
         CHANGES_GET => &[
-            "title", "branch", "author", "blockers", "checks", "files", "diff", "media",
+            "title",
+            "branch",
+            "author",
+            "blockers",
+            "checks",
+            "files",
+            "diff",
+            "media",
+            "discussion",
+            "reviewers",
         ],
+        // Members' names and words on a thread's conversation.
+        "threads.conversation" => &["conversation"],
+        "threads.entry" | "threads.comment" => {
+            &["by", "to", "about", "body", "data", "summary", "media"]
+        }
+        "threads.participants.remove" | "threads.participants.add" => &["involved"],
+        "knowledge.comment" | "changes.comment" => &["discussion"],
+        "changes.reviewers.add" => &["reviewers"],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],
-        "knowledge.get" => &["document", "receipts", "proposedBy"],
+        "knowledge.get" => &[
+            "document",
+            "receipts",
+            "proposedBy",
+            "discussion",
+            "waitingOn",
+        ],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
@@ -1836,7 +1925,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             &["variable"]
         }
         "messages.list" => &["messages"],
-        "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
+        "messages.get" | "messages.respond" => &["from", "to", "body", "replies", "thread"],
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],

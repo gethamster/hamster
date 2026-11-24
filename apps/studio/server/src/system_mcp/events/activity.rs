@@ -1,0 +1,566 @@
+//! `thread.activity`: something happened on a thread the member follows, or something on a
+//! thread was addressed to them (`crate::thread_conversation`). One event per entry, never for
+//! the member's own action. The status is `read threads/<threadId>/conversation/<entryId>`
+//! under the grant, so a member who can no longer read the thread hears nothing.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The kinds an entry has; each is the event's `change`.
+pub const KINDS: [&str; 12] = [
+    "joined",
+    "participant_added",
+    "participant_removed",
+    "message",
+    "comment",
+    "revision",
+    "review_requested",
+    "proposal",
+    "decision",
+    "change",
+    "outcome",
+    "media",
+];
+
+/// How much of a comment or message the summary quotes; the payload carries the whole body.
+const QUOTE_CHARS: usize = 280;
+
+/// An entry as its reader last saw it: an entry never changes, so it is news once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityKey {
+    pub entry: String,
+    pub kind: String,
+}
+
+impl ActivityKey {
+    pub fn of(status: &Value) -> Self {
+        Self {
+            entry: status["entryId"].as_str().unwrap_or_default().to_owned(),
+            kind: status["kind"].as_str().unwrap_or_default().to_owned(),
+        }
+    }
+
+    pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        if previous.is_some() {
+            return Vec::new();
+        }
+        KINDS
+            .iter()
+            .find(|kind| **kind == now.kind)
+            .map(|kind| vec![*kind])
+            .unwrap_or_default()
+    }
+}
+
+pub fn payload(change: &str, status: &Value) -> Value {
+    json!({
+        "entryId": status["entryId"],
+        "threadId": status["threadId"],
+        "change": change,
+        "at": status["at"],
+        "by": status["by"],
+        "to": status["to"],
+        "about": status["about"],
+        "body": status["body"],
+        "data": status["data"],
+        "line": status["summary"],
+        "you": status["you"],
+        "media": status["media"],
+        "untrusted": ["by", "to", "about", "body", "data", "line", "media"],
+    })
+}
+
+fn quote(body: &Value) -> Option<String> {
+    let body = body.as_str()?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let more = if body.chars().count() > QUOTE_CHARS {
+        "…"
+    } else {
+        ""
+    };
+    Some(format!(
+        "“{}{more}”",
+        body.chars().take(QUOTE_CHARS).collect::<String>()
+    ))
+}
+
+/// The summary for the person, the read call, and the call that answers a message to them.
+pub fn facts(
+    change: &str,
+    data: &Value,
+    actor: uuid::Uuid,
+) -> (String, bool, String, Option<(&'static str, Value)>) {
+    let thread = data["threadId"].as_str().unwrap_or_default();
+    let entry = data["entryId"].as_str().unwrap_or_default();
+    let read = format!("threads/{thread}/conversation/{entry}");
+    let line = data["line"]
+        .as_str()
+        .unwrap_or("Something happened on a thread you follow");
+    let addressed = data["to"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|m| m["memberId"].as_str() == Some(actor.to_string().as_str()));
+    let place = if addressed {
+        " (on a thread, for you)"
+    } else {
+        " (on a thread you follow)"
+    };
+    let mut summary = format!("{line}{place}.");
+    if let Some(quoted) = quote(&data["body"]) {
+        summary.push_str(&format!(" {quoted}"));
+    }
+    let shown: Vec<&str> = data["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["previewUrl"].as_str().or(m["url"].as_str()))
+        .collect();
+    if !shown.is_empty() {
+        summary.push_str(&format!(" Preview: {}", shown.join(" ")));
+    }
+    let act = match change {
+        // A message to the member is answered as any teammate message is.
+        "message" if addressed => data["about"]["id"].as_str().map(|message| {
+            (
+                "answerWith",
+                json!({"tool": "update", "arguments": {"path": format!("messages/{message}?key=<key>")}, "description": "Offer the person both choices in plain words: reply, or mark it as seen. The reply goes on the same thread."}),
+            )
+        }),
+        // A review request names the change to read.
+        "review_requested" if addressed => data["about"]["id"].as_str().map(|change| {
+            (
+                "reviewWith",
+                json!({"tool": "read", "arguments": {"path": format!("changes/{change}")}, "description": "The change to review. Comment with create changes/<changeId>/comments?key=<key>; approving needs Merge Git."}),
+            )
+        }),
+        _ => None,
+    };
+    (summary, true, read, act)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_is_news_once() {
+        let status = json!({"entryId": "e", "kind": "comment"});
+        let key = ActivityKey::of(&status);
+        assert_eq!(ActivityKey::changes(None, &key), ["comment"]);
+        assert!(ActivityKey::changes(Some(&key), &key).is_empty());
+        let unknown = ActivityKey::of(&json!({"entryId": "e", "kind": "other"}));
+        assert!(ActivityKey::changes(None, &unknown).is_empty());
+    }
+
+    #[test]
+    fn a_message_to_the_member_says_so_and_offers_the_answer() {
+        let me = uuid::Uuid::new_v4();
+        let data = json!({"threadId": "t", "entryId": "e", "line": "Edwin messaged Max",
+            "to": [{"memberId": me.to_string(), "name": "Max"}],
+            "about": {"kind": "message", "id": "m"}, "body": "Why retry twice?"});
+        let (summary, written, read, act) = facts("message", &data, me);
+        assert_eq!(
+            summary,
+            "Edwin messaged Max (on a thread, for you). “Why retry twice?”"
+        );
+        assert!(written);
+        assert_eq!(read, "threads/t/conversation/e");
+        let (field, call) = act.unwrap();
+        assert_eq!(field, "answerWith");
+        assert_eq!(call["arguments"]["path"], "messages/m?key=<key>");
+        let (summary, _, _, act) = facts("message", &data, uuid::Uuid::new_v4());
+        assert!(summary.contains("on a thread you follow"));
+        assert!(act.is_none());
+    }
+}
+
+#[cfg(test)]
+mod postgres {
+    use super::super::{THREAD_ACTIVITY, roleplay_eval, settings, tests};
+    use crate::{agent_access::Grant, integrations::external_agents};
+    use serde_json::{Value, json};
+
+    fn with_secret() {
+        // SAFETY: database smokes run one at a time.
+        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    }
+
+    async fn run(state: &crate::AppState, grant: &Grant, operation: &str, args: Value) -> Value {
+        external_agents::execute(state, grant, operation, &args)
+            .await
+            .unwrap_or_else(|error| panic!("{operation}: {error}"))
+    }
+
+    async fn hook(state: &crate::AppState, grant: &Grant) -> anyhow::Result<tests::Callback> {
+        let (url, callback) = tests::listen(true).await;
+        settings::configure(
+            state,
+            grant,
+            settings::Webhook {
+                url,
+                authorization: None,
+                events: vec![THREAD_ACTIVITY.to_owned()],
+            },
+            &crate::webhooks::Sender::loopback(),
+        )
+        .await?;
+        Ok(callback)
+    }
+
+    /// Waits until a callback holds `count` `thread.activity` events, or five seconds pass.
+    async fn wait(callback: &tests::Callback, count: usize) -> Vec<(String, String)> {
+        for _ in 0..100 {
+            if heard(callback).len() >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        heard(callback)
+    }
+
+    /// The summaries of the `message.updated` events a callback received.
+    fn messages(callback: &tests::Callback) -> Vec<String> {
+        callback
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, body, _)| body["name"] == super::super::MESSAGE_UPDATED)
+            .map(|(_, body, _)| {
+                body["data"]["summary"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The `thread.activity` events a callback received, as (change, summary).
+    fn heard(callback: &tests::Callback) -> Vec<(String, String)> {
+        callback
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, body, _)| body["name"] == THREAD_ACTIVITY)
+            .map(|(_, body, _)| {
+                (
+                    body["data"]["change"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    body["data"]["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_thread_carries_its_conversation_to_followers() -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_conversation", conversation).await
+    }
+
+    async fn conversation(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let cara = roleplay_eval::teammate(&state, &ana, "Cara").await?;
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Retry flaky deliveries".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (ana_hears, bob_hears, cara_hears) = (
+            hook(&state, &ana).await?,
+            hook(&state, &bob).await?,
+            hook(&state, &cara).await?,
+        );
+
+        // Starting follows; Bob follows by joining from a local session.
+        let you = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert_eq!(you["you"]["subscribed"], true, "{you}");
+        assert_eq!(you["you"]["reason"], "started", "{you}");
+        run(&state, &bob, "threads.join", json!({"threadId": thread, "operationId": "join", "repository": "oss-system", "branch": "bob/retries"})).await;
+
+        // Bob asks Ana on the thread; her reply carries the thread.
+        let asked = run(&state, &bob, "messages.send", json!({"operationId": "ask", "memberId": ana.actor_id, "threadId": thread, "body": "Why retry twice, not three times?"})).await;
+        let read = run(
+            &state,
+            &ana,
+            "messages.get",
+            json!({"messageId": asked["messageId"]}),
+        )
+        .await;
+        assert_eq!(read["thread"]["threadId"], thread.as_str(), "{read}");
+        run(&state, &ana, "messages.respond", json!({"operationId": "answer", "messageId": asked["messageId"], "body": "Two keeps the budget; three if Edwin agrees."})).await;
+
+        // A message cannot name the thread to someone who cannot read it: nothing is sent.
+        let outsider = tests::member(&state, "Out").await?;
+        let refused = external_agents::execute(&state, &bob, "messages.send", &json!({"operationId": "leak", "memberId": outsider.actor_id, "threadId": thread, "body": "x"})).await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        // Every reader of the thread sees the exchange, attributed, with its words.
+        let seen = run(
+            &state,
+            &cara,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        let lines: Vec<&str> = seen["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["summary"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Bob joined from a local session on oss-system bob/retries",
+                "Bob messaged Ana",
+                "Ana replied to Bob"
+            ],
+            "{seen}"
+        );
+        assert_eq!(
+            seen["conversation"][1]["body"], "Why retry twice, not three times?",
+            "{seen}"
+        );
+        assert_eq!(
+            seen["you"]["subscribed"], false,
+            "Cara does not follow: {seen}"
+        );
+        let thread_read = run(&state, &cara, "team.get", json!({"threadId": thread})).await;
+        assert_eq!(
+            thread_read["conversation"].as_array().unwrap().len(),
+            3,
+            "{thread_read}"
+        );
+
+        // Cara follows by subscribing; Bob is not on the thread's people list yet.
+        run(
+            &state,
+            &cara,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "cara-follows"}),
+        )
+        .await;
+        tests::sweep_and_settle(&state).await?;
+        // Ana hears Bob's join on the thread; his message to her comes as message.updated, which
+        // names the thread, not twice. She never hears of her own reply.
+        let ana_heard = wait(&ana_hears, 1).await;
+        assert_eq!(
+            ana_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["joined"],
+            "{ana_heard:?}"
+        );
+        let ana_messages = messages(&ana_hears);
+        assert_eq!(ana_messages.len(), 1, "{ana_messages:?}");
+        assert!(
+            ana_messages[0].contains("on the thread “Retry flaky deliveries”"),
+            "{ana_messages:?}"
+        );
+        // Bob hears Ana's reply once, as a message on the thread.
+        assert!(
+            wait(&bob_hears, 0).await.is_empty(),
+            "{:?}",
+            heard(&bob_hears)
+        );
+        assert_eq!(messages(&bob_hears).len(), 1, "{:?}", messages(&bob_hears));
+        // Cara followed after the exchange, so it does not arrive as news to her.
+        assert!(heard(&cara_hears).is_empty(), "{:?}", heard(&cara_hears));
+
+        // Ana stops following: Bob's next message to Cara reaches Cara, and Ana hears nothing.
+        run(
+            &state,
+            &ana,
+            "threads.unsubscribe",
+            json!({"threadId": thread}),
+        )
+        .await;
+        run(&state, &bob, "messages.send", json!({"operationId": "fyi", "memberId": cara.actor_id, "threadId": thread, "body": "FYI the retry count is open."})).await;
+        tests::sweep_and_settle(&state).await?;
+        assert_eq!(heard(&ana_hears).len(), 1, "{:?}", heard(&ana_hears));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            messages(&cara_hears).len(),
+            1,
+            "{:?}",
+            messages(&cara_hears)
+        );
+        assert!(heard(&cara_hears).is_empty(), "{:?}", heard(&cara_hears));
+
+        // Removing a participant is a record on the thread and ends their following it.
+        run(
+            &state,
+            &ana,
+            "threads.participants.remove",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "remove-bob"}),
+        )
+        .await;
+        let after = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert_eq!(after["you"]["subscribed"], false, "{after}");
+        assert_eq!(
+            after["conversation"].as_array().unwrap().last().unwrap()["summary"],
+            "Ana removed Bob from the thread",
+            "{after}"
+        );
+        // A follower hears who was removed.
+        tests::sweep_and_settle(&state).await?;
+        let cara_heard = wait(&cara_hears, 1).await;
+        assert_eq!(
+            cara_heard
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["participant_removed"],
+            "{cara_heard:?}"
+        );
+        // Subscribing is the member's own choice and follows it again.
+        run(
+            &state,
+            &bob,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "follow"}),
+        )
+        .await;
+        let again = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert_eq!(again["you"]["subscribed"], true, "{again}");
+
+        // A comment on the thread starts no work: it is an entry its followers hear of, and
+        // its author now follows the thread.
+        let before = heard(&bob_hears).len();
+        let commented = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            commented["summary"], "Cara commented on the thread",
+            "{commented}"
+        );
+        assert_eq!(
+            commented["body"], "Three retries works for me.",
+            "{commented}"
+        );
+        let replay = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            replay["entryId"], commented["entryId"],
+            "a retry posts once"
+        );
+        tests::sweep_and_settle(&state).await?;
+        let bob_heard = wait(&bob_hears, before + 1).await;
+        assert_eq!(
+            bob_heard
+                .last()
+                .map(|(c, s)| (c.as_str(), s.contains("Three retries"))),
+            Some(("comment", true)),
+            "{bob_heard:?}"
+        );
+        let delivered: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(delivered, 0, "a comment reaches no agent");
+
+        // Adding a teammate over MCP lists one who can read the thread, and grants nothing to
+        // one who cannot.
+        let refused = external_agents::execute(
+            &state,
+            &ana,
+            "threads.participants.add",
+            &json!({"threadId": thread, "memberId": outsider.actor_id, "operationId": "add-out"}),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(crate::error::AppError::Invalid(_))),
+            "{refused:?}"
+        );
+        let grants_before: i64 = sqlx::query_scalar("SELECT count(*) FROM authz_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+        let added = run(
+            &state,
+            &ana,
+            "threads.participants.add",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "add-bob"}),
+        )
+        .await;
+        assert_eq!(added["added"], true, "{added}");
+        let again = run(
+            &state,
+            &ana,
+            "threads.participants.add",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "add-bob-2"}),
+        )
+        .await;
+        assert_eq!(again["added"], false, "{again}");
+        let grants_after: i64 = sqlx::query_scalar("SELECT count(*) FROM authz_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+        assert_eq!(
+            grants_before, grants_after,
+            "adding over MCP grants nothing"
+        );
+        let seen = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert_eq!(
+            seen["conversation"].as_array().unwrap().last().unwrap()["summary"],
+            "Ana added Bob as a member",
+            "{seen}"
+        );
+        Ok(())
+    }
+}

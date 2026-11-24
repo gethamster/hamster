@@ -1,0 +1,1358 @@
+{
+  "id": "thread-conversation",
+  "title": "Talk it through on the thread",
+  "story": "Marcus asks Lena about a proposal from his own bot; the exchange, the revision it leads to, comments and a review request show on the idea's thread, and everyone on it hears of them.",
+  "done": {
+    "given": "Lena brought a proposal to an idea's thread and Marcus follows the thread from his own bot",
+    "when": "they discuss and revise it, and Lena asks Priya to review the change, all from their own bots",
+    "then": "the thread shows who said what, the revision as v1 → v2 answering Marcus, the comments and the review request, and each person on it heard of what others did",
+    "falsifier": "An exchange stays private to two people, a revision does not say what asked for it, someone on the thread hears nothing, or someone hears of their own action"
+  },
+  "steps": [
+    {
+      "id": "ask-on-the-thread",
+      "label": "Ask on thread",
+      "title": "Marcus asks Lena about the proposal, on its thread",
+      "who": "Marcus",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena brought the proposal “Retry a delivery twice” to the idea's thread, naming Marcus as the decider, and both can read the thread",
+      "when": "Marcus asks Marcus's bot to message Lena about it on the thread (message teammates/<memberId>?key=<key>&thread=<threadId>)",
+      "then": "the message goes to Lena word for word, and the thread's timeline shows it as Marcus's bubble addressed to Lena, to everyone who can read the thread",
+      "falsifier": "The message does not show on the thread, shows without its author, reaches the delivery sandbox, or can name a thread a recipient cannot read"
+    },
+    {
+      "id": "the-reply-stays-on-the-thread",
+      "label": "Reply on thread",
+      "title": "Lena's answer from her bot stays on the same thread",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus's question waits for Lena and names the thread",
+      "when": "Lena answers it from Lena's bot (update messages/<messageId>?key=<key> with her reply)",
+      "then": "the reply reaches Marcus and shows on the thread as Lena's own bubble, on the right for her and on the left for everyone else",
+      "falsifier": "The reply loses the thread, shows only to Marcus, or is attributed to someone else"
+    },
+    {
+      "id": "the-revision-answers-the-exchange",
+      "label": "Revision answers",
+      "title": "Lena revises the proposal, and the thread shows v1 → v2 answering Marcus",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e4",
+                "kind": "revision",
+                "at": "2026-11-24T09:16:00Z",
+                "summary": "Lena revised the proposal “Retry a delivery three times”: v1 → v2, answering Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {
+                  "from": 1,
+                  "to": 2,
+                  "changed": "2 lines added, 2 removed; changed: Decision",
+                  "respondsTo": {
+                    "by": "Marcus"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena wrote the proposal's current text, and Marcus's question is on the thread",
+      "when": "Lena's bot revises it with the new text, citing Marcus's message (update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>)",
+      "then": "the proposal stays proposed; the thread shows Lena revised it, v1 → v2, how many lines and which sections changed, and that it answers Marcus; a decision taken at v1 is refused as stale",
+      "falsifier": "The revision is refused because it is a proposal, shows no version or change, loses the exchange it answers, or a stale acceptance of v1 passes"
+    },
+    {
+      "id": "followers-hear-of-it",
+      "label": "Followers hear",
+      "title": "Everyone on the thread hears what others did, not their own actions",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Each member who follows the thread, or is addressed on it, gets thread.activity with the entry in plain words, a preview link for any image, and the call that answers a message to them; never for their own action."
+        }
+      ],
+      "given": "Marcus follows the thread because Lena's message addressed him, and his connection has a Supabuild webhook",
+      "when": "Lena replies and revises the proposal",
+      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own actions",
+      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own action"
+    },
+    {
+      "id": "comment-on-the-proposal",
+      "label": "Comment",
+      "title": "Marcus comments on the revised proposal, and it waits on him",
+      "who": "Marcus",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e4",
+                "kind": "revision",
+                "at": "2026-11-24T09:16:00Z",
+                "summary": "Lena revised the proposal “Retry a delivery three times”: v1 → v2, answering Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {
+                  "from": 1,
+                  "to": 2,
+                  "changed": "2 lines added, 2 removed; changed: Decision",
+                  "respondsTo": {
+                    "by": "Marcus"
+                  }
+                }
+              },
+              {
+                "entryId": "e5",
+                "kind": "comment",
+                "at": "2026-11-24T09:18:00Z",
+                "summary": "Marcus commented on the proposal “Retry a delivery three times”",
+                "body": "Good with three.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {}
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The revised proposal waits on Marcus",
+      "when": "Marcus's bot comments on it (create knowledge/<documentId>/comments?key=<key>)",
+      "then": "the comment shows on the document's discussion and on the thread, Lena hears of it, and the proposal still says it waits on Marcus; any approver may still decide",
+      "falsifier": "The comment shows only on one of the two, Lena hears nothing, or naming Marcus stops another approver from deciding"
+    },
+    {
+      "id": "ask-for-a-review",
+      "label": "Ask for review",
+      "title": "Lena asks Priya to review the change raised on the thread",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e4",
+                "kind": "revision",
+                "at": "2026-11-24T09:16:00Z",
+                "summary": "Lena revised the proposal “Retry a delivery three times”: v1 → v2, answering Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {
+                  "from": 1,
+                  "to": 2,
+                  "changed": "2 lines added, 2 removed; changed: Decision",
+                  "respondsTo": {
+                    "by": "Marcus"
+                  }
+                }
+              },
+              {
+                "entryId": "e5",
+                "kind": "comment",
+                "at": "2026-11-24T09:18:00Z",
+                "summary": "Marcus commented on the proposal “Retry a delivery three times”",
+                "body": "Good with three.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e6",
+                "kind": "review_requested",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Lena asked Priya to review the change “Retry a delivery three times”",
+                "body": "Can you check the backoff?",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "priya",
+                    "name": "Priya"
+                  }
+                ],
+                "about": {
+                  "kind": "change",
+                  "id": "submission:c1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {}
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena raised her branch as a change on the thread and Priya can read the thread",
+      "when": "Lena's bot asks Priya to review it (create changes/<changeId>/reviewers?key=<key>&member=<memberId>, a note as body)",
+      "then": "Priya hears of the request with the change to read, follows the thread, and read changes/<changeId> lists her as a reviewer and the note in its discussion; it grants her no merge",
+      "falsifier": "Priya is not told, the change does not list her, or asking grants approval"
+    },
+    {
+      "id": "add-a-teammate-to-the-thread",
+      "label": "Add a teammate",
+      "title": "Lena's bot puts Priya on the thread's people list",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Adding a teammate who can already read the thread lists them, tells them and starts them following, and grants nothing; one who cannot read it is refused with how an admin gives access."
+        }
+      ],
+      "given": "Lena manages access to the thread and Priya can read its project",
+      "when": "Lena's bot sends create threads/<threadId>/participants/<memberId>?key=<key>",
+      "then": "Priya is on the people list as a member, follows the thread and hears she was added; her access is unchanged; a member without manage access is refused, and a teammate who cannot read the thread is refused with the access route",
+      "falsifier": "Adding raises someone's access, they are not told, or anyone without manage access can add people"
+    },
+    {
+      "id": "take-someone-off-the-thread",
+      "label": "Remove person",
+      "title": "Lena takes Priya off the thread's people list",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e4",
+                "kind": "revision",
+                "at": "2026-11-24T09:16:00Z",
+                "summary": "Lena revised the proposal “Retry a delivery three times”: v1 → v2, answering Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {
+                  "from": 1,
+                  "to": 2,
+                  "changed": "2 lines added, 2 removed; changed: Decision",
+                  "respondsTo": {
+                    "by": "Marcus"
+                  }
+                }
+              },
+              {
+                "entryId": "e5",
+                "kind": "comment",
+                "at": "2026-11-24T09:18:00Z",
+                "summary": "Marcus commented on the proposal “Retry a delivery three times”",
+                "body": "Good with three.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e6",
+                "kind": "review_requested",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Lena asked Priya to review the change “Retry a delivery three times”",
+                "body": "Can you check the backoff?",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "priya",
+                    "name": "Priya"
+                  }
+                ],
+                "about": {
+                  "kind": "change",
+                  "id": "submission:c1",
+                  "title": "Retry a delivery three times"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e7",
+                "kind": "participant_removed",
+                "at": "2026-11-24T10:20:00Z",
+                "summary": "Lena removed Priya from the thread",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "member",
+                  "id": "priya",
+                  "name": "Priya"
+                },
+                "data": {}
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya is on the thread's people list and the thread is in the project they both read",
+      "when": "Lena removes Priya in Studio's People panel or from her bot (update threads/<threadId>/participants/<memberId>/removal?key=<key>)",
+      "then": "the thread shows Lena removed Priya, Priya no longer follows it, and she can still read it as a project member",
+      "falsifier": "The removal is not attributed, Priya keeps hearing of the thread, or removing her takes away project access"
+    },
+    {
+      "id": "images-go-with-the-message",
+      "label": "Images in message",
+      "title": "Screenshots go with the message, as each recipient's own links",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A message stores media by id; each recipient's read and event carry media with previewUrl links issued to them and the images inline where the words referred to them; one who cannot open an image gets its caption and how to get access."
+        }
+      ],
+      "given": "Lena added two screenshots to the thread as media",
+      "when": "Lena's bot messages Marcus with them (message teammates/<memberId>?key=<key>&thread=<threadId>&media=<mediaId>,<mediaId>)",
+      "then": "Marcus's read and his event show both images with links issued to him, and the body stores no link of Lena's",
+      "falsifier": "The message carries Lena's own links, a recipient sees only a thread link, or someone without access gets a working link"
+    },
+    {
+      "id": "comment-on-the-thread",
+      "label": "Comment on thread",
+      "title": "Lena leaves a comment on the thread, with a screenshot, from Studio's comment box",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread page's composer says Leave a comment; sending posts an attributed bubble with its images, starts no agent work, and its followers hear of it with their own preview links."
+        }
+      ],
+      "given": "Lena reads the idea's thread in Studio and Marcus follows it",
+      "when": "she writes a comment, adds a screenshot with + and sends it (or her bot sends create threads/<threadId>/comments?key=<key>&media=<mediaId>)",
+      "then": "the comment shows as her bubble with the screenshot, Marcus hears of it through thread.activity with a preview link issued to him, Lena follows the thread, and no Chief turn, delivery or session starts",
+      "falsifier": "The comment starts or steers agent work, shows without its author or image, a follower is not told, or the link they get acts as Lena"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "ask-on-the-thread",
+        "title": "message teammates with thread= stores the thread; the founder's read names it and the thread's conversation shows the message",
+        "who": "Marcus",
+        "given": "A thread seeded with the studio operator command, the teammate joined from a local session, and a proposal on it naming the teammate as decider",
+        "when": "the harness, as the teammate, sends message teammates/<founder>?key=<key>&thread=<threadId> with the question as body",
+        "then": "the receipt named the founder as notified with receiver webhook and a tellSender saying where it lands; the founder's read carried thread {threadId, title} and the note that the exchange shows on the thread; read threads/<threadId>/conversation listed \"Demo teammate messaged Local founder\" with the words; a send naming the thread to a member who cannot read it was refused with nothing sent",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "message teammates/<memberId>?thread=",
+              "elements": [
+                "recipients[0].receiver: webhook",
+                "thread: Retry flaky deliveries three times before failing",
+                "conversation: Demo teammate messaged Local founder"
+              ],
+              "actions": [
+                "message teammates/<memberId>?key=<key>&thread=<threadId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "setup": "The thread was seeded with the studio operator command, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "the-reply-stays-on-the-thread",
+        "title": "update messages/<messageId> sends the reply on the same thread; Studio shows it as a bubble on each person's own side",
+        "who": "Lena",
+        "given": "The teammate's question waits for the founder and names the thread",
+        "when": "the harness, as the founder, sends update messages/<messageId>?key=<key> with the reply",
+        "then": "the conversation listed \"Local founder replied to Demo teammate\"; in Studio the founder saw her reply on the right and the question on the left, and the teammate, signed in separately, saw the opposite; the teammate's receiver got one message.updated naming the thread and no second thread.activity for it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update messages/<messageId>",
+              "elements": [
+                "conversation: Local founder replied to Demo teammate",
+                "teammate receiver: message.updated received, on the thread “Retry flaky deliveries three times before failing”"
+              ],
+              "actions": [
+                "update messages/<messageId>?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "Screenshots of both sides, light, dark and phone width, are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "the-revision-answers-the-exchange",
+        "title": "update knowledge/<documentId> with respondsTo revises the founder's own proposal; the thread shows v1 → v2 answering the teammate",
+        "who": "Lena",
+        "given": "The founder wrote the proposal's current text and the teammate's question is on the thread",
+        "when": "the harness, as the founder, sends update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId> with the new text",
+        "then": "the proposal stayed proposed with a new revision; the receipt carried respondsTo {kind message, by Demo teammate} and onThread true; the conversation listed \"Local founder revised the proposal “Retry a delivery three times”: v1 → v2, answering Demo teammate\" with \"4 lines added, 3 removed; changed: title, Decision\"; the teammate's accept at the first revision was refused with conflict",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update knowledge/<documentId>?respondsTo=",
+              "elements": [
+                "respondsTo: message by Demo teammate",
+                "changed: title, Decision",
+                "accept at v1: conflict"
+              ],
+              "actions": [
+                "update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "followers-hear-of-it",
+        "title": "Each local webhook receiver got thread.activity for the other person's actions and none for its own",
+        "who": "Marcus",
+        "given": "Both members had a Studio webhook to a local receiver; thread.activity was added to both by the backfill for webhooks saved before it existed",
+        "when": "the founder replied, revised, added an image, raised a change and asked for a review, and the teammate joined, asked and commented",
+        "then": "the teammate's receiver got proposal, revision, change, review_requested, media and comment events, each with its summary and the thread's link, and message.updated for the two messages to it; the founder's got joined and two comment events and message.updated for the question; neither got an event for its own action",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "thread.activity",
+              "elements": [
+                "teammate: revision · proposal · change · review_requested · media · comment",
+                "founder: joined · comment · comment",
+                "own actions: none"
+              ],
+              "actions": [
+                "update webhook?url=<receiver>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "Arrival order at a receiver can differ from the order things happened: each event carries its own time.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "comment-on-the-proposal",
+        "title": "create knowledge/<documentId>/comments shows on the document and the thread; the proposal still waits on its named decider",
+        "who": "Marcus",
+        "given": "The revised proposal names the teammate as its decider",
+        "when": "the harness, as the teammate, sends create knowledge/<documentId>/comments?key=<key> with the comment",
+        "then": "read knowledge/<documentId> carried the comment in discussion and waitingOn {everyApprover false, members [Demo teammate]}; the thread showed the comment and the founder's receiver got it as for them",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create knowledge/<documentId>/comments",
+              "elements": [
+                "discussion: Demo teammate commented on the proposal",
+                "waitingOn: Demo teammate"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/comments?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "ask-for-a-review",
+        "title": "create changes/<changeId>/reviewers names the teammate; the change lists the reviewer and its discussion",
+        "who": "Lena",
+        "given": "The founder pushed a branch to the stack's Our Git and raised it on the thread",
+        "when": "the harness, as the founder, sends create changes/<changeId>/reviewers?key=<key>&member=<teammate> with a note",
+        "then": "the teammate's receiver got review_requested with the note and a reviewWith call; read changes/<changeId> as the teammate listed reviewers [Demo teammate, asked by Local founder] and the discussion; the receipt said asking grants nothing",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create changes/<changeId>/reviewers",
+              "elements": [
+                "reviewers: Demo teammate, asked by Local founder",
+                "note: Asking for a review grants nothing: approving still needs Merge Git."
+              ],
+              "actions": [
+                "create changes/<changeId>/reviewers?key=<key>&member=<memberId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "setup": "The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "take-someone-off-the-thread",
+        "title": "Remove in Studio's People group records the removal and ends the teammate's following",
+        "who": "Lena",
+        "given": "The teammate was on the thread's people list from joining",
+        "when": "the founder, signed in to Studio in a real browser, pressed Remove beside the teammate in People",
+        "then": "the timeline showed \"Local founder removed Demo teammate from the thread\"; People listed the teammate only by their local session; the owner had no Remove; the teammate still read the thread",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Studio People",
+              "elements": [
+                "Remove beside Demo teammate, none beside the owner",
+                "Local founder removed Demo teammate from the thread"
+              ],
+              "actions": [
+                "Remove"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in a real browser on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "images-go-with-the-message",
+        "title": "A message with media= and the sender's own link in its words stores the image by id; the teammate's read shows it with links issued to them",
+        "who": "Lena",
+        "given": "The founder added a screenshot to the thread as media",
+        "when": "the harness, as the founder, sends message teammates/<teammate>?key=<key>&thread=<threadId>&media=<mediaId> with the founder's own preview link in the words",
+        "then": "the stored message held the media id and no link; the teammate's read carried media [{caption, access true, url, previewUrl}] with links different from the founder's, and the words with the image inline as the teammate's own preview, which loaded as image/jpeg; the teammate's message.updated summary ended with the preview link",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "message teammates/<memberId>?media=",
+              "elements": [
+                "media[0].access: true",
+                "previewUrl issued to the teammate",
+                "stored body: [media:<id>]"
+              ],
+              "actions": [
+                "message teammates/<memberId>?key=<key>&thread=<threadId>&media=<mediaId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack, with a local webhook receiver for each",
+        "departs": null,
+        "note": "How claude.ai, Grok and the Slack bridge render the links was not exercised: they cannot reach a local stack, so that waits for the change on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "comment-on-the-thread",
+        "title": "Studio's comment box posts an attributed bubble with its screenshot; the follower hears of it with their own preview link; no agent work starts",
+        "who": "Lena",
+        "given": "A thread seeded with the studio operator command, which the teammate joined from a local session; each member had a Studio webhook to a local receiver",
+        "when": "the founder, signed in to Studio in a real browser, typed a comment in the box that says Leave a comment, added a screenshot with +, and pressed Post comment",
+        "then": "the comment showed as the founder's bubble with the screenshot, on the right for her and on the left for the teammate; the teammate's receiver got thread.activity \"Local founder commented on the thread with an image\" with a preview link issued to the teammate; no delivery was queued and no thread message was stored; the teammate's create threads/<threadId>/comments with media= showed as their bubble with the image and reached the founder the same way",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "live-eval harness",
+              "title": "Leave a comment",
+              "elements": [
+                "Local founder: Backoff chart after the change (with backoff.png)",
+                "teammate receiver: comment, Preview link issued to them",
+                "team_deliveries: 0"
+              ],
+              "actions": [
+                "Post comment",
+                "create threads/<threadId>/comments?key=<key>&media=<mediaId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena in Studio in a real browser, and the seeded teammate through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack",
+        "departs": null,
+        "note": "Screenshots in light, dark and phone width, and the teammate's view, are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 2f853440"
+        }
+      },
+      {
+        "step": "add-a-teammate-to-the-thread",
+        "title": "create threads/<threadId>/participants/<memberId> listed the teammate and told them; the teammate's own try was refused",
+        "who": "Lena",
+        "given": "The teammate had been removed from the people list and could still read the thread as a project member",
+        "when": "the harness, as the founder, sends create threads/<threadId>/participants/<teammate>?key=<key>",
+        "then": "the result said added true and that it gave no access; the teammate's receiver got participant_added \"Local founder added Demo teammate as a member\"; the teammate's own add was refused with forbidden; adding the same member again said added false; the database smoke also showed an outsider refused and no new grant",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create threads/<threadId>/participants/<memberId>",
+              "elements": [
+                "added: true",
+                "teammate receiver: participant_added",
+                "teammate's own add: forbidden"
+              ],
+              "actions": [
+                "create threads/<threadId>/participants/<memberId>?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate, each through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system a5bfb5f2"
+        }
+      }
+    ]
+  }
+}

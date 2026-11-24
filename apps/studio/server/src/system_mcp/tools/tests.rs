@@ -360,7 +360,20 @@ fn effect(operation: &str) -> Effect {
         | "variables.list"
         | "models.settings"
         | "models.catalog"
-        | "media.get" => Effect::Read,
+        | "media.get"
+        // A thread's conversation and one entry of it.
+        | "threads.conversation"
+        | "threads.entry" => Effect::Read,
+        // Following a thread or not, taking someone off its people list, a comment and a
+        // review request: records on the thread that start no agent work and grant nothing.
+        "threads.subscribe"
+        | "threads.comment"
+        | "threads.unsubscribe"
+        | "threads.participants.remove"
+        | "threads.participants.add"
+        | "knowledge.comment"
+        | "changes.comment"
+        | "changes.reviewers.add" => Effect::Records,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -506,13 +519,19 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.comment",
+            "threads.subscribe",
+            "threads.participants.add",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
             crate::system_mcp::feedback::SUPABUILD_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
+            "knowledge.comment",
             "knowledge.create",
+            "changes.comment",
+            "changes.reviewers.add",
             "changes.raise",
             "source.our_git.create",
             "projects.create",
@@ -533,6 +552,8 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.update",
             "variables.remove",
             "secrets.remove",
+            "threads.unsubscribe",
+            "threads.participants.remove",
             "team.answer",
             "team.stop",
             "chief.update",
@@ -1221,6 +1242,83 @@ fn invitations_refuse_other_verbs_and_unknown_people_paths_teach_members() {
 #[test]
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Read,
+            format!("threads/{D}/conversation?limit=5"),
+            None,
+            "threads.conversation",
+            json!({"threadId":D,"limit":5}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{D}/conversation/{D}"),
+            None,
+            "threads.entry",
+            json!({"threadId":D,"entryId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/comments?key=k1&media={D}"),
+            Some("Looks good"),
+            "threads.comment",
+            json!({"threadId":D,"operationId":"k1","body":"Looks good","mediaIds":[D]}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/participants/{D}?key=k1"),
+            None,
+            "threads.participants.add",
+            json!({"threadId":D,"memberId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/subscription?key=k1"),
+            None,
+            "threads.subscribe",
+            json!({"threadId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/subscription/removal"),
+            None,
+            "threads.unsubscribe",
+            json!({"threadId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/participants/{D}/removal?key=k1"),
+            None,
+            "threads.participants.remove",
+            json!({"threadId":D,"memberId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Create,
+            format!("knowledge/{D}/comments?key=k1"),
+            Some("Why twice?"),
+            "knowledge.comment",
+            json!({"id":D,"operationId":"k1","body":"Why twice?"}),
+        ),
+        (
+            Verb::Create,
+            format!("changes/submission:{D}/comments?key=k1"),
+            Some("Looks good"),
+            "changes.comment",
+            json!({"changeId":format!("submission:{D}"),"operationId":"k1","body":"Looks good"}),
+        ),
+        (
+            Verb::Create,
+            format!("changes/submission:{D}/reviewers?key=k1&member={D}"),
+            None,
+            "changes.reviewers.add",
+            json!({"changeId":format!("submission:{D}"),"operationId":"k1","memberId":D}),
+        ),
+        (
+            Verb::Message,
+            format!("teammates/{D}?key=k1&thread={D}"),
+            Some("Why twice?"),
+            "messages.send",
+            json!({"memberId":D,"operationId":"k1","body":"Why twice?","threadId":D}),
+        ),
         (
             Verb::Read,
             "invitations".into(),
