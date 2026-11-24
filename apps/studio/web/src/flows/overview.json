@@ -331,6 +331,17 @@
           }
         },
         {
+          "id": "D53",
+          "label": "Releases reads like the thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "releases-reads-like-the-thread-page"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",

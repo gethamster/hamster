@@ -4,13 +4,14 @@ import { EvidenceSection } from './EvidenceSection';
 import { buildTarget } from './evidence.mjs';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
-import { useEffect, useId, useRef, useState } from 'react';
-import { Package, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Check, Package, X } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { EmptyList } from './components/EmptyList';
 import { PillPicker } from './components/PillPicker';
-import { Badge } from './components/ui/badge';
+import { StatusPill, type StatusTone } from './components/StatusPill';
+import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseNotice, SectionTitle } from './release-parts';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
@@ -20,6 +21,8 @@ import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
+const stateTone: Record<ReleaseBuild['state'], StatusTone> = { queued: 'waiting', running: 'waiting', succeeded: 'done', failed: 'attention', superseded: 'ended' };
+function BuildStatus({ state }: { state: ReleaseBuild['state'] }) { return <StatusPill tone={stateTone[state]}>{stateLabel[state]}</StatusPill>; }
 function buildTitle(build: ReleaseBuild) {
   return build.change?.title?.trim() || `Build ${build.id.slice(0, 12)}`;
 }
@@ -53,7 +56,7 @@ function BuildTimes({ build, finishedAt }: { build: ReleaseBuild; finishedAt?: n
   if (!moment) return null;
   const shown = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const text = `${shown.format(moment.at * 1000)}${moment.duration != null ? ` · ${formatDuration(moment.duration)}` : ''}`;
-  return <time className="release-when" dateTime={new Date(moment.at * 1000).toISOString()} title={text}>{text}</time>;
+  return <time className="release-when truncate" dateTime={new Date(moment.at * 1000).toISOString()} title={text}>{text}</time>;
 }
 // ponytail: per-browser convenience only; storage may be blocked, so every access is guarded.
 function remembered(projectId: string) {
@@ -165,10 +168,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   const close = () => { setSaveError(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
   const detail = selected ? details[selected] : null;
-  return <section className="release-workspace" aria-label="Builds" aria-busy={busy}>
-    {loadError && <div className="release-notice" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh(true)}>Try again</Button></div>}
+  return <section className="grid min-w-0 gap-4 [&>*]:min-w-0" aria-label="Builds" aria-busy={busy}>
+    {loadError && <ReleaseNotice action={<Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh(true)}>Try again</Button>}>{loadError}</ReleaseNotice>}
     {settingsOpen ? <>
-      <header className="release-detail-header"><h2 className="text-lg font-semibold">Build settings</h2><Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X size={16} /></Button></header>
+      <DetailHeader actions={<Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X /></Button>}><DetailTitle>Build settings</DetailTitle></DetailHeader>
     <BuildConnection org={orgId} project={projectId} />
     {form && <form aria-label="Build settings" aria-describedby={saveError ? saveErrorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Release mode"><PillPicker ariaLabel="Release mode" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
@@ -187,7 +190,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <SettingsActions><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button>{dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(editable(data?.configuration ?? null, !!data?.source)); setChecks(data?.configuration?.requiredChecks.join(', ') ?? 'test'); }}>Discard changes</Button>}</SettingsActions>
     </form>}
     </> : selected ? <>
-      <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
+      <DetailHeader actions={<>{detail && <BuildStatus state={detail.build.state} />}<Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X /></Button></>}>
+        <DetailTitle>{detail ? buildTitle(detail.build) : 'Build details'}</DetailTitle>
+        <MetaLine><CommitId sha={selected} length={12} />{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</MetaLine>
+      </DetailHeader>
       {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !loadError && <LoadingPulse label="Loading build…" />}
     </> : <>
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
@@ -207,16 +213,17 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
       {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
-      {!!builds.length && <Table aria-label="Build history" className="release-table" surface="plain"><TableHeader><TableRow><TableHead>Build</TableHead><TableHead>Status</TableHead><TableHead>Time</TableHead><TableHead>Branch</TableHead><TableHead>Commit</TableHead><TableHead>User</TableHead></TableRow></TableHeader><TableBody>{builds.map(build => <TableRow key={build.id} onClick={() => navigateReleases(projectId, { build: build.id })}>
-        <TableCell><Button variant="ghost" className="release-table-title" onClick={event => { event.stopPropagation(); navigateReleases(projectId, { build: build.id }); }}><Package size={16} /><span>{buildTitle(build)}</span></Button>{!!build.change?.files?.length && <div className="release-table-meta">{build.change.files.slice(0, 2).join(', ')}{build.change.files.length > 2 ? ` · ${build.change.files.length - 2} more` : ''}</div>}</TableCell>
-        <TableCell><Badge variant={build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[build.state]}</Badge></TableCell>
-        <TableCell><BuildTimes build={build} /></TableCell>
-        <TableCell><span className="release-branch">{build.source.branch_ref.replace('refs/heads/', '')}</span></TableCell><TableCell><code title={build.source.commit_sha}>{build.source.commit_sha.slice(0, 12)}</code></TableCell><TableCell>{build.change?.author}</TableCell>
-      </TableRow>)}</TableBody></Table>}
+      {!!builds.length && <BuildTable builds={builds} onOpen={build => navigateReleases(projectId, { build })} />}
       {data?.available && (data.configuration || data.source) && builds.length === 0 && <EmptyList message={(data.builds?.length ?? 0) > 0 ? 'No builds match your filters.' : configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}
     </>}
   </section>;
 }
+
+/** A section of a build's page: a small heading over its lines. */
+function BuildSection({ label, title, children }: { label: string; title: string; children: ReactNode }) {
+  return <section aria-label={label} className="grid gap-2"><SectionTitle>{title}</SectionTitle><div className="grid gap-1 text-sm [&_p]:m-0">{children}</div></section>;
+}
+const fileLink = 'underline decoration-border underline-offset-4 hover:decoration-current';
 
 function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDetails; orgId: string; projectId: string; repository: string | null }) {
   const result = detail.result?.outcome;
@@ -224,18 +231,50 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
     ...Object.entries(detail.build.configuration?.source_inputs ?? {}).map(([name, revision]) => `${name}${revision.commit_sha ? ` ${revision.commit_sha.slice(0, 7)}` : ''}`),
     ...Object.values(detail.build.configuration?.artifact_inputs ?? {}).flatMap(input => (input.artifacts ?? []).map(artifact => artifact.name)),
   ];
-  return <div className="release-build-result">
+  const download = (sha256: string) => artifactDownload(orgId, projectId, detail.build.id, sha256, repository);
+  return <div className="grid gap-6">
     {buildTarget(detail.build.id) && <EvidenceSection key={detail.build.id} orgId={orgId} projectId={projectId} target={buildTarget(detail.build.id)!} of="build" />}
-    {!!detail.build.change?.files?.length && <section aria-label="Changed files" className="grid gap-2"><h3 className="text-sm font-medium">Changed files</h3>{detail.build.change.files.map(file => <p className="text-sm break-all" key={file}>{file}</p>)}</section>}
-    {!!inputs.length && <section aria-label="Build inputs" className="grid gap-2"><h3 className="text-sm font-medium">Inputs</h3>{inputs.map(input => <p className="text-sm" key={input}>{input}</p>)}</section>}
-    <section aria-label="Build source" className="grid gap-2"><h3 className="text-sm font-medium">Source</h3><code className="text-xs break-all">{detail.build.source.commit_sha}</code></section>
-    {!!result?.checks?.length && <section aria-label="Build checks" className="grid gap-2"><h3 className="text-sm font-medium">Checks</h3>{result.checks.map(check => <p className="text-sm" key={check.name}>{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}</section>}
-    {result?.code && <p role="status" className="text-sm text-destructive">Failure: {result.code}</p>}
-    {!!result?.artifacts?.length && <section aria-label="Build artifacts" className="grid gap-2"><h3 className="text-sm font-medium">Artifacts</h3>{result.artifacts.map(artifact => <p className="text-sm" key={artifact.name}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, detail.build.id, artifact.sha256, repository)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} bytes</span></p>)}</section>}
-    {!!detail.result?.logs?.length && <section aria-label="Build logs" className="grid gap-2"><h3 className="text-sm font-medium">Logs</h3>{detail.result.logs.map(log => <p className="text-sm" key={log.sha256}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, detail.build.id, log.sha256, repository)} download={log.name.split('/').pop()}>{log.name}</a></p>)}</section>}
-    {!!(detail.actions?.length || detail.publications.length) && <section aria-label="Publication and deployment" className="grid gap-2"><h3 className="text-sm font-medium">Publication and deployment</h3>
-      {detail.actions?.map(action => <p className="text-sm" key={action.id}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state} · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}{action.logs?.map(log => <span key={log.sha256}> · <a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, detail.build.id, log.sha256, repository)} download={log.name.split('/').pop()}>{log.name}</a></span>)}</p>)}
-      {detail.publications.map(publication => <p className="text-sm" key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
-    </section>}
+    {result?.code && <p role="status" className="m-0 text-sm text-destructive">Failure: {result.code}</p>}
+    {!!result?.checks?.length && <BuildSection label="Build checks" title="Checks">{result.checks.map(check => <p key={check.name} className="inline-flex items-center gap-1.5">
+      {check.passed ? <Check size={14} className="text-success" aria-hidden="true" /> : <X size={14} className="text-destructive" aria-hidden="true" />}{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}</BuildSection>}
+    {!!detail.build.change?.files?.length && <BuildSection label="Changed files" title="Changed files">{detail.build.change.files.map(file => <p className="font-mono text-xs wrap-anywhere" key={file}>{file}</p>)}</BuildSection>}
+    {!!inputs.length && <BuildSection label="Build inputs" title="Inputs">{inputs.map(input => <p className="wrap-anywhere" key={input}>{input}</p>)}</BuildSection>}
+    <BuildSection label="Build source" title="Source"><code className="font-mono text-xs wrap-anywhere">{detail.build.source.commit_sha}</code></BuildSection>
+    {!!result?.artifacts?.length && <BuildSection label="Build artifacts" title="Artifacts">{result.artifacts.map(artifact => <p className="wrap-anywhere" key={artifact.name}>
+      <a className={fileLink} href={download(artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} bytes</span></p>)}</BuildSection>}
+    {!!detail.result?.logs?.length && <BuildSection label="Build logs" title="Logs">{detail.result.logs.map(log => <p className="wrap-anywhere" key={log.sha256}>
+      <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></p>)}</BuildSection>}
+    {!!(detail.actions?.length || detail.publications.length) && <BuildSection label="Publication and deployment" title="Publication and deployment">
+      {detail.actions?.map(action => <p key={action.id}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state} · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}{action.logs?.map(log => <span key={log.sha256}> · <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></span>)}</p>)}
+      {detail.publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
+    </BuildSection>}
   </div>;
+}
+
+/** The build history as a table: Build, Status, Time, Branch, Commit and User. Below the md width each row stacks,
+ * the build's title and files first, then its state, time and branch, so the page never scrolls sideways. The
+ * `release-table` and `release-when` classes are test hooks. */
+function BuildTable({ builds, onOpen }: { builds: ReleaseBuild[]; onOpen: (id: string) => void }) {
+  return <div className="-mx-2"><Table aria-label="Build history" surface="plain" className="release-table table-fixed max-md:block">
+    <TableHeader className="max-md:hidden"><TableRow>
+      <TableHead>Build</TableHead><TableHead className="w-32">Status</TableHead><TableHead className="w-36">Time</TableHead><TableHead className="w-40">Branch</TableHead><TableHead className="w-28">Commit</TableHead><TableHead className="w-32">User</TableHead>
+    </TableRow></TableHeader>
+    <TableBody className="max-md:block">{builds.map(build => {
+      const files = build.change?.files ?? [];
+      return <TableRow key={build.id} className="list-row cursor-pointer max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-3 max-md:gap-y-1.5 max-md:px-2 max-md:py-2.5" onClick={() => onOpen(build.id)}>
+        <TableCell className="min-w-0 py-2.5 align-top max-md:w-full max-md:p-0">
+          <button type="button" className="list-row-title flex w-full min-w-0 items-center gap-2 rounded-md text-left font-medium focus-visible:outline-2" title={buildTitle(build)} dir="auto"
+            onClick={event => { event.stopPropagation(); onOpen(build.id); }}>
+            <Package size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span className="min-w-0 truncate">{buildTitle(build)}</span>
+          </button>
+          {!!files.length && <div className="list-row-subtitle mt-0.5 truncate pl-6 text-xs text-muted-foreground" title={files.join(', ')}>{files.slice(0, 2).join(', ')}{files.length > 2 ? ` · ${files.length - 2} more` : ''}</div>}
+        </TableCell>
+        <TableCell className="py-2.5 align-top max-md:p-0 max-md:pl-6"><BuildStatus state={build.state} /></TableCell>
+        <TableCell className="py-2.5 align-top text-xs text-muted-foreground max-md:p-0"><BuildTimes build={build} /></TableCell>
+        <TableCell className="truncate py-2.5 align-top text-xs max-md:min-w-0 max-md:p-0 max-md:text-muted-foreground" title={build.source.branch_ref}>{build.source.branch_ref.replace('refs/heads/', '')}</TableCell>
+        <TableCell className="py-2.5 align-top max-md:hidden"><CommitId sha={build.source.commit_sha} length={12} /></TableCell>
+        <TableCell className="truncate py-2.5 align-top text-sm max-md:p-0 max-md:text-xs max-md:text-muted-foreground" title={build.change?.author}>{build.change?.author}</TableCell>
+      </TableRow>;
+    })}</TableBody>
+  </Table></div>;
 }

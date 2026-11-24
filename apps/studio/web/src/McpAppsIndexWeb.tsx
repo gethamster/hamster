@@ -59,7 +59,7 @@ import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 import { EvidenceView, type Listing } from "./EvidenceSection";
-import "./releases.css";
+import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseDetail } from "./release-parts";
 
 const nothing = () => {};
 /** A flow's media have no stored file: each tile shows a drawn stand-in with its caption, so the card's layout is real. */
@@ -78,12 +78,11 @@ function fixtureStill(caption: string, tone: "before" | "after" | null | undefin
 /** A change review or a Releases build with its Evidence section as loaded; Add evidence uploads nothing here. */
 function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string; headSha?: string; listing: Listing; adding?: boolean; of: "change" | "build" }) {
   const sides = new Map(listing.media.map(entry => [entry.media.id, entry.attachment.side]));
-  return <section className="release-detail" aria-label={title}>
-    <header className="release-detail-header"><div className="min-w-0"><h2>{title}</h2>
-      {headSha && <div className="release-metadata"><code title={headSha}>{headSha.slice(0, 12)}</code></div>}</div></header>
+  return <ReleaseDetail label={title}>
+    <DetailHeader><DetailTitle>{title}</DetailTitle>{headSha && <MetaLine><CommitId sha={headSha} length={12} /></MetaLine>}</DetailHeader>
     <EvidenceView key={`${of}:${headSha ?? ""}:${listing.media.length}:${adding ? 1 : 0}`} listing={listing} headSha={headSha} adding={adding} of={of} onAdd={async () => {}}
       linksFor={media => { const still = fixtureStill(media.caption, sides.get(media.id)); return { src: still, still }; }} />
-  </section>;
+  </ReleaseDetail>;
 }
 /** Thread actions that do nothing: the thread page's rows are shown, never acted on. */
 const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, stopSurface: null, confirmingStop: false,
@@ -163,9 +162,9 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
   "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
   /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
-  "change-review": data => <section className="release-detail" aria-label="Change review">
+  "change-review": data => <ReleaseDetail label="Change review">
     <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
-  </section>,
+  </ReleaseDetail>,
   /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
   "change-list": data => <ChangeCollection changes={(data as { changes: ReleaseChange[] }).changes} loading={false} error={false} projectId="fixture" orgId="fixture" />,
   /** A Releases build's Evidence, added by hand. */

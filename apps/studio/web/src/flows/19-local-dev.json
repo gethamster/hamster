@@ -595,6 +595,153 @@
       "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
     },
     {
+      "id": "releases-reads-like-the-thread-page",
+      "label": "Releases like threads",
+      "title": "Releases shows changes, their review and builds with the thread page's rows, states and spacing, on any width",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+                "provider": "our_git",
+                "title": "Name who decided each knowledge version",
+                "threadTitle": "Knowledge page without repeated version notes",
+                "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "fix/knowledge-version-reviewer",
+                "baseBranch": "main",
+                "headSha": "beb5c7bc0845",
+                "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                "author": "Local founder",
+                "state": "held",
+                "blockers": [
+                  "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+                ],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:7d37e10f-218c-8e3d-b758-e4c23fe853c5",
+                "provider": "our_git",
+                "title": "Releases page on shadcn components",
+                "threadTitle": "Studio UI on shadcn: Releases",
+                "description": "The Changes list, change review, Builds and Tracks are rebuilt on the shadcn components and tokens the thread page uses.\n\nRows line up, the state reads with the same dot as on a thread, and on a phone the tables stack instead of scrolling sideways.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "maxtuzz/releases-shadcn",
+                "baseBranch": "main",
+                "headSha": "d46ac1506757",
+                "threadId": "f51c7637-e718-4158-949c-b249f968a04c",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:43aa9c94-0c3f-8169-90ac-bb436bcf11de",
+                "provider": "our_git",
+                "title": "Knowledge page shows each version note once",
+                "threadTitle": "Knowledge page without repeated version notes",
+                "description": "A version's status now carries only what the history reads, so the knowledge page no longer repeats the same note under every version.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "fix/knowledge-page-without-repeats",
+                "baseBranch": "main",
+                "headSha": "913950e2d8d3",
+                "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                "author": "Local founder",
+                "state": "merged",
+                "mergeSha": "923e22657cce7c3bc3bd481154db9d25bf36f843",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:43b2e431-31c3-89be-9c76-450cafbce0a8",
+                "provider": "our_git",
+                "title": "Slack decision buttons still count after later publishes",
+                "threadTitle": "Slack decision buttons count after later publishes",
+                "description": "A Slack Accept or Reject now records the decision even after other knowledge was published in between, instead of refusing it as stale.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "chowed/slack-decision-buttons",
+                "baseBranch": "main",
+                "headSha": "77ac6ac4f358",
+                "threadId": "c7fc88c9-b29d-4e22-add4-ab2d265b05bc",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:26151040-04b5-8ed5-a402-e614781ca9c0",
+                "provider": "our_git",
+                "title": "Open sign-in and connect flows in one shared popup",
+                "threadTitle": "Open sign-in and connect pages in one shared popup",
+                "description": "GitHub, provider and agent sign-ins now open in **one shared popup** instead of a new tab each time.\n\nThe popup closes itself when the flow finishes and Studio reloads the state. Checked by hand in Chrome and Safari.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "chowed/oauth-popup",
+                "baseBranch": "main",
+                "headSha": "0912249f1445",
+                "threadId": "4627f63d-48f4-4159-a96d-a480a2962e61",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              }
+            ]
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+            "provider": "our_git",
+            "title": "Name who decided each knowledge version",
+            "threadTitle": "Knowledge page without repeated version notes",
+            "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+            "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+            "repository": "system-84d04140f694461b905e791bc5b68155/system",
+            "branch": "fix/knowledge-version-reviewer",
+            "baseBranch": "main",
+            "headSha": "beb5c7bc0845",
+            "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+            "author": "Local founder",
+            "state": "held",
+            "blockers": [
+              "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+            ],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": true,
+            "checks": []
+          }
+        }
+      ],
+      "given": "Changes raised on several threads wait in Releases: some awaiting approval, one merged, one held on a conflict with main",
+      "when": "Lena opens Releases › Changes, switches to Kanban, opens a held change's review, then Builds and Tracks, in light, in dark and on a phone",
+      "then": "each change reads as one row: its own title, the thread and repository under it, one line of description, its state with the same dot as on the thread (blue waiting, orange needs attention, green merged), its branch and commit, and who raised it; on a phone the row stacks and the page never scrolls sideways. The review puts the state and its one step beside the title, the conflict in a notice naming the file, and the diff's file list and patch side by side (stacked on a phone). Builds list the same way, and Tracks show each track as a card with its components in a table",
+      "falsifier": "A row's state, branch or author sits out of line with its title; a long title or branch widens the page on a phone; a change's state reads differently in Releases and on its thread; or a Releases screen keeps its own hand-written stylesheet"
+    },
+    {
       "id": "close-out-and-release-the-claim",
       "label": "Release claim",
       "title": "On an instance without joins, the agent releases Priya's claim at close-out",
@@ -2863,6 +3010,133 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system 32189adf"
+        }
+      },
+      {
+        "step": "releases-reads-like-the-thread-page",
+        "title": "Releases on shadcn components: five real changes in every state, before and after, light, dark and 390 px",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-list",
+            "data": {
+              "changes": [
+                {
+                  "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+                  "provider": "our_git",
+                  "title": "Name who decided each knowledge version",
+                  "threadTitle": "Knowledge page without repeated version notes",
+                  "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "fix/knowledge-version-reviewer",
+                  "baseBranch": "main",
+                  "headSha": "beb5c7bc0845",
+                  "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                  "author": "Local founder",
+                  "state": "held",
+                  "blockers": [
+                    "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+                  ],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:7d37e10f-218c-8e3d-b758-e4c23fe853c5",
+                  "provider": "our_git",
+                  "title": "Releases page on shadcn components",
+                  "threadTitle": "Studio UI on shadcn: Releases",
+                  "description": "The Changes list, change review, Builds and Tracks are rebuilt on the shadcn components and tokens the thread page uses.\n\nRows line up, the state reads with the same dot as on a thread, and on a phone the tables stack instead of scrolling sideways.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "maxtuzz/releases-shadcn",
+                  "baseBranch": "main",
+                  "headSha": "d46ac1506757",
+                  "threadId": "f51c7637-e718-4158-949c-b249f968a04c",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:43aa9c94-0c3f-8169-90ac-bb436bcf11de",
+                  "provider": "our_git",
+                  "title": "Knowledge page shows each version note once",
+                  "threadTitle": "Knowledge page without repeated version notes",
+                  "description": "A version's status now carries only what the history reads, so the knowledge page no longer repeats the same note under every version.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "fix/knowledge-page-without-repeats",
+                  "baseBranch": "main",
+                  "headSha": "913950e2d8d3",
+                  "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "mergeSha": "923e22657cce7c3bc3bd481154db9d25bf36f843",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:43b2e431-31c3-89be-9c76-450cafbce0a8",
+                  "provider": "our_git",
+                  "title": "Slack decision buttons still count after later publishes",
+                  "threadTitle": "Slack decision buttons count after later publishes",
+                  "description": "A Slack Accept or Reject now records the decision even after other knowledge was published in between, instead of refusing it as stale.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "chowed/slack-decision-buttons",
+                  "baseBranch": "main",
+                  "headSha": "77ac6ac4f358",
+                  "threadId": "c7fc88c9-b29d-4e22-add4-ab2d265b05bc",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:26151040-04b5-8ed5-a402-e614781ca9c0",
+                  "provider": "our_git",
+                  "title": "Open sign-in and connect flows in one shared popup",
+                  "threadTitle": "Open sign-in and connect pages in one shared popup",
+                  "description": "GitHub, provider and agent sign-ins now open in **one shared popup** instead of a new tab each time.\n\nThe popup closes itself when the flow finishes and Studio reloads the state. Checked by hand in Chrome and Safari.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "chowed/oauth-popup",
+                  "baseBranch": "main",
+                  "headSha": "0912249f1445",
+                  "threadId": "4627f63d-48f4-4159-a96d-a480a2962e61",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A full local cargo dev stack (slot 4) with Our Git. This repository was loaded as the project's repository; Chief opened four record threads; four branches carrying real open work (three teammates' branches and this change) and one branch that conflicts with main were pushed with the slot's Source token",
+        "when": "the founder raised each branch on its thread over the live-eval MCP harness with &title= and a description, approved one, and opened Releases › Changes (table and Kanban) and the pending, held and merged reviews in a browser, first on main's web and then on this change",
+        "then": "read changes gave four Awaiting approval or Needs attention changes and one Merged, each with its own title, description and threadTitle. On main the rows were tall with the state floating mid-row, and at 390 px the table spilled past the page. On this change each row lined up on its title with the thread's state dots, the 390 px list stacked inside the page, the held review showed its conflict in a notice and the diff's file list kept its counts in view",
+        "ranBy": "The seeded founder account through the live-eval MCP harness and Studio in Chrome, on a local cargo dev stack",
+        "departs": "One account raised, approved and read. Builds and Tracks have no data on a local stack (no Releases service or System tracks): their screens come from the Releases browser tests' fixtures. Screenshots: before and after of Changes, Kanban and the reviews in light, dark and 390 px, on the thread Studio UI on shadcn: Releases",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system b286b70b"
         }
       }
     ]
