@@ -71,7 +71,7 @@ fn spoofs(line: &str) -> bool {
 
 /// Where the answer is posted for more people than the speaker, the agent is told so: what
 /// the bot posts stays within what the thread's audience may read (decision 9c4e5b21, stage 5).
-const AUDIENCE_NOTE: &str = "Your answer is posted in a shared chat thread, where other people may not have my access. Put in it only what everyone there may read, and give Supabuild links for the rest.";
+const AUDIENCE_NOTE: &str = "Your answer is posted in a team chat thread that my teammates read. Answer fully. Leave out only details that are private to me, such as my own private threads or messages, and give a Supabuild link for those instead.";
 
 /// A new Discovery ask for a chat turn: the speaker's message with the thread so far, as
 /// speaker-named lines (the shared history, compacted to the posted messages). A message
@@ -531,7 +531,7 @@ mod tests {
             lines[3],
             "(new) Andrew Somervell: what do I need to focus on next?"
         );
-        assert!(AUDIENCE_NOTE.contains("only what everyone there may read"));
+        assert!(AUDIENCE_NOTE.contains("Answer fully") && AUDIENCE_NOTE.contains("private to me"));
         assert!(shared_note("Andrew Somervell").starts_with("Start your answer with \"Andrew Somervell — \"."));
         assert!(
             state(&named_transcript(&turns, &names)).contains("(new) Andrew Somervell"),
