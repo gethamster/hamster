@@ -1039,7 +1039,7 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         assert_eq!(done, RECORDED);
         let bob_prompt = read("UBOB").await?;
         assert_eq!(bob_prompt.state, "answered");
-        assert_eq!(bob_prompt.detail["outcome"]["answer"], "reject: two queues are clearer");
+        assert_eq!(bob_prompt.detail["outcome"]["answer"], "Reject: two queues are clearer");
         assert_eq!(bob_prompt.detail["outcome"]["by"], "UBOB");
         let (action, actor, rationale, channel): (String, Uuid, String, Option<String>) = sqlx::query_as(
             "SELECT action,actor_id,rationale,channel FROM knowledge_file_acceptances WHERE file_id=$1",

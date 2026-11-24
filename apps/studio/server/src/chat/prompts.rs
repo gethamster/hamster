@@ -735,7 +735,7 @@ pub(crate) async fn answer(
         .cloned()
         .unwrap_or_default();
     // What the updated message shows as the answer: an option's label, or the typed words.
-    let shown = match &given {
+    let mut shown = match &given {
         Given::Option(id) => label(&options, id),
         Given::Text(text) => chosen(&options, text)
             .map(|id| label(&options, &id))
@@ -800,6 +800,11 @@ pub(crate) async fn answer(
             let Some((action, rationale)) = picked else {
                 return Ok("Reply with accept or reject, then your reason if you like.".into());
             };
+            // "Reject: two queues are clearer", not the words as typed.
+            shown = label(&options, action);
+            if !rationale.is_empty() {
+                shown = format!("{shown}: {rationale}");
+            }
             decide(state, grant, prompt, action, rationale, operation).await
         }
         _ => return Ok(in_supabuild("Decide this", &link)),
