@@ -187,7 +187,7 @@ mod tests {
             ok(Some("http://127.0.0.1:18324")),
             ("http://127.0.0.1:18324".into(), true)
         );
-        assert_eq!(ok(Some("http://[::1]:9")).1, true);
+        assert!(ok(Some("http://[::1]:9")).1);
         for bad in [
             "http://broker.example.com",
             "http://localhost:1",
