@@ -3144,6 +3144,18 @@ CREATE TABLE public.source_change_patches (
 );
 
 --
+-- Name: source_commit_edges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_commit_edges (
+    repository_id uuid NOT NULL,
+    sha text NOT NULL,
+    parents text[] NOT NULL,
+    CONSTRAINT source_commit_edges_parents_check CHECK ((cardinality(parents) <= 64)),
+    CONSTRAINT source_commit_edges_sha_check CHECK ((sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5699,6 +5711,13 @@ ALTER TABLE ONLY public.source_change_landings
 
 ALTER TABLE ONLY public.source_change_patches
     ADD CONSTRAINT source_change_patches_pkey PRIMARY KEY (repository_id, head_sha, base_sha, format);
+
+--
+-- Name: source_commit_edges source_commit_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_pkey PRIMARY KEY (repository_id, sha);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9048,6 +9067,13 @@ ALTER TABLE ONLY public.source_change_landings
 
 ALTER TABLE ONLY public.source_change_patches
     ADD CONSTRAINT source_change_patches_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_commit_edges source_commit_edges_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 mod accepted;
@@ -370,12 +371,27 @@ async fn list_as(
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
     }
+    // What a member may do to a change depends on its repository alone, so each repository
+    // is checked once per list: each check is a database transaction.
+    let mut by_repository: HashMap<(String, String), Option<Permissions>> = HashMap::new();
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(state, actor, org, project, &change, current).await {
-            Ok(access) => visible.push(access.apply(change)),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
+        let key = (change.provider.clone(), change.repository_id.clone());
+        let access = match by_repository.get(&key) {
+            Some(access) => *access,
+            None => {
+                let access =
+                    match visible_change(state, actor, org, project, &change, current).await {
+                        Ok(access) => Some(access),
+                        Err(AppError::Forbidden | AppError::NotFound) => None,
+                        Err(error) => return Err(error),
+                    };
+                by_repository.insert(key, access);
+                access
+            }
+        };
+        if let Some(access) = access {
+            visible.push(access.apply(change));
         }
     }
     Ok((visible, errors))
