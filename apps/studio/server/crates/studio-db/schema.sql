@@ -1677,7 +1677,8 @@ CREATE TABLE public.intelligence_channel_threads (
     last_notice text,
     open_question uuid,
     origin_channel text,
-    origin_thread text
+    origin_thread text,
+    notice_card jsonb
 );
 
 --
@@ -4842,6 +4843,13 @@ ALTER TABLE ONLY public.intelligence_channel_cursors
 
 ALTER TABLE public.intelligence_channel_threads
     ADD CONSTRAINT intelligence_channel_threads_last_notice_check CHECK ((char_length(last_notice) <= 128)) NOT VALID;
+
+--
+-- Name: intelligence_channel_threads intelligence_channel_threads_notice_card_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_threads
+    ADD CONSTRAINT intelligence_channel_threads_notice_card_check CHECK ((pg_column_size(notice_card) <= 8192)) NOT VALID;
 
 --
 -- Name: intelligence_channel_threads intelligence_channel_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -

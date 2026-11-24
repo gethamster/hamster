@@ -507,6 +507,38 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     })
 }
 
+/// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
+/// as plain links: Slack marks a button click it cannot deliver as failed.
+pub(crate) fn card_blocks(
+    card: &adam_channel_slack::card::CardElement,
+    app_version: i64,
+) -> Vec<Value> {
+    use adam_channel_slack::card::{ActionsChild, CardChild};
+    use adam_channel_slack::chat_adapter_slack::blocks::card_to_slack_blocks;
+    if app_version >= MANIFEST_VERSION_ACTIONS {
+        return card_to_slack_blocks(card);
+    }
+    let mut plain = card.clone();
+    plain.children = card
+        .children
+        .iter()
+        .flat_map(|child| match child {
+            CardChild::Actions { children } => children
+                .iter()
+                .filter_map(|action| match action {
+                    ActionsChild::LinkButton(link) => Some(CardChild::Link {
+                        url: link.url.clone(),
+                        label: link.label.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            other => vec![other.clone()],
+        })
+        .collect();
+    card_to_slack_blocks(&plain)
+}
+
 /// Slack shows at most this many characters of a button's text and of a select option's text.
 const LABEL_MAX: usize = 75;
 /// A select menu holds at most this many options; more go as the numbered list only.
