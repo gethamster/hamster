@@ -90,7 +90,24 @@ where
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
     let new_ask = operation == "chief.start" && chief::new_ask(arguments);
-    let mut first = perform(state, guard, grant, operation, arguments).await;
+    // The first send and read have their own bounded retries, but nothing else bounds them:
+    // hold them to the call's deadline too. A retry with the same key applies once.
+    let mut first = if operation == "chief.start" {
+        tokio::time::timeout_at(
+            deadline,
+            Box::pin(perform(state, guard, grant, operation, arguments)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                "Supabuild could not confirm in time that Chief has the ask. \
+                     Send it again with the same key: it applies once."
+                    .into(),
+            ))
+        })
+    } else {
+        perform(state, guard, grant, operation, arguments).await
+    };
     // Readiness rejections certify that no input was delivered. Each retry uses the
     // same operation and releases its revocation guard before waiting again.
     while operation == "chief.start"
@@ -141,17 +158,14 @@ where
         return Ok(first);
     };
     let scoped = scoped_state(state, grant);
-    let live = match super::conversations::load(&scoped, grant.actor_id, id, "read").await {
-        Ok(conversation) => {
-            super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id)
-                .await
-        }
-        Err(error) => Err(error),
+    let open = async {
+        let conversation = super::conversations::load(&scoped, grant.actor_id, id, "read").await?;
+        super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id).await
     };
-    let live = match live {
-        Ok(Some(live)) => tokio::sync::Mutex::new(live),
-        Ok(None) => return Ok(first),
-        Err(error) => {
+    let live = match tokio::time::timeout_at(deadline, open).await {
+        Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
+        Ok(Ok(None)) | Err(_) => return Ok(first),
+        Ok(Err(error)) => {
             tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
             return Ok(first);
         }
@@ -533,7 +547,7 @@ pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
     ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
-    invocation as discovery_invocation,
+    invocation as discovery_invocation, keep_alive,
 };
 #[cfg(test)]
 mod held_ask_smoke;

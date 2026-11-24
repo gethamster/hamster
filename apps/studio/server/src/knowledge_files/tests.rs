@@ -1241,3 +1241,21 @@ fn graph_cache_separates_projects_revisions_and_storage() {
     assert!(graph::cached_graph(project, Uuid::new_v4(), "store-a").is_none());
     assert!(graph::cached_graph(Uuid::new_v4(), revision, "store-a").is_none());
 }
+
+#[test]
+fn the_receipt_links_each_changed_document_with_no_revision_pinned() {
+    let project = Uuid::new_v4();
+    let file = File {
+        id: Uuid::new_v4(),
+        path: "notes/a.md".into(),
+        content: "---\ntype: note\n---\nA\n".into(),
+    };
+    let links = changed_links("https://studio.example", project, &[], &[file.clone()]);
+    assert_eq!(
+        links[0]["studioUrl"],
+        format!(
+            "https://studio.example/#knowledge&project={project}&doc={}",
+            file.id
+        )
+    );
+}

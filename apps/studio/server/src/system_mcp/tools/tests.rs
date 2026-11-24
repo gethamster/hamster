@@ -180,7 +180,9 @@ fn five_tools_named_by_verb_with_honest_hints() {
         for composition in ["oneOf", "anyOf", "allOf", "if", "not"] {
             assert!(schema.get(composition).is_none(), "{composition}");
         }
-        let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+        // Key order is not part of the contract: compare the sorted names.
+        let mut properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+        properties.sort();
         if name == "read" {
             assert_eq!(properties, ["path"], "{name} takes no body");
         } else {

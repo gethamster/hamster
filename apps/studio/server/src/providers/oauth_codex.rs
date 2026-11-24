@@ -375,7 +375,9 @@ mod tests {
         assert!(login.code_entry.is_none());
         let values = login.completion.await.unwrap();
         let auth: Value = serde_json::from_str(&values["authJson"]).unwrap();
-        let keys: Vec<_> = auth.as_object().unwrap().keys().cloned().collect();
+        // The file's key order is not part of the contract: compare the sorted names.
+        let mut keys: Vec<_> = auth.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
         assert_eq!(
             keys,
             ["OPENAI_API_KEY", "auth_mode", "last_refresh", "tokens"]
