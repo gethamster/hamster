@@ -876,10 +876,39 @@ async fn decide(
     rationale: String,
     operation: &str,
 ) -> AppResult<Value> {
-    let Ok(revision) = Uuid::parse_str(&prompt.request) else {
+    let Ok(asked) = Uuid::parse_str(&prompt.request) else {
         return Err(AppError::Invalid(
             "Open the proposal in Supabuild to decide it.".into(),
         ));
+    };
+    // A decision names the project's current knowledge revision, which moves with every other
+    // publication. The member saw the proposal as it was at `asked`: decide at the current
+    // revision only while it is still proposed and its text is unchanged since then.
+    let now = worker::run(state, grant, "knowledge.get", json!({"id": prompt.target})).await?;
+    if now["document"]["standing"] != "proposed" {
+        return Err(AppError::Conflict(
+            "This proposal is already decided.".into(),
+        ));
+    }
+    let revision = match now["revision"]
+        .as_str()
+        .and_then(|r| Uuid::parse_str(r).ok())
+    {
+        Some(head) if head == asked => head,
+        Some(head) => {
+            let then = worker::run(
+                state,
+                grant,
+                "knowledge.get",
+                json!({"id": prompt.target, "revision": asked}),
+            )
+            .await?;
+            if then["document"]["content"] != now["document"]["content"] {
+                return Err(AppError::Invalid(CHANGED.into()));
+            }
+            head
+        }
+        None => return Err(AppError::Invalid(CHANGED.into())),
     };
     let guard = agent_access::operation_guard(state, grant.id).await?;
     let input = acceptance::Decide {
@@ -901,6 +930,10 @@ async fn decide(
     .await?;
     guard.commit().await.and(outcome)
 }
+
+/// Why a proposal is not decided from a message that shows an older text of it.
+const CHANGED: &str =
+    "This proposal changed after this message was sent. Open it in Supabuild to decide it.";
 
 /// Closes an open prompt and records what settled it, for [`show_next`] to show on its
 /// message. Returns whether this call closed it.

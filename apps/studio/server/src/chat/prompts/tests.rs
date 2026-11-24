@@ -1034,6 +1034,9 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         let refused = answer(&state, &olga, &read("UBOB").await?, Given::Option("accept".into()), "chat:e1").await?;
         assert!(refused.starts_with("You cannot answer this as yourself."), "{refused}");
         assert_eq!(read("UBOB").await?.state, "open");
+        // Another publication moves the project's knowledge revision; the proposal's text is
+        // unchanged, so Bob's answer still counts.
+        events::propose(&state, &olga, "two-queues", "Use two queues").await?;
         // Bob rejects with a reason, as he would by typing it.
         let done = answer(&state, &bob, &read("UBOB").await?, Given::Text("reject: two queues are clearer".into()), "chat:e2").await?;
         assert_eq!(done, RECORDED);
