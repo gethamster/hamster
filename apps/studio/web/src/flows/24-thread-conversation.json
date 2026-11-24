@@ -1598,6 +1598,40 @@
           "on": "test instance",
           "build": "oss-system a5bfb5f2"
         }
+      },
+      {
+        "step": "the-timeline-stays-quiet",
+        "title": "Edwin's thread shape on a local stack: one line per change, joins on the first action, a folded run, comment bubbles with an about pill; the MCP read gives the same shape",
+        "who": "Max",
+        "given": "Edwin's \"Slack ambient engagement\" thread reproduced in its order through MCP as Edwin and Max: seven changes raised and merged, one dropped, one held, a join from a local session, a feature note, two results, a proposal and its acceptance, two images and a long comment on a change; plus a thread with a teammate exchange, a reply, a comment on a proposal and an image",
+        "when": "Max opens each thread in Studio (light, dark, 390px phone width, fold closed and open), and the harness reads threads/<threadId>/conversation",
+        "then": "Studio showed each change as one muted line at its latest move, the held change with \"2 results\" and \"Joined from a local session on oss-system chowed/rabbitfish\", the first four change lines folded as \"Edwin Chow: 3 changes merged, 1 dropped, 1 note\" (opening it listed all five), and the comment on the change and the reply as bubbles with a pill naming the change or the message; the MCP read returned one folded entry of four changes, one entry per change with level system, the join on Edwin's first raise and the proposal, images, acceptance and comment as level full; before the change the same thread showed a raised and a merged line per change, each result and the join as their own lines, and the comment as a line with a quote",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread timeline",
+              "by": "Studio on cargo dev",
+              "title": "Slack ambient engagement in trial (shadow) mode",
+              "elements": [
+                "Edwin Chow: 3 changes merged, 1 dropped, 1 note · 3:06 PM – 3:07 PM",
+                "Edwin Chow merged · Per-channel ambient off|shadow|on, /hamster commands and mutes",
+                "Edwin Chow · Jev decision calls go through OpenRouter and are billed per instance · Awaiting review · its base branch moved · 2 results",
+                "Pill: Per-channel cooldown between unprompted bot posts… above Edwin's comment bubble"
+              ],
+              "actions": [
+                "read threads/<threadId>/conversation"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Max standing in as the founder and Edwin as the seeded teammate, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack without sandboxes, screenshots with agent-browser",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create` and the Our Git repository was marked active and selected in the slot, because a stack without sandboxes cannot store its credential or start Chief; the two seeded accounts were renamed Edwin Chow and Max Tuzzolino. All events ran within two minutes.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 06aaf9bd"
+        }
       }
     ]
   }
