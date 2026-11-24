@@ -1122,7 +1122,7 @@ def idle_nudge(root, work, thread, now):
         return None
     return (
         f"Progress ({SKILL} skill): nothing from this session has reached the thread for "
-        f"about {int(age)} minutes while you keep working. People follow the work there: post "
+        f"about {int(age)} minute{'' if int(age) == 1 else 's'} while you keep working. People follow the work there: post "
         f"a short comment now (create threads/{thread}/comments?key=<key>) on what you are "
         f"doing and what is next. {COMMENT_STYLE} Then carry on."
     )
