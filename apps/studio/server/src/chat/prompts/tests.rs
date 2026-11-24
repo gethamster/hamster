@@ -983,7 +983,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         .unwrap()
         .to_owned();
     assert!(
-        line.contains("*Accepted* — answered by Max in <https://s/#doc|Supabuild>"),
+        line.contains("*Accepted* by Max in <https://s/#doc|Supabuild>"),
         "{line}"
     );
     assert_eq!(already(&detail), "This was already decided by Max.");

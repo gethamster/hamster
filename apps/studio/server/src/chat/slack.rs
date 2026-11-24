@@ -609,21 +609,19 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     } else {
         format!("<{link}|Supabuild>")
     };
+    let when = when.unwrap_or_default();
     // `by` is the chat user who answered here; `name` is who decided in Supabuild.
-    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
-        (Some(user), _) => format!("by <@{user}>"),
-        (None, Some(name)) => format!("by {} in {supabuild}", escaped(name)),
-        (None, None) => format!("in {supabuild}"),
-    };
-    let line = match answer {
-        Some(answer) => format!(
-            ":white_check_mark: {answer} — answered {who}{}",
-            when.unwrap_or_default()
+    let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(answer), Some(user), _) => {
+            format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+        }
+        (Some(answer), None, Some(name)) => format!(
+            ":white_check_mark: {answer} by {} in {supabuild}{when}",
+            escaped(name)
         ),
-        None => format!(
-            ":white_check_mark: Answered {who}{}",
-            when.unwrap_or_default()
-        ),
+        (Some(answer), None, None) => format!(":white_check_mark: {answer} in {supabuild}{when}"),
+        (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+        (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
     };
     let text = format!("{question}\n{}", api::plain(&line));
     let blocks = vec![
