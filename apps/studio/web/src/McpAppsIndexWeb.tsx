@@ -45,7 +45,6 @@ import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
-import "./knowledge.css";
 import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
