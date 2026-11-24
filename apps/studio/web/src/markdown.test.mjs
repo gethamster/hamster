@@ -36,6 +36,8 @@ test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
 test("omitTitle also drops a leading title line and the frontmatter title row that repeat the title", () => {
   const view = content => markdownDocument(content, { omitTitle: "Use Postgres" });
   assert.equal(view("Use Postgres\n\nBody").body, "\nBody");
+  assert.equal(view("Use Postgres").body, "Use Postgres");
+  assert.equal(view("# Use Postgres\n").body, "# Use Postgres\n");
   assert.equal(view("Use Postgres is the default\n\nBody").body, "Use Postgres is the default\n\nBody");
   assert.equal(view("Use Postgres\nfor every service\n\nBody").body, "Use Postgres\nfor every service\n\nBody");
   assert.deepEqual(view("---\ntype: decision\ntitle: Use Postgres\n---\nBody").meta, [["type", "decision"]]);
