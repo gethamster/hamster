@@ -1,8 +1,10 @@
 //! What a thread with no delegated work waits for: the changes members raised on it from
-//! branches they pushed (`create threads/<id>/changes`) and the knowledge brought to it.
+//! branches they pushed (`create threads/<id>/changes`) and the knowledge brought to it, and
+//! whether anyone works on it (a local session joined, or recent entries on its timeline).
 //!
 //! Without this a record thread whose only work is outside reads "Shape the idea · Needs you"
-//! even after its change merged (Foundry, 22 November 2026).
+//! even after its change merged (Foundry, 22 November 2026), or while a local session builds it
+//! with nothing waiting on anyone (Foundry, 24 November 2026).
 use super::*;
 
 /// The latest change raised on a thread from one repository and branch.
@@ -16,7 +18,16 @@ pub(super) struct OutsideChange {
 pub(super) struct Outside {
     pub(super) changes: Vec<OutsideChange>,
     pub(super) proposals: Vec<Uuid>,
+    /// A local session joined, someone acted on the thread or a document (a result, lesson or
+    /// decision) was put on it, within `ACTIVE_WITHIN`.
+    pub(super) active: bool,
 }
+
+/// How long after its last entry a thread with no delegated work still reads as in progress.
+const ACTIVE_WITHIN: &str = "7 days";
+
+/// Timeline entries that show work on a thread. Adding or removing a participant alone does not.
+const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','proposal','decision','change','outcome','media'";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
@@ -60,13 +71,24 @@ pub(super) async fn outside(
             .proposals
             .push(row.get("file_id"));
     }
+    let active: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT e.thread_id FROM thread_activity e WHERE e.thread_id=ANY($1) AND e.kind IN ({WORK_KINDS}) AND e.created_at > now()-interval '{ACTIVE_WITHIN}' \
+         UNION SELECT a.thread_id FROM workspace_artifacts a WHERE a.thread_id=ANY($1) AND a.created_at > now()-interval '{ACTIVE_WITHIN}'"
+    ))
+    .bind(threads)
+    .fetch_all(&mut *conn)
+    .await?;
+    for thread in active {
+        found.entry(thread).or_default().active = true;
+    }
     Ok(found)
 }
 
 /// The attention of a thread whose only work is outside, or none when it has none to show.
 /// Knowledge awaiting a decision comes first, then a held change (its raiser merges the base),
 /// then a change merging, then a change awaiting approval and merge. A thread whose changes all merged (a rejected one
-/// aside) reads as merged.
+/// aside) reads as merged. Otherwise a thread someone works on reads as in progress, waiting for
+/// nobody; a quiet one has none, and `workspace::lifecycle` gives it its neutral state.
 pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
     if !outside.proposals.is_empty() {
         let count = outside.proposals.len();
@@ -102,11 +124,12 @@ pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
             json!({"kind":"change_review","message":"A change raised on this thread waits for a person with Merge Git to approve and merge it."}),
         ));
     }
+    if outside.changes.iter().any(|c| c.state == "merged") {
+        return Some(json!({"stage":"Merged","state":"Done","waitingFor":null}));
+    }
     outside
-        .changes
-        .iter()
-        .any(|c| c.state == "merged")
-        .then(|| json!({"stage":"Merged","state":"Done","waitingFor":null}))
+        .active
+        .then(|| json!({"stage":"In progress","state":"Working","waitingFor":null}))
 }
 
 #[cfg(test)]
@@ -168,6 +191,7 @@ mod tests {
         let proposed = Outside {
             changes: vec![change("merged", raiser)],
             proposals: vec![Uuid::new_v4()],
+            active: true,
         };
         assert_eq!(
             derive_outside(&proposed, other).unwrap()["waitingFor"]["kind"],
@@ -184,5 +208,46 @@ mod tests {
             ..Outside::default()
         };
         assert_eq!(derive_outside(&rejected, viewer), None);
+    }
+
+    /// Foundry, 24 November 2026: record thread "A quieter thread timeline" (phase discovery,
+    /// nothing waiting) read "Needs you · Shape the idea" while a local session built it.
+    #[test]
+    fn a_record_thread_someone_works_on_reads_in_progress_and_waits_for_nobody() {
+        let viewer = Uuid::new_v4();
+        let worked = Outside {
+            active: true,
+            ..Outside::default()
+        };
+        assert_eq!(
+            derive_outside(&worked, viewer),
+            Some(json!({"stage":"In progress","state":"Working","waitingFor":null}))
+        );
+        // A rejected change and later work: still in progress.
+        let rejected = Outside {
+            changes: vec![change("rejected", viewer)],
+            active: true,
+            ..Outside::default()
+        };
+        assert_eq!(
+            derive_outside(&rejected, viewer).unwrap()["state"],
+            "Working"
+        );
+        // Merged and pending changes keep their own reading over recent work.
+        let merged = Outside {
+            changes: vec![change("merged", viewer)],
+            active: true,
+            ..Outside::default()
+        };
+        assert_eq!(derive_outside(&merged, viewer).unwrap()["state"], "Done");
+        let pending = Outside {
+            changes: vec![change("pending", viewer)],
+            active: true,
+            ..Outside::default()
+        };
+        assert_eq!(
+            derive_outside(&pending, viewer).unwrap()["state"],
+            "Needs you"
+        );
     }
 }

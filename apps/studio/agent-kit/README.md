@@ -22,7 +22,7 @@ that adds the repository's own rules) and runs these hooks from its own
 | `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
 | `scripts/hooks_test.py` | Tests for all of the above. |
 | `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
-| `codex/hooks.json` | The two Codex hooks, merged into `~/.codex/hooks.json` at install. |
+| `codex/hooks.json` | The three Codex hooks (session start, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
 
 ## When the hooks speak
 
@@ -41,6 +41,33 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
 
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
+
+## Progress on the thread
+
+People follow work on its thread, so the hooks keep a session's thread current while it
+works, not only at close-out. They speak only when the work file names a thread and is not
+`scale: small`:
+
+- **Session start** says to join the thread first while the work file has no `joined: yes`,
+  and that progress goes on the thread as the session goes: a short comment after each
+  commit and each screenshot of a working state as media. The change is raised once, when
+  the work is done.
+- **After each tool call** (`hooks.py post`; Claude Code's `PostToolUse` for `Bash`, `Write`
+  and MCP tools, Codex's `PostToolUse`):
+  - a successful instance `create` that puts something on the thread (a join, a comment,
+    media aimed at it, a document or a change) is recorded: `last-shared: <time>` in the
+    work file, and `joined: yes` for a join. Nothing is said.
+  - a `git commit` or `git push` asks for a short progress comment, once per commit, at most
+    once every 10 minutes, and not while the session shared something in the last 10.
+  - a screenshot or recording saved in the last 5 minutes (named by a `Write`, a command or
+    its output) asks to share it as media, once per file and at most once every 10 minutes.
+    `media: no` silences it.
+  Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
+- **Stop** blocks once per session and reason when the session has not joined, or when the
+  branch has a commit of its own and nothing reached the thread since that commit.
+
+`progress: no` in the work file silences the comment nudges and the stop gate (the developer
+asked not to post). Inside delivery sandboxes all of this stays off, as every hook does.
 
 ## Build and install locally
 

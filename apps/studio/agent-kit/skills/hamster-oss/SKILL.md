@@ -24,6 +24,11 @@ Local sessions build work the team cannot see. This skill makes that work show u
 the team's Hamster instance as it happens: who is on which idea, what it must follow,
 what cost time, and what came of it. It adds no review or approval round.
 
+**Progress belongs on the thread as you go.** People follow work on its thread, not in
+your session. Join the thread before any code, post a short comment after each commit
+(what is done, what is next), and share screenshots of working states as you take them.
+Raise the change once, when the work is done. Do not save it all for the end.
+
 **Talk to the developer in plain words.** Never name tools, paths, fields or ids to
 them. Say "I'm checking the team's current work", not the call you make. Call the
 product Hamster OSS, or "your Hamster instance". Follow the instance MCP's own rules
@@ -69,8 +74,9 @@ folder to `.hamster-oss/`. Keep this shape:
 # <one-line idea>
 scale: feature
 thread: <thread link, or none>
+joined: <yes once this session joined the thread>
 change: <change link once raised, or none>
-media: <yes or no, once the developer answered>
+media: <no only if the developer does not want screenshots shared>
 started: <YYYY-MM-DD>
 
 ## Lessons
@@ -91,7 +97,9 @@ On an instance without threads to join (see the fallback in step 1), the work fi
 records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
 "Claim released or refreshed".
 
-Tick items as they finish.
+Tick items as they finish. The session hooks write two lines themselves: `joined: yes`
+when a join succeeds, and `last-shared: <time>` each time the session puts something on
+the thread. Add `progress: no` only if the developer asks you not to post progress.
 
 ## 0. Setup check
 
@@ -135,7 +143,7 @@ Then:
 - **A thread matches:** offer to join it. With the developer's yes,
   `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
   with one line on what this session works on as body. Record the thread's link in the
-  work file's `thread:` line. Then see what teammates already showed on it
+  work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
@@ -170,6 +178,14 @@ is older than local joins: check live claim notes as
 
 ## 3. Capture as you go
 
+**Progress comments.** After each commit (or a push), post a short comment on the thread:
+`create threads/<threadId>/comments?key=<key>` with two or three plain sentences, what is
+done and what is next, and `&media=<mediaId>,…` for screenshots already on the thread. One
+comment per step of the work, not one per small commit. The session hooks remind you after a
+commit or a saved screenshot when nothing reached the thread yet, and stop you once before
+you end if nothing reached it since the last commit. Do not raise the change for progress:
+raise it once, when the work is done (step 4).
+
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:
 `create knowledge/<path>?key=<key>&thread=<threadId>`. It then shows in the thread's
@@ -193,9 +209,9 @@ lists documents in `published`, put each on the thread with
 - **Media as you go.** After a screenshot or short recording that shows a working
   state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
-  in the work file's `## Media` ([media](references/media.md#as-you-go)). Ask the developer
-  once, "Share screenshots on the thread as we go?"; one yes covers the session. One item
-  per meaningful state, not every frame.
+  in the work file's `## Media` ([media](references/media.md#as-you-go)). Joining the
+  thread with the developer's yes covers sharing screenshots on it; if they say they do not
+  want that, write `media: no`. One item per meaningful state, not every frame.
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
@@ -205,7 +221,8 @@ lists documents in `published`, put each on the thread with
   with `update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>`, so
   the thread shows the revision as an answer to that exchange.
 - Write nothing to the instance without the developer's go-ahead for that kind of write
-  in this session. One yes to "save lessons as we go" covers later lessons.
+  in this session. Their yes to joining the thread covers progress comments and screenshots
+  on it; one yes to "save lessons as we go" covers later lessons.
 
 ## 4. Close out
 

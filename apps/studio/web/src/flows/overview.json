@@ -232,6 +232,28 @@
           }
         },
         {
+          "id": "D45",
+          "label": "Your coding agent joins its thread first",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "20-agent-kit.json",
+            "step": "the-session-joins-its-thread-first"
+          }
+        },
+        {
+          "id": "D46",
+          "label": "Your coding agent shares progress as it goes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "20-agent-kit.json",
+            "step": "progress-goes-on-the-thread-as-it-goes"
+          }
+        },
+        {
           "id": "D11",
           "label": "Your pushed branch is raised as a change",
           "actor": "bot",
@@ -582,6 +604,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "a-thread-is-a-thread"
+          }
+        },
+        {
+          "id": "D43",
+          "label": "Record threads wait for nobody",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-record-thread-waits-for-nobody"
           }
         }
       ]

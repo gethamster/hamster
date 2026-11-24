@@ -9,12 +9,14 @@ conversation; it is the contract, and it wins where this page differs.
 Anyone who can read the thread or the change can see its media, and nobody else. Never
 put secrets, tokens, personal data or another customer's data in a screenshot.
 
-## Ask once
+## Shared by default
 
-Before the first upload, ask the developer once: "Share screenshots on the thread as we
-go?" One yes covers the whole session. Record the answer in the work file's header as
-`media: yes` or `media: no`. With `no`, take screenshots for yourself as usual and upload
-nothing; still offer evidence on the change at close-out, once.
+People follow the work on its thread, so screenshots of working states go there as you
+take them. The developer's yes to joining the thread covers this. If they say they do not
+want screenshots shared, record `media: no` in the work file's header: take screenshots for
+yourself as usual and upload nothing; still offer evidence on the change at close-out, once.
+The session hooks remind you once when a screenshot or recording was just saved and is not
+on the thread yet.
 
 **An instance without media.** When `create media` answers `not_found` ("No path media
 exists"), this instance does not have media yet. Say so once in plain words, record

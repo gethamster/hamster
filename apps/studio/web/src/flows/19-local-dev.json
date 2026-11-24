@@ -569,6 +569,43 @@
       "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record or a thread's Result note, decision, prototype, release or discussion is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
     },
     {
+      "id": "a-record-thread-waits-for-nobody",
+      "label": "Waits for nobody",
+      "title": "A thread built in a local session reads In progress, not Needs your input",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "A quieter thread timeline",
+                "description": "Built in Priya's local session on oss-system",
+                "status": "In progress"
+              },
+              {
+                "id": "t2",
+                "title": "Saved carts keep one cart per member",
+                "description": "A change raised on it waits for a person with Merge Git",
+                "status": "Needs your input"
+              },
+              {
+                "id": "t3",
+                "title": "Frankfurt label on the home page",
+                "description": "Opened by Chief, nobody on it yet",
+                "status": "Open"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Threads Chief opened without delivery for work built in local sessions: one Priya's session joined and comments on, one with a raised change waiting for approval, and one nobody has touched",
+      "when": "Priya opens Studio's threads page and her bot reads threads, with and without a state filter",
+      "then": "the thread her session works on reads In progress (state Working, stage In progress) with nothing waiting; the one with a raised change reads Needs your input because a person must review it; the untouched one reads Open (state Open, stage Shape the idea) and waits for nobody; Studio's Status filter and read threads?state=needsYou, working or open agree with the rows; merged and completed threads stay Done",
+      "falsifier": "A thread with nothing waiting (waitingFor null) reads Needs you or Needs your input, a worked-on record thread reads Open, an untouched one reads In progress, or the list, its filters and read threads/<id> disagree"
+    },
+    {
       "id": "the-thread-shows-what-it-produced",
       "label": "Thread artifacts",
       "title": "The idea's thread shows what it produced",
@@ -2295,6 +2332,42 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 4cdb7f7a"
+        }
+      },
+      {
+        "step": "a-record-thread-waits-for-nobody",
+        "title": "A record thread reads In progress while a local session works on it, Open while nobody does, and Needs you only with a proposal to decide",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) on the branch with three threads seeded through Studio's own create path by the operator command, none with delivery: phase discovery, waitingFor null",
+        "when": "the harness joins one thread from a local session and comments on it, publishes a decision proposal on another, leaves the third alone, then reads each thread and read threads?state=needsYou, working and open over MCP, and the founder opens Studio's threads page",
+        "then": "before any of that all three read Shape the idea · Open with waitingFor null, and read threads?state=needsYou returned none of them; after it the joined thread read In progress · Working with waitingFor null, the thread with the proposal read Review needed · Needs you (waitingFor knowledge_acceptance), and the untouched one stayed Shape the idea · Open; each state filter kept exactly its thread, and the joined thread's conversation listed the join and the comment. A thread that only had a decision document put on it read In progress. Studio's threads page showed Review needed, In progress and Open, and the Open status filter kept only the untouched thread. Before the change Foundry's record thread \"A quieter thread timeline\" read Shape the idea · Needs you with waitingFor null while a local session built it.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Record threads wait for nobody",
+              "elements": [
+                "read threads/<untouched> → Shape the idea · Open, waitingFor null",
+                "create threads/<id>/participants + comments → read threads/<id> → In progress · Working, waitingFor null",
+                "create knowledge/decision/…&thread=<id> (proposed) → Review needed · Needs you",
+                "read threads?state=needsYou | working | open → one thread each"
+              ],
+              "actions": [
+                "read threads/<id>",
+                "create threads/<id>/participants",
+                "read threads?state="
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through the repository's live-eval MCP harness and agent-browser on a local cargo dev stack",
+        "departs": "The threads were seeded with the operator command, not opened by Chief: Discovery needs sandboxes, which this stack ran without. The build is main at d9cf1a93 with this change on top.",
+        "note": "Captures are media on the work's thread on the team instance: light media 0d39b332-69a6-8e75-8f4e-b1d82e6fa32e, dark media 3dec6720-11c3-861d-bdd6-7b179b1d1648, phone media af2e189f-8459-8fee-ba82-0c3835737095, Open filter media 80c84e78-08e3-8fa8-a051-bdcd633c6c2b.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system d9cf1a93"
         }
       }
     ]

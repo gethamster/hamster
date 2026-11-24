@@ -46,7 +46,7 @@ url = "https://<instance>.tryhamster.dev/mcp"
 ### Codex hooks
 
 Codex loads hooks from the developer's own `~/.codex/hooks.json`; the agent kit's
-install adds its two hooks there. A repository may also ship `.codex/hooks.json`, but
+install adds its three hooks there. A repository may also ship `.codex/hooks.json`, but
 Codex loads project hooks only from a trusted project, and Codex 0.163 did not load
 them at all in testing (its `/hooks` view listed only the user's own hooks). Codex asks
 the developer to trust new hooks once: at the next interactive session it shows "Hooks
@@ -122,6 +122,6 @@ works.
 
 ## Turning it off
 
-`HAMSTER_OSS_LOCAL_DEV=off` in the environment silences both hooks everywhere (the
+`HAMSTER_OSS_LOCAL_DEV=off` in the environment silences the hooks everywhere (the
 older `SUPABUILD_LOCAL_DEV=off` still works). `.hamster-oss/off` in a checkout silences
 them in that repository only.
