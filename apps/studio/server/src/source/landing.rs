@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 /// The most conflicting paths a landing names.
 const PATHS_MAX: usize = 50;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Landing {
     /// The tree the merge commit of the base and the head has. When the head contains the
     /// base, it is the head's own tree.

@@ -190,6 +190,7 @@ fn project_submission(row: &Value) -> Change {
         can_reject: matches!(state, "pending" | "held"),
         latest_change_id: None,
         held_reason: None,
+        merge: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -371,11 +372,27 @@ pub(super) async fn submission(
             .await?;
         let head_moved = current_head != change.head_sha;
         let base_moved = Some(&current_base) != change.base_sha.as_ref();
-        if raised(&change) && !head_moved && matches!(change.state.as_str(), "pending" | "held") {
+        // Whether the frozen head still merges with the base as it is now, and if not, which
+        // files conflict: the review says so whether or not the base moved.
+        let landing = match change.state.as_str() {
+            "pending" | "held" | "approved" => Some(
+                crate::source::landing::landing(&checkout, &current_base, &change.head_sha).await?,
+            ),
+            _ => None,
+        };
+        if let Some(landing) = &landing {
+            change.merge = Some(super::MergeCheck::read(
+                current_base.clone(),
+                landing.clone(),
+            ));
+        }
+        if let Some(landing) = landing
+            && raised(&change)
+            && !head_moved
+            && matches!(change.state.as_str(), "pending" | "held")
+        {
             // A member's branch behind its base merges with it when approved, so only a
-            // conflict holds it: read which, and record it.
-            let landing =
-                crate::source::landing::landing(&checkout, &current_base, &change.head_sha).await?;
+            // conflict holds it: record which.
             settle_raised(state, org, project, id, &mut change, landing).await?;
         } else if change.state == "pending" && (head_moved || base_moved) {
             stale(&mut change, head_moved)?;
@@ -646,6 +663,7 @@ fn project_thread_change(
         can_reject: true,
         latest_change_id: None,
         held_reason: None,
+        merge: None,
         checks: Vec::new(),
         files: None,
         diff: None,
