@@ -4,8 +4,9 @@
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Hamster instance first and to check for overlapping
 work, and, on a thread it has not joined yet, to join it first. `hooks.py post --client
-claude|codex` runs after each tool call and keeps the thread current while the session
-works: after a commit or push it asks for a short progress comment on the thread, and after
+claude|codex` runs after a shell command or an instance write (the clients' matcher), once
+the hook command's shell check found a commit, a push, a media file name or a thread write
+in the call, and keeps the thread current while the session works: after a commit or push it asks for a short progress comment on the thread, and after
 a screenshot or recording is saved it asks to share it as media, at most once per commit
 and once every `NUDGE_MINUTES`. It stays quiet once the session shares: it notices the
 session's own posts to the thread and records `joined:` (a join) and `last-shared:` (a
