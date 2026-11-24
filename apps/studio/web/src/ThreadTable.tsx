@@ -31,7 +31,7 @@ function SortHead({ label, sortKey, sort, onSort, className }: { label: string; 
 export function ThreadTable({ rows, sort, onSort, onOpen, showHead = true, label }: {
   rows: ThreadTableRow[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void; showHead?: boolean; label: string;
 }) {
-  return <Table surface="plain" className="table-fixed max-md:block" aria-label={label}>
+  return <div className="-mx-2"><Table surface="plain" className="table-fixed max-md:block" aria-label={label}>
     <TableHeader className={cn("max-md:hidden", !showHead && "sr-only")}>
       <TableRow>
         <SortHead label="Title" sortKey="title" sort={sort} onSort={onSort} />
@@ -63,5 +63,5 @@ export function ThreadTable({ rows, sort, onSort, onOpen, showHead = true, label
         </TableRow>;
       })}
     </TableBody>
-  </Table>;
+  </Table></div>;
 }

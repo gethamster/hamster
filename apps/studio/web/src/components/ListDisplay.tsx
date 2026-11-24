@@ -1,9 +1,9 @@
 import type { KeyboardEvent } from "react";
-import { Popover } from "@base-ui/react/popover";
 import { LayoutGrid, List, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { overlayPositioning } from "./overlay";
-import "./overlay.css";
 
 export type ListDisplayOption = { value: string; label: string; icon?: LucideIcon };
 type Option = ListDisplayOption;
@@ -16,11 +16,11 @@ function ChipGroup({ label, ariaLabel, value, onChange, options, size }: {
   label?: string; ariaLabel: string; value: string; onChange: (value: string) => void;
   options: Option[]; size: "view" | "option";
 }) {
-  return <div className="list-display-group">
-    {label && <div className="list-display-label">{label}</div>}
-    <div className={`list-display-chips list-display-chips-${size}`} role="group" aria-label={ariaLabel}>
+  return <div>
+    {label && <div className="mb-2 text-sm font-medium text-foreground">{label}</div>}
+    <div className={cn("list-display-chips flex gap-1", size === "view" ? "flex-nowrap" : "w-0 min-w-full flex-wrap")} role="group" aria-label={ariaLabel}>
       {options.map(({ value: option, label, icon: Icon }) =>
-        <Button key={option} type="button" size={size === "view" ? "sm" : "xs"} variant={option === value ? "secondary" : "outline"}
+        <Button key={option} type="button" size={size === "view" ? "sm" : "xs"} variant={option === value ? "secondary" : "outline"} className={cn("gap-1.5", size === "view" && "h-(--height-control-sm) px-3")}
           aria-pressed={option === value} onClick={() => onChange(option)}>
           {Icon && <Icon aria-hidden="true" />}{label}
         </Button>)}
@@ -43,17 +43,15 @@ export function ListDisplay({ group, onGroup, groups, view, onView, views = [], 
   label?: string; ariaLabel?: string;
   group?: string; onGroup?: (value: string) => void; groups?: Option[];
 }) {
-  return <Popover.Root>
-    <Popover.Trigger aria-label="Display" render={<Button variant="outline" size="sm" className="list-display-trigger" />}>
-      <SlidersHorizontal size={14} /><span className="list-display-trigger-label">Display</span>
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Positioner side="bottom" align="end" {...overlayPositioning} className="list-display-positioner">
-        <Popover.Popup className="overlay-surface list-display-popup" onKeyDown={moveFocus}>
-          {view && onView && views.length > 0 && <ChipGroup label="View" ariaLabel={viewLabel} value={view} onChange={onView} options={views} size="view" />}
-          {groups && onGroup && <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group ?? ""} onChange={onGroup} options={groups} size="option" />}
-        </Popover.Popup>
-      </Popover.Positioner>
-    </Popover.Portal>
-  </Popover.Root>;
+  // Below the toolbar's 42rem the trigger shows only its icon, as a square control.
+  return <Popover>
+    <PopoverTrigger aria-label="Display" render={<Button variant="outline" size="sm" className="@max-2xl/list-toolbar:w-(--height-control) @max-2xl/list-toolbar:px-0" />}>
+      <SlidersHorizontal size={14} /><span className="@max-2xl/list-toolbar:hidden">Display</span>
+    </PopoverTrigger>
+    <PopoverContent side="bottom" align="end" sideOffset={overlayPositioning.sideOffset}
+      className="w-max min-w-64 gap-4 p-3" onKeyDown={moveFocus}>
+      {view && onView && views.length > 0 && <ChipGroup label="View" ariaLabel={viewLabel} value={view} onChange={onView} options={views} size="view" />}
+      {groups && onGroup && <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group ?? ""} onChange={onGroup} options={groups} size="option" />}
+    </PopoverContent>
+  </Popover>;
 }

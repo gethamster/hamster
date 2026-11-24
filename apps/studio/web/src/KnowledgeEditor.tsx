@@ -61,7 +61,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
     finally { if (alive.current) setBusy(false); }
   }
 
-  return <form className="knowledge-editor" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); void create(); }}>
+  return <form className="knowledge-editor grid gap-4" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); void create(); }}>
     <DocumentToolbar onDocument={() => {}} onClose={onClose} trailing={[{ label: "Import document", icon: Upload, disabled: locked, onClick: () => file.current?.click() }]} />
     <input ref={file} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import knowledge document"
       onChange={event => { const selected = event.target.files?.[0]; if (selected) void importFile(selected); event.target.value = ""; }} />

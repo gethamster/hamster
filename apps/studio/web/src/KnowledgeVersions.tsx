@@ -14,6 +14,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { toast } from "./components/ui/sonner";
 import type { DocumentView, HistoryEntry } from "./knowledge-types";
 
+/** Small muted text for loading and empty states. */
+const meta = "text-xs text-muted-foreground";
 const STATUS: Record<string, string> = { proposed: "Proposal", accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", retired: "Retired" };
 
 /** "v3" when the history holds every version, so a number never changes meaning; otherwise none. */
@@ -62,8 +64,8 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
         <SheetTitle>Version history</SheetTitle>
         <SheetDescription>{history.length === 1 ? "1 version" : `${history.length} versions`}. Earlier versions are read only.</SheetDescription>
       </SheetHeader>
-      <div className="knowledge-versions-body">
-        <ol role="list" className="knowledge-versions-list" aria-label="Versions">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)] gap-4 overflow-hidden px-4 pb-4 max-sm:grid-cols-1 max-sm:overflow-y-auto">
+        <ol role="list" className="m-0 grid min-w-0 list-none content-start gap-1 overflow-y-auto p-0" aria-label="Versions">
           {history.map((item, index) => {
             const status = statusOf(view, item);
             return <li key={item.revision}>
@@ -77,8 +79,8 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
             </li>;
           })}
         </ol>
-        {entry && <section className="knowledge-version-view" aria-label="Selected version">
-          <div className="knowledge-version-toolbar">
+        {entry && <section className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto" aria-label="Selected version">
+          <div className="flex flex-wrap items-center gap-1">
             <Button variant="ghost" size="icon-sm" aria-label="Newer version" disabled={selected === 0} onClick={() => setSelected(selected - 1)}><ChevronUp size={16} /></Button>
             <Button variant="ghost" size="icon-sm" aria-label="Older version" disabled={selected >= history.length - 1} onClick={() => setSelected(selected + 1)}><ChevronDown size={16} /></Button>
             <Button variant={mode === "changes" ? "secondary" : "ghost"} size="sm" aria-pressed={mode === "changes"} onClick={() => setMode("changes")}>Changes</Button>
@@ -86,11 +88,11 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
             <Button variant="outline" size="sm" onClick={() => void copyLink()}><Link2 size={16} />Copy link to this version</Button>
           </div>
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
-            : !at.data ? <p className="knowledge-meta">Loading…</p>
+            : !at.data ? <p className={meta}>Loading…</p>
             : mode === "text" ? <MarkdownView content={body(at.data)} frontmatter={false} />
-            : !previous ? <p className="knowledge-meta">The first version. Nothing to compare.</p>
+            : !previous ? <p className={meta}>The first version. Nothing to compare.</p>
             : before.error ? <p role="alert">{userMessage(before.error, "The earlier version is unavailable. Try again.")}</p>
-            : !before.data ? <p className="knowledge-meta">Loading…</p>
+            : !before.data ? <p className={meta}>Loading…</p>
             : <VersionDiff before={body(before.data)} after={body(at.data)} />}
         </section>}
       </div>
@@ -100,8 +102,8 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
 
 export function VersionDiff({ before, after }: { before: string; after: string }) {
   const lines = lineDiff(before, after);
-  if (!lines.some(line => line.kind !== "same")) return <p className="knowledge-meta">The text did not change. Only the status changed.</p>;
-  return <pre className="knowledge-version-diff" aria-label="Changes from the previous version">{lines.map((line, index) =>
-    <div key={index} className={`diff-${line.kind}`}><span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+  if (!lines.some(line => line.kind !== "same")) return <p className={meta}>The text did not change. Only the status changed.</p>;
+  return <pre className="m-0 font-mono text-xs leading-normal whitespace-pre-wrap wrap-anywhere" aria-label="Changes from the previous version">{lines.map((line, index) =>
+    <div key={index} className={cn("flex gap-2 rounded-xs px-2", line.kind === "add" && "bg-success/15", line.kind === "del" && "bg-destructive/15 line-through decoration-destructive/50")}><span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
       {line.kind === "add" && <span className="sr-only">Added: </span>}{line.kind === "del" && <span className="sr-only">Removed: </span>}{line.text}</div>)}</pre>;
 }
