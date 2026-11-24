@@ -93,15 +93,18 @@ where
     // The first send and read have their own bounded retries, but nothing else bounds them:
     // hold them to the call's deadline too. A retry with the same key applies once.
     let mut first = if operation == "chief.start" {
-        tokio::time::timeout_at(deadline, perform(state, guard, grant, operation, arguments))
-            .await
-            .unwrap_or_else(|_| {
-                Err(AppError::Unavailable(
-                    "Supabuild could not confirm in time that Chief has the ask. \
+        tokio::time::timeout_at(
+            deadline,
+            Box::pin(perform(state, guard, grant, operation, arguments)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                "Supabuild could not confirm in time that Chief has the ask. \
                      Send it again with the same key: it applies once."
-                        .into(),
-                ))
-            })
+                    .into(),
+            ))
+        })
     } else {
         perform(state, guard, grant, operation, arguments).await
     };

@@ -351,7 +351,9 @@ impl SystemMcp {
                 }
             }
         };
-        let work = external_agents::call(
+        // Boxed: the held call's future is large, and keeping it inline beside the keep-alive
+        // overflows a worker thread's stack in debug builds.
+        let work = Box::pin(external_agents::call(
             &self.state,
             guard,
             &access.grant,
@@ -359,7 +361,7 @@ impl SystemMcp {
             &call.arguments,
             wait,
             &report,
-        );
+        ));
         Ok(
             external_agents::keep_alive(work, || report(Duration::ZERO, None))
                 .await
