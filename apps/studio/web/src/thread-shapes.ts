@@ -117,6 +117,10 @@ interface ThreadFields {
  * open execution questions for the viewer and its team work. */
 export interface ThreadSummary extends ThreadFields {
   teamWork: { attention: TeamWorkAttention; activity?: ThreadActivity };
+  /** Who started the thread (a person or an agent), and when it last changed. */
+  creatorId?: string | null;
+  creator?: string | null;
+  updatedAt?: string;
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
   discussions: DiscussionSummary[];

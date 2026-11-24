@@ -15,6 +15,8 @@ mod list_smoke;
 mod message_stored_smoke;
 mod projection;
 mod reviews;
+pub use titles::end_cut_titles_at_a_word;
+mod titles;
 #[cfg(test)]
 mod undelivered_message_smoke;
 mod visibility;
@@ -185,6 +187,34 @@ pub struct CreateThread {
     pub attachment_ids: Vec<Uuid>,
 }
 
+const TITLE_CHARS: usize = 85;
+
+/// A thread's title from its idea: the idea itself when it fits, else cut at a word and ended with `…`.
+fn idea_title(idea: &str) -> String {
+    let idea = idea.trim();
+    if idea.chars().count() <= TITLE_CHARS {
+        return idea.to_owned();
+    }
+    let cut: String = idea.chars().take(TITLE_CHARS).collect();
+    let words = cut.rsplit_once(char::is_whitespace).map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c)))
+}
+
+#[cfg(test)]
+mod idea_title_tests {
+    use super::idea_title;
+
+    #[test]
+    fn short_ideas_stay_whole_and_long_ones_end_at_a_word() {
+        assert_eq!(idea_title("  Fix login  "), "Fix login");
+        let long = "Redesign the version-history picker, and make the release record show who approved it and when";
+        let title = idea_title(long);
+        assert!(title.ends_with("and make the release record show who approved…"), "{title}");
+        assert!(title.chars().count() <= 86);
+        assert_eq!(idea_title(&"x".repeat(200)).chars().count(), 86);
+    }
+}
+
 /// Creates a thread record as `actor`, with `actor`'s own create permission. Threads start
 /// from Chief (its `create_thread` tool) and Studio's own flows; there is no HTTP route for it.
 /// The `studio threads create` operator command uses it to seed eval fixtures.
@@ -264,7 +294,7 @@ pub(crate) async fn create_thread_in_tx(
     sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
         .bind(id)
         .bind(title.map_or_else(
-            || input.idea.trim().chars().take(85).collect::<String>(),
+            || idea_title(&input.idea),
             str::to_owned,
         ))
         .bind(input.idea.trim())

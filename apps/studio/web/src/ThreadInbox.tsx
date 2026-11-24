@@ -17,12 +17,16 @@ type ThreadInboxProps = {
   onFilter: (filter: string[]) => void;
   group: string;
   onGroup: (group: string) => void;
+  /** The owner filter's choices: "Mine" first, then each other person or agent who owns a listed thread. */
+  ownerOptions?: { value: string; label: string }[];
+  owners?: string[];
+  onOwners?: (owners: string[]) => void;
   onAskChief: () => void;
   children: ReactNode;
 };
 
-/** The threads page: its header, search, Status filter and grouping around the rows it is given. */
-export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, onAskChief, children }: ThreadInboxProps) {
+/** The threads page: its header, search, Status and Owner filters and grouping around the rows it is given. */
+export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, ownerOptions = [], owners = [], onOwners = () => {}, onAskChief, children }: ThreadInboxProps) {
   return (
     <ListPanel
       className="thread-inbox"
@@ -32,6 +36,7 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
       filters={[
         { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: onFilter,
           options: THREAD_STATUS_FILTERS.map(value => ({ value, label: value })) },
+        ...(ownerOptions.length ? [{ ariaLabel: "Filter thread owner", singularLabel: "Owner", pluralLabel: "Owners", values: owners, onChange: onOwners, options: ownerOptions }] : []),
       ]}
       toolbarActions={<ListDisplay group={group} onGroup={onGroup} groups={THREAD_GROUPS.map(value => ({ value, label: value }))} />}
     >

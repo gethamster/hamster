@@ -368,6 +368,9 @@ async fn serve() -> anyhow::Result<()> {
     let reference_proposals = tokio::spawn(
         crate::knowledge_files::thread::place_reference_proposals(state.clone()),
     );
+    // Thread titles cut mid-word at 85 characters, from before titles ended at a word, are
+    // rewritten once; the task stops after one pass.
+    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(state.pool.clone()));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
@@ -431,6 +434,7 @@ async fn serve() -> anyhow::Result<()> {
     dependency_preparations.abort();
     vocabulary_watch.abort();
     continuation_links.abort();
+    cut_titles.abort();
     our_git_policies.abort();
     tier_roles.abort();
     if let Some(child) = our_git_child {
