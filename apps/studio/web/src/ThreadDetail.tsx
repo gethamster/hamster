@@ -84,6 +84,7 @@ import {
   mentionSegments,
 } from "./mentions.mjs";
 import { userMessage } from "./api-errors.mjs";
+import { readPanelOpen, writePanelOpen } from "./panel-preference.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -330,6 +331,22 @@ export function Detail({
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
+  // The side panel stays open or closed as this viewer last left it, across reloads and threads.
+  // Stacked panes cover the chat, so a phone never opens it by itself and never records it.
+  const panelViewer = apiSession()?.user.id;
+  const panelChanged = useRef(false);
+  useLayoutEffect(() => {
+    panelChanged.current = false;
+    if (stacked || conversation.object) return;
+    const open = readPanelOpen(browserStorage(), panelViewer);
+    if (open === true && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
+    if (open === false && view !== "conversation") setView("conversation");
+  }, [conversation.id]);
+  useEffect(() => {
+    // The first pass shows the panel as remembered; only what the viewer does next is recorded.
+    if (!panelChanged.current) { panelChanged.current = true; return; }
+    if (!stacked && !conversation.object) writePanelOpen(browserStorage(), panelViewer, view !== "conversation");
+  }, [view]);
   // Stacked panes show one at a time: the work page then covers the chat, its header included.
   const pageCoversChat = stacked && view !== "conversation";
   const panelRecordId = view === "artifacts" && !artifactBrowsing
@@ -836,7 +853,7 @@ export function Detail({
           minHeight={240}
           hidden={view === "conversation"}
         >
-          <div className="docked-page-heading">
+          <div className="docked-page-heading border-b pb-1.5">
             <PanelActions
               items={[
                 {
@@ -973,6 +990,9 @@ export function Detail({
     </article>
   );
 }
+
+/** The browser's local storage, or nothing where the browser refuses it. */
+const browserStorage = () => { try { return window.localStorage; } catch { return undefined; } };
 
 /** What the empty artifacts list's Start delivery puts in the composer. */
 const START_DELIVERY = "Start delivery for this idea.";
