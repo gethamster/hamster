@@ -523,24 +523,39 @@ async fn execution(
         &state, &tenant_id, &backend, &headers, true,
     )
     .await?;
-    let ids = selected_ids(&state.pool, scope.project).await?;
+    let answer = execution_connections(&state, scope.project).await;
+    // Releases sees only the status, and a 503 here stops every dependency preparation of
+    // the project, so the reason is logged where an operator reads it.
+    if let Err(error) = &answer {
+        tracing::warn!(
+            tenant = %tenant_id,
+            backend = %backend,
+            project = %scope.project,
+            %error,
+            "Build execution connections could not be read"
+        );
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(answer?)))
+}
+async fn execution_connections(state: &AppState, project: Uuid) -> AppResult<Value> {
+    let ids = selected_ids(&state.pool, project).await?;
     if ids.is_empty() {
-        return Ok(([(header::CACHE_CONTROL, "no-store")], Json(Value::Null)));
+        return Ok(Value::Null);
     }
     let mut connections = Vec::new();
     for id in ids {
         let row = sqlx::query("SELECT p.* FROM provider_connections p JOIN build_connection_projects a ON a.connection_id=p.id WHERE p.id=$1 AND a.project_id=$2 AND p.tenant_id=$3 AND p.library_id='dagger' AND p.scope='instance' AND p.state='active'")
-            .bind(id).bind(scope.project).bind(tenant()?).fetch_optional(&state.pool).await?;
+            .bind(id).bind(project).bind(tenant()?).fetch_optional(&state.pool).await?;
         let Some(row) = row else {
             continue;
         };
-        if let Some(candidate) = execution_candidate(&state, &row).await? {
+        if let Some(candidate) = execution_candidate(state, &row).await? {
             connections.push(candidate);
         }
     }
     let mut response = connections.first().cloned().unwrap_or_else(|| json!({}));
     response["connections"] = json!(connections);
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)))
+    Ok(response)
 }
 async fn execution_candidate(
     state: &AppState,

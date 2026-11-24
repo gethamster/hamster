@@ -11,10 +11,14 @@ const ICONS = { change: GitPullRequest, document: FileText, message: Reply };
  * What a message is about, as a small outlined pill between its label and its bubble, on the bubble's side:
  * one truncated line that links to the change or proposal, or goes to the message a reply answers.
  */
-export function AboutPill({ about }: { about: MessageAbout }) {
+export function AboutPill({ about, onOpenArtifact }: { about: MessageAbout; onOpenArtifact?: (id: string) => void }) {
   const Icon = ICONS[about.kind];
   const pill = "message-about max-w-full text-muted-foreground sm:max-w-sm";
   const label = <><Icon aria-hidden="true" /><span className="min-w-0 truncate">{about.text}</span></>;
+  // A document on this thread opens in its side panel; one elsewhere opens by its link.
+  if (about.artifactId && onOpenArtifact) {
+    return <Badge variant="outline" className={pill} title={about.text} render={<button type="button" onClick={() => onOpenArtifact(about.artifactId!)} />}>{label}</Badge>;
+  }
   if (about.href) {
     return <Badge variant="outline" className={pill} title={about.text} render={<a href={about.href} />}>{label}</Badge>;
   }

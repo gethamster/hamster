@@ -238,9 +238,19 @@ test('a comment on a change or a proposal, and a reply, are bubbles with what th
   const bubbles = exchangeMessages(thread);
   assert.deepEqual(bubbles.map(bubble => [bubble.author, bubble.outgoing, bubble.about ?? null]), [
     ['Edwin', false, null],
-    ['Max', true, { kind: 'message', text: 'Edwin: Why twice?', href: null, targetId: 'entry:q' }],
-    ['Edwin', false, { kind: 'change', text: 'Amend a knowledge document', href: '#releases?project=p&change=submission%3Ax', targetId: null }],
-    ['Max', true, { kind: 'document', text: 'Retry three times', href: '#knowledge&project=p&doc=doc-1', targetId: null }],
+    ['Max', true, { kind: 'message', text: 'Edwin: Why twice?', href: null, targetId: 'entry:q', artifactId: null }],
+    ['Edwin', false, { kind: 'change', text: 'Amend a knowledge document', href: '#releases?project=p&change=submission%3Ax', targetId: null, artifactId: null }],
+    ['Max', true, { kind: 'document', text: 'Retry three times', href: '#knowledge&project=p&doc=doc-1', targetId: null, artifactId: null }],
   ]);
   assert.equal(timelineEvents({ ...thread, members, records: { artifacts: [] }, teamWork: null }).length, 0, 'no comment is a line');
+});
+
+// Max, 25 November 2026: a proposal on the thread opens in the thread's side panel, not on another page.
+test('a comment about a document on the thread carries its artifact, so its pill opens it in the side panel', () => {
+  const comment = { entryId: 'd', kind: 'comment', at: '2026-11-24T09:11:00Z', body: 'Looks right.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'doc-1', title: 'Retry three times' }, data: {} };
+  const on = { projectId: 'p', viewerId: 'max', records: { artifacts: [{ id: 'artifact-1', documentId: 'doc-1', fileId: 'file-1' }] }, conversation: [comment] };
+  assert.equal(exchangeMessages(on)[0].about.artifactId, 'artifact-1');
+  const elsewhere = { ...on, records: { artifacts: [] } };
+  assert.equal(exchangeMessages(elsewhere)[0].about.artifactId, null);
+  assert.equal(exchangeMessages(elsewhere)[0].about.href, '#knowledge&project=p&doc=doc-1');
 });
