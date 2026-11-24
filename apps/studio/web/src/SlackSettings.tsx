@@ -19,6 +19,8 @@ type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
 const MAX_COOLDOWN_MINUTES = 1440;
+/** How often the page checks whether Slack verified the Request URL, while it waits for that. */
+const VERIFY_POLL_MS = 5000;
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
 async function copy(text: string, what: string) {
@@ -57,6 +59,14 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     return () => { mounted.current = false; controller.abort(); document.removeEventListener('visibilitychange', refresh); };
   }, [load]);
 
+  // Verify happens on Slack's page, maybe in another window: the step clears here without a reload.
+  const waitingForVerify = !!settings?.install && !settings.install.verifiedAt;
+  useEffect(() => {
+    if (!waitingForVerify) return;
+    const timer = window.setInterval(() => { void load(); }, VERIFY_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waitingForVerify, load]);
+
   async function act(operation: () => Promise<void>, toastId?: string) {
     setBusy(true); setError('');
     try { await runAction(operation, { toastId, onFormError: setError }); }
@@ -70,6 +80,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
+  const appName = (settings.setup.manifest as { display_information?: { name?: string } } | null)?.display_information?.name || 'the app';
   const unavailable = !settings.available && <p role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet.</p>;
 
   const start = (event: FormEvent<HTMLFormElement>) => {
@@ -154,20 +165,20 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <li className="grid gap-2"><b>3. Paste them here.</b>{credentials}</li>
   </ol>;
 
-  const tokenSteps = <>Open <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>. Below your apps, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and does not keep it.</>;
+  const tokenSteps = <>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, scroll to <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>, then <b>Copy</b> under <b>Access Token</b> (not Refresh Token). Studio uses it once and does not keep it.</>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = <div className="grid gap-4">
     {unavailable}
     <div className="grid gap-2">
-      <b>1. Copy a token from Slack.</b>
+      <b>1. Paste a token from Slack.</b>
       <span className="text-sm text-muted-foreground">{tokenSteps}</span>
     </div>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
       {tokenField}
       {projects.length > 1 && <Field label="Project asks run in"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
-      <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Slack asks you to allow it, then sends you back here.</span></div>
+      <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Studio makes the app, then Slack opens. Choose <b>Allow</b>.</span></div>
       <SettingsActions>
         <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Making the app…' : 'Continue to Slack'}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(null)}>Cancel</Button>
@@ -177,14 +188,14 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   </div>;
 
   const pendingRow = pending && <DetailRow icon={<MessageSquare size={16} />} title="Waiting for you in Slack"
-    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Allow the app in Slack to finish connecting.'}
+    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack to finish connecting. Closed it? Choose Continue in Slack.'}
     actions={<>
       <Button size="sm" disabled={busy} onClick={resume}>Continue in Slack</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { const saved = await cancelChatApp<{ manifest: unknown }>(orgId, 'slack'); if (mounted.current) setSettings(saved); }, 'slack:cancel')}>Cancel</Button>
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Studio makes your organization's own Slack app."
+    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Paste a token from Slack, then allow the app. Studio makes your organization's own Slack app."
       actions={!mode && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{unavailable}{manual}</div> : null} />}
   </DividedList>);
@@ -209,14 +220,17 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   return section(<div className="grid gap-3">
     <DividedList card>
       <DetailRow icon={<MessageSquare size={16} />} title={install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim()}
-        meta={install.verifiedAt ? `Connected · ${linked}` : 'One more step in Slack'}
+        meta={install.verifiedAt ? `Connected · ${linked}` : <span className="text-warning">Needs one step: verify in Slack</span>}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
         {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
         {!install.verifiedAt && !mode && <div role="status" className="grid gap-2 text-sm">
           {install.verifyUrl
-            ? <><span>In your Slack app, choose <b>Verify</b> next to the Request URL. Then messages start to arrive.</span><div>{external(install.verifyUrl, 'Open in Slack', 'default')}</div></>
-            : <><span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it, then messages start to arrive.</span>{requestUrl}</>}
+            ? <><span>Slack allowed the app. Slack must check its Request URL once before messages arrive: choose <b>Verify</b> next to it. This page updates when it passes.</span><div>{external(install.verifyUrl, 'Verify in Slack', 'default')}</div></>
+            : <><span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}</>}
+        </div>}
+        {install.verifiedAt && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
+          <b>Next:</b> in Slack, send {appName} a direct message, or invite it to a channel with <code className="text-xs">/invite @{appName}</code> and mention it. The first time, each person links their Studio account from the reply.
         </div>}
       </DetailRow>
       {pendingRow}
