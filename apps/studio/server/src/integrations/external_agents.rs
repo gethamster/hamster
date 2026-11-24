@@ -352,6 +352,7 @@ async fn execute_observed(
         | "knowledge.create"
         | "knowledge.attach"
         | "knowledge.revise"
+        | "knowledge.amend"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"
