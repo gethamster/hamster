@@ -1061,3 +1061,25 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
     })
     .await
 }
+
+#[test]
+fn with_buttons_the_text_drops_the_numbered_list_and_says_how_else_to_answer() {
+    let mut detail = items(
+        &json!({"name": "decision.requested", "data": {"change": "requested",
+        "documentId": Uuid::nil(), "revision": "r", "summary": "Ana proposes: one queue.",
+        "studioUrl": "https://s/#doc", "decideWith": {}}}),
+    )
+    .remove(0)
+    .detail;
+    detail["buttons"] = json!(true);
+    assert_eq!(
+        text(&detail, None),
+        "Ana proposes: one queue.\nOr reply in this thread with accept or reject and a reason. [Open in Supabuild](https://s/#doc)"
+    );
+    // Without buttons (an old app, or the notification text) the options stay numbered.
+    detail["buttons"] = json!(false);
+    assert!(text(&detail, None).contains("\n1. Accept\n2. Reject\n"));
+    let blocks =
+        super::super::slack::prompt_blocks("x", Uuid::nil(), detail["options"].as_array().unwrap());
+    assert_eq!(blocks[1]["elements"][0]["text"]["text"], "Accept");
+}

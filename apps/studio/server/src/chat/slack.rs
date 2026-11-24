@@ -536,10 +536,9 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
     {
         return Vec::new();
     }
-    let labelled = |n: usize, option: &Value| {
-        let label = option["label"].as_str().unwrap_or_default();
-        cut(&format!("{}. {label}", n + 1), LABEL_MAX)
-    };
+    // The text above names no numbers when buttons show, so neither do the buttons.
+    let labelled =
+        |_: usize, option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
     let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
         options
             .iter()

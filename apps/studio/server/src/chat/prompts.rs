@@ -436,6 +436,22 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
             in_supabuild("Answer it", detail["link"].as_str().unwrap_or_default())
         );
     }
+    // "Reply in this thread" means the chat thread, so it stays plain; only Supabuild links.
+    let link = detail["link"].as_str().unwrap_or_default();
+    // Buttons show the options, so the text says only how else to answer.
+    if detail["buttons"] == true && !options.is_empty() {
+        let reply = match (detail["decide"] == true, detail["freeform"] == true) {
+            (true, _) => "Or reply in this thread with accept or reject and a reason.",
+            (false, true) => "Or reply in this thread with your own answer.",
+            (false, false) => "",
+        };
+        let open = if link.is_empty() {
+            String::new()
+        } else {
+            format!("[Open in Supabuild]({link})")
+        };
+        return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
+    }
     for (n, option) in options.iter().enumerate() {
         text.push_str(&format!(
             "\n{}. {}",
@@ -443,8 +459,6 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
             option["label"].as_str().unwrap_or_default()
         ));
     }
-    // "Reply in this thread" means the chat thread, so it stays plain; only Supabuild links.
-    let link = detail["link"].as_str().unwrap_or_default();
     let reply = match (options.is_empty(), detail["freeform"] == true) {
         _ if detail["decide"] == true => {
             "Reply in this thread with accept or reject and your reason"
@@ -537,19 +551,17 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         return Ok(());
     };
     let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let (text, buttons) = if prompt.kind == "relink" {
+    let (text, section, buttons) = if prompt.kind == "relink" {
         // A lapsed link: one "link again" message with a new offer.
         let Some(url) = super::link::offer(state, install.id, &prompt.user).await? else {
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
-        (
-            format!(
-                "Your link between {} and Supabuild ended, so I stopped sending you questions here. Open this link while signed in to Supabuild to link again. It works once, for 15 minutes: {url}",
-                install.provider.label()
-            ),
-            Vec::new(),
-        )
+        let text = format!(
+            "Your link between {} and Supabuild ended, so I stopped sending you questions here. Open this link while signed in to Supabuild to link again. It works once, for 15 minutes: {url}",
+            install.provider.label()
+        );
+        (text.clone(), text, Vec::new())
     } else {
         // The setting or the opt-out may have changed since the sweep recorded the prompt.
         let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
@@ -557,10 +569,8 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             return Ok(());
         };
         if prompt.kind == "overflow" {
-            (
-                in_supabuild("More items wait for you. Open them", &origin),
-                Vec::new(),
-            )
+            let text = in_supabuild("More items wait for you. Open them", &origin);
+            (text.clone(), text, Vec::new())
         } else {
             let body = if prompt.kind == "message" {
                 match message_body(state, connection, prompt.target).await? {
@@ -583,12 +593,18 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             } else {
                 Vec::new()
             };
-            (text(&prompt.detail, body.as_deref()), buttons)
+            let mut shown = prompt.detail.clone();
+            shown["buttons"] = json!(!buttons.is_empty());
+            (
+                text(&prompt.detail, body.as_deref()),
+                text(&shown, body.as_deref()),
+                buttons,
+            )
         }
     };
     let (conversation, ts) = install
         .provider
-        .post_prompt(&install, &prompt.user, &text, prompt.id, &buttons)
+        .post_prompt(&install, &prompt.user, &text, &section, prompt.id, &buttons)
         .await?;
     sqlx::query(
         "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,updated_at=now() WHERE id=$1",

@@ -324,19 +324,21 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts `text` to `user` in their direct conversation with the app, with a button
-    /// for each of `options` when given. Returns the conversation and the message's id there.
+    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
+    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         text: &str,
+        section: &str,
         prompt: Uuid,
         options: &[Value],
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(text, prompt, options);
+                let blocks = slack::prompt_blocks(section, prompt, options);
                 slack::api::post_blocks(&install.token, user, None, text, blocks).await
             }
         }
