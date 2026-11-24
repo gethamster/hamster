@@ -625,3 +625,235 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
     })
     .await
 }
+
+// --- Studio-started asks ---
+
+/// A Chief conversation the member created, as its `creation_operation` names it.
+async fn conversation(pool: &sqlx::PgPool, of: &Grant, operation: &str) -> anyhow::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+        .bind(id).bind(of.org_id).bind(of.project_id).bind(of.actor_id).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+        .bind(id).bind(of.org_id).bind(of.project_id).bind(of.actor_id).bind(format!("{operation}{id}")).execute(pool).await?;
+    Ok(id)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_only_a_chat_subscription_hears_the_members_own_studio_asks() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_prompt_scope", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let mcp = conversation(&pool, &bob, "mcp-invocation-").await?;
+        let studio = conversation(&pool, &bob, "chief-").await?;
+        conversation(&pool, &bob, "team:").await?;
+        let since = chrono::Utc::now() - chrono::Duration::hours(1);
+        let heard = |own: bool| {
+            let (pool, bob) = (pool.clone(), bob.clone());
+            async move {
+                let mut ids: Vec<Uuid> = crate::system_mcp::events::store::changed_invocations(
+                    &pool,
+                    &bob,
+                    &[bob.project_id],
+                    None,
+                    since,
+                    own,
+                )
+                .await?
+                .into_iter()
+                .map(|(_, id, _)| id)
+                .collect();
+                ids.sort();
+                anyhow::Ok(ids)
+            }
+        };
+        let mut both = vec![mcp, studio];
+        both.sort();
+        assert_eq!(
+            heard(false).await?,
+            [mcp],
+            "an MCP client hears only its own invocations"
+        );
+        assert_eq!(
+            heard(true).await?,
+            both,
+            "chat also hears Studio asks, never delegation rows"
+        );
+        Ok(())
+    })
+    .await
+}
+
+fn input_required(ask: Uuid, change: &str) -> String {
+    let mut data = json!({"change": change, "invocationId": ask});
+    if change == "input_required" {
+        data["answerWith"] = json!({"tool": "update"});
+        data["inputRequests"] = json!({"a": {"prompt": "Which repo?"}});
+    }
+    json!({"name": "discovery.updated", "data": data}).to_string()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_hold", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = Subscription {
+            id: "sub_1".into(),
+            grant_id: bob.id,
+            event: "discovery.updated".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+        };
+        let studio = conversation(&pool, &bob, "chief-").await?;
+        let client = conversation(&pool, &bob, "mcp-invocation-").await?;
+        // An MCP client's ask posts at once; a Studio ask waits out the hold.
+        record(
+            &state,
+            &subscription,
+            &input_required(client, "input_required"),
+        )
+        .await?;
+        assert!(
+            post_next(&state).await?,
+            "the MCP client's prompt is due now"
+        );
+        record(
+            &state,
+            &subscription,
+            &input_required(studio, "input_required"),
+        )
+        .await?;
+        assert!(!post_next(&state).await?, "a Studio ask is held");
+        sqlx::query(
+            "UPDATE chat_prompts SET created_at=now()-interval '3 minutes' WHERE target_id=$1",
+        )
+        .bind(studio)
+        .execute(&pool)
+        .await?;
+        assert!(post_next(&state).await?, "after the hold it is due");
+        // The DM carries the question and the link only: no options, nothing to answer in chat.
+        let row = sqlx::query(&format!(
+            "SELECT {PROMPT} FROM chat_prompts WHERE target_id=$1"
+        ))
+        .bind(studio)
+        .fetch_one(&pool)
+        .await?;
+        let held = prompt(&row);
+        assert_eq!(held.detail["notify"], true);
+        let origin = state.config.origin().trim_end_matches('/').to_owned();
+        assert!(!origin.is_empty() && held.detail["link"] == format!("{origin}/#system").as_str());
+        assert_eq!(
+            text(&held.detail, None),
+            format!(
+                "Chief needs your input:\nWhich repo?\nAnswer it in [Supabuild]({origin}/#system)."
+            )
+        );
+        // A reply or click on it gets a short note, and the prompt stays as it is.
+        let grant = events::member(&state, "Bob").await?;
+        let note = answer(
+            &state,
+            &grant,
+            &held,
+            Given::Text("Repo A".into()),
+            "chat:e1",
+        )
+        .await?;
+        assert_eq!(
+            note,
+            format!("This one is answered in [Supabuild]({origin}/#system).")
+        );
+        assert_eq!(
+            prompt(
+                &sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1"))
+                    .bind(held.id)
+                    .fetch_one(&pool)
+                    .await?
+            )
+            .state,
+            "open"
+        );
+        // An MCP client's prompt keeps its options and no marker.
+        let client_row = sqlx::query(&format!(
+            "SELECT {PROMPT} FROM chat_prompts WHERE target_id=$1"
+        ))
+        .bind(client)
+        .fetch_one(&pool)
+        .await?;
+        assert!(prompt(&client_row).detail["notify"].is_null());
+        // Answered inside the hold: the settling event closes the prompt, so it never posts.
+        let quick = conversation(&pool, &bob, "chief-").await?;
+        record(
+            &state,
+            &subscription,
+            &input_required(quick, "input_required"),
+        )
+        .await?;
+        record(&state, &subscription, &input_required(quick, "completed")).await?;
+        sqlx::query(
+            "UPDATE chat_prompts SET created_at=now()-interval '3 minutes' WHERE target_id=$1",
+        )
+        .bind(quick)
+        .execute(&pool)
+        .await?;
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chat_prompts WHERE target_id=$1 AND state='open'",
+        )
+        .bind(quick)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(open, 0);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_sweep_reads_only_the_members_own_studio_asks_and_mcp_scope_is_unchanged()
+-> anyhow::Result<()> {
+    use crate::integrations::external_agents::{execute, studio_ask};
+    studio_db::test_util::isolated("chat_prompt_read", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let other = events::member(&state, "Other").await?;
+        let studio = conversation(&pool, &bob, "chief-").await?;
+        let team = conversation(&pool, &bob, "team:").await?;
+        let mcp = conversation(&pool, &bob, "mcp-invocation-").await?;
+        let gate = |id| studio_ask(&state, &bob, id);
+        // The MCP read of a Studio ask is refused, as before.
+        assert!(matches!(
+            execute(&state, &bob, "chief.get", &json!({"invocationId": studio})).await,
+            Err(crate::error::AppError::NotFound)
+        ));
+        // The chat bridge's read passes the gate for the member's own Studio ask only.
+        assert!(!matches!(
+            gate(studio).await,
+            Err(crate::error::AppError::NotFound)
+        ));
+        assert!(matches!(
+            gate(team).await,
+            Err(crate::error::AppError::NotFound)
+        ));
+        assert!(matches!(
+            gate(mcp).await,
+            Err(crate::error::AppError::NotFound)
+        ));
+        assert!(matches!(
+            studio_ask(&state, &other, studio).await,
+            Err(crate::error::AppError::NotFound)
+        ));
+        Ok(())
+    })
+    .await
+}

@@ -431,6 +431,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
+        false,
     )
     .await?;
     assert!(
@@ -603,6 +604,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
+        false,
     )
     .await?;
     assert!(

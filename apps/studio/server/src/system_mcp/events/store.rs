@@ -486,7 +486,10 @@ pub async fn changed_invocations(
     projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
+    own: bool,
 ) -> AppResult<Vec<Changed>> {
+    // `own` also admits the member's own asks started anywhere, such as Studio's chat, but
+    // never a delivery's `team:` conversation. Only the chat bridge asks for it.
     // An ask changes when an event is copied, a message is delivered or its session ends,
     // and once more when its silence reaches `LOST_AFTER` and `read discovery/<invocationId>`
     // reports it lost, measured as that read measures it. The newest event and session are
@@ -497,8 +500,8 @@ pub async fn changed_invocations(
         CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
             (SELECT s.ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended) f \
         CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,(SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
-        WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND c.creation_operation LIKE 'mcp-invocation-%') OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
+        WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND (c.creation_operation LIKE 'mcp-invocation-%' OR ($8 AND c.creation_operation NOT LIKE 'team:%'))) OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
+        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost).bind(own)
         .fetch_all(pool).await?)
 }
 

@@ -120,6 +120,22 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
+/// The member's own ask started in Studio's chat, read for the chat bridge's events only: not
+/// an MCP invocation, so `chief.get` still refuses it to MCP clients. Isolated and delivery
+/// (`team:`) conversations are never read this way.
+pub(crate) async fn studio_ask(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {
+    let mine: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'mcp-invocation-%' AND creation_operation NOT LIKE 'team:%')")
+        .bind(id)
+        .bind(grant.actor_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !mine {
+        return Err(AppError::NotFound);
+    }
+    scoped(state, grant, id).await?;
+    invocation(state, grant, id, None).await
+}
+
 /// Each response as (request ID, answer, idempotent operation ID).
 /// `scope` keys a teammate's operations by the ask too: request IDs are unique only within one
 /// ask. The asker's own operations keep their existing keys.

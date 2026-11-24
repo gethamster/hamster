@@ -447,7 +447,15 @@ pub(super) async fn observe<K: Observed>(
     let mut complete = true;
     let (changed, through): (Vec<Changed>, _) = match offer.name {
         DISCOVERY_UPDATED => paged(
-            store::changed_invocations(&pool, &scopes.home, &projects, only, since).await?,
+            store::changed_invocations(
+                &pool,
+                &scopes.home,
+                &projects,
+                only,
+                since,
+                subscription.origin == super::chat::ORIGIN,
+            )
+            .await?,
             now,
         ),
         THREAD_UPDATED => paged(
@@ -540,7 +548,18 @@ pub(super) async fn observe<K: Observed>(
                 if offer.name == DISCOVERY_UPDATED {
                     args["questionOutcomes"] = json!(true);
                 }
-                match external_agents::execute(state, grant, offer.operation, &args).await {
+                let read = external_agents::execute(state, grant, offer.operation, &args).await;
+                // The chat bridge also hears the member's own Studio-started asks.
+                let read = match read {
+                    Err(AppError::NotFound)
+                        if offer.name == DISCOVERY_UPDATED
+                            && subscription.origin == super::chat::ORIGIN =>
+                    {
+                        external_agents::studio_ask(state, grant, resource).await
+                    }
+                    read => read,
+                };
+                match read {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
                     // A starting workspace is retried next sweep; it is not a platform error.
