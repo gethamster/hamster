@@ -736,6 +736,16 @@ pub fn summary(entry: &Value) -> String {
             };
             format!("{by} {verb} {}{with}", names(&entry["to"]))
         }
+        "comment" if entry["about"].is_null() => {
+            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
+            match (entry["body"].is_string(), shown) {
+                (_, 0) => format!("{by} commented on the thread"),
+                (false, 1) => format!("{by} added an image to the thread"),
+                (false, n) => format!("{by} added {n} images to the thread"),
+                (true, 1) => format!("{by} commented on the thread with an image"),
+                (true, n) => format!("{by} commented on the thread with {n} images"),
+            }
+        }
         "comment" => format!("{by} commented on {what}{title}"),
         "revision" => {
             let from = data["from"].as_i64().unwrap_or(1);
@@ -834,8 +844,14 @@ mod tests {
         let changed = super::what_changed(old, new);
         assert_eq!(changed["linesAdded"], 2);
         assert_eq!(changed["linesRemoved"], 2);
-        assert_eq!(changed["sections"], serde_json::json!(["title", "Decision"]));
-        assert_eq!(changed["changed"], "2 lines added, 2 removed; changed: title, Decision");
+        assert_eq!(
+            changed["sections"],
+            serde_json::json!(["title", "Decision"])
+        );
+        assert_eq!(
+            changed["changed"],
+            "2 lines added, 2 removed; changed: title, Decision"
+        );
     }
 
     #[test]

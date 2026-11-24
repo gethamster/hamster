@@ -389,7 +389,8 @@ fn committed_message_error(error: AppError, message_committed: bool) -> AppError
 
 fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
-        "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
+        "message" | "forward_message" | "add_link" | "remove_link" | "answer_question"
+        | "comment" => "comment",
         // Joining adds no authority: it lists the reader and records their local session.
         "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
         "metadata" | "create_artifact" | "create_discussion" | "assign_question"
@@ -634,6 +635,9 @@ async fn mutate(
             }
         }
         "join" => super::join::join_in_tx(tx, org, actor, id, &c.operation_id, p).await?,
+        // A person's comment on the thread: words and media for the people on it. It starts
+        // and steers no agent work; followers hear of it through `thread.activity`.
+        "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,
         "add_participant" => {
             let target = payload_id(p, "userId")?;
             let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)").bind(org).bind(target).fetch_one(&mut **tx).await?;
@@ -839,6 +843,63 @@ pub(super) async fn artifact(
     state.authz.check_in_tx(tx, actor, org, id, action).await?;
     Ok(id)
 }
+/// The operation key a thread comment is recorded under, so a caller can read it back.
+pub(crate) fn comment_operation(actor: Uuid, operation: &str) -> String {
+    format!("thread-comment:{actor}:{operation}")
+}
+
+/// Stores a comment as an attributed entry of the thread's conversation, with its images and
+/// videos put on the thread; the author follows the thread.
+async fn comment(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    operation: &str,
+    p: &Value,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Reason};
+    let text = p["text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let media = crate::media::payload_ids(p)?;
+    if text.is_none() && media.is_empty() {
+        return Err(AppError::Invalid(
+            "Write a comment, or add an image or video.".into(),
+        ));
+    }
+    if text.is_some_and(|text| text.chars().count() > conversation::BODY_MAX) {
+        return Err(AppError::Invalid(format!(
+            "Keep a comment to {} characters.",
+            conversation::BODY_MAX
+        )));
+    }
+    crate::media::attach_to_message(state, tx, actor, thread, &media).await?;
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "comment",
+            subject: None,
+            addressed: Vec::new(),
+            body: text,
+            data: json!({"mediaIds": media}),
+            operation: comment_operation(actor, operation),
+        },
+    )
+    .await?;
+    conversation::subscribe(tx, org, thread, &[actor], Reason::Commented).await
+}
+
 /// Records that `actor` added or removed `target` on the thread, addressed to `target`.
 #[allow(clippy::too_many_arguments)]
 async fn participant_entry(

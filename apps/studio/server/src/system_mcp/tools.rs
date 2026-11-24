@@ -490,6 +490,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.comment",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()}}),
+                &["threadId", "operationId", "body"],
+            ),
+        ),
+        (
             "threads.entry",
             object(json!({"threadId":uuid(),"entryId":uuid()}), &["entryId"]),
         ),
@@ -1883,7 +1890,9 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         // Members' names and words on a thread's conversation.
         "threads.conversation" => &["conversation"],
-        "threads.entry" => &["by", "to", "about", "body", "data", "summary"],
+        "threads.entry" | "threads.comment" => {
+            &["by", "to", "about", "body", "data", "summary", "media"]
+        }
         "threads.participants.remove" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" => &["reviewers"],

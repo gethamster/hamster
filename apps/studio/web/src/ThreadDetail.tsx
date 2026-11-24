@@ -407,8 +407,38 @@ export function Detail({
       field?.setSelectionRange(field.value.length, field.value.length);
     });
   }
+  /**
+   * The thread's own composer is a comment box: a person's words and images for the people on the thread,
+   * which reach its followers. It starts and steers no agent work; a running delivery is steered over MCP.
+   */
+  const commenting = ownConversation;
+  /** What a comment shows: images and short videos, as thread media. */
+  const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
+  const [commentSending, setCommentSending] = useState(false);
+  function sendComment() {
+    const text = draft.trim();
+    const uploaded = files.uploaded;
+    if (uploaded.some(file => !file.media)) {
+      setComposerError({ message: "A comment shows images and short videos. Remove the other files." });
+      return;
+    }
+    if ((!text && !uploaded.length) || commentSending) return;
+    setCommentSending(true);
+    command("comment", { text, mediaIds: uploaded.map(file => file.id) })
+      .then(() => {
+        flushSync(() => { setDraft(""); files.clear(); setComposerError(null); });
+        const scroller = scrollRef.current;
+        if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      })
+      .catch(error => {
+        failed(error, text);
+        if (!isSessionExpired(error)) setComposerError({ message: userMessage(error) });
+      })
+      .finally(() => setCommentSending(false));
+  }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
+    if (commenting) return sendComment();
     const text = draft;
     if (agentTakes && files.uploaded.length) {
       // Files stay in the field, where they can be removed, instead of being stored and refused.
@@ -480,8 +510,9 @@ export function Detail({
     onOpenArtifact={id => onOpenRecord("artifact", id)}
     onOpenGuidance={id => { setArtifactBrowsing(false); setRecordId(id); setView("artifacts"); }}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
-    onStartDelivery={thread.permissions?.comment === false ? undefined : startDelivery}
-    adding={{ orgId: thread.orgId, onAdd: invite, onRemove: removeParticipant, initiallyOpen: adding?.initiallyOpen ?? false }} />;
+    // The composer posts comments now, so it no longer carries a request to Chief to start delivery.
+    onStartDelivery={undefined}
+    adding={{ orgId: thread.orgId, onAdd: invite, onRemove: thread.permissions?.manage_access ? removeParticipant : undefined, initiallyOpen: adding?.initiallyOpen ?? false }} />;
   const pageTitle =
     view === "prototype"
         ? "Prototype"
@@ -667,11 +698,13 @@ export function Detail({
             {!(ownConversation && workEnded) && <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />}
             <ChatComposer
               liftToasts
-              onFiles={agentTakes ? undefined : files.attach}
+              onFiles={commenting || !agentTakes ? files.attach : undefined}
+              accept={commenting ? COMMENT_MEDIA : undefined}
+              uploadLabel={commenting ? "Add images or video" : undefined}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
-              submitDisabled={files.busy || !!outbox.reserved}
-              submitLabel={outbox.sending ? "Sending…" : undefined}
+              submitDisabled={files.busy || !!outbox.reserved || commentSending}
+              submitLabel={commentSending ? "Posting…" : commenting ? "Post comment" : outbox.sending ? "Sending…" : undefined}
               stopAction={stopSurface === "composer" ? {
                 disabled: workActions.stopping,
                 confirming: workActions.confirmingStop,
@@ -692,8 +725,8 @@ export function Detail({
               ]}
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
-              label="Message the thread"
-              hint={toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
+              label={commenting ? "Comment on the thread" : "Message the thread"}
+              hint={!commenting && toChief ? (hasQuestionForViewer ? "Chief cannot answer the open question. Use its Answer box." : THREAD_WORDS.askHelp) : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
@@ -705,7 +738,9 @@ export function Detail({
                 "aria-activedescendant": mentionOpen
                   ? `mention-option-${activeMention}`
                   : undefined,
-                placeholder: toChief
+                placeholder: commenting
+                  ? "Leave a comment"
+                  : toChief
                   ? "Message Chief…"
                   : thread.phase === "discovery"
                     ? "What should we build?"
