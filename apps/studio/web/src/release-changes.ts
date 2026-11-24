@@ -1,5 +1,6 @@
 import { apiSession, ApiError, request } from './api';
 import type { ChangeState } from './change-labels.mjs';
+import { isTransientError } from './api-errors.mjs';
 
 export type ReleaseChange = {
   id: string; provider: 'our_git' | 'github'; title: string;
@@ -11,13 +12,34 @@ export type ReleaseChange = {
   checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
+  /** Whether the head merges with the base branch as it is now: read with the review. */
+  merge?: { baseSha: string; clean: boolean; conflicts?: string[] };
 };
 
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes`;
 export const loadChanges = (org: string, project: string, signal?: AbortSignal) => request<ChangeOverview>(path(org, project), { signal });
 export const loadRecordedChanges = (org: string, project: string, signal: AbortSignal) => request<ChangeOverview>(`${path(org, project)}?recorded=true`, { signal });
-export const loadChange = (org: string, project: string, id: string, signal?: AbortSignal) => request<ReleaseChange>(`${path(org, project)}/${encodeURIComponent(id)}`, { signal });
+/** One change's review. Our Git or a gateway that fails for a moment is tried twice more before the review reports it. */
+export async function loadChange(org: string, project: string, id: string, signal?: AbortSignal) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request<ReleaseChange>(`${path(org, project)}/${encodeURIComponent(id)}`, { signal });
+    } catch (failure) {
+      if (attempt >= 3 || signal?.aborted || !isTransientError(failure)) throw failure;
+      await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+    }
+  }
+}
+
+/** What the review says about merging the head into the base branch as it is now, or nothing to say. */
+export function mergeNote(change: ReleaseChange): { text: string; conflict: boolean } | null {
+  if (!change.merge || !['pending', 'held', 'approved'].includes(change.state)) return null;
+  if (change.merge.clean) return { text: `Merges cleanly into ${change.baseBranch} as it is now.`, conflict: false };
+  const files = change.merge.conflicts ?? [];
+  const listed = files.slice(0, 5).join(', ') + (files.length > 5 ? ` and ${files.length - 5} more` : '');
+  return { text: files.length ? `Conflicts with ${change.baseBranch} in ${listed}.` : `Conflicts with ${change.baseBranch}.`, conflict: true };
+}
 
 const pendingOperations = new Map<string, string>();
 

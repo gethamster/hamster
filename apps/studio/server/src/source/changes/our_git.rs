@@ -183,6 +183,7 @@ fn project_submission(row: &Value) -> Change {
         can_reject: matches!(state, "pending" | "held"),
         latest_change_id: None,
         held_reason: None,
+        merge: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -362,6 +363,13 @@ pub(super) async fn submission(
         let current_head = checkout
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
+        // Whether the frozen head still merges with the base as it is now, and if not, which
+        // files conflict: the review says so whether or not the base moved.
+        if matches!(change.state.as_str(), "pending" | "held" | "approved") {
+            let landing =
+                crate::source::landing::landing(&checkout, &current_base, &change.head_sha).await?;
+            change.merge = Some(super::MergeCheck::read(current_base.clone(), landing));
+        }
         if change.state == "pending"
             && (current_head != change.head_sha || Some(&current_base) != change.base_sha.as_ref())
         {
@@ -590,6 +598,7 @@ fn project_thread_change(
         can_reject: true,
         latest_change_id: None,
         held_reason: None,
+        merge: None,
         checks: Vec::new(),
         files: None,
         diff: None,
