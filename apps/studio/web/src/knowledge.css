@@ -99,7 +99,6 @@
 .knowledge-load-more { display: flex; margin: var(--space-5) auto; }
 .knowledge-document { width: 100%; max-width: 720px; margin-inline: auto; }
 .knowledge-reader-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-bottom: var(--space-4); margin-bottom: var(--space-5); border-bottom: 1px solid var(--stroke-default); }
-.knowledge-document-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-meta); color: var(--text-muted); margin-bottom: var(--space-4); }
 .knowledge-document > .page-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-5); }
 .knowledge-document .inline-document-title { overflow-wrap: anywhere; }
 .knowledge-document-details { border-top: 1px solid var(--stroke-default); margin-top: var(--space-6); padding-top: var(--space-4); font-size: var(--text-meta); color: var(--text-muted); }

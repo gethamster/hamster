@@ -993,19 +993,44 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
             .flatten()
             .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
             .collect();
-        let named: Vec<(Uuid, String)> =
-            sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
-                .bind(&deciders)
-                .fetch_all(&mut *conn)
-                .await?;
-        // Naming deciders routes the request; who may accept is unchanged here.
-        found["waitingOn"] = if named.is_empty() {
-            json!({"everyApprover": true, "members": []})
-        } else {
-            json!({"everyApprover": false, "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>()})
-        };
+        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
+}
+
+/// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
+/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
+/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+pub(crate) async fn waiting_on(
+    conn: &mut sqlx::PgConnection,
+    deciders: &[Uuid],
+    discussion: &Value,
+) -> AppResult<Value> {
+    let mut wanted: Vec<Uuid> = deciders.to_vec();
+    wanted.extend(
+        discussion
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["kind"] == "review_requested")
+            .flat_map(|e| e["to"].as_array().cloned().unwrap_or_default())
+            .filter_map(|m| {
+                m["memberId"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            }),
+    );
+    wanted.sort_unstable();
+    wanted.dedup();
+    let named: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
+            .bind(&wanted)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(json!({
+        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
+        "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
+    }))
 }
 
 /// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →

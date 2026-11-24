@@ -771,6 +771,133 @@
       "falsifier": "Priya is not told, the change does not list her, or asking grants approval"
     },
     {
+      "id": "share-a-document",
+      "label": "Share",
+      "title": "Lena shares her proposal with Marcus to decide, and a note with Priya to read",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r2",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: 'Retry a delivery when the thread''s checks flake'\nsupabuild:\n  status: proposed\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery when the thread's checks flake” to the thread",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery when the thread's checks flake"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "review_requested",
+                "at": "2026-11-24T09:04:00Z",
+                "summary": "Lena asked Marcus to review the proposal “Retry a delivery when the thread's checks flake”",
+                "body": "Can you decide this before Friday?",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery when the thread's checks flake"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "shared",
+                "at": "2026-11-24T09:05:00Z",
+                "summary": "Lena shared “Frankfurt checks flake in the morning” with Priya",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "priya",
+                    "name": "Priya"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d2",
+                  "title": "Frankfurt checks flake in the morning"
+                },
+                "data": {}
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's proposal and a note are on the thread; Marcus and Priya can read the project",
+      "when": "Lena picks Marcus under Share on the proposal, and Priya under Share on the note, in Studio's document view; or her bot calls create knowledge/<documentId>/shares?key=<key>&member=<memberId>, a note as body",
+      "then": "one pick is the whole action: the proposal now waits on Marcus (read knowledge/<documentId> lists him in waitingOn, the document shows Waiting on Marcus), he follows the thread as a reviewer and hears of it; Priya hears she was told about the note and is not made to follow the thread; the timeline shows both; the document view shows the title once, a Decision · Proposed badge and who proposed it, with no metadata table, and View source in its … menu; nothing grants Marcus approval and the document gets no new revision",
+      "falsifier": "Sharing takes a second step, the proposal does not list Marcus as waited on, he or Priya hears nothing, sharing a note asks for a decision, a share makes a new revision or grants approval, or the document shows a frontmatter table or its title twice"
+    },
+    {
       "id": "add-a-teammate-to-the-thread",
       "label": "Add a teammate",
       "title": "Lena's bot puts Priya on the thread's people list",
@@ -1632,6 +1759,42 @@
           "on": "test instance",
           "build": "oss-system 06aaf9bd"
         }
+      },
+      {
+        "step": "share-a-document",
+        "title": "create knowledge/<documentId>/shares asks for a review on a proposal and only tells on a note; Studio's Share button does the same in one pick",
+        "who": "Lena",
+        "given": "A thread seeded with the studio operator command in the teammate's project, with a proposal whose YAML title is single-quoted (\"thread''s\"), a note, and a feature whose body H1 differs from its title, all published on it over MCP",
+        "when": "the harness, as the founder, shared the proposal and the note with the teammate, retried the first share with the same key and shared the proposal with himself; then in Studio the founder opened the proposal and the feature in the thread's side panel, used Share, the … menu and View source, and on the Knowledge page picked the teammate under Share on an accepted vocabulary term",
+        "then": "the proposal share returned asked review and sharedWith [Demo teammate, asked by Local founder]; the retry returned the same entry; read knowledge/<documentId> gave waitingOn {everyApprover: true, members: [Demo teammate]} and the title \"…when the thread's checks flake\"; the note share returned asked read; sharing with himself was refused with \"Share it with a teammate, not yourself.\"; the teammate's read of the conversation showed \"Local founder asked Demo teammate to review the proposal …\" with the note and \"Local founder shared “Frankfurt checks flake in the morning” with Demo teammate\", and following {reason: reviewer}. Studio showed the title once, a Decision · Proposed badge, Proposed by Local founder and Waiting on Demo teammate, no table; the feature showed its title once with its body headings from H2; Share listed the teammate as Asked; the term's share toasted \"Shared with Demo teammate.\" and the teammate's read of it listed the shared entry with no thread. Main's web on the same data showed the path line, a frontmatter table with \"thread''s\", the body's own H1 under the title, and Request approval. Light, dark and 390 px.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread document panel",
+              "by": "Studio on cargo dev",
+              "title": "Retry a delivery three times when the thread's checks flake",
+              "elements": [
+                "Decision · Proposed",
+                "Proposed by Local founder · 25th Nov 26, 9:20AM",
+                "Waiting on Demo teammate",
+                "Toolbar: v1 · Share · …",
+                "… menu: View source, Copy path, decisions/… · revision a70e37e3"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/shares?key=<key>&member=<memberId>",
+                "read knowledge/<documentId>"
+              ]
+            }
+          }
+        ],
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 7e2b686b"
+        },
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus and Priya, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack, screenshots with agent-browser",
+        "setup": "The thread was seeded with `studio threads create` in the teammate's project, where both accounts are members. The before screenshots ran main's web against the same stack.",
+        "departs": null
       }
     ]
   }

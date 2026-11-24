@@ -3746,7 +3746,6 @@ CREATE TABLE public.thread_activity (
     CONSTRAINT thread_activity_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
     CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
-    CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))),
     CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
     CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200))),
     CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text])))
@@ -6092,6 +6091,13 @@ ALTER TABLE ONLY public.telemetry_alert_deliveries
 
 ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
+
+--
+-- Name: thread_activity thread_activity_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -

@@ -11,3 +11,6 @@ export type KnowledgeFilters = { query: string; standings: string[]; types: stri
 export function knowledgeFilters(hash: string): KnowledgeFilters;
 export function knowledgeListPath(project: string, filters: KnowledgeFilters, page?: { offset: number; revision?: string | null }): string;
 export function knowledgeTypeLabel(type?: string | null): string;
+export function kindAndStanding(type: string | null | undefined, standing: Standing | string): string;
+export function shareWords(standing: Standing | string, name: string): { hint: string; done: string; mark: string };
+export function documentFacts(content: string): { type: string | null; standing: Standing };

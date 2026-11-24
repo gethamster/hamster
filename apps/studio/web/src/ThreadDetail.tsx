@@ -896,7 +896,6 @@ export function Detail({
           {view === "artifacts" && (
             <ThreadArtifacts
               list={<PageContent spacing="responsive">{threadWork(true)}</PageContent>}
-              onAddReviewer={() => navigate("people")}
               toolbar={artifactToolbar}
               thread={thread}
               browsing={artifactBrowsing}

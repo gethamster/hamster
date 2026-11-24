@@ -821,6 +821,17 @@
             "file": "24-thread-conversation.json",
             "step": "the-timeline-stays-quiet"
           }
+        },
+        {
+          "id": "E15",
+          "label": "Share a document with a teammate",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "share-a-document"
+          }
         }
       ]
     }

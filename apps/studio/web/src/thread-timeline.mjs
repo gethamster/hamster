@@ -227,7 +227,7 @@ function waitingOn(entry) {
 /**
  * What people did around the thread that no other line shows, attributed: someone added or
  * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
- * and the exchange it answers), a review request, and a proposal rejected or retired. Joins,
+ * and the exchange it answers), a review request, a document shared, and a proposal rejected or retired. Joins,
  * changes, acceptances and outcomes have their own lines above; messages are bubbles.
  */
 function conversation(thread) {
@@ -242,6 +242,7 @@ function conversation(thread) {
       case 'comment':
         return [];
       case 'review_requested':
+      case 'shared':
         return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
