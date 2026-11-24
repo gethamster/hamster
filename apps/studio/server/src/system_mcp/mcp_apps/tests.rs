@@ -615,7 +615,30 @@ fn decide_fixtures_match_decided() {
         "../../../../web/src/mcp-apps-decide-fixtures.json"
     ))
     .unwrap();
-    assert_eq!(committed, built, "the fixtures should be:\n{built:#}");
+    // The card text is a JSON string whose key order is not part of the contract (it follows
+    // serde_json's `preserve_order`, which other crates turn on), so compare it as values.
+    assert_eq!(
+        parse_embedded_json(committed),
+        parse_embedded_json(built.clone()),
+        "the fixtures should be:\n{built:#}"
+    );
+}
+
+/// Replaces each string that holds a JSON object with that object, so two results compare by
+/// value, not by the order the object's keys were written in.
+fn parse_embedded_json(value: Value) -> Value {
+    match value {
+        Value::String(text) if text.starts_with('{') => {
+            serde_json::from_str(&text).map_or(Value::String(text), parse_embedded_json)
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(parse_embedded_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, item)| (key, parse_embedded_json(item)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// The view's document with Studio's own origin, which Studio's MCP Apps index hosts: a change to

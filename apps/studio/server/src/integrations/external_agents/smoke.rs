@@ -324,15 +324,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // Every publication names where a person reviews what it changed.
     assert_eq!(second["changed"].as_array().map(Vec::len), Some(1));
     assert_eq!(second["changed"][0]["id"], json!(file));
-    assert!(
-        second["changed"][0]["studioUrl"]
-            .as_str()
-            .unwrap()
-            .contains(&format!(
-                "&doc={file}&revision={}",
-                second["revision"].as_str().unwrap()
-            ))
-    );
+    // The link opens the document on its current version, so it pins no revision.
+    let url = second["changed"][0]["studioUrl"].as_str().unwrap();
+    assert!(url.ends_with(&format!("&doc={file}")), "{url}");
+    assert!(!url.contains("revision="), "{url}");
     // A whole new document from a person's agent: published from its exact bytes, keeping
     // every other file, replayed by its key, and never overwriting or deciding anything.
     let scope = "---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n";
