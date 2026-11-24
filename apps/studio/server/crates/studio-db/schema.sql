@@ -3107,6 +3107,22 @@ CREATE TABLE public.signals_discovery_settings (
 );
 
 --
+-- Name: source_change_patches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_patches (
+    repository_id uuid NOT NULL,
+    base_sha text NOT NULL,
+    head_sha text NOT NULL,
+    format integer NOT NULL,
+    files jsonb NOT NULL,
+    diff text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_change_patches_base_sha_check CHECK ((base_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_patches_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5648,6 +5664,13 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: source_change_patches source_change_patches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_pkey PRIMARY KEY (repository_id, base_sha, head_sha, format);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -8965,6 +8988,13 @@ ALTER TABLE ONLY public.signals_discovery_settings
 
 ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: source_change_patches source_change_patches_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
