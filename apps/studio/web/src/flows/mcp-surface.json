@@ -10739,6 +10739,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D40": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "After Approve and merge, the change review shows Approved at once and Merged with its merge as soon as Studio lands it, and never offers Approve and merge again.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-merge-shows-merged-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {

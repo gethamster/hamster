@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from "react";
+import { ChangeReviewHeader } from "@/ChangeReviewHeader";
+import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
@@ -155,6 +157,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   },
   /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
   "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
+  /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
+  "change-review": data => <section className="release-detail" aria-label="Change review">
+    <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
+  </section>,
   /** A Releases build's Evidence, added by hand. */
   "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
