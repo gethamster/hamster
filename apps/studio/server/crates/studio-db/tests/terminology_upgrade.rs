@@ -119,6 +119,9 @@ const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[
     ("projects", "preview_links"),
     ("team_work", "ended_by"),
     ("memberships", "suspended_at"),
+    ("users", "preferred_coding_agent"),
+    ("team_work", "coding_agent"),
+    ("agent_conversations", "coding_agent"),
 ];
 
 /// Columns the upgrade changes or removes on purpose, left out of the row JSON; a changed one
