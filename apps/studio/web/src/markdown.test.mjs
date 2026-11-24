@@ -24,7 +24,7 @@ test("chat text keeps a leading --- block; files still parse frontmatter", () =>
   assert.equal(file.body, "Body");
 });
 
-test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
+test("omitTitle drops a leading H1 only when it exactly repeats the title", () => {
   const body = (content, options) => markdownDocument(content, options).body;
   assert.equal(body("# Use Postgres\n\nBody", { omitTitle: " Use Postgres " }), "\nBody");
   assert.equal(body("## Use Postgres\n\nBody", { omitTitle: "Use Postgres" }), "## Use Postgres\n\nBody");
@@ -36,6 +36,8 @@ test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
 test("omitTitle also drops a leading title line and the frontmatter title row that repeat the title", () => {
   const view = content => markdownDocument(content, { omitTitle: "Use Postgres" });
   assert.equal(view("Use Postgres\n\nBody").body, "\nBody");
+  assert.equal(view("Use Postgres").body, "Use Postgres");
+  assert.equal(view("# Use Postgres\n").body, "# Use Postgres\n");
   assert.equal(view("Use Postgres is the default\n\nBody").body, "Use Postgres is the default\n\nBody");
   assert.equal(view("Use Postgres\nfor every service\n\nBody").body, "Use Postgres\nfor every service\n\nBody");
   assert.deepEqual(view("---\ntype: decision\ntitle: Use Postgres\n---\nBody").meta, [["type", "decision"]]);

@@ -66,7 +66,7 @@ try {
   // A document's own conversation: the panel shows the document, so the conversation does not repeat
   // its body; with the panel closed the body is the one copy and reads as Markdown, not as its source.
   {
-    const body = '## Why\n\nA failed payment is retried once with `retryOnce`.\n';
+    const body = '# Retry checkout payments once\n\n## Why\n\nA failed payment is retried once with `retryOnce`.\n';
     await open(thread({ delegated: false, stage: 'Idea', state: null }, {
       records: { artifacts: [{ ...artifact, body }], prototypes: [], releases: [], approvals: [] },
     }));
@@ -80,6 +80,7 @@ try {
     await capture('document-panel-closed');
     assert.equal(await conversation.locator('code', { hasText: 'retryOnce' }).count(), 1, 'Code spans render as code');
     assert.equal(await conversation.getByText('## Why').count(), 0, 'No Markdown source shows');
+    assert.equal(await conversation.getByRole('heading', { name: 'Retry checkout payments once' }).count(), 0, 'The header carries the title; the body does not repeat it');
     console.log('PASS document: the panel shows the document alone; closed, the conversation renders its body as Markdown.');
   }
 

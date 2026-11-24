@@ -43,7 +43,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   if(route.request().method()==='POST'&&url.pathname.endsWith('/knowledge/documents'))return reply(route,{error:'This project no longer accepts new knowledge.'},createStatus);
   const row=rows.find(row=>url.pathname.endsWith('/'+row.id));
   if(row&&docStatus!==200)return reply(route,{error:'Documents are being reindexed. Try again in a minute.'},docStatus);
-  if(row)return reply(route,{revision,head:revision,canEdit:row.standing==='reference',canDecide:true,document:{...row,content:`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',at:'2026-11-11T00:00:00Z'}],receipts:[]});
+  if(row)return reply(route,{revision,head:revision,canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:true,document:{...row,content:`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',at:'2026-11-11T00:00:00Z'}],receipts:[]});
   if(moreStatus!==200&&Number(url.searchParams.get('offset')||0))return reply(route,{},moreStatus);
   if(listStatus!==200){listFailures++;return reply(route,{},listStatus);}
   let found=rows.filter(row=>url.searchParams.get('includeSystem')==='true'||row.type!=='term');
@@ -153,6 +153,13 @@ try{
   await page.getByRole('button',{name:'Use as guidance',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Review proposal',exact:true}).count(),0,'no separate tab re-renders the document to decide on');
   assert.equal(await page.locator('.knowledge-document').getByText('A consistent handoff with the outcome, evidence, and remaining work.').count(),1,'the body shows once');
+  // An edit not yet saved is not what a decision would record, so the decision waits for it.
+  await page.getByRole('button',{name:'Document content'}).click();
+  await page.getByRole('textbox',{name:'Document content'}).press('End');
+  await page.keyboard.type(' Edited.');
+  assert.ok(await page.getByRole('button',{name:'Use as guidance',exact:true}).isDisabled(),'an unsaved edit disables the decision');
+  await page.getByRole('button',{name:'Use as guidance',exact:true}).waitFor();
+  await page.waitForFunction(()=>![...document.querySelectorAll('button')].find(button=>button.textContent==='Use as guidance')?.disabled);
   // A reason over the limit is reported at the Reason field.
   const reason=page.getByRole('textbox',{name:'Reason (optional)'});
   assert.deepEqual(await touchFieldSizes('.document-review-note textarea'),['16px'],'the decision note is 16px on a touch screen');
