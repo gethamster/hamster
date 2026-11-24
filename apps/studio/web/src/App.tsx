@@ -4,7 +4,7 @@ import { toast } from "./components/ui/sonner";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { statusGroupOrder, threadListPresentation, threadRows } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
@@ -19,7 +19,7 @@ import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileText, MessageCircle, AppWindow, Rocket } from "lucide-react";
+import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
@@ -387,7 +387,7 @@ function WorkspaceApp() {
   function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
     return applied(id,apiCommand(id,commandVersion(id),action,payload));
   }
-  const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
+  const listItems=threadRows(conversationRows(conversations,items,session.user.id)).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
   const visible:ListItem[]=listItems.filter(row=>matchingIds.has(row.id));
@@ -463,14 +463,11 @@ function WorkspaceApp() {
               {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
               {rows.map(t => {
-                const kind = t.object?.kind;
-                const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 const owner=items.find(item=>item.id===t.ownerId);
-                const root=t.id===t.ownerId&&t.parentId===null;
-                const activity=root&&owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
+                const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                 return (
                   <ListRow key={t.id}
-                    icon={<Icon size={20} aria-hidden="true" />}
+                    icon={<MessageCircle size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
                     trailing={activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}

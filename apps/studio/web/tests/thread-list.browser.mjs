@@ -29,6 +29,12 @@ const forwarded=summary('thread-forwarded','Forwarded thread',{
 });
 // An execution's question for the viewer and its stored prototype version come with the summary, so its rows show them unopened.
 const question=summary('thread-question','Question thread',{phase:'building',revision:1,stage:'Question for you',state:'Needs you',records:{artifacts:[],prototypes:[{id:'preview-1',threadId:'thread-question',revision:1,versionId:'version-1',brief:'Question thread brief'}]}});
+// Foundry, 2026-11-24: a thread's knowledge documents (its "Result: …" note, lessons, decisions) came with its summary
+// in this shape and each was listed as a row of its own.
+const documented=summary('thread-documented','Documented thread',{records:{artifacts:[
+ {id:'doc-result',documentId:'doc-result',threadId:'thread-documented',kind:'document',title:'Result: decide on a knowledge document from its page',path:'notes/results/oss-system--branch.md',status:'draft',reviews:[],pinned:false,revision:0,version:1},
+ {id:'doc-decision',documentId:'doc-decision',threadId:'thread-documented',kind:'decision',title:'A thread carries its conversation',path:'decisions/thread-conversation.md',status:'draft',reviews:[],pinned:false,revision:0,version:2},
+],prototypes:[]}});
 const detailText='Only the full thread carries this message';
 const {lastMessage:_,...quietFields}=quiet;
 const quietDetail={...quietFields,teamWork:undefined,messages:[{id:'m-detail',authorId:'owner',author:'Owner',text:detailText,at}],members:[{id:'owner',name:'Owner'}],permissions:{},records:{artifacts:[],prototypes:[],releases:[],approvals:[]},discussions:[],knowledgeProposals:[],acceptedKnowledge:[],conversationId:null};
@@ -60,7 +66,7 @@ await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
  if(route.request().method()!=='GET')return reply(route,[]);
  reads.list++;
  const gate=listGate;if(gate)await gate.promise;
- return reply(route,[quietListed,forwarded,question]);
+ return reply(route,[quietListed,forwarded,question,documented]);
 });
 await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
  if(route.request().method()==='POST'&&route.request().url().endsWith(`/api/v1/threads/${quiet.id}/commands`)){reads.commands++;return reply(route,commandDetail);}
@@ -75,13 +81,15 @@ try {
  await page.goto(`${base}tests/thread-list.html`);
  const forwardedRow=page.getByRole('button',{name:/Forwarded thread/});
  await forwardedRow.waitFor();
- await page.getByRole('button',{name:/Pricing talk/}).waitFor();
  assert.equal(await forwardedRow.locator('.list-row-trailing').innerText(),'New message','a summary’s forwarded latest message marks its row');
+ // Threads shows only threads: a thread's documents, prototype, release and discussions open inside it, never as rows.
+ const rows=page.locator('.thread-list .list-row');
+ await page.getByRole('button',{name:/^Documented thread/}).waitFor();
+ assert.deepEqual((await rows.allInnerTexts()).map(text=>text.split('\n')[0]).sort(),['Documented thread','Forwarded thread','Question thread','Quiet thread'],'the list has one row per thread and nothing else');
+ for(const stray of [/^Result: /,/^A thread carries its conversation/,/Pricing talk/,/^Prototype/,/^Release/])assert.equal(await page.getByRole('button',{name:stray}).count(),0,`no ${stray} row`);
  assert.equal(reads.detail,0,'the list reads no thread detail');
  const questionRow=page.getByRole('button',{name:/^Question thread/});
  assert.equal(await questionRow.locator('.list-row-trailing').innerText(),'Question for you','an unopened thread’s summary gives its row the question for the viewer');
- assert.equal(await page.getByRole('button',{name:/^Prototype/}).count(),1,'an unopened thread’s stored prototype version gives it a prototype row');
- assert.equal(await page.getByRole('button',{name:/^Release/}).count(),1,'a thread with a revision has a release row');
  const quietRow=page.getByRole('button',{name:/^Quiet thread/});
  assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress');
 
@@ -110,8 +118,8 @@ try {
  console.log('Detail poll: 1 request across 7 seconds while it was pending; the full thread rendered after it answered.');
 
  // Rows read summaries only: the open thread's detail, and a command's response with live statuses, leave its row as listed.
- await page.getByRole('combobox',{name:'Message the thread'}).fill(sent.text);
- await page.getByRole('button',{name:'Send message'}).click();
+ await page.getByRole('combobox',{name:/^(Message|Comment on) the thread$/}).fill(sent.text);
+ await page.getByRole('button',{name:/^(Send message|Post comment)$/}).click();
  await until(()=>reads.commands===1,'the message is sent as a command');
  await page.getByText(sent.text,{exact:true}).first().waitFor();
  await page.goBack();
@@ -119,8 +127,8 @@ try {
  await page.waitForTimeout(3500);
  assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress','opening a thread and a command’s response do not change its row’s status');
  assert.equal(await questionRow.locator('.list-row-trailing').innerText(),'Question for you');
- assert.equal(await page.getByRole('button',{name:/^Prototype/}).count(),1,'the command’s detail adds no rows');
- console.log('Rows: an unopened thread showed its question and prototype; opening a thread and a command left its row as listed.');
+ assert.equal(await rows.count(),4,'the command’s detail adds no rows');
+ console.log('Rows: one row per thread and no document, prototype, release or discussion rows; an unopened thread showed its question; opening a thread and a command left its row as listed.');
 
  // Closing a thread aborts its pending detail read; reopening it reads the detail again at once instead of waiting on the aborted one.
  detailGate=deferred();
@@ -141,7 +149,8 @@ try {
  await divider.first().waitFor();
  assert.equal(await divider.count(),1,'the thread’s own timeline marks where work was lost');
  await page.goBack();
- await page.getByRole('button',{name:/Quiet aside/}).click();
+ await quietRow.waitFor();
+ await page.evaluate(()=>{location.hash='thread=discussion-quiet';});
  await page.getByText(asideText,{exact:true}).first().waitFor();
  assert.equal(await divider.count(),0,'a discussion’s timeline has no lost-work divider');
  console.log('Recovery divider: shown in the thread, not in its discussion.');
