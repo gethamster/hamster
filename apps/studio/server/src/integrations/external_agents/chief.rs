@@ -787,6 +787,29 @@ where
     current
 }
 
+/// Longest a held ask goes without sending progress. It is well below the 300 s that some
+/// clients (Claude Code) wait for a result or progress before they abort the call.
+pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// Runs `work`, calling `beat` every `KEEP_ALIVE` until it ends, so a held ask reports
+/// progress through each part that sends none of its own: the first send and read, the
+/// opening of the live read, and long runs of events from one tool.
+pub(crate) async fn keep_alive<T, B, BF>(work: impl Future<Output = T>, mut beat: B) -> T
+where
+    B: FnMut() -> BF,
+    BF: Future<Output = ()>,
+{
+    let mut work = std::pin::pin!(work);
+    let mut tick = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = tick.tick() => beat().await,
+        }
+    }
+}
+
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -973,6 +996,25 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 23 November 2026: an ask to amend a large accepted document held the call
+    /// with no result and no progress, and Claude Code aborted it after 300 s on each try.
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_with_no_events_still_sends_progress_before_300_s() {
+        let beats = std::cell::Cell::new(Vec::new());
+        let started = Instant::now();
+        keep_alive(tokio::time::sleep(Duration::from_secs(300)), || {
+            let mut seen = beats.take();
+            seen.push(started.elapsed());
+            beats.set(seen);
+            async {}
+        })
+        .await;
+        let beats = beats.take();
+        assert_eq!(beats.first(), Some(&KEEP_ALIVE));
+        assert!(beats.windows(2).all(|w| w[1] - w[0] <= KEEP_ALIVE));
+        assert!(Duration::from_secs(300) - *beats.last().unwrap() <= KEEP_ALIVE);
+    }
 
     /// Foundry, 11 November 2026: an ask ran 29 steps and started a delivery thread, then a
     /// model call was cut off. The client was told only "failed" with the model error's text

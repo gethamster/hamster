@@ -308,7 +308,7 @@ impl SystemMcp {
 
     /// A routed call's Studio operation under the request's grant, with links added. A held
     /// Discovery ask reports progress on the request's stream whenever the client asked for
-    /// it; the SDK then answers over SSE instead of JSON.
+    /// it, at least every `KEEP_ALIVE`; the SDK then answers over SSE instead of JSON.
     async fn perform(
         &self,
         call: &tools::Call,
@@ -323,7 +323,10 @@ impl SystemMcp {
         let wait = hold(fixed, token.is_some());
         let peer = context.peer.clone();
         let observation = super::telemetry::Trace::from_context(context);
-        let report = |elapsed: Duration, activity: Option<String>| {
+        // One clock for every report, so progress only ever increases.
+        let started = std::time::Instant::now();
+        let report = |_: Duration, activity: Option<String>| {
+            let elapsed = started.elapsed();
             let (token, peer, observation) = (token.clone(), peer.clone(), observation.clone());
             async move {
                 if let Some(token) = token {
@@ -348,25 +351,28 @@ impl SystemMcp {
                 }
             }
         };
-        Ok(external_agents::call(
+        let work = external_agents::call(
             &self.state,
             guard,
             &access.grant,
             call.operation(),
             &call.arguments,
             wait,
-            report,
+            &report,
+        );
+        Ok(
+            external_agents::keep_alive(work, || report(Duration::ZERO, None))
+                .await
+                .map(|mut value| {
+                    super::links::annotate(
+                        call.operation(),
+                        &mut value,
+                        self.state.config.origin(),
+                        access.grant.project_id,
+                    );
+                    value
+                }),
         )
-        .await
-        .map(|mut value| {
-            super::links::annotate(
-                call.operation(),
-                &mut value,
-                self.state.config.origin(),
-                access.grant.project_id,
-            );
-            value
-        }))
     }
 
     /// A thread read that found nothing in this connection's project, for a thread the member

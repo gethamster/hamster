@@ -116,6 +116,7 @@ system-github-authority = { path = "../../../packages/github-authority", feature
 system-identity = { workspace = true, features = ["test-util"] }
 studio-identity = { workspace = true, features = ["test-util"] }
 system-sandbox-access = { path = "../../../packages/sandbox-access", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
