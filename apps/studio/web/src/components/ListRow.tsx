@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
-import "./list-row.css";
+import { cn } from "cn";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 
-/** `subtitleLead` sits before the subtitle's text, such as a person's avatar; `subtitleName` is what a screen reader
- * says for the subtitle when it differs from the text. */
+/** A clickable list row (shadcn Item): icon, title, an optional subtitle and a trailing status. `subtitleLead` sits
+ * before the subtitle's text, such as a person's avatar; `subtitleName` is what a screen reader says for the
+ * subtitle when it differs from the text. The `list-row*` classes are test hooks, not styles. */
 export function ListRow({ icon, title, subtitle, subtitleLead, subtitleName, trailing, onClick, href, singleLine = false }: {
   icon: ReactNode;
   title: string;
@@ -16,18 +17,18 @@ export function ListRow({ icon, title, subtitle, subtitleLead, subtitleName, tra
   singleLine?: boolean;
 }) {
   return (
-    <Button variant="ghost" className={`list-row${singleLine ? " list-row-single-line" : ""}`} onClick={onClick}
-      {...(href ? { render: <a href={href} target="_blank" rel="noreferrer" />, nativeButton: false } : {})}>
-      <span className="list-row-icon">{icon}</span>
-      <span className="list-row-content">
-        <span className="list-row-title" dir="auto">{title}</span>
-        {subtitle && <span className={`list-row-subtitle${subtitleLead ? " list-row-subtitle-lead" : ""}`} dir="auto" title={subtitle}>
+    <Item size="sm" className="list-row -mx-2 w-auto rounded-md px-2 in-[.work-group]:mx-0 in-[.divided-list-card]:mx-0 hover:bg-hover-solid focus-visible:bg-hover-solid focus-visible:ring-0 max-sm:flex-wrap"
+      render={href ? <a href={href} target="_blank" rel="noreferrer" /> : <button type="button" onClick={onClick} />}>
+      <ItemMedia className="h-5 w-5 self-start text-muted-foreground">{icon}</ItemMedia>
+      <ItemContent className="min-w-0 gap-0.5">
+        <ItemTitle className={cn("list-row-title w-full", singleLine ? "truncate" : "line-clamp-none wrap-anywhere")} dir="auto">{title}</ItemTitle>
+        {subtitle && <ItemDescription className="list-row-subtitle flex min-w-0 items-center gap-1 truncate text-xs" dir="auto" title={subtitle}>
           {subtitleLead}
-          {subtitleLead || subtitleName ? <span className="list-row-subtitle-text" aria-hidden={subtitleName ? true : undefined}>{subtitle}</span> : subtitle}
+          {subtitleLead || subtitleName ? <span className="min-w-0 truncate" aria-hidden={subtitleName ? true : undefined}>{subtitle}</span> : subtitle}
           {subtitleName && <span className="sr-only">{subtitleName}</span>}
-        </span>}
-      </span>
-      {trailing && <span className="list-row-trailing">{trailing}</span>}
-    </Button>
+        </ItemDescription>}
+      </ItemContent>
+      {trailing && <ItemActions className="list-row-trailing max-w-[35%] text-right text-xs text-muted-foreground max-sm:ml-7.5 max-sm:max-w-none max-sm:text-left">{trailing}</ItemActions>}
+    </Item>
   );
 }

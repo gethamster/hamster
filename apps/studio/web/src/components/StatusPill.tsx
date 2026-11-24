@@ -1,10 +1,15 @@
 import type { ReactNode } from "react";
-import "./detail-row.css";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
 
 /** `tone` adds a small dot beside the words: `waiting` for work a person still has to move, `done` for work that
  * landed, `attention` for work that is stuck, `ended` for work that stopped without landing. The words always say
  * the state, so the dot never carries it alone. */
 export type StatusTone = "waiting" | "done" | "attention" | "ended";
+const DOTS: Record<StatusTone, string> = { waiting: "bg-info", done: "bg-success", attention: "bg-warning", ended: "bg-muted-foreground" };
 export function StatusPill({ children, tone }: { children: ReactNode; tone?: StatusTone }) {
-  return <span className="status-pill" data-tone={tone}>{children}</span>;
+  return <Badge className="status-pill text-secondary-foreground" data-tone={tone}>
+    {tone && <span className={cn("size-1.5 shrink-0 rounded-full", DOTS[tone])} aria-hidden="true" />}
+    {children}
+  </Badge>;
 }

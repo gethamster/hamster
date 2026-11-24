@@ -32,7 +32,7 @@ export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: s
 export function FormSection({ label, children, ...props }: ComponentPropsWithoutRef<'form'> & { label: string }) {
   return <SettingsSection label={label}><form {...props} className={formClass}>{children}</form></SettingsSection>;
 }
-export const formClass = 'card-surface settings-form-card';
+export const formClass = 'card-surface settings-form-card rounded-panel border bg-surface-subtle';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();
 
 /** People, Access and the organization pages reload together after one change, so their warnings share this id and show once. */

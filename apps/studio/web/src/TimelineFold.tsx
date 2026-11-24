@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { foldRuns } from "./timeline-fold.mjs";
 import type { TimelineEvent } from "./thread-timeline.mjs";
-import "./timeline-event.css";
 
 type Placed = { at?: string | null; node: ReactNode; event?: TimelineEvent };
 
@@ -16,13 +16,15 @@ export function foldedNodes(entries: Placed[]): ReactNode[] {
     : item.entry.node);
 }
 
-/** A folded run of system lines: its summary as one small line; opening it shows every line. */
+/** A folded run of system lines: its summary as one small line, in the system lines' own type and indent; opening
+ * it shows every line under it. The lines stay in the page while folded, so find in page reaches them. */
 export function TimelineFold({ summary, children }: { summary: string; children: ReactNode }) {
-  return <details className="timeline-fold">
-    <summary className="timeline-event" data-level="system">
-      <ChevronRight size={14} aria-hidden="true" className="timeline-event-icon timeline-fold-chevron" />
-      <span className="timeline-event-line" dir="auto">{summary}</span>
-    </summary>
-    <div className="timeline-fold-lines">{children}</div>
-  </details>;
+  return <Collapsible className="timeline-fold">
+    <CollapsibleTrigger className="timeline-event group/fold my-1 flex w-full cursor-pointer items-start gap-2 rounded-sm border-0 bg-transparent p-0 text-left text-xs text-muted-foreground outline-none hover:text-secondary-foreground focus-visible:text-secondary-foreground"
+      data-level="system">
+      <ChevronRight aria-hidden="true" className="timeline-event-icon mt-0.5 size-3.5 shrink-0 transition-transform group-data-[panel-open]/fold:rotate-90" />
+      <span className="timeline-event-line wrap-anywhere" dir="auto">{summary}</span>
+    </CollapsibleTrigger>
+    <CollapsibleContent keepMounted className="pl-5.5">{children}</CollapsibleContent>
+  </Collapsible>;
 }

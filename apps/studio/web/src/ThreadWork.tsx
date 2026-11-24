@@ -15,7 +15,6 @@ import { formatHistoryDate } from "./history-timeline.mjs";
 import { mediaTile, type MediaTileImage } from "./media-card.mjs";
 import { involvedPeople } from "./thread-artifacts.mjs";
 import type { ThreadDetail } from "./thread-shapes";
-import "./thread-work.css";
 
 type WorkThread = Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title" | "members"
   | "localSessions" | "media" | "acceptedKnowledge">;
@@ -49,7 +48,7 @@ export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, on
   /** A journey's artboard draws each tile, since its media have no stored file. */
   drawMedia?: (tile: MediaTileImage) => MediaTileImage;
 }) {
-  return <div className="thread-work">
+  return <div className="thread-work min-w-0 in-[.conversation]:mt-8">
     <ThreadArtifactList thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery} />
     <ThreadReleases thread={thread} onOpen={onOpenRelease} />
     {panel && <ThreadMedia thread={thread} draw={drawMedia} />}
@@ -74,23 +73,29 @@ function ThreadReleases({ thread, onOpen }: { thread: WorkThread; onOpen?: () =>
   </WorkGroup>;
 }
 
+/** A media tile: a 4:3 crop of the capture's top in a hairline frame. */
+const TILE = "relative block aspect-4/3 w-full overflow-hidden rounded-md border bg-muted p-0 hover:border-stroke-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
+const TILE_IMAGE = "block size-full object-cover object-top";
+
 /** The thread's images and videos as a grid of tiles, oldest first; an image opens full size, a video plays there. */
 function ThreadMedia({ thread, draw = tile => tile }: { thread: WorkThread; draw?: (tile: MediaTileImage) => MediaTileImage }) {
   const [open, setOpen] = useState<MediaTileImage | null>(null);
   const tiles = (thread.media ?? []).map(item => mediaTile(item)?.image).filter((tile): tile is MediaTileImage => !!tile).map(draw);
   if (!tiles.length) return null;
   return <WorkGroup label="Media">
-    <ul className="thread-media-grid" aria-label="Media">
-      {tiles.map(tile => <li key={tile.key}>
+    <ul className="m-0 mt-4 grid list-none grid-cols-2 gap-x-3 gap-y-4 p-0 sm:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]" aria-label="Media">
+      {tiles.map(tile => <li key={tile.key} className="grid min-w-0 gap-1.5">
         {tile.kind === "video"
-          ? <a className="thread-media-tile" href={tile.src} target="_blank" rel="noopener noreferrer" aria-label={`Play ${tile.name}`}>
-            {tile.poster ? <img src={tile.poster} alt="" loading="lazy" /> : <span className="thread-media-blank" />}
-            <span className="thread-media-play"><Play size={16} aria-hidden="true" /></span>
+          ? <a className={TILE} href={tile.src} target="_blank" rel="noopener noreferrer" aria-label={`Play ${tile.name}`}>
+            {tile.poster ? <img className={TILE_IMAGE} src={tile.poster} alt="" loading="lazy" /> : <span className={TILE_IMAGE} />}
+            <span className="absolute inset-0 grid place-items-center text-foreground">
+              <Play className="box-content size-4 rounded-full bg-background/85 p-2" aria-hidden="true" />
+            </span>
           </a>
-          : <button type="button" className="thread-media-tile" aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
-            <img src={tile.src} alt="" loading="lazy" />
+          : <button type="button" className={`${TILE} cursor-zoom-in`} aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
+            <img className={TILE_IMAGE} src={tile.src} alt="" loading="lazy" />
           </button>}
-        <span className="thread-media-caption" dir="auto" title={tile.name}>{tile.name}</span>
+        <span className="truncate text-xs text-secondary-foreground" dir="auto" title={tile.name}>{tile.name}</span>
       </li>)}
     </ul>
     <ImageLightbox image={open} onClose={() => setOpen(null)} />

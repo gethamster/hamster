@@ -3,8 +3,7 @@ import { AppWindow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { post } from "./api";
 import type { PreviewLineValue } from "./preview-line.mjs";
-import "./timeline-card.css";
-import "./preview-line.css";
+import { cn } from "cn";
 
 /** One timeline card for an app the thread's sandbox serves; it opens in a new tab, so the thread stays open. */
 export function PreviewLine({ line }: { line: PreviewLineValue }) {
@@ -17,9 +16,10 @@ export function PreviewLine({ line }: { line: PreviewLineValue }) {
     post(line.wake, {}).catch(() => { woken.current = false; });
   };
   return (
-    <div className="timeline-card preview-line" data-active={line.active ? "true" : "false"}>
-      <AppWindow size={16} aria-hidden="true" className="timeline-card-icon" />
-      <span className="timeline-card-label">{line.label}</span>
+    <div className={cn("preview-line my-4 flex items-center gap-3 rounded-xl border bg-surface-panel py-2 pr-2 pl-3 text-xs",
+      !line.active && "border-dashed bg-transparent text-secondary-foreground")} data-active={line.active ? "true" : "false"}>
+      <AppWindow aria-hidden="true" className="size-4 shrink-0 text-secondary-foreground" />
+      <span className="min-w-0 flex-1 wrap-anywhere">{line.label}</span>
       {line.href && (
         <Button nativeButton={false} variant="outline" size="sm"
           render={<a href={line.href} target="_blank" rel="noopener noreferrer" onPointerEnter={wake} onFocus={wake} />}>

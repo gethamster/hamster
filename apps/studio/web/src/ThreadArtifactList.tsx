@@ -17,7 +17,6 @@ import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } fr
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import "./lifecycle-panel.css";
-import "./timeline-event.css";
 
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
@@ -34,7 +33,7 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
   if (!questions.length) return null;
   return <section className="lifecycle-section" aria-label="Questions">
     <PanelContentHeader title="Questions" />
-    <div className="detail-row-body">
+    <div className="mt-2 grid gap-3 [&_p]:m-0">
       {/* Stopped and failed work refuse an answer (failed work until a retry), so their open question waits for nobody (`team_work/attention.rs` `derive`). */}
       {questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
@@ -144,7 +143,7 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
   const details = Boolean(report || repositories.length || work?.scopeBinding);
   if (!summary && !notice && !spend && !pullRequest && !waiting && !details && !exhausted.length) return null;
   return <>
-    {summary && <p className="sandbox-summary">{summary}</p>}
+    {summary && <p className="text-foreground">{summary}</p>}
     {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
     {waiting && <p>{waiting}</p>}
     {spend && <p>{spend}</p>}
@@ -152,7 +151,7 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
     {exhausted.map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
     {details && <EvidenceDisclosure label="Details">
       {report && <MarkdownView compact content={report} />}
-      {repositories.length > 0 && <ul className="sandbox-repositories" aria-label="Repositories">
+      {repositories.length > 0 && <ul className="m-0 my-2 grid list-none gap-1 p-0 [&_code]:text-xs" aria-label="Repositories">
         {repositories.map(repository => <li key={`${repository.name}:${repository.branch}`}>
           {repository.name} · <code>{repository.branch}</code> · <code title={repository.commit}>{repository.commit.slice(0, 7)}</code>
         </li>)}
@@ -171,11 +170,11 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
  * first; deciding here records the same decision the Knowledge page does. */
 function ProposalDecision({ proposal, actions }: { proposal: KnowledgeProposal; actions: TeamWorkActions }) {
   const { pending, decide } = actions;
-  if (!proposal.current) return <p className="proposal-decision-note">Knowledge changed since this was proposed. Open it to review the current revision.</p>;
+  if (!proposal.current) return <p className="text-xs text-muted-foreground">Knowledge changed since this was proposed. Open it to review the current revision.</p>;
   const revision = String(proposal.revision);
-  return <div className="proposal-decision" role="group" aria-label={`Decide on ${proposal.file.path.split("/").pop()}`}>
+  return <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Decide on ${proposal.file.path.split("/").pop()}`}>
     <Button size="sm" disabled={pending} title={`Accept revision ${revision}`} onClick={() => void decide(proposal, "accept")}>Accept</Button>
     <Button size="sm" variant="outline" disabled={pending} title={`Reject revision ${revision}`} onClick={() => void decide(proposal, "reject")}>Reject</Button>
-    <span className="proposal-decision-note">{proposal.applicability ? `Applies to ${proposal.applicability}` : `Revision ${revision.slice(0, 8)}`}</span>
+    <span className="text-xs text-muted-foreground">{proposal.applicability ? `Applies to ${proposal.applicability}` : `Revision ${revision.slice(0, 8)}`}</span>
   </div>;
 }
