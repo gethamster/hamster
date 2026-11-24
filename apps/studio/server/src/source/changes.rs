@@ -30,6 +30,39 @@ pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
     our_git::reconcile::pass(state).await
 }
 
+/// What merging a change's head into its base branch as it is now would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MergeCheck {
+    /// The base branch's commit the check read.
+    base_sha: String,
+    /// The head merges with no conflict.
+    clean: bool,
+    /// The files the head and the base both changed, when it does not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<String>,
+}
+
+impl MergeCheck {
+    /// The check for a landing read at `base_sha`. A base that already holds the head has
+    /// nothing to merge, which is clean.
+    pub(super) fn read(base_sha: String, landing: crate::source::landing::Landing) -> Self {
+        use crate::source::landing::Landing;
+        match landing {
+            Landing::Tree(_) | Landing::Merged => Self {
+                base_sha,
+                clean: true,
+                conflicts: Vec::new(),
+            },
+            Landing::Conflict(conflicts) => Self {
+                base_sha,
+                clean: false,
+                conflicts,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Change {
@@ -62,6 +95,10 @@ pub(super) struct Change {
     /// running) or `unavailable` (the update could not run). Absent when it was not tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_reason: Option<String>,
+    /// Whether the change's head merges with its base branch as the base is now: read with
+    /// the change's detail while it can still merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge: Option<MergeCheck>,
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
@@ -1234,6 +1271,7 @@ mod tests {
             merge_sha: Some("c".repeat(40)),
             latest_change_id: None,
             held_reason: None,
+            merge: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: false,
@@ -1301,6 +1339,7 @@ mod tests {
             merge_sha: None,
             latest_change_id: None,
             held_reason: None,
+            merge: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,

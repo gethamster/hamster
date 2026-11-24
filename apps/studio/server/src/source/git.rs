@@ -25,21 +25,30 @@ impl Checkout {
     pub async fn fetch(remote: &str, base: &str, branch: &str) -> AppResult<Self> {
         let checkout = Self::empty(remote).await?;
         checkout
-            .run(
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--depth=1000",
-                    "origin",
-                    &format!("+refs/heads/{base}:refs/heads/base"),
-                    &format!("+refs/heads/{branch}:refs/heads/submission"),
-                ],
-                None,
-                None,
-            )
+            .fetch_refs(&[
+                &format!("+refs/heads/{base}:refs/heads/base"),
+                &format!("+refs/heads/{branch}:refs/heads/submission"),
+            ])
             .await?;
         Ok(checkout)
+    }
+
+    /// Fetch `refspecs` from origin. Our Git that can't be reached for a moment (a 5xx, a
+    /// dropped connection) is tried twice more before the read reports it unavailable.
+    async fn fetch_refs(&self, refspecs: &[&str]) -> AppResult<()> {
+        let mut args = vec!["fetch", "--quiet", "--no-tags", "--depth=1000", "origin"];
+        args.extend_from_slice(refspecs);
+        let mut wait = Duration::from_millis(500);
+        for attempt in 1..=FETCH_ATTEMPTS {
+            match self.run(&args, None, None).await {
+                Err(AppError::Unavailable(_)) if attempt < FETCH_ATTEMPTS => {
+                    tokio::time::sleep(wait).await;
+                    wait *= 4;
+                }
+                outcome => return outcome.map(|_| ()),
+            }
+        }
+        unreachable!("the last attempt returns")
     }
     /// An untouched delivery thread has no branch yet; it is not a source error.
     pub async fn fetch_if_exists(
@@ -56,19 +65,10 @@ impl Checkout {
             return Ok(None);
         }
         checkout
-            .run(
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--depth=1000",
-                    "origin",
-                    &format!("+refs/heads/{base}:refs/heads/base"),
-                    &format!("+{reference}:refs/heads/submission"),
-                ],
-                None,
-                None,
-            )
+            .fetch_refs(&[
+                &format!("+refs/heads/{base}:refs/heads/base"),
+                &format!("+{reference}:refs/heads/submission"),
+            ])
             .await?;
         Ok(Some(checkout))
     }
@@ -129,7 +129,7 @@ impl Checkout {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if let Some(date) = date {
             command
                 .env("GIT_AUTHOR_DATE", date)
@@ -154,6 +154,27 @@ impl Checkout {
             })?
             .map_err(|e| AppError::Internal(e.into()))?;
         let code = output.status.code().unwrap_or(-1);
+        if code != 0 {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let command = args.first().copied().unwrap_or_default();
+            // Git's own words, so a failure says which step failed and why. The credential is
+            // sent as a header from the environment, so it is never in this text.
+            let said = stderr
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or_default();
+            let said: String = said.chars().take(300).collect();
+            if unreachable_remote(command, &stderr) {
+                tracing::warn!(command, code, stderr = %said, "Our Git could not be reached");
+                return Err(AppError::Unavailable(
+                    "Our Git can't be reached right now. Try again in a minute.".into(),
+                ));
+            }
+            if !said.is_empty() {
+                tracing::debug!(command, code, stderr = %said, "A Git step answered no");
+            }
+        }
         if output.stdout.len() > 1024 * 1024 {
             return Err(AppError::Invalid(
                 "Source review exceeds 1 MiB. Review this commit in your Git client.".into(),
@@ -167,6 +188,37 @@ impl Checkout {
             .map(|value| (0, value.trim().to_owned()))
             .map_err(|e| AppError::Internal(e.into()))
     }
+}
+
+/// How many times a fetch is tried before Our Git is reported unavailable.
+const FETCH_ATTEMPTS: u32 = 3;
+
+/// Whether a failed `command` failed to reach Our Git rather than answering: a 5xx, a dropped
+/// or refused connection, or a timeout. A refused push lease or a missing ref is an answer.
+fn unreachable_remote(command: &str, stderr: &str) -> bool {
+    if !matches!(command, "fetch" | "ls-remote" | "push") {
+        return false;
+    }
+    let stderr = stderr.to_ascii_lowercase();
+    [
+        "the requested url returned error: 5",
+        "unable to access",
+        "rpc failed",
+        "early eof",
+        "remote end hung up",
+        "could not resolve host",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "operation timed out",
+        "failed to connect",
+        "transfer closed",
+        "http/2 stream",
+        "gnutls",
+        "ssl",
+    ]
+    .iter()
+    .any(|sign| stderr.contains(sign))
 }
 
 /// Studio's Our Git credential (the merge token).
@@ -334,6 +386,45 @@ fn is_sha(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetch_that_cannot_reach_our_git_is_unavailable_and_an_answer_is_not() {
+        let gateway = "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503\nfatal: expected flush after ref listing";
+        assert!(unreachable_remote("fetch", gateway));
+        assert!(unreachable_remote(
+            "ls-remote",
+            "fatal: unable to access 'http://x/': Failed to connect"
+        ));
+        assert!(!unreachable_remote(
+            "fetch",
+            "fatal: couldn't find remote ref refs/heads/gone"
+        ));
+        assert!(!unreachable_remote(
+            "push",
+            " ! [rejected] main (stale info)"
+        ));
+        assert!(!unreachable_remote("merge-base", "fatal: early eof"));
+    }
+
+    /// Our Git that can't be reached is reported unavailable, after the fetch is tried again,
+    /// never as a revision that changed.
+    #[tokio::test]
+    async fn a_fetch_from_our_git_that_is_down_is_unavailable() {
+        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+        ]);
+        unsafe {
+            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+        }
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = format!("http://{}/git/repo.git", closed.local_addr().unwrap());
+        drop(closed);
+        match Checkout::fetch(&remote, "main", "max/x").await {
+            Err(AppError::Unavailable(message)) => assert!(message.contains("can't be reached")),
+            Err(other) => panic!("expected unavailable, got {other:?}"),
+            Ok(_) => panic!("expected unavailable, got a checkout"),
+        }
+    }
 
     #[test]
     fn commit_log_keeps_subject_and_paths() {
