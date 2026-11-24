@@ -24,7 +24,7 @@ test("chat text keeps a leading --- block; files still parse frontmatter", () =>
   assert.equal(file.body, "Body");
 });
 
-test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
+test("omitTitle drops a leading H1 only when it exactly repeats the title", () => {
   const body = (content, options) => markdownDocument(content, options).body;
   assert.equal(body("# Use Postgres\n\nBody", { omitTitle: " Use Postgres " }), "\nBody");
   assert.equal(body("## Use Postgres\n\nBody", { omitTitle: "Use Postgres" }), "## Use Postgres\n\nBody");
