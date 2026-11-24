@@ -14,8 +14,11 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
 const noReasoning = { supported: [], default: null, adjustable: false };
+const jev = { id: 'jev-1.14.0', name: 'Jev 1.14', libraryId: 'openrouter' };
+const platform = { id: 'platform', libraryId: 'hamster-platform', name: 'Hamster (platform)', scope: 'platform', state: 'active', selected: true, usable: true, billed: true };
 const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault,
-  reasoning: [], reasoningOptions: { personal: noReasoning, instance: noReasoning } };
+  reasoning: [], reasoningOptions: { personal: noReasoning, instance: noReasoning },
+  decisions: { platformConnectionId: 'platform', models: [jev], connections: [platform] } };
 const reasoningWrites = [];
 const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
@@ -60,7 +63,7 @@ try {
     await page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
     await page.reload();
   };
-  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault', 'reasoning', 'reasoningOptions']) {
+  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault', 'reasoning', 'reasoningOptions', 'decisions']) {
     settings = Object.fromEntries(Object.entries(complete).filter(([key]) => key !== field));
     await open();
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -223,6 +226,35 @@ try {
   await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
   await dialog.getByText('Only an instance administrator can change these defaults.', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('No instance model providers', { exact: true }).count(), 0);
+
+  // Decisions: instance-wide, so only the Instance tab shows it; nothing chosen is Automatic.
+  const team = { ...connection, id: 'team', name: 'Team OpenRouter', scope: 'instance' };
+  settings = { ...complete, canManageInstance: true, connections: [team],
+    decisions: { ...complete.decisions, connections: [platform, team] } };
+  await open();
+  assert.equal(await dialog.getByRole('region', { name: 'Decisions model', exact: true }).count(), 0, 'Personal has no Decisions');
+  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  const decisions = dialog.getByRole('region', { name: 'Decisions model', exact: true });
+  await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).filter({ hasText: 'Automatic' }).waitFor();
+  await decisions.getByText('Jev 1.14 · jev-1.14.0', { exact: true }).waitFor();
+  if (shots) await dialog.screenshot({ path: `${shots}/decisions-default.png` });
+  await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).click();
+  await page.getByRole('option', { name: 'Team OpenRouter', exact: true }).waitFor();
+  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Automatic', 'Hamster (platform)', 'Team OpenRouter']);
+  await page.getByRole('option', { name: 'Hamster (platform)', exact: true }).click();
+  await decisions.getByText('The model broker’s own OpenRouter key.', { exact: false }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'decisions', connectionId: 'platform', modelId: 'jev-1.14.0' });
+  if (shots) await dialog.screenshot({ path: `${shots}/decisions-platform.png` });
+  await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).click();
+  await page.getByRole('option', { name: 'Team OpenRouter', exact: true }).click();
+  await decisions.getByText('Your OpenRouter key. You pay OpenRouter.', { exact: false }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'decisions', connectionId: 'team', modelId: 'jev-1.14.0' });
+  if (shots) await dialog.screenshot({ path: `${shots}/decisions-own-key.png` });
+  await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).click();
+  await page.getByRole('option', { name: 'Automatic', exact: true }).click();
+  await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).filter({ hasText: 'Automatic' }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'decisions', connectionId: null, modelId: null });
+  await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
 
   settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };

@@ -5211,7 +5211,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         chief["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("system, discovery or delivery"),
+            .contains("system, discovery, delivery or decisions"),
         "{chief}"
     );
 
@@ -5253,6 +5253,40 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let cleared = call(
         "update",
         "models/defaults/delivery/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    // Decisions: instance only, and the platform choice is the id `read models` names.
+    let read = call("read", "models".into(), None).await?;
+    let platform = read["decisions"]["platformConnectionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let personal = call(
+        "update",
+        format!("models/defaults/decisions?scope=personal&connection={platform}"),
+        Some("jev-1.14.0"),
+    )
+    .await?;
+    assert_eq!(personal["error"]["code"], "invalid_input", "{personal}");
+    let chosen = call(
+        "update",
+        format!("models/defaults/decisions?scope=instance&connection={platform}"),
+        Some("jev-1.14.0"),
+    )
+    .await?;
+    assert_eq!(chosen["saved"], true, "{chosen}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["defaults"][0]["role"], "decisions", "{read}");
+    assert_eq!(
+        read["defaults"][0]["connectionId"],
+        platform.as_str(),
+        "{read}"
+    );
+    let cleared = call(
+        "update",
+        "models/defaults/decisions/removal?scope=instance".into(),
         None,
     )
     .await?;

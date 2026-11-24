@@ -7,7 +7,7 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadModelCatalog, loadModelSettings, reasoningLabels, saveModelDefault, saveReasoning, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadModelCatalog, loadModelSettings, reasoningLabels, saveModelDefault, saveReasoning, type AvailableModel, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { userMessage } from "./api-errors.mjs";
 
@@ -119,6 +119,9 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
             onApply={value=>void apply(role.id,value)}/>;
         })}
+        {scope==='instance'&&<DecisionsChoice options={settings.decisions} selected={drafts[key('instance','decisions')]??emptyChoice}
+          busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
+          onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
       </div>
       </PageTabs>
     </>}
@@ -171,6 +174,33 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
     </SettingsSection>
     {unavailableMessage&&<p role="status" className="text-sm text-muted-foreground">{unavailableMessage}</p>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  </section>;
+}
+
+/** Whose OpenRouter key Jev decisions use. The choice is for the whole instance: a channel's decision has no acting person. */
+function DecisionsChoice({options,selected,busy,saving,onApply}: {options:DecisionOptions;selected:Choice;busy:boolean;saving:boolean;onApply:(choice:Choice)=>void}) {
+  const provider=options.connections.find(item=>item.id===selected.connectionId);
+  const platform=selected.connectionId===options.platformConnectionId;
+  const models=options.models.filter(model=>platform||model.libraryId===provider?.libraryId);
+  const providerOptions=[{value:'',label:'Automatic'},...options.connections.map(item=>({value:item.id,label:item.id===options.platformConnectionId?'Hamster (platform)':item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
+  if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
+  const source=!selected.connectionId?'Uses the OpenRouter key saved for the organization, else for the instance, else Hamster (platform).'
+    :platform?'The model broker’s own OpenRouter key. Hosted instances pay from credits. Standalone and local installs use their own key.'
+    :'Your OpenRouter key. You pay OpenRouter. Credits are not used.';
+  return <section className="grid gap-2" aria-label="Decisions model">
+    <SettingsSection label="Decisions" actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
+      <DividedList as="div" card>
+        <SettingsRow label="Provider" description="Which key Jev decisions use, such as whether the Slack bot speaks." control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel="Decisions provider" disabled={busy}
+          onChange={connectionId=>{
+            const next={connectionId,modelId:connectionId?(options.models.find(model=>connectionId===options.platformConnectionId||model.libraryId===options.connections.find(item=>item.id===connectionId)?.libraryId)?.id??''):''};
+            onApply(next);
+          }}/></div>}/>
+        {selected.connectionId?<SettingsRow label="Model" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.modelId} options={models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}))} ariaLabel="Decisions model" disabled={busy}
+          onChange={modelId=>onApply({...selected,modelId})}/></div>}/>
+          :<SettingsRow label="Model" description={options.models[0]?`${options.models[0].name} · ${options.models[0].id}`:'No decision model'}/>}
+        <SettingsRow label="Source" description={source}/>
+      </DividedList>
+    </SettingsSection>
   </section>;
 }
 
