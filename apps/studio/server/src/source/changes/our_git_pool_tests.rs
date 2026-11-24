@@ -1,0 +1,327 @@
+//! Studio's Git work holds no database connection. A merge worker and a pass that brings
+//! threads up to date run on a pool of one connection, and a change decided while its
+//! thread was pushed ends as it was decided.
+use super::integration_tests::{commit, git, http_fixture};
+use super::reconcile::{self, Pushed};
+use crate::AppState;
+use crate::source::git::Checkout;
+use crate::source::merge::{self, Inputs, Write};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Commit `path` with its name as content, so commits of different paths merge cleanly.
+fn change(root: &std::path::Path, path: &str) -> anyhow::Result<String> {
+    std::fs::write(root.join(path), path)?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "--quiet", "-m", path])?;
+    git(root, &["rev-parse", "HEAD"])
+}
+
+struct Fixture {
+    state: AppState,
+    pool: sqlx::PgPool,
+    repo: PathBuf,
+    remote: String,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+    actor: Uuid,
+    _root: tempfile::TempDir,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        unsafe {
+            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+        }
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+        commit(&repo, "original")?;
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        let (remote, server, _) =
+            http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Pool','pool')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(actor).execute(&pool).await?;
+        let git_role = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git fixture',ARRAY['git_read','git_write','git_merge'])")
+            .bind(git_role).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
+        let key = repository.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
+            .bind(repository).bind(format!("source-{repository}")).bind(org).bind(actor)
+            .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
+        Ok(Self {
+            state,
+            pool,
+            repo,
+            remote,
+            org,
+            project,
+            repository,
+            actor,
+            _root: root,
+            server,
+        })
+    }
+
+    /// A thread with its own commit on `threads/<id>` from main, and its head.
+    async fn thread(&self, name: &str) -> anyhow::Result<(Uuid, String)> {
+        let thread = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+            .bind(thread).bind(self.org).bind(self.project).bind(self.actor).bind(json!({"title":name})).execute(&self.pool).await?;
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(self.project)
+            .bind(json!([{"provider":"our_git","repositoryId":self.repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":self.remote}])).execute(&self.pool).await?;
+        git(
+            &self.repo,
+            &["checkout", "-q", "-b", &format!("threads/{thread}"), "main"],
+        )?;
+        let head = change(&self.repo, name)?;
+        git(&self.repo, &["checkout", "-q", "main"])?;
+        Ok((thread, head))
+    }
+
+    /// Record a submission of `thread` at `head` in `state`.
+    async fn submit(&self, thread: Uuid, head: &str, state: &str) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let base = git(&self.repo, &["rev-parse", "main"])?;
+        let tree = git(&self.repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+        let approved = state == "approved";
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN $8 END,CASE WHEN $10 THEN now() END)")
+            .bind(id).bind(self.project).bind(thread).bind(self.repository).bind(base).bind(head).bind(tree).bind(self.actor).bind(state).bind(approved).execute(&self.pool).await?;
+        Ok(id)
+    }
+
+    async fn row(&self, id: Uuid) -> anyhow::Result<(String, String)> {
+        Ok(
+            sqlx::query_as("SELECT state,head_sha FROM source_submissions WHERE id=$1")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    fn head(&self, thread: Uuid) -> anyhow::Result<String> {
+        git(&self.repo, &["rev-parse", &format!("threads/{thread}")])
+    }
+
+    async fn refs_version(&self) -> anyhow::Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE((SELECT version FROM source_repository_refs WHERE full_name='fixture/repo'),0)",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_git_work_holds_no_database_connection() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_pool_of_one", one_connection).await
+}
+
+/// With one connection in the pool, any query made while another is held waits out the
+/// acquire timeout: the bump of the refs version is then lost, and a merge fails.
+async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (behind, behind_head) = fixture.thread("behind.md").await?;
+    let accepted = fixture.submit(behind, &behind_head, "pending").await?;
+    let (approved_thread, approved_head) = fixture.thread("approved.md").await?;
+    change(&fixture.repo, "main.md")?;
+    let approved = fixture
+        .submit(approved_thread, &approved_head, "approved")
+        .await?;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let state = AppState {
+        pool: one,
+        ..fixture.state.clone()
+    };
+
+    let version = fixture.refs_version().await?;
+    reconcile::pass(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("pass: {e}"))?;
+    let brought = fixture.head(behind)?;
+    let main = git(&fixture.repo, &["rev-parse", "main"])?;
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", &format!("{brought}^2")])?,
+        main,
+        "the thread was brought up to date with main"
+    );
+    assert_eq!(
+        fixture.row(accepted).await?,
+        ("pending".to_owned(), brought.clone())
+    );
+    assert!(
+        fixture.refs_version().await? > version,
+        "the refs version moved: no query waited behind a held connection"
+    );
+
+    // The fixture serves its working copy: main must not be checked out to take a push.
+    git(&fixture.repo, &["checkout", "-q", "--detach"])?;
+    merge::reconcile(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("merge 1: {e}"))?;
+    merge::reconcile(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("merge 2: {e}"))?;
+    assert_eq!(fixture.row(approved).await?.0, "merged");
+    let landed = git(&fixture.repo, &["rev-parse", "main"])?;
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", &format!("{landed}^2")])?,
+        approved_head
+    );
+    fixture.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_change_decided_during_its_push_ends_as_decided() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_pushed_race", decided_during_push).await
+}
+
+/// The pass read the thread's submission, then pushed the thread's merge with main. What
+/// it writes after the push follows the row as it is then.
+async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("change.md").await?;
+    change(&fixture.repo, "main.md")?;
+    let base = git(&fixture.repo, &["rev-parse", "main"])?;
+    let branch = format!("threads/{thread}");
+    // The push: the thread moves to its merge with main.
+    git(&fixture.repo, &["checkout", "-q", &branch])?;
+    git(&fixture.repo, &["merge", "--quiet", "--no-edit", "main"])?;
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    let merged = fixture.head(thread)?;
+    let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+    let checkout = Checkout::fetch(&fixture.remote, "main", &branch)
+        .await
+        .map_err(|e| anyhow::anyhow!("fetch: {e}"))?;
+    let binding = crate::source::submissions::recorded_repository(
+        &fixture.state,
+        fixture.org,
+        fixture.project,
+        thread,
+        Some(fixture.repository),
+    )
+    .await?;
+    let record = || {
+        reconcile::record_pushed(
+            &fixture.state,
+            (fixture.project, thread, fixture.repository),
+            &checkout,
+            &binding,
+            (&base, &head),
+            (&merged, &tree),
+        )
+    };
+
+    // Approved at the old head during the push: the thread goes back to that head, so the
+    // approved head merges as it is.
+    let approved = fixture.submit(thread, &head, "approved").await?;
+    assert_eq!(
+        record()
+            .await
+            .map_err(|e| anyhow::anyhow!("record approved: {e}"))?,
+        Pushed::Back
+    );
+    assert_eq!(fixture.head(thread)?, head);
+    assert_eq!(
+        fixture.row(approved).await?,
+        ("approved".into(), head.clone())
+    );
+
+    // Rejected at the old head: the same, so the rejected change does not come back.
+    git(&fixture.repo, &["branch", "-f", &branch, &merged])?;
+    sqlx::query("UPDATE source_submissions SET state='rejected' WHERE id=$1")
+        .bind(approved)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        record()
+            .await
+            .map_err(|e| anyhow::anyhow!("record rejected: {e}"))?,
+        Pushed::Back
+    );
+    assert_eq!(fixture.head(thread)?, head);
+
+    // Accepted again at the old head: it is frozen at the merge, as if it had been
+    // accepted before the push.
+    git(&fixture.repo, &["branch", "-f", &branch, &merged])?;
+    let accepted = fixture.submit(thread, &head, "pending").await?;
+    assert_eq!(
+        record()
+            .await
+            .map_err(|e| anyhow::anyhow!("record accepted: {e}"))?,
+        Pushed::Frozen(head.clone())
+    );
+    assert_eq!(
+        fixture.row(accepted).await?,
+        ("pending".into(), merged.clone())
+    );
+    assert_eq!(fixture.head(thread)?, merged);
+
+    // A merge worker that lost the row to another writes nothing.
+    let (other, other_head) = fixture.thread("other.md").await?;
+    let id = fixture.submit(other, &other_head, "approved").await?;
+    let read = Inputs {
+        head: other_head.clone(),
+        merge: None,
+    };
+    sqlx::query("UPDATE source_submissions SET merge_sha='first' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    merge::apply(&fixture.state, id, &read, Write::Keep("second".into()))
+        .await
+        .map_err(|e| anyhow::anyhow!("apply: {e}"))?;
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT merge_sha FROM source_submissions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept.as_deref(), Some("first"));
+
+    // Two passes at once bring the thread up to date once.
+    let (twice, twice_head) = fixture.thread("twice.md").await?;
+    change(&fixture.repo, "main-again.md")?;
+    let submitted = fixture.submit(twice, &twice_head, "pending").await?;
+    let (first, second) = tokio::join!(
+        reconcile::pass(&fixture.state),
+        reconcile::pass(&fixture.state)
+    );
+    first.map_err(|e| anyhow::anyhow!("first pass: {e}"))?;
+    second.map_err(|e| anyhow::anyhow!("second pass: {e}"))?;
+    let brought = fixture.head(twice)?;
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", &format!("{brought}^1")])?,
+        twice_head,
+        "one merge commit on the thread's own head"
+    );
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", &format!("{brought}^2")])?,
+        git(&fixture.repo, &["rev-parse", "main"])?
+    );
+    assert_eq!(fixture.row(submitted).await?, ("pending".into(), brought));
+    fixture.server.abort();
+    Ok(())
+}
