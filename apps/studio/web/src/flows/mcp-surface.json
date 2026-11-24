@@ -10243,6 +10243,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D47": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "When the work is a design choice (a new library, migration, agent rule, route or area, or a removed subsystem), your coding agent publishes a decision proposal on the thread; the kit asks once after a commit and the stop hook blocks once while there is none.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "20-agent-kit.json",
+                "step": "a-design-choice-goes-up-as-a-proposal"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D11": {
         "moves": [
           {

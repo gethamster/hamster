@@ -254,6 +254,17 @@
           }
         },
         {
+          "id": "D47",
+          "label": "Your coding agent proposes a design choice",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "20-agent-kit.json",
+            "step": "a-design-choice-goes-up-as-a-proposal"
+          }
+        },
+        {
           "id": "D11",
           "label": "Your pushed branch is raised as a change",
           "actor": "bot",

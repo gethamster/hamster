@@ -49,6 +49,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "claude/plugin/.claude-plugin/plugin.json",
     "claude/plugin/hooks/hooks.json",
     "codex/hooks.json",
+    "scripts/design.py",
     "scripts/git_credential.py",
     "scripts/hooks.py",
     "scripts/kit.py",
