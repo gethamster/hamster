@@ -11122,6 +11122,46 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E17": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena's proposal waits on Marcus, who may approve: his bot hears it once, as decision.requested, and not again as the thread entry; Priya, named but unable to approve, hears the thread entry.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "one-notice-for-the-decider"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E18": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena stops the delivery with a reason (update threads/<threadId>/cancellation, the reason as body), or it fails: the thread records who stopped it and why, or what failed, and followers hear the same line.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-thread-says-how-it-ended"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

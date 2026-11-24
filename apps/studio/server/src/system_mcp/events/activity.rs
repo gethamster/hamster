@@ -368,6 +368,25 @@ mod postgres {
                 .map(|_| ()).or_else(|_| Ok::<(), sqlx::Error>(()))?;
             crate::thread_conversation::record_outcome(&mut conn, thread, "failed", None, None)
                 .await?;
+            // A note on no thread shared with Cara: she hears of it though she follows nothing.
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: ana.org_id,
+                    project: Some(ana.project_id),
+                    thread: None,
+                    actor: Some(bob.actor_id),
+                    kind: "shared",
+                    subject: Some(crate::thread_conversation::Subject::Document(
+                        uuid::Uuid::new_v4(),
+                    )),
+                    addressed: vec![cara.actor_id],
+                    body: Some("Worth a read before Friday."),
+                    data: json!({}),
+                    operation: "shared".into(),
+                },
+            )
+            .await?;
             crate::thread_conversation::record_outcome(
                 &mut conn,
                 thread,
@@ -378,17 +397,21 @@ mod postgres {
             .await?;
         }
         tests::sweep_and_settle(&state).await?;
-        let cara_heard = wait(&cara_hears, 3).await;
+        let cara_heard = wait(&cara_hears, 4).await;
         assert_eq!(
             cara_heard
                 .iter()
                 .map(|(c, _)| c.as_str())
                 .collect::<Vec<_>>(),
-            ["proposal", "outcome", "outcome"],
+            ["proposal", "outcome", "shared", "outcome"],
             "{cara_heard:?}"
         );
         assert!(
-            cara_heard[2]
+            cara_heard[2].1.contains("Worth a read before Friday."),
+            "{cara_heard:?}"
+        );
+        assert!(
+            cara_heard[3]
                 .1
                 .starts_with("Bob stopped the delivery: Superseded by the retry thread"),
             "{cara_heard:?}"
