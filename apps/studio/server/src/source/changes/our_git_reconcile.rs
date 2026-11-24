@@ -249,7 +249,7 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     }
     let mut failure = None;
     for (org, project, binding, threads) in groups {
-        let branches = match metadata::branches(&binding, &threads).await {
+        let branches = match metadata::branches(&state.pool, &binding, &threads).await {
             Ok(branches) => branches,
             Err(error) => {
                 failure.get_or_insert(error);

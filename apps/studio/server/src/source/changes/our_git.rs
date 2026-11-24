@@ -140,7 +140,7 @@ async fn list_threads(
         .map(|(binding, threads)| async move {
             tokio::time::timeout(std::time::Duration::from_secs(12), async {
                 let ids: Vec<_> = threads.iter().map(|(id, _)| *id).collect();
-                let mut branches = metadata::branches(&binding, &ids).await?;
+                let mut branches = metadata::branches(&state.pool, &binding, &ids).await?;
                 let mut changes = Vec::new();
                 for (thread, title) in threads {
                     if let Some(branch) = branches.remove(&thread) {

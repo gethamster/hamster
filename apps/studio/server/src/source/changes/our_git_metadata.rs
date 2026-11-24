@@ -33,16 +33,16 @@ type CachedGraphs = VecDeque<((String, String), Graph)>;
 static GRAPHS: LazyLock<Mutex<CachedGraphs>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 fn cached_graph(key: &(String, String)) -> Graph {
-    let Ok(mut graphs) = GRAPHS.lock() else {
-        return Graph::default();
-    };
-    let Some(index) = graphs.iter().position(|(cached, _)| cached == key) else {
-        return Graph::default();
-    };
+    kept_graph(key).unwrap_or_default()
+}
+
+fn kept_graph(key: &(String, String)) -> Option<Graph> {
+    let mut graphs = GRAPHS.lock().ok()?;
+    let index = graphs.iter().position(|(cached, _)| cached == key)?;
     let entry = graphs.remove(index).expect("a known cache entry");
     let graph = entry.1.clone();
     graphs.push_back(entry);
-    graph
+    Some(graph)
 }
 
 fn retain_graph(key: (String, String), graph: Graph) {
@@ -52,6 +52,8 @@ fn retain_graph(key: (String, String), graph: Graph) {
     let Ok(mut graphs) = GRAPHS.lock() else {
         return;
     };
+    let mut graph = graph;
+    graph.fresh.clear();
     graphs.retain(|(cached, _)| cached != &key);
     let mut total = graph.bytes + graphs.iter().map(|(_, graph)| graph.bytes).sum::<usize>();
     while total > CACHED_BYTES
@@ -68,11 +70,34 @@ fn retain_graph(key: (String, String), graph: Graph) {
 struct Retained {
     key: (String, String),
     graph: Graph,
+    /// Where edges the read learned are saved for other replicas and the next start.
+    store: Option<(sqlx::PgPool, Uuid)>,
 }
 impl Retained {
     fn new(key: (String, String)) -> Self {
         let graph = cached_graph(&key);
-        Self { key, graph }
+        Self {
+            key,
+            graph,
+            store: None,
+        }
+    }
+
+    /// The kept graph of `repository`, or the edges saved in the database when this process
+    /// holds none (a start, another replica's work). An unreadable store starts empty.
+    async fn open(pool: &sqlx::PgPool, repository: Uuid, key: (String, String)) -> Self {
+        let graph = match kept_graph(&key) {
+            Some(graph) => graph,
+            None => load_edges(pool, repository).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "Our Git commit edges could not be read");
+                Graph::default()
+            }),
+        };
+        Self {
+            key,
+            graph,
+            store: Some((pool.clone(), repository)),
+        }
     }
 }
 impl std::ops::Deref for Retained {
@@ -88,8 +113,67 @@ impl std::ops::DerefMut for Retained {
 }
 impl Drop for Retained {
     fn drop(&mut self) {
-        retain_graph(self.key.clone(), std::mem::take(&mut self.graph));
+        let mut graph = std::mem::take(&mut self.graph);
+        let edges: Vec<(String, Vec<String>)> = std::mem::take(&mut graph.fresh)
+            .into_iter()
+            .filter_map(|sha| graph.parents.get(&sha).map(|parents| (sha, parents.clone())))
+            .collect();
+        retain_graph(self.key.clone(), graph);
+        if let Some((pool, repository)) = self.store.take()
+            && !edges.is_empty()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                if let Err(error) = save_edges(&pool, repository, &edges).await {
+                    tracing::warn!(%error, "Our Git commit edges could not be saved");
+                }
+            });
+        }
     }
+}
+
+const EDGE_BATCH: usize = 2000;
+
+/// Every saved edge of `repository`. An edge is immutable, so a saved one is never stale.
+async fn load_edges(pool: &sqlx::PgPool, repository: Uuid) -> Result<Graph, sqlx::Error> {
+    let rows: Vec<(String, Vec<String>)> =
+        sqlx::query_as("SELECT sha,parents FROM source_commit_edges WHERE repository_id=$1")
+            .bind(repository)
+            .fetch_all(pool)
+            .await?;
+    let mut graph = Graph::default();
+    for (sha, parents) in rows {
+        if graph.insert(sha, parents, false).is_err() {
+            return Ok(Graph::default());
+        }
+    }
+    Ok(graph)
+}
+
+/// Save edges a read learned. A row already there is the same edge: its sha names it.
+async fn save_edges(
+    pool: &sqlx::PgPool,
+    repository: Uuid,
+    edges: &[(String, Vec<String>)],
+) -> Result<(), sqlx::Error> {
+    for batch in edges.chunks(EDGE_BATCH) {
+        let rows = serde_json::Value::Array(
+            batch
+                .iter()
+                .map(|(sha, parents)| serde_json::json!({"sha": sha, "parents": parents}))
+                .collect(),
+        );
+        sqlx::query(
+            "INSERT INTO source_commit_edges(repository_id,sha,parents) \
+             SELECT $1,e->>'sha',ARRAY(SELECT jsonb_array_elements_text(e->'parents')) \
+             FROM jsonb_array_elements($2::jsonb) e ON CONFLICT DO NOTHING",
+        )
+        .bind(repository)
+        .bind(rows)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Every failure keeps one message for readers; the logged reason tells operators which
@@ -373,6 +457,8 @@ struct Graph {
     parents: HashMap<String, Vec<String>>,
     /// An estimate of the memory the edges hold, for the cache bound.
     bytes: usize,
+    /// Edges added since the graph was loaded or kept: the ones still to save.
+    fresh: Vec<String>,
 }
 struct Reach {
     found: bool,
@@ -381,24 +467,29 @@ struct Reach {
 impl Graph {
     fn add(&mut self, history: History) -> AppResult<()> {
         for commit in history.commits {
-            if !oid(&commit.sha)
-                || commit.parents.len() > 64
-                || commit.parents.iter().any(|parent| !oid(parent))
-            {
-                return Err(invalid("commit shape"));
-            }
-            if let Some(previous) = self.parents.get(&commit.sha)
-                && *previous != commit.parents
-            {
-                return Err(invalid("commit shape"));
-            }
-            if !self.parents.contains_key(&commit.sha) {
-                self.bytes += EDGE_OVERHEAD + 40 * (1 + commit.parents.len());
-            }
-            self.parents.insert(commit.sha, commit.parents);
-            if self.parents.len() > MAX_COMMITS {
-                return Err(invalid("commit cap"));
-            }
+            self.insert(commit.sha, commit.parents, true)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, sha: String, parents: Vec<String>, fresh: bool) -> AppResult<()> {
+        if !oid(&sha) || parents.len() > 64 || parents.iter().any(|parent| !oid(parent)) {
+            return Err(invalid("commit shape"));
+        }
+        if let Some(previous) = self.parents.get(&sha) {
+            return if *previous != parents {
+                Err(invalid("commit shape"))
+            } else {
+                Ok(())
+            };
+        }
+        self.bytes += EDGE_OVERHEAD + 40 * (1 + parents.len());
+        if fresh {
+            self.fresh.push(sha.clone());
+        }
+        self.parents.insert(sha, parents);
+        if self.parents.len() > MAX_COMMITS {
+            return Err(invalid("commit cap"));
         }
         Ok(())
     }
@@ -496,6 +587,7 @@ pub(super) async fn heads(
 }
 
 pub(super) async fn branches(
+    pool: &sqlx::PgPool,
     binding: &RepositoryBinding,
     threads: &[Uuid],
 ) -> AppResult<HashMap<Uuid, Branch>> {
@@ -507,14 +599,18 @@ pub(super) async fn branches(
             .clone()
             .ok_or_else(|| invalid("remote config"))?,
     );
-    compare(&api, &binding.base_branch, threads, key).await
+    let graph = match binding.repository_id.parse() {
+        Ok(repository) => Retained::open(pool, repository, key).await,
+        Err(_) => Retained::new(key),
+    };
+    compare(&api, &binding.base_branch, threads, graph).await
 }
 
 async fn compare(
     api: &Api,
     base_branch: &str,
     threads: &[Uuid],
-    key: (String, String),
+    mut graph: Retained,
 ) -> AppResult<HashMap<Uuid, Branch>> {
     let base_reference = format!("refs/heads/{base_branch}");
     let (history, heads) = tokio::try_join!(
@@ -522,7 +618,6 @@ async fn compare(
         api.thread_heads(threads),
     )?;
     let base = history.sha.clone();
-    let mut graph = Retained::new(key);
     let mut resolved = HashMap::new();
     let mut requested = HashSet::new();
     graph.add(history)?;
