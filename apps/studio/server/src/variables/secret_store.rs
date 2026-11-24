@@ -184,17 +184,32 @@ async fn tenant_revoke(
 
 async fn run(args: &[&str], input: Option<&str>) -> AppResult<Vec<u8>> {
     let (executable, project) = configuration()?;
+    // The CLI's answer is the only record of why a call failed; Studio answered 503 with
+    // no reason before. Only its first error line is logged: credential bytes go to stdout.
+    let failed = |step: &'static str, detail: String| {
+        tracing::warn!(
+            command = args.first().copied().unwrap_or_default(),
+            action = args.get(2).copied().unwrap_or_default(),
+            step,
+            detail,
+            "project credential storage call failed"
+        );
+        unavailable()
+    };
     let mut command = Command::new(executable);
     command
         .args(args)
         .args(["--project", &project, "--quiet"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|_| unavailable())?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| failed("spawn", error.kind().to_string()))?;
     let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
     let mut stdout = child.stdout.take().ok_or_else(unavailable)?.take(65_537);
+    let mut stderr = child.stderr.take().ok_or_else(unavailable)?.take(8192);
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let write = async {
             if let Some(value) = input {
@@ -208,17 +223,40 @@ async fn run(args: &[&str], input: Option<&str>) -> AppResult<Vec<u8>> {
             stdout.read_to_end(&mut bytes).await?;
             Ok::<_, std::io::Error>(bytes)
         };
-        let (_, bytes) = tokio::try_join!(write, read)?;
+        let errors = async {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).await?;
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let (_, bytes, errors) = tokio::try_join!(write, read, errors)?;
         let status = child.wait().await?;
-        Ok::<_, std::io::Error>((status, bytes))
+        Ok::<_, std::io::Error>((status, bytes, errors))
     })
     .await
-    .map_err(|_| unavailable())?
-    .map_err(|_| unavailable())?;
-    if !result.0.success() || result.1.len() > 65_536 {
-        return Err(unavailable());
+    .map_err(|_| failed("timeout", "no answer in 30 seconds".into()))?
+    .map_err(|error| failed("io", error.kind().to_string()))?;
+    let (status, bytes, errors) = result;
+    if !status.success() {
+        return Err(failed(
+            "exit",
+            format!("{status}: {}", first_error(&errors)),
+        ));
     }
-    Ok(result.1)
+    if bytes.len() > 65_536 {
+        return Err(failed("oversize", String::new()));
+    }
+    Ok(bytes)
+}
+
+/// The CLI's first `ERROR:` line, else its last line, bounded.
+fn first_error(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("ERROR:"))
+        .or_else(|| text.lines().rev().find(|line| !line.trim().is_empty()))
+        .unwrap_or_default();
+    line.chars().take(300).collect()
 }
 
 /// Each replacement gets a fresh immutable resource; ambiguous creates can be
@@ -249,19 +287,55 @@ fn validate(project: Uuid, reference: &str) -> AppResult<()> {
     Uuid::parse_str(suffix).map_err(|_| AppError::Forbidden)?;
     Ok(())
 }
+/// A secret version never changes: a replacement is a new reference. Build execution reads
+/// the same few references on every dependency preparation request, each a CLI process of
+/// about a second, so a read is kept for a minute. Revoking a reference forgets it at once.
+const READ_KEPT: Duration = Duration::from_secs(60);
+type Kept = std::collections::HashMap<(Uuid, String), (std::time::Instant, String)>;
+static READS: std::sync::LazyLock<std::sync::Mutex<Kept>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn kept(project: Uuid, reference: &str) -> Option<String> {
+    let reads = READS.lock().ok()?;
+    let (at, value) = reads.get(&(project, reference.to_owned()))?;
+    (at.elapsed() < READ_KEPT).then(|| value.clone())
+}
+fn keep(project: Uuid, reference: &str, value: &str) {
+    if let Ok(mut reads) = READS.lock() {
+        reads.retain(|_, (at, _)| at.elapsed() < READ_KEPT);
+        if reads.len() < 256 {
+            reads.insert(
+                (project, reference.to_owned()),
+                (std::time::Instant::now(), value.to_owned()),
+            );
+        }
+    }
+}
+fn forget(project: Uuid, reference: &str) {
+    if let Ok(mut reads) = READS.lock() {
+        reads.remove(&(project, reference.to_owned()));
+    }
+}
+
 pub(crate) async fn read(project: Uuid, reference: &str) -> AppResult<String> {
     if let Some(secret) = tenant_secret() {
         return tenant_read(SECRET_MANAGER, IDENTITY_TOKEN, &secret, project, reference).await;
     }
     validate(project, reference)?;
+    if let Some(value) = kept(project, reference) {
+        return Ok(value);
+    }
     let bytes = run(
         &["secrets", "versions", "access", "1", "--secret", reference],
         None,
     )
     .await?;
-    String::from_utf8(bytes).map_err(|_| unavailable())
+    let value = String::from_utf8(bytes).map_err(|_| unavailable())?;
+    keep(project, reference, &value);
+    Ok(value)
 }
 pub(crate) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
+    forget(project, reference);
     if let Some(secret) = tenant_secret() {
         return tenant_revoke(SECRET_MANAGER, IDENTITY_TOKEN, &secret, project, reference).await;
     }
@@ -285,6 +359,29 @@ pub(crate) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_cli_call_logs_its_error_line_only() {
+        assert_eq!(
+            first_error(
+                b"Fetching\nERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED: no\nmore"
+            ),
+            "ERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED: no"
+        );
+        assert_eq!(first_error(b"a\nlast line\n\n"), "last line");
+        assert_eq!(first_error(&[b'x'; 1000]).len(), 300);
+    }
+
+    #[test]
+    fn a_read_is_kept_for_a_minute_and_a_revoke_forgets_it() {
+        let project = Uuid::new_v4();
+        assert_eq!(kept(project, "r"), None);
+        keep(project, "r", "value");
+        assert_eq!(kept(project, "r").as_deref(), Some("value"));
+        assert_eq!(kept(Uuid::new_v4(), "r"), None);
+        forget(project, "r");
+        assert_eq!(kept(project, "r"), None);
+    }
     use axum::{
         Json, Router,
         extract::{Path, State},

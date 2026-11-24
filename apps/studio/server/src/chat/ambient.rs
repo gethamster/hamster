@@ -21,9 +21,14 @@
 //! (30 minutes unless set; `settings::cooldown_minutes`). A burst inside it is recorded with
 //! outcome `cooldown` and never reaches the decision model.
 //!
+//! A message that is not English (`language`) is dropped before it is stored. The first message
+//! kept in a channel posts the one-time channel notice there (`notice`).
+//!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
+mod language;
+mod notice;
 pub(crate) mod provider;
 mod retrieve;
 pub(super) mod settings;
@@ -54,7 +59,8 @@ const STATE_MAX_CHARS: usize = 24_000;
 const REACTION: &str = "eyes";
 
 /// Ingress: keeps an unaddressed message unless its channel is off or it is muted. One
-/// statement, so the provider's acknowledgement does not wait.
+/// statement, so the provider's acknowledgement does not wait; the channel notice is posted in
+/// the background.
 pub(crate) async fn buffer(
     state: &AppState,
     provider: Provider,
@@ -70,7 +76,10 @@ pub(crate) async fn buffer(
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
-    keep(&state.pool, install, event_id, &message, &ts, &text).await
+    if keep(&state.pool, install, event_id, &message, &ts, &text).await? {
+        notice::spawn(state, install, &message.conversation);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -81,10 +90,13 @@ pub(super) async fn keep_for_test(
     message: &super::Message,
     ts: &str,
 ) -> AppResult<()> {
-    keep(pool, install, event_id, message, ts, &message.text).await
+    keep(pool, install, event_id, message, ts, &message.text)
+        .await
+        .map(|_| ())
 }
 
-/// Stores the message unless its channel is off, it is muted or its author is quiet.
+/// Stores the message unless it is not English, its channel is off, it is muted or its author
+/// is quiet. Returns whether it was stored now (a provider's retry of the same event is not).
 async fn keep(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -92,8 +104,12 @@ async fn keep(
     message: &super::Message,
     ts: &str,
     text: &str,
-) -> AppResult<()> {
-    sqlx::query(
+) -> AppResult<bool> {
+    if !language::looks_english(text) {
+        tracing::debug!(%install, "ambient message dropped: not English");
+        return Ok(false);
+    }
+    let stored = sqlx::query(
         "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
            AND NOT EXISTS (SELECT 1 FROM chat_mutes x WHERE x.install_id=$1 AND x.conversation_id=$3 AND (x.thread_id='' OR x.thread_id=$4) AND (x.expires_at IS NULL OR x.expires_at>now())) \
@@ -109,7 +125,7 @@ async fn keep(
     .bind(text)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(stored.rows_affected() == 1)
 }
 
 /// Worker: decides one due burst. Returns whether there was one.

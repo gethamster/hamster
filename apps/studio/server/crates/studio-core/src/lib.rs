@@ -4,6 +4,7 @@
 //! operation ids, backend credentials and project bindings.
 
 pub mod credentials;
+pub mod db_pool;
 pub mod env;
 pub mod error;
 pub mod http;

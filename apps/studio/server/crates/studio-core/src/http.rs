@@ -82,13 +82,22 @@ struct Window {
 }
 static WINDOWS: OnceLock<Mutex<HashMap<IpAddr, Window>>> = OnceLock::new();
 
+/// Whether a request counts against its address's request limit. Service routes under
+/// `/internal/` do not: each carries a service credential or, for an edge authorization
+/// subrequest, the credential of the request it authorizes. A host proxy sends all of them
+/// from loopback, so counting them would put every client of the installation, and Studio's
+/// own Git calls, in one window: past it the edge answered 503 for every Git request.
+fn counted(path: &str) -> bool {
+    !path.starts_with("/internal/")
+}
+
 pub async fn boundary(request: Request, next: Next) -> Response {
     // The agent consent page and the Git device approval page grant access: no framing,
     // no referrer, no caching, scripts from this origin only.
     let consent = matches!(request.uri().path(), "/agent-consent" | "/git-device");
     let api =
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
-    if let Some(client) = client_address(&request) {
+    if let Some(client) = client_address(&request).filter(|_| counted(request.uri().path())) {
         let now = Instant::now();
         let admitted = match WINDOWS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
             Ok(mut windows) => {

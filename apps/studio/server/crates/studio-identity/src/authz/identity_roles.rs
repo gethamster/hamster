@@ -49,27 +49,33 @@ impl Authorization {
         user: Uuid,
         role: Option<&str>,
     ) -> AppResult<()> {
+        let expected: Vec<Option<i16>> = match role {
+            Some(name) => vec![Some(account_site_tier(name).ok_or(AppError::Forbidden)?)],
+            None => vec![],
+        };
+        // Every signed-in browser request comes here. The organization row lock serializes
+        // all authorization changes of the instance, so it is taken only when the role
+        // changed; an unchanged role is read without it and waits behind nobody.
+        sqlx::query("SELECT id FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AppError::Forbidden)?;
+        if role_current(conn, org, user, role, &expected)
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
         sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
             .bind(org)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(AppError::Forbidden)?;
-        let active = sqlx::query_scalar::<_, bool>(
-            "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2",
-        )
-        .bind(org)
-        .bind(user)
-        .fetch_optional(&mut *conn)
-        .await?
-        .unwrap_or(false);
-        let existing=sqlx::query_scalar::<_,Option<i16>>("SELECT r.tier FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$2 AND g.resource_id=$1 AND g.source='tenant_identity' ORDER BY r.tier").bind(org).bind(user).fetch_all(&mut *conn).await?;
-        let expected: Vec<Option<i16>> = match role {
-            Some(name) => vec![Some(account_site_tier(name).ok_or(AppError::Forbidden)?)],
-            None => vec![],
-        };
-        if existing == expected && (active || role.is_none()) {
+        // Read again under the lock: another request may have applied the same change.
+        let Some(existing) = role_current(conn, org, user, role, &expected).await? else {
             return Ok(());
-        }
+        };
         sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).execute(&mut *conn).await?;
         let tier = expected.first().copied().flatten();
         let previous = existing.last().copied().flatten();
@@ -102,4 +108,25 @@ impl Authorization {
         self.internal_tier_grant(conn, org, org, user, tier, "tenant_identity", false)
             .await
     }
+}
+
+/// The person's tenant-identity tiers when they differ from `expected` (or the membership
+/// needs restoring), else `None`: nothing to change.
+async fn role_current(
+    conn: &mut PgConnection,
+    org: Uuid,
+    user: Uuid,
+    role: Option<&str>,
+    expected: &[Option<i16>],
+) -> AppResult<Option<Vec<Option<i16>>>> {
+    let active = sqlx::query_scalar::<_, bool>(
+        "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2",
+    )
+    .bind(org)
+    .bind(user)
+    .fetch_optional(&mut *conn)
+    .await?
+    .unwrap_or(false);
+    let existing=sqlx::query_scalar::<_,Option<i16>>("SELECT r.tier FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$2 AND g.resource_id=$1 AND g.source='tenant_identity' ORDER BY r.tier").bind(org).bind(user).fetch_all(&mut *conn).await?;
+    Ok((existing != expected || !(active || role.is_none())).then_some(existing))
 }

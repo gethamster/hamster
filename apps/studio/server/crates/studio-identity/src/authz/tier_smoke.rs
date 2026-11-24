@@ -598,6 +598,76 @@ async fn postgres_hosted_members_can_only_be_lowered() -> anyhow::Result<()> {
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_unchanged_account_site_role_waits_behind_no_organization_lock()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_sync_unlocked", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let user = f.member().await?;
+        f.account_site(user, Some("member")).await?;
+        // Another authorization change holds the instance's row, as a long one did on
+        // Foundry (2026-11-24).
+        let mut holder = pool.begin().await?;
+        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(f.org)
+            .execute(&mut *holder)
+            .await?;
+        // A pool of 3 and 8 requests at once: with the lock on every request, 3 would wait on
+        // the row and the other 5 would time out waiting for a connection.
+        let small = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let started = std::time::Instant::now();
+        let requests = (0..8).map(|_| {
+            let (small, authz, org) = (small.clone(), f.state.authz.clone(), f.org);
+            tokio::spawn(async move {
+                let mut tx = small.begin().await?;
+                authz
+                    .synchronize_identity_role_in_tx(&mut tx, org, user, Some("member"))
+                    .await?;
+                tx.commit().await?;
+                anyhow::Ok(())
+            })
+        });
+        for request in futures::future::join_all(requests).await {
+            request??;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "unchanged roles were served without the lock"
+        );
+        // A real change still takes the lock, and applies once the holder ends.
+        let (changer, authz, org) = (small.clone(), f.state.authz.clone(), f.org);
+        let change = tokio::spawn(async move {
+            let mut tx = changer.begin().await?;
+            authz
+                .synchronize_identity_role_in_tx(&mut tx, org, user, Some("admin"))
+                .await?;
+            tx.commit().await?;
+            anyhow::Ok(())
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!change.is_finished(), "a role change waits for the organization lock");
+        holder.commit().await?;
+        change.await??;
+        let tiers: Vec<i16> = sqlx::query_scalar(
+            "SELECT r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id \
+             WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='tenant_identity'",
+        )
+        .bind(f.org)
+        .bind(user)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(tiers, vec![ADMIN_TIER]);
+        small.close().await;
+        Ok(())
+    })
+    .await
+}
+
 impl Fixture {
     /// Apply an account-site role (`None` revokes it) as sign-in and the agent recheck do.
     async fn account_site(&self, user: Uuid, role: Option<&str>) -> anyhow::Result<()> {
