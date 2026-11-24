@@ -288,7 +288,7 @@ mod tests {
 
     fn entry(id: &str, kind: &str, at: &str, data: Value, about: Value) -> Value {
         json!({"entryId": id, "kind": kind, "at": at, "by": {"memberId": "ed", "name": "Edwin"},
-            "to": [], "about": about, "body": null, "data": data, "summary": format!("{id}")})
+            "to": [], "about": about, "body": null, "data": data, "summary": id})
     }
     fn change(id: &str, at: &str, state: &str, of: &str) -> Value {
         entry(
