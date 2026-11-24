@@ -10592,7 +10592,11 @@
             "text": "The thread page places each screenshot at the time it was shared, among the lines around it, and lists a lesson as reference knowledge with no decision.",
             "id": "move-1",
             "references": [
-              {"kind": "journey", "file": "21-media.json", "step": "media-sit-among-what-happened"}
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "media-sit-among-what-happened"
+              }
             ]
           }
         ],
@@ -10912,6 +10916,26 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "ask-for-a-review"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E14": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A busy thread reads quietly: each change is one line at its latest move with its results, a join rides on the person's first action, four or more system lines fold into one summary, and comments read as bubbles with what they are about above them; the MCP read gives the same shape.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-timeline-stays-quiet"
               }
             ]
           }

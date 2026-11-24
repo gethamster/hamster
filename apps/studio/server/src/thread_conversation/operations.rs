@@ -79,6 +79,9 @@ async fn conversation(state: &AppState, grant: &Grant, input: Conversation) -> A
     let earlier = (entries.len() as i64 == limit)
         .then(|| entries.first().map(|e| e["at"].clone()))
         .flatten();
+    // Told as the thread's timeline tells it (`quiet`): one entry per change, joins merged into
+    // the person's first action, long runs of system entries folded with every entry kept.
+    let entries = super::quiet::quieter(entries, &std::collections::HashMap::new());
     Ok(json!({
         "threadId": thread,
         "conversation": entries,
