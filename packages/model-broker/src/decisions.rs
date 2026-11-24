@@ -38,6 +38,10 @@ const OPENROUTER_KEY_ENV: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
 /// no credit check and no receipt, like a team key. Used only on a broker with no platform key
 /// and no billing authority; otherwise the route answers `not_configured`.
 const INSTALL_KEY_ENV: &str = "MODEL_BROKER_INSTALL_OPENROUTER_API_KEY";
+/// A long-lived broker secret, generated once and never rotated with any OpenRouter key, that
+/// keys each tenant's anonymous OpenRouter app id. Without it (or shorter than 32 visible
+/// bytes) calls carry no attribution headers and the broker warns once; decisions still work.
+const SALT_ENV: &str = "MODEL_BROKER_ATTRIBUTION_SALT";
 /// The response header that names the call's billing receipt, so Studio can keep it with
 /// the decision.
 pub(crate) const EVENT_HEADER: &str = "x-billing-event-id";
@@ -96,7 +100,8 @@ pub(crate) async fn decide(
         key,
         billed: *billed,
     });
-    relay(&broker, &headers, &bytes, upstream).await
+    let salt = std::env::var(SALT_ENV).ok();
+    relay(&broker, &headers, &bytes, upstream, salt.as_deref()).await
 }
 
 pub(crate) async fn relay(
@@ -104,6 +109,7 @@ pub(crate) async fn relay(
     headers: &HeaderMap,
     bytes: &[u8],
     upstream: Option<Upstream<'_>>,
+    salt: Option<&str>,
 ) -> Response {
     let refuse = |status: StatusCode, error: &str| {
         (status, axum::Json(json!({"error": error}))).into_response()
@@ -176,6 +182,7 @@ pub(crate) async fn relay(
     let response = match client
         .post(upstream.endpoint)
         .bearer_auth(upstream.key)
+        .headers(attribution_headers(salt, &tenant.binding.id))
         .json(&request)
         .send()
         .await
@@ -210,6 +217,68 @@ pub(crate) async fn relay(
         response.headers_mut().insert(EVENT_HEADER, event);
     }
     response
+}
+
+/// HMAC-SHA256 (RFC 2104). The broker has no HMAC dependency; this is the whole construction.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let pad = |byte: u8| block.map(|b| b ^ byte);
+    let inner = Sha256::new()
+        .chain_update(pad(0x36))
+        .chain_update(message)
+        .finalize();
+    Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner)
+        .finalize()
+        .into()
+}
+
+/// The tenant's anonymous OpenRouter app id: 16 hex characters of HMAC-SHA256(salt, tenant id).
+/// Stable per tenant across OpenRouter key rotations; names no tenant, organization or project,
+/// and no one without the salt can link it to a tenant id. On Standalone and local dev the
+/// tenant id is the install's own, so this is an opaque install id.
+fn app_id(salt: &str, tenant: &str) -> String {
+    hex::encode(&hmac_sha256(salt.as_bytes(), tenant.as_bytes())[..8])
+}
+
+/// The attribution headers for `tenant`, or none (one warning per process) without a usable
+/// salt: a missing salt costs attribution, never a decision.
+fn attribution_headers(salt: Option<&str>, tenant: &str) -> reqwest::header::HeaderMap {
+    match salt.filter(|s| s.len() >= 32 && s.bytes().all(|b| b.is_ascii_graphic())) {
+        Some(salt) => app_headers(&app_id(salt, tenant)),
+        None => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "{SALT_ENV} is missing or too short; OpenRouter calls carry no app attribution"
+                )
+            });
+            reqwest::header::HeaderMap::new()
+        }
+    }
+}
+
+/// OpenRouter's app attribution for one tenant (openrouter.ai/docs/app-attribution): the
+/// referer is the app's identity, so each tenant is its own app; `hidden` keeps a new app out
+/// of the public rankings, marketplace and app pages.
+fn app_headers(id: &str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in [
+        ("http-referer", format!("https://{id}.apps.tryhamster.com/")),
+        ("x-openrouter-title", format!("tenant-{id}")),
+        ("x-openrouter-app-visibility", "hidden".to_owned()),
+    ] {
+        if let Ok(value) = value.parse() {
+            headers.insert(name, value);
+        }
+    }
+    headers
 }
 
 /// The instance's prepaid credits allow a call, checked exactly as for a Vertex session. A
@@ -391,6 +460,7 @@ mod tests {
     };
 
     const KEY: &str = "upstream-test-key-0123456789";
+    const SALT: &str = "attribution-test-salt-0123456789abcdef";
 
     fn headers(token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -476,7 +546,7 @@ mod tests {
         body: &[u8],
         upstream: Option<Upstream<'_>>,
     ) -> (StatusCode, Option<String>, Value) {
-        let response = relay(&fixture.broker, &headers, body, upstream).await;
+        let response = relay(&fixture.broker, &headers, body, upstream, Some(SALT)).await;
         let status = response.status();
         if status.is_success() {
             assert!(response.headers().contains_key(UPSTREAM_HEADER));
@@ -662,6 +732,8 @@ mod tests {
                     key: KEY,
                     billed: true,
                 }),
+                // No salt: no attribution, the call still goes through.
+                None,
             )
             .await;
             assert_eq!(response.status(), want);
@@ -679,7 +751,8 @@ mod tests {
         let fixture = crate::tests::Fixture::new().await;
         let directory = tempfile::tempdir().unwrap();
         let table = fixture.broker.table();
-        let mut copy = Tenant::fixture(&table.tenants[0].binding.id, fixture.studio.uri());
+        let tenant_id = table.tenants[0].binding.id.clone();
+        let mut copy = Tenant::fixture(&tenant_id, fixture.studio.uri());
         copy.decisions = Some(Arc::new(
             Outbox::open(directory.path().join("decisions"), Settled::Remove).unwrap(),
         ));
@@ -696,6 +769,11 @@ mod tests {
             .and(path("/api/v1/systemone"))
             .and(header("authorization", format!("Bearer {KEY}").as_str()))
             .and(body_json(sent("typesafe/jev-1.14")))
+            .and(header("x-openrouter-app-visibility", "hidden"))
+            .and(header(
+                "x-openrouter-title",
+                format!("tenant-{}", app_id(SALT, &tenant_id)).as_str(),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
             .expect(1)
             .mount(&upstream)
@@ -1010,6 +1088,41 @@ mod tests {
             serde_json::from_slice::<Value>(&bytes).unwrap(),
             json!({"error":"not_configured"})
         );
+    }
+
+    /// The app id is HMAC-SHA256 (RFC 4231 case 2), stable per tenant whatever the OpenRouter
+    /// key, differs between tenants and salts, and names neither; the headers carry only it and
+    /// the hidden flag. Without a usable salt there are no headers.
+    #[test]
+    fn the_openrouter_app_is_anonymous_per_tenant_and_hidden() {
+        assert_eq!(
+            hex::encode(hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        let id = app_id(SALT, "team-acme-1234");
+        assert_eq!(id, app_id(SALT, "team-acme-1234"));
+        assert_ne!(id, app_id(SALT, "team-other-5678"));
+        assert_ne!(
+            id,
+            app_id("another-salt-0123456789abcdef01234", "team-acme-1234")
+        );
+        assert!(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let headers = attribution_headers(Some(SALT), "team-acme-1234");
+        assert_eq!(headers.len(), 3);
+        assert_eq!(headers["x-openrouter-app-visibility"], "hidden");
+        assert_eq!(
+            headers["http-referer"],
+            format!("https://{id}.apps.tryhamster.com/").as_str()
+        );
+        for value in headers.values() {
+            let value = value.to_str().unwrap();
+            assert!(
+                !value.contains("acme") && !value.contains("salt"),
+                "{value}"
+            );
+        }
+        assert!(attribution_headers(None, "team-acme-1234").is_empty());
+        assert!(attribution_headers(Some("short"), "team-acme-1234").is_empty());
     }
 
     #[test]

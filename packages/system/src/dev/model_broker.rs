@@ -47,13 +47,20 @@ pub fn prepare(layout: &Layout, binary: &Path) -> Result<(Command, String)> {
             "connections": [],
         }],
     });
+    // Made once and kept: the install's anonymous OpenRouter app id stays the same.
+    let salt_file = dir.join("attribution-salt");
+    if !salt_file.is_file() {
+        private_file(&salt_file, token()?.as_bytes())?;
+    }
+    let salt = std::fs::read_to_string(&salt_file)?;
     let file = dir.join("config.json");
     private_file(&file, &serde_json::to_vec_pretty(&config)?)?;
     let mut broker = super::stack::command(binary);
     broker
         .env("MODEL_BROKER_CONFIG_FILE", file)
         .env("MODEL_BROKER_BIND_PORT", ports().model_broker.to_string())
-        .env(KEY, env::var_os(KEY).unwrap_or_default());
+        .env(KEY, env::var_os(KEY).unwrap_or_default())
+        .env("MODEL_BROKER_ATTRIBUTION_SALT", salt.trim());
     Ok((broker, authority))
 }
 

@@ -293,6 +293,15 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   beside `MODEL_SESSION_BILLING_URL`, or for a tenant with a `billing` entry, the route answers
   `503 not_configured` and logs a warning, so a hosted broker cannot give free calls by mistake.
   A team key still wins over it.
+- App attribution: every call carries OpenRouter's app headers with an anonymous per-tenant
+  id only: 16 hex characters of HMAC-SHA256(`MODEL_BROKER_ATTRIBUTION_SALT`, tenant id). On
+  Standalone and local dev the tenant id is the install's own, so it is an opaque install id.
+  `HTTP-Referer: https://<id>.apps.tryhamster.com/`, `X-OpenRouter-Title: tenant-<id>` and
+  `X-OpenRouter-App-Visibility: hidden`, so a new app stays out of OpenRouter's public rankings.
+  No tenant, organization or project name is sent. The salt is a long-lived broker secret (at
+  least 32 visible bytes), generated once and never rotated with an OpenRouter key, so ids
+  survive key rotation. Without a usable salt the broker sends no attribution headers and warns
+  once; decisions still work.
 - Studio's broker address: `STUDIO_VERTEX_BROKER_URL` (an origin; default the hosted
   `https://model-broker.platform-models.svc.cluster.local`) and `STUDIO_VERTEX_BROKER_CA_FILE`
   (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
