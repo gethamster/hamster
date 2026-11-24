@@ -85,6 +85,21 @@
       "falsifier": "The thread stays empty until close-out, a reminder repeats for the same commit or file or within ten minutes, the change is raised for progress, or any of it speaks in a delivery sandbox"
     },
     {
+      "id": "a-design-choice-goes-up-as-a-proposal",
+      "label": "Propose a choice",
+      "title": "A design choice goes up as a proposal on the thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When the planned work or the branch's own changes look like a design choice (a new dependency, migration, agent-rule or config file, MCP route or ontology section, top-level area, or a removed subsystem), the kit asks once for a decision proposal on the thread; the stop hook blocks once while the work has none."
+        }
+      ],
+      "given": "Her agent is on the idea's thread and the work adds a new library",
+      "when": "it plans, commits and ends its turn",
+      "then": "a decision proposal (the choice, the options considered, why, and the consequences) is on the thread for people to accept or reject before the work goes further, and a branch with no such signals gets no reminder",
+      "falsifier": "A new library lands with no proposal and no reminder, the reminder repeats for the same change, a small fix is asked for a proposal, or the proposal goes up as reference text nobody is asked to decide"
+    },
+    {
       "id": "hooks-stay-silent-elsewhere",
       "label": "Silent elsewhere",
       "title": "Every other repository stays silent",
@@ -351,6 +366,39 @@
         "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from this branch and installed for both, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
         "departs": "The founder stood in for Priya. The change was not raised here: this stack's Our Git needs sandboxes to store a repository credential; raising at close-out is unchanged and was used for this work's own change on Foundry.",
         "note": "A first Claude Code run showed a join counting as shared progress and hiding the first commit's reminder; a join no longer counts. Claude Code shared its screenshot before the reminder fired, from the start context alone. Screenshots: light, dark and 390 px of both threads, on the Foundry thread of this work. Rerun on 2026-11-24 after the hook was narrowed to shell commands and instance writes, with a shell check that starts Python only for a commit, a push, a media file name or a thread write: the same scripted task (two commits, one screenshot) on fresh threads went from 14 hook runs and 14 Python starts to 11 and 10 in Claude Code, and from 21 and 21 to 17 and 12 in Codex, with the same reminders (one after the first commit, one after the screenshot) and the same comments and image on each thread.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "a-design-choice-goes-up-as-a-proposal",
+        "title": "Both agents propose the new library before building it, and the stop hook catches one committed by hand",
+        "who": "Priya",
+        "given": "Carts repositories switched on by hand, each on its own seeded thread, with a package.json and no dependencies",
+        "when": "she asks Claude Code and Codex to add zod and a cart item schema, then to commit dayjs she added by hand, then only for the latest commit's subject after she committed dinero.js herself",
+        "then": "from the start context alone both agents published a decision proposal on the thread before committing (\"Use zod to validate cart items\", \"Use dayjs for dates\"), then built, posted progress, and the kit recorded proposed: in each work file; asked only for the commit subject after a hand commit, both answered, the stop hook blocked once with \"this looks like a design choice (new dependency dinero.js in package.json)\", and each agent told her in one line that the library choice was still open; a valibot rerun showed the proposal as Proposed with Accept and Reject, next to the earlier zod proposal it named",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Carts: validate cart items with a schema library",
+              "elements": [
+                "Local founder proposed a decision · Use valibot for cart item validation",
+                "Committed on feature: added valibot ^0.42.1 … Next: someone needs to pick between the valibot and Zod proposals on this thread",
+                "Artifacts · Use valibot for cart item validation · Proposed"
+              ],
+              "actions": [
+                "Accept",
+                "Reject"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from the branch, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
+        "departs": "The after-commit reminder was not needed live: both agents proposed first. It and every signal type are covered by the kit tests. The founder stood in for Priya.",
+        "note": "The first Claude Code proposal left out status: proposed and showed as Reference; the start context and skill now name that front matter, and the rerun showed it as Proposed. Screenshots: light, dark and 390 px on the Foundry thread of this work.",
         "recorded": {
           "at": "2026-11-24",
           "on": "test instance"

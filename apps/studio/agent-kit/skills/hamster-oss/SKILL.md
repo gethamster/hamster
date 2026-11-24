@@ -209,7 +209,9 @@ lists documents in `published`, put each on the thread with
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
   is itself the choice, propose first, then build: a new library or component kit, a
   migration, a new agent rule or config file, a new route or area, or removing a subsystem.
-  Cover the choice, the options considered, why this one, and the consequences. Never bury
+  Cover the choice, the options considered, why this one, and the consequences, and keep
+  `status: proposed` under `supabuild:` in its front matter: without it the document is
+  only reference text and nobody is asked to decide. Never bury
   it in a note or a commit message. Tell the developer it is waiting for a decision and who
   can make it. The session hooks ask once when a commit shows such a change and no proposal
   is on the thread yet; if the choice was already settled, write `decision: none` in the

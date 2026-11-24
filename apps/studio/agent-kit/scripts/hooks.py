@@ -861,7 +861,8 @@ def progress_context(work):
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
-        "), then build. Small fixes need none.",
+        ", front matter type: decision and supabuild: status: proposed, so people can "
+        "accept it), then build. Small fixes need none.",
     ]
 
 
@@ -1241,8 +1242,8 @@ def design_line(thread, found):
         f"Design choice ({SKILL} skill): this looks like a design choice ({names}{more}). "
         "Publish a decision proposal on the thread for people to weigh in before going "
         "further: the choice, the options considered, why this one, and the consequences "
-        f"(create knowledge/decisions/<slug>.md?key=<key>&thread={thread}, type decision, "
-        "status proposed). If the choice is already settled, say so to the developer and "
+        f"(create knowledge/decisions/<slug>.md?key=<key>&thread={thread}, front matter "
+        "type: decision and supabuild: status: proposed, so people can accept it). If the choice is already settled, say so to the developer and "
         "write 'decision: none' in the work file."
     )
 
