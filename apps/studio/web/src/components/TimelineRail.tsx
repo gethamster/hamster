@@ -27,15 +27,15 @@ export function TimelineRun({ children, top = false, bottom = false, className }
 /**
  * One row on the rail: a 24px round node with the row's icon in a fixed 24px column, the row's text beside it
  * on the node's centre line, and anything more (a quote, results, images) under the text. Every row has the same
- * type size and ink: the words are muted and linked titles full ink on every row, so no row's colour says more
- * than another's; `system` only quiets the node's icon, and a proposal or image stands out by its own. `continues` keeps the rail
+ * type size, in two inks: `system` rows (folded runs, merges, results) read muted, people's words, proposals and
+ * decisions in full ink, so what is collapsed reads quieter than what people did. `continues` keeps the rail
  * running below the node even at a run's end (an opened fold). The `timeline-event` class is a test hook.
  */
 export function TimelineRow({ icon, system = false, continues = false, children, className, ...props }: {
   icon: ReactNode; system?: boolean; continues?: boolean; children: ReactNode;
 } & HTMLAttributes<HTMLDivElement>) {
   const rail = useRail();
-  return <div {...props} className={cn("timeline-event relative flex gap-3 text-sm text-muted-foreground", className)}>
+  return <div {...props} className={cn("timeline-event relative flex gap-3 text-sm", system ? "text-muted-foreground" : "text-foreground", className)}>
     <div className="relative flex w-6 shrink-0 justify-center" aria-hidden="true">
       {rail.top && <span className="absolute top-0 h-1 w-px bg-border" />}
       {(rail.bottom || continues) && <span className="absolute top-7 bottom-0 w-px bg-border" />}
