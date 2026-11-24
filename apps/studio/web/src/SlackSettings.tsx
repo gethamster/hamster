@@ -10,6 +10,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
+import { StatusPill } from './components/StatusPill';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
@@ -220,7 +221,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   return section(<div className="grid gap-3">
     <DividedList card>
       <DetailRow icon={<MessageSquare size={16} />} title={install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim()}
-        meta={install.verifiedAt ? `Connected · ${linked}` : <span className="text-warning">Needs one step: verify in Slack</span>}
+        meta={install.verifiedAt ? `Connected · ${linked}` : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
         {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
