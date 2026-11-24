@@ -584,6 +584,16 @@ pub(super) async fn observe<K: Observed>(
         {
             continue;
         }
+        // A proposal brought to a thread is asked of its decider by `decision.requested`: a
+        // member that connection asks hears of it once, as that ask.
+        if offer.name == THREAD_ACTIVITY
+            && status["kind"] == "proposal"
+            && asks_by_name_on_thread(&status, grant)
+            && scope.approval.decider(state, grant).await == Some(true)
+            && hears_decisions(&pool, subscription).await?
+        {
+            continue;
+        }
         // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
@@ -961,6 +971,29 @@ fn named(status: &Value, grant: &Grant) -> bool {
                 .iter()
                 .any(|id| id.as_str() == Some(grant.actor_id.to_string().as_str()))
     })
+}
+
+/// Whether a proposal entry waits on this member: it names them, or names nobody, so every
+/// member who may approve decides it (as [`named`] reads a document's deciders).
+fn asks_by_name_on_thread(entry: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    entry["to"].as_array().is_none_or(|to| {
+        to.is_empty()
+            || to
+                .iter()
+                .any(|m| m["memberId"].as_str() == Some(me.as_str()))
+    })
+}
+
+/// Whether this connection also hears `decision.requested`, which asks a decider directly.
+async fn hears_decisions(pool: &sqlx::PgPool, subscription: &Subscription) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2 AND (expires_at IS NULL OR expires_at>now()))",
+    )
+    .bind(subscription.grant_id)
+    .bind(DECISION_REQUESTED)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether this member published the proposal's current content. A listed proposal carries

@@ -9,7 +9,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { LoadingPulse } from './components/LoadingPulse';
-import { SettingsStatus } from './components/SettingsSection';
+import { SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { failedReadOutcome, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { AlertDestinations } from './AlertDestinations';
@@ -209,6 +209,6 @@ function AlertForm({ initial, contextual = false, data, busy, error, onSave, onO
     }} /> : <SettingsStatus label="No notification destination for this project" action={<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onOpenAgents}>Set up agent</Button>} />}
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={input.enabled} disabled={busy} onChange={event => update({ ...input, enabled: event.target.checked })} />Enabled</label>
     {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-    <div className="settings-form-actions"><Button type="submit" disabled={busy || !eligible}>{busy ? 'Saving…' : 'Save'}</Button></div>
+    <SettingsActions><Button type="submit" disabled={busy || !eligible}>{busy ? 'Saving…' : 'Save'}</Button></SettingsActions>
   </form>;
 }

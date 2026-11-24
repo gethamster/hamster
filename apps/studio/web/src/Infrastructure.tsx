@@ -1,3 +1,4 @@
+import { SettingsActions } from './components/SettingsSection';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAuth } from './auth/AuthBoundary';
 import { request } from './api';
@@ -82,7 +83,7 @@ export function Infrastructure({ kind }: { kind: Kind }) {
           <Field label="Known host"><textarea required className="w-full rounded-md border p-2" rows={3} value={knownHosts} spellCheck={false} onChange={e => setKnownHosts(e.target.value)} /></Field>
         </>}
       </>}
-      <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></div>
+      <SettingsActions><Button type="submit" size="sm" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></SettingsActions>
     </form>}
     <DividedList card>{rows.map(row => <DetailRow icon={null} key={row.id} title={row.name} meta={kind === 'networks' ? 'Tailcat' : 'Dagger'} actions={<>
       {kind === 'builds' && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {setEditing(editing === row.id ? undefined : row.id); setRemoving(undefined);}}>Settings</Button>}
@@ -117,7 +118,7 @@ function ProviderCapacity({row, saved}: {row:ProviderConnection;saved:() => Prom
   return <form className={formClass} aria-describedby={error ? errorId : undefined} onSubmit={event => {event.preventDefault(); void save();}}>
     <CapacityFields concurrency={concurrency} setConcurrency={setConcurrency} platforms={platforms} setPlatforms={setPlatforms} native={native} />
     {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></div>
+    <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></SettingsActions>
   </form>;
 }
 

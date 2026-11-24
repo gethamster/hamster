@@ -11162,6 +11162,102 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "C8": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Open Settings, Access for the project and read who has access and how.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "see-the-team-in-settings"
+              }
+            ],
+            "place": "studio-access",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null,
+            "verification": {
+              "status": "holds",
+              "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "see-the-team-in-settings"
+                }
+              ],
+              "departure": true
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E17": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the Threads list and Knowledge from its shared components: rows line up with the search box, every Knowledge status is a pill with a dot, a proposal's review uses the shared fields, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-lists-line-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E18": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena's proposal waits on Marcus, who may approve: his bot hears it once, as decision.requested, and not again as the thread entry; Priya, named but unable to approve, hears the thread entry.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "one-notice-for-the-decider"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E19": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena stops the delivery with a reason (update threads/<threadId>/cancellation, the reason as body), or it fails: the thread records who stopped it and why, or what failed, and followers hear the same line.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-thread-says-how-it-ended"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

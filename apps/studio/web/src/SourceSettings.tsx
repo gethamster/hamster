@@ -1,4 +1,5 @@
 import {repositoryLabel} from './repository-label.mjs';
+import {Checkbox} from './components/ui/checkbox';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
@@ -10,7 +11,7 @@ import {PillPicker} from './components/PillPicker';
 import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
-import {SettingsRow,SettingsStatus} from './components/SettingsSection';
+import {SettingsActions,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
 import {CopyValue} from './components/CopyValue';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
@@ -131,13 +132,13 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
   {!editing&&<CloneAddresses repositories={current}/>}
-  {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
+  {!!data.ourGitCreations?.length&&<SettingsSection label="Finish creating a repository"><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></SettingsSection>}
   {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
   <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}</div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
-   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></div>
+   <SettingsActions><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></SettingsActions>
   </form>}
   {form==='import'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
@@ -146,8 +147,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
    <p className="text-sm text-muted-foreground">Studio copies this branch into a new Our Git repository. The token needs read access. Studio does not keep it unless you keep the other host updated.</p>
-   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keepUpdated} onChange={e=>setKeepUpdated(e.target.checked)} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
-   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></div>
+   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
+   <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></SettingsActions>
   </form>}
  </div>;
 }
@@ -156,8 +157,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
 function CloneAddresses({repositories}:{repositories:Source['repositories']}) {
  const listed=repositories.filter(repo=>repo.cloneUrl);
  if(!listed.length)return null;
- return <section className="grid gap-2" aria-label="Clone addresses"><h3 className="text-sm font-medium">Clone address</h3>
+ return <SettingsSection label="Clone address">
   <DividedList card>{listed.map(repo=><SettingsRow key={repo.repositoryId} label={repositoryLabel(repo.fullName)} control={<CopyValue value={repo.cloneUrl!} label="Clone address" toastId="source:copy-clone"/>}/>)}</DividedList>
   <p className="text-sm text-muted-foreground">Use your Hamster agent kit, or create a Git credential in <a className="underline underline-offset-2" href="#settings/agents">Settings → Agents</a>.</p>
- </section>;
+ </SettingsSection>;
 }

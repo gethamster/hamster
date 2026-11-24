@@ -501,7 +501,12 @@ button.mcp-apps-chip {
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
-/* Activity is Studio's list (knowledge.css `.document-activity`), the person's avatar in place of its icon. */
+/* Activity: the decision's history as a list, the person's avatar in place of an icon. */
+.document-activity { display: grid; gap: var(--space-5); list-style: none; margin: 0; padding: 0; }
+.document-activity li { display: flex; align-items: flex-start; gap: var(--space-3); }
+.document-activity li > div { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
+.document-activity time, .document-activity span { color: var(--text-muted); font-size: var(--text-meta); }
+.document-activity strong { font-size: var(--text-body); font-weight: var(--weight-medium); }
 .document-activity .mcp-apps-avatar {
   margin-top: var(--space-0_5);
 }

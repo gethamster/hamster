@@ -1645,6 +1645,368 @@
       "when": "Max reads the thread, opens its fold, and opens the side panel",
       "then": "every timeline line is a row on one rail: a round node with its icon in a fixed column, joined to the next by a hairline, the words in one size and two inks (system lines such as folded runs, merges and results muted; people's words, proposals and decisions in full ink) with the time on the same line; a long title wraps with its line; opening the fold hangs its lines on the same rail; shared images and previews are rows on the rail too; bubbles carry the author's name above them; the side panel's rows, status pills, people and the comment box are the same shared components on every screen; nothing scrolls sideways at phone width",
       "falsifier": "Two timeline lines differ in type size or indent, a system line reads as dark as a proposal, a link or time drops onto its own indented line, the rail breaks between two lines of one run, an opened fold indents its lines, a row's status or action squeezes its title into a narrow column, or the conversation scrolls sideways at 390 px"
+    },
+    {
+      "id": "the-lists-line-up",
+      "label": "Lists line up",
+      "title": "Max browses the Threads list and Knowledge built from the same components as the thread page, at any width",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Checkout: card payments fail for customers in Brazil with a currency error",
+                "description": "Card payments in BRL fail with a currency error",
+                "status": "Open"
+              },
+              {
+                "id": "t2",
+                "title": "Add receipt emails after a successful order, with a PDF attachment",
+                "description": "A receipt email after each order",
+                "status": "Open"
+              },
+              {
+                "id": "t3",
+                "title": "Investigate slow search on the knowledge page for large projects",
+                "description": "Knowledge search slows down on large projects",
+                "status": "Open"
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "retry-once",
+                "type": "decision",
+                "title": "Retry a failed model call once before reporting it",
+                "standing": "proposed",
+                "revision": "fixture-proposed",
+                "path": "decisions/retry-model-calls-once.md",
+                "snippet": "A model call that fails with a transient error is retried once after two seconds."
+              },
+              {
+                "id": "checkout-scope",
+                "type": "scope",
+                "title": "Checkout flow: card payments and receipts",
+                "standing": "reference",
+                "revision": "fixture-reference",
+                "path": "scopes/checkout-flow.md",
+                "snippet": "Covers the cart, card payment, the receipt email and refunds started from the order page."
+              },
+              {
+                "id": "private-services",
+                "type": "decision",
+                "title": "Keep internal services private",
+                "standing": "accepted",
+                "revision": "fixture-accepted",
+                "path": "decisions/keep-internal-services-private.md",
+                "snippet": "Only the authenticated, user-facing host is exposed publicly."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A project with several threads and knowledge documents (decisions proposed and accepted, notes, a scope), open in Studio in light, dark or at phone width",
+      "when": "Max opens the Threads list, groups it by status, then opens Knowledge, searches it, switches to cards and opens a proposal beside the list",
+      "then": "both lists are rows from the shared table, pills and tokens: the rows' text lines up with the search box and the heading, the heading sits one step above the toolbar, every Knowledge status is a pill with a dot (a proposal waiting, accepted guidance done), names get the widest column and a long name wraps on its own line; the proposal's review uses the shared field, text box and buttons; search, filters, grouping, cards and opening behave as before; nothing scrolls sideways at 390 px",
+      "falsifier": "A list's text starts at a different edge from its search box, a status column squeezes names at phone width, a selected row loses its status pill, a page still loads its own stylesheet, or a filter, grouping or open behaves differently from before"
+    },
+    {
+      "id": "one-notice-for-the-decider",
+      "label": "One notice",
+      "title": "Marcus, who can approve, hears of Lena's proposal once, as a decision to make",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Marcus's receiver gets one decision.requested event for the proposal and no thread.activity event for the same proposal entry; Priya, named but unable to approve, gets the thread.activity entry."
+        }
+      ],
+      "given": "Lena brings a proposal to the thread naming Marcus and Priya as deciders; Marcus may approve and his bot hears decision requests, Priya may not approve",
+      "when": "the proposal starts waiting on them",
+      "then": "Marcus's bot tells him once that the proposal waits for his decision; Priya's bot tells her it was brought to the thread, waiting on her; the thread still shows the proposal line to everyone",
+      "falsifier": "Marcus hears of the same proposal twice, or Priya hears nothing"
+    },
+    {
+      "id": "the-thread-says-how-it-ended",
+      "label": "How it ended",
+      "title": "The thread says who stopped the delivery and why, or what failed",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": {
+              "state": "stopped",
+              "updatedAt": "2026-11-24T10:05:00Z",
+              "progress": "Stopped by Lena.",
+              "sourceChanges": []
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e9",
+                "kind": "outcome",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Lena stopped the delivery: Superseded by the three-retry thread",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "state": "stopped",
+                  "reason": "Superseded by the three-retry thread."
+                }
+              }
+            ]
+          }
+        },
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": {
+              "state": "failed",
+              "updatedAt": "2026-11-24T10:05:00Z",
+              "progress": "Delivery execution failed: the model budget is used up.",
+              "sourceChanges": []
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e2",
+                "kind": "message",
+                "at": "2026-11-24T09:10:00Z",
+                "summary": "Marcus messaged Lena",
+                "body": "Why twice and not three times? The Frankfurt deliveries flake three times in a row.",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "data": {}
+              },
+              {
+                "entryId": "e3",
+                "kind": "message",
+                "at": "2026-11-24T09:14:00Z",
+                "summary": "Lena replied to Marcus",
+                "body": "Fair. Three it is; I'll revise the proposal.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "data": {
+                  "replyTo": "m1"
+                }
+              },
+              {
+                "entryId": "e9",
+                "kind": "outcome",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Delivery failed: the model budget is used up",
+                "by": null,
+                "to": [],
+                "data": {
+                  "state": "failed",
+                  "reason": "the model budget is used up."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A delivery runs on Lena's thread and Marcus follows it",
+      "when": "Lena stops it from her bot with a short reason (update threads/<threadId>/cancellation?key=<key>, the reason as body), or the delivery fails on its own",
+      "then": "the timeline ends with \"Lena stopped the delivery: <her reason>\" or \"Delivery failed: <what failed>\", and Marcus's bot tells him the same line",
+      "falsifier": "The thread just says \"Delivery stopped\" with no name, a failure leaves no line, or a follower is not told"
     }
   ],
   "observed": {
@@ -2294,6 +2656,85 @@
         "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus and Priya, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack, screenshots with agent-browser",
         "setup": "The thread was seeded with `studio threads create` in the teammate's project, where both accounts are members. The before screenshots ran main's web against the same stack.",
         "departs": null
+      },
+      {
+        "step": "the-lists-line-up",
+        "title": "Threads list and Knowledge on a local stack, rebuilt on shadcn components, before and after, light, dark and 390 px",
+        "who": "Max",
+        "given": "Seven threads seeded with the operator command and eight knowledge documents (four decisions, three notes, a scope) saved over MCP by the seeded founder",
+        "when": "The founder opens the Threads list (plain and grouped by status), Knowledge (table, search, cards), a proposal and an accepted decision beside the list, Signals and Chief, in headless Chrome in light, dark and at 390 px, with main's web and the branch's web against the same stack",
+        "then": "before and after the threads page looked the same; Knowledge after had tighter rows, status pills with dots, a wider name column and less space above the table; at 390 px the Status column took 112 px instead of squeezing names; the selected row kept its status pill; Signals and Chief, which share the list toolbar, were unchanged apart from the clock; the Knowledge, thread-list and thread-list-paging browser tests passed",
+        "screens": [
+          {
+            "web": "thread-list",
+            "data": {
+              "rows": [
+                {
+                  "id": "t1",
+                  "title": "Checkout: card payments fail for customers in Brazil with a currency error",
+                  "description": "Card payments in BRL fail with a currency error",
+                  "status": "Open"
+                },
+                {
+                  "id": "t2",
+                  "title": "Add receipt emails after a successful order, with a PDF attachment",
+                  "description": "A receipt email after each order",
+                  "status": "Open"
+                },
+                {
+                  "id": "t3",
+                  "title": "Investigate slow search on the knowledge page for large projects",
+                  "description": "Knowledge search slows down on large projects",
+                  "status": "Open"
+                }
+              ]
+            }
+          },
+          {
+            "web": "knowledge-list",
+            "data": {
+              "layout": "table",
+              "items": [
+                {
+                  "id": "retry-once",
+                  "type": "decision",
+                  "title": "Retry a failed model call once before reporting it",
+                  "standing": "proposed",
+                  "revision": "fixture-proposed",
+                  "path": "decisions/retry-model-calls-once.md",
+                  "snippet": "A model call that fails with a transient error is retried once after two seconds."
+                },
+                {
+                  "id": "checkout-scope",
+                  "type": "scope",
+                  "title": "Checkout flow: card payments and receipts",
+                  "standing": "reference",
+                  "revision": "fixture-reference",
+                  "path": "scopes/checkout-flow.md",
+                  "snippet": "Covers the cart, card payment, the receipt email and refunds started from the order page."
+                },
+                {
+                  "id": "private-services",
+                  "type": "decision",
+                  "title": "Keep internal services private",
+                  "standing": "accepted",
+                  "revision": "fixture-accepted",
+                  "path": "decisions/keep-internal-services-private.md",
+                  "snippet": "Only the authenticated, user-facing host is exposed publicly."
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client (the live-eval harness) and Playwright screenshots on a local cargo dev stack (no sandboxes)",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes. The before screenshots ran main's web against the same stack.",
+        "note": "Before and after screenshots in light, dark and 390 px are on the idea's thread on Foundry (\"Studio UI on shadcn: Threads list and Knowledge\") and on its change.",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 306538c2"
+        }
       }
     ]
   }

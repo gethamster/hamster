@@ -1,3 +1,4 @@
+import { SettingsActions } from './components/SettingsSection';
 import { useRef, useState } from 'react';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
@@ -110,6 +111,6 @@ function DestinationForm({ initial, busy, error, onSave }: { initial: AlertDesti
     <p className="text-sm text-muted-foreground">Leave empty to send the alert event. Templates support {'{{summary}}, {{event}}, {{alert}}, {{value}}, and {{status}}'}.</p>
     <Field label="Signing secret (optional)"><Input type="password" value={signingSecret} disabled={busy} maxLength={4096} autoComplete="new-password" onChange={event => { changed(); setSigningSecret(event.target.value); }} /></Field>
     {message && <p id="destination-error" role="alert" className="text-sm text-destructive">{message}</p>}
-    <div className="settings-form-actions"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : initial ? 'Replace destination' : 'Save destination'}</Button></div>
+    <SettingsActions><Button type="submit" disabled={busy}>{busy ? 'Saving…' : initial ? 'Replace destination' : 'Save destination'}</Button></SettingsActions>
   </form>;
 }

@@ -918,7 +918,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        stop_in_tx(&mut tx, grant.actor_id, thread).await?;
+        stop_in_tx(&mut tx, grant.actor_id, thread, stop_reason(args)?).await?;
     } else {
         return Err(AppError::Invalid(
             "Studio does not support this action. Reload the page and try again.".into(),
@@ -1121,7 +1121,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread).await?;
+    stop_in_tx(&mut tx, actor, thread, None).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1136,6 +1136,7 @@ async fn stop_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actor: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let lifecycle: String =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
@@ -1153,7 +1154,31 @@ async fn stop_in_tx(
         _ => {}
     }
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
-    end_in_tx(tx, thread, &lead, "stopped").await
+    let ending = Ending::Stopped { by: actor, reason };
+    end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Why delivery work ended for good.
+#[derive(Clone, Copy)]
+enum Ending<'a> {
+    /// A member stopped it, saying why or not.
+    Stopped { by: Uuid, reason: Option<&'a str> },
+    /// Its change was merged.
+    ChangeMerged,
+}
+
+/// The optional reason a stop gives, in plain words.
+fn stop_reason(args: &Value) -> AppResult<Option<&str>> {
+    match args.get("reason").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(reason) if reason.chars().count() > crate::thread_conversation::REASON_MAX => {
+            Err(AppError::Invalid(format!(
+                "Say why in at most {} characters.",
+                crate::thread_conversation::REASON_MAX
+            )))
+        }
+        Some(reason) => Ok(Some(reason)),
+    }
 }
 
 /// The change whose merge Studio has just recorded, by what names the one thread that made it.
@@ -1214,7 +1239,7 @@ pub(crate) async fn end_merged_in_tx(
             tx,
             thread,
             "Its change was merged, so its work ended.",
-            "change_merged",
+            Ending::ChangeMerged,
         )
         .await?;
     }
@@ -1231,8 +1256,12 @@ async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
-    failure_code: &str,
+    ending: Ending<'_>,
 ) -> AppResult<()> {
+    let failure_code = match ending {
+        Ending::Stopped { .. } => "stopped",
+        Ending::ChangeMerged => "change_merged",
+    };
     sqlx::query("UPDATE team_work SET state='stopped',ended_by=$3,progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .bind(lead)
@@ -1240,8 +1269,8 @@ async fn end_in_tx(
         .execute(&mut **tx)
         .await?;
     // A merge that ends the work is the change's own entry, not an outcome.
-    if failure_code == "stopped" {
-        crate::thread_conversation::record_outcome(tx, thread, "stopped", None).await?;
+    if let Ending::Stopped { by, reason } = ending {
+        crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(by), reason).await?;
     }
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
@@ -3007,6 +3036,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     let observed = sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
         .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
+    // A failure is on the thread's timeline with what failed, as its progress says.
+    if lifecycle == "failed" && observed.rows_affected() == 1 {
+        crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None).await?;
+    }
     if lapsed && observed.rows_affected() == 1 {
         record_owner_lapse(&mut tx, thread).await?;
     }

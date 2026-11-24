@@ -625,6 +625,7 @@ pub(super) static ROUTES: [Route; 125] = [
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
+        body: Body::Optional("reason"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("cancellation")],
             "team.stop",

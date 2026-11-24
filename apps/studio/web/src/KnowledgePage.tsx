@@ -5,6 +5,9 @@ import { apiSession, request, post, operationId, isTransientError } from "./api"
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
+import { Checkbox } from "./components/ui/checkbox";
+import { Label } from "./components/ui/label";
+import { Empty, EmptyDescription } from "./components/ui/empty";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
 import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
@@ -20,7 +23,6 @@ import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import "./knowledge.css";
 
 type Props = { orgId?: string; active?: boolean };
 type KnowledgePageResult = { revision: string | null; documents?: Summary[]; results?: Summary[]; types: string[]; total: number; nextOffset: number | null };
@@ -174,9 +176,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     finally { setPending(false); }
   }
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
-  return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
-    <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" contentWidth="wide" minWidth={320}>
-      <ListPanel className="knowledge-page" title="Knowledge"
+  return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
+    <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" fill contentWidth="wide" minWidth={320}>
+      <ListPanel className="knowledge-page flex min-h-0 flex-1 flex-col [&>.list-panel-items]:flex [&>.list-panel-items]:min-h-0 [&>.list-panel-items]:flex-1 [&>.list-panel-items]:flex-col" title="Knowledge"
         actions={<>
           <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!allowed} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
           <Button variant="outline" size="sm" disabled={!allowed || archived} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }}><Plus size={16} />Add knowledge</Button>
@@ -188,16 +190,17 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
         ]}
         toolbarActions={<ListDisplay view={layout === "grid" ? "grid" : "table"} onView={value => setLayout(value === "grid" ? "grid" : "table")}
           viewLabel="Knowledge view" views={[{ value: "table", label: "Table", icon: Table2 }, { value: "grid", label: "Cards", icon: Grid2X2 }]} />}>
-        <div className="knowledge-library-options"><label><input type="checkbox" checked={filters.includeSystem} onChange={event => changeFilters({ ...filters, includeSystem: event.target.checked, types: event.target.checked ? filters.types : filters.types.filter(type => type !== "term") })} />Include system knowledge</label>
+        <div className="knowledge-library-options -mt-1 mb-3 flex min-h-(--height-control) flex-wrap items-center justify-between gap-2">
+          <Label className="text-xs font-normal text-muted-foreground"><Checkbox checked={filters.includeSystem} onCheckedChange={checked => changeFilters({ ...filters, includeSystem: checked, types: checked ? filters.types : filters.types.filter(type => type !== "term") })} />Include system knowledge</Label>
           {(filters.query || filters.standings.length > 0 || filters.types.length > 0) && <Button variant="ghost" size="sm" onClick={() => changeFilters({ query: "", standings: [], types: [], includeSystem: filters.includeSystem })}>Clear filters</Button>}
         </div>
         {listError && <p role="alert">{listError}</p>}
         {!listError && allowed && <>
           {list.isPending ? <LoadingPulse label="Loading knowledge…" /> : <>
-            <p className="knowledge-result-count" role="status">{list.data?.pages[0]?.total ?? 0} {list.data?.pages[0]?.total === 1 ? "document" : "documents"}{list.isFetching && !list.isFetchingNextPage ? " · Updating…" : ""}</p>
-            {!results.length ? <p className="knowledge-empty">{filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."}</p>
+            <p className="knowledge-result-count mb-2 text-xs text-muted-foreground" role="status">{list.data?.pages[0]?.total ?? 0} {list.data?.pages[0]?.total === 1 ? "document" : "documents"}{list.isFetching && !list.isFetchingNextPage ? " · Updating…" : ""}</p>
+            {!results.length ? <Empty className="knowledge-empty flex-none py-12"><EmptyDescription>{filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."}</EmptyDescription></Empty>
               : <KnowledgeList items={results} layout={layout === "grid" ? "grid" : "table"} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
-            {list.hasNextPage && <Button className="knowledge-load-more" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
+            {list.hasNextPage && <Button className="knowledge-load-more mx-auto my-5 flex" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
               const outcome = failedReadOutcome(failure, { shown: true, started: true });
               if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:load-more" });
             })}>{list.isFetchingNextPage ? "Loading…" : "Load more"}</Button>}

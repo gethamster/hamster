@@ -31,7 +31,8 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
     <ListPanel
       className="thread-inbox"
       title="Threads"
-      actions={<Button variant="ghost" size="icon" aria-label="Ask Chief" title="Ask Chief" onClick={onAskChief}><MessageCircle size={18} /></Button>}
+      // Below md the mobile top bar already carries Ask Chief.
+      actions={<Button variant="ghost" size="icon" className="max-md:hidden" aria-label="Ask Chief" title="Ask Chief" onClick={onAskChief}><MessageCircle size={18} /></Button>}
       search={<SearchInput label="Search threads" value={query} onChange={onQuery} />}
       filters={[
         { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: onFilter,
@@ -43,4 +44,13 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
       <div className="thread-list">{children}</div>
     </ListPanel>
   );
+}
+
+/** One group of the threads page, under its small uppercase label when the page is grouped. Rows off screen skip
+ * layout and paint, so a long loaded list stays cheap without windowing. `thread-list-group` is a test hook. */
+export function ThreadListGroup({ label, children }: { label?: string; children: ReactNode }) {
+  return <section className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
+    {label && <h2 className="m-0 pt-4 pb-2 font-sans text-label font-medium tracking-wider text-muted-foreground uppercase">{label}</h2>}
+    {children}
+  </section>;
 }

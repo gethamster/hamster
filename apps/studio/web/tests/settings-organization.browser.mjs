@@ -349,7 +349,7 @@ try {
   await page.getByText('Create a recovery account', { exact: true }).waitFor();
   await account.getByText('Invite regular members with a private invitation link from Invitations.', { exact: true }).waitFor();
   assert.equal(await page.getByText('Regular members sign in with single sign-on.', { exact: true }).count(), 0);
-  assert.equal(await account.getByLabel('Designated recovery account', { exact: true }).count(), 0);
+  assert.equal(await account.getByRole('checkbox', { name: 'Designated recovery account', exact: true }).count(), 0);
   await account.getByLabel('Name', { exact: true }).fill('Hosted recovery');
   await account.getByLabel('Email', { exact: true }).fill('recovery@example.test');
 

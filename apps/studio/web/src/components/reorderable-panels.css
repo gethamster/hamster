@@ -106,6 +106,10 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+/* Panel fill: a list page that scrolls inside itself and, alone, reads as the page. */
+.reorderable-panel[data-fill] > .pane-content { display: flex; flex-direction: column; overflow: hidden; }
+.reorderable-panels:not(.is-split) > .reorderable-panel[data-fill] { border: 0; }
+.reorderable-panels:not(.is-split) > .reorderable-panel[data-fill] > .pane-content { padding: 0; }
 .panel-drag-handle {
   position: absolute;
   top: 0;

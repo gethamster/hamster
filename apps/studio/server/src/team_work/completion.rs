@@ -227,7 +227,7 @@ pub(super) async fn complete(
             .execute(&mut **tx)
             .await?;
     }
-    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None).await?;
+    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None, None).await?;
     Ok(())
 }
 
