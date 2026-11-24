@@ -1070,7 +1070,7 @@ mod tests {
         use tower::ServiceExt;
         assert!(std::env::var(OPENROUTER_KEY_ENV).is_err());
         let fixture = crate::tests::Fixture::new().await;
-        let request = axum::http::Request::post("/sessions/typesafe")
+        let request = axum::http::Request::post("/sessions/decision")
             .header("authorization", "Bearer authority-only")
             .header("content-type", "application/json")
             .body(axum::body::Body::from(request("jev-1.14.0")))

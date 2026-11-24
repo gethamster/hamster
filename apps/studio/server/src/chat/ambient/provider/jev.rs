@@ -1,5 +1,5 @@
 //! Jev (TypeSafe), the default decision model. Studio always asks it through the shared model
-//! broker (`/sessions/typesafe`): the broker holds the one platform OpenRouter key, calls Jev
+//! broker (`/sessions/decision`): the broker holds the one platform OpenRouter key, calls Jev
 //! on OpenRouter and bills the calling instance. Studio holds no Jev or OpenRouter key and
 //! calls neither itself. The body is TypeSafe's native request (feature note §1.1): `state`,
 //! `model` and keyed `questions`; OpenRouter answers in the same shape and adds `usage.cost`.
@@ -8,7 +8,7 @@ use crate::chat::ambient::decide::{Question, Thresholds};
 use serde_json::{Value, json};
 
 pub const MODEL: &str = "jev-1.14.0";
-const BROKER_PATH: &str = "/sessions/typesafe";
+const BROKER_PATH: &str = "/sessions/decision";
 
 /// Starting settings for Jev 1.14 (D10, E5). Other versions start here too until re-tuned.
 pub const DEFAULT_THRESHOLDS: Thresholds = Thresholds {

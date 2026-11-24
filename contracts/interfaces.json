@@ -62,7 +62,7 @@
       "consumers": {}
     },
     "model-decisions": {
-      "summary": "Studio posts pinned Jev calls to the broker (/sessions/typesafe), which calls OpenRouter (ZDR, no fallback). Level 2: OpenRouter ids; platform key: credit check (402/503), cost receipt tagged from x-decision-attribution; x-openrouter-key (team) or an install key (no platform key/billing) is unbilled; x-decision-upstream, x-billing-event-id, usage.cost. Level 1 forwards only the body.",
+      "summary": "Studio posts pinned Jev calls to the broker (/sessions/decision), which calls OpenRouter (ZDR, no fallback). Level 2: OpenRouter ids; platform key: credit check (402/503), cost receipt tagged from x-decision-attribution; x-openrouter-key (team) or an install key (no platform key/billing) is unbilled; x-decision-upstream, x-billing-event-id, usage.cost. Level 1 forwards only the body.",
       "provider": "model-broker",
       "serves": {"min": 1, "max": 2},
       "consumers": {}

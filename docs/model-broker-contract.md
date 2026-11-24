@@ -268,7 +268,7 @@ connection pending and report that live inference remains unverified.
 Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the broker so
 no tenant holds the platform key, and each call is billed to the calling instance.
 
-- `POST /sessions/typesafe`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
+- `POST /sessions/decision`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
   with the tenant's Studio broker authority. No permit or claim.
 - The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
   `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
