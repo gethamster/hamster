@@ -12,3 +12,14 @@ CREATE TABLE source_commit_edges (
     parents text[] NOT NULL CHECK (cardinality(parents) <= 64),
     PRIMARY KEY (repository_id, sha)
 );
+
+-- The version of an Our Git repository's refs. Studio's `/git/` route, which every push passes,
+-- gives it a new number from the sequence when a push starts and again when its answer ends. A
+-- Releases list read keeps its branch comparison while the version is the same, so a poll with
+-- no push asks Our Git nothing. Numbers only rise and are never reused, also when a row is
+-- deleted; a missing row is version 0. Rows are one per repository name.
+CREATE SEQUENCE source_repository_refs_version AS bigint;
+CREATE TABLE source_repository_refs (
+    full_name text PRIMARY KEY CHECK (char_length(full_name) BETWEEN 1 AND 512),
+    version bigint NOT NULL
+);

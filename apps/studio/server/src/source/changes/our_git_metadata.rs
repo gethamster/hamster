@@ -46,14 +46,19 @@ fn kept_graph(key: &(String, String)) -> Option<Graph> {
 }
 
 fn retain_graph(key: (String, String), graph: Graph) {
+    if let Ok(mut graphs) = GRAPHS.lock() {
+        keep_within_budget(&mut graphs, key, graph);
+    }
+}
+
+/// Keep `graph` as the most recently read, dropping the least recently read until the
+/// total fits. A graph larger than the whole budget is not kept. `fresh` stays on the kept
+/// graph: edges a reader added through `cached_graph` are saved by the next read that holds
+/// a store.
+fn keep_within_budget(graphs: &mut CachedGraphs, key: (String, String), graph: Graph) {
     if graph.bytes > CACHED_BYTES {
         return;
     }
-    let Ok(mut graphs) = GRAPHS.lock() else {
-        return;
-    };
-    let mut graph = graph;
-    graph.fresh.clear();
     graphs.retain(|(cached, _)| cached != &key);
     let mut total = graph.bytes + graphs.iter().map(|(_, graph)| graph.bytes).sum::<usize>();
     while total > CACHED_BYTES
@@ -217,6 +222,7 @@ pub(super) enum State {
     Held,
 }
 
+#[derive(Clone)]
 pub(super) struct Branch {
     pub head: String,
     pub base: String,
@@ -654,6 +660,92 @@ pub(super) async fn heads(
     }))
     .await?;
     Ok(found.into_iter().flatten().collect())
+}
+
+/// How long a list keeps a branch comparison without a push to learn of. Every push to Our
+/// Git passes Studio's `/git/` route, which moves the repository's version; a push that
+/// bypasses Studio shows after at most this long.
+const LISTED_MAX_AGE: Duration = Duration::from_secs(30);
+const LISTED_ENTRIES: usize = 256;
+type ListKey = (String, String, String, Vec<Uuid>);
+type Listed = (i64, std::time::Instant, HashMap<Uuid, Branch>);
+static LISTED: LazyLock<Mutex<VecDeque<(ListKey, Listed)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+/// `branches` for a list refresh: the last comparison of these threads is served while the
+/// repository's version, which every push moves, has not changed and is younger than
+/// [`LISTED_MAX_AGE`]. The version is read before Our Git is asked, so a push that lands
+/// meanwhile moves it past the one the answer is kept under. Reviews, approvals and the
+/// reconcile pass call `branches` and always ask Our Git.
+pub(super) async fn branches_listed(
+    pool: &sqlx::PgPool,
+    binding: &RepositoryBinding,
+    threads: &[Uuid],
+) -> AppResult<HashMap<Uuid, Branch>> {
+    let version = refs_version(pool, &binding.full_name).await;
+    let mut ids = threads.to_vec();
+    ids.sort();
+    let key = (
+        binding.repository_id.clone(),
+        binding.remote.clone().unwrap_or_default(),
+        binding.base_branch.clone(),
+        ids,
+    );
+    through_listed(key, version, LISTED_MAX_AGE, || {
+        branches(pool, binding, threads)
+    })
+    .await
+}
+
+async fn through_listed<F, Fut>(
+    key: ListKey,
+    version: Option<i64>,
+    max_age: Duration,
+    compute: F,
+) -> AppResult<HashMap<Uuid, Branch>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<HashMap<Uuid, Branch>>>,
+{
+    let Some(version) = version else {
+        return compute().await;
+    };
+    if let Ok(mut listed) = LISTED.lock()
+        && let Some(index) = listed.iter().position(|(known, _)| *known == key)
+    {
+        let entry = listed.remove(index).expect("a known entry");
+        let fresh = entry.1.0 == version && entry.1.1.elapsed() < max_age;
+        let found = fresh.then(|| entry.1.2.clone());
+        if fresh {
+            listed.push_back(entry);
+        }
+        if let Some(found) = found {
+            return Ok(found);
+        }
+    }
+    let started = std::time::Instant::now();
+    let branches = compute().await?;
+    if let Ok(mut listed) = LISTED.lock() {
+        listed.retain(|(known, _)| *known != key);
+        if listed.len() == LISTED_ENTRIES {
+            listed.pop_front();
+        }
+        listed.push_back((key, (version, started, branches.clone())));
+    }
+    Ok(branches)
+}
+
+/// The version of a repository's refs, which Studio's Git route moves on every push. A
+/// repository with no push yet is version 0. Unreadable is `None`: ask Our Git.
+async fn refs_version(pool: &sqlx::PgPool, full_name: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT COALESCE((SELECT version FROM source_repository_refs WHERE full_name=$1),0)",
+    )
+    .bind(full_name)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| tracing::warn!(%error, "Our Git refs version could not be read"))
+    .ok()
 }
 
 /// `heads`, with each branch's last commits and their parents kept, so a `same_merge_base`

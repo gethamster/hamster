@@ -43,19 +43,27 @@ pub(crate) async fn key(
     let Some(name) = connection_name(pool, &tenant, org).await? else {
         return Ok(None);
     };
-    let Ok(path) = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG") else {
+    if studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_err() {
         return Ok(None);
-    };
+    }
+    export_named(&tenant, &name).await.map(Some)
+}
+
+/// The key of the connection the Decisions job chose, by its registry name. Unlike `key`, a
+/// missing relay is an error: a team that chose its own key must never be billed on the
+/// platform key instead.
+pub(crate) async fn export_named(tenant: &str, name: &str) -> anyhow::Result<Zeroizing<String>> {
+    let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
+        .map_err(|_| anyhow::anyhow!("this Studio has no credential relay"))?;
     let config: Config = serde_json::from_slice(&tokio::fs::read(path).await?)?;
     let primary = tokio::time::timeout(EXPORT_TIMEOUT, Primary::connect(&config)).await??;
     export(
         &primary,
-        &tenant,
-        &name,
+        tenant,
+        name,
         config.minimum_remaining_lifetime_seconds,
     )
     .await
-    .map(Some)
 }
 
 /// Exports one connection's key, bounded in time and size. Errors never carry the key.

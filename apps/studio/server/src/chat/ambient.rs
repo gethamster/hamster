@@ -24,7 +24,7 @@
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
-pub(super) mod provider;
+pub(crate) mod provider;
 mod retrieve;
 pub(super) mod settings;
 

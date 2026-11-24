@@ -135,6 +135,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for other_branch in other_branches {
         git(&repo, &["branch", "-D", &other_branch])?;
     }
+    // Branches deleted behind Studio's back: a push through Studio would have moved this.
+    studio_identity::auth::bump_our_git_refs(&pool, "fixture/repo").await;
     let missing = changes::list(
         State(state.clone()),
         user,
