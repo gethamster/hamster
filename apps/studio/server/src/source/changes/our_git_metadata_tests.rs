@@ -327,14 +327,18 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
         token: "fixture-token".into(),
     };
     let key = (Uuid::new_v4().to_string(), api.base.to_string());
-    let first = compare(&api, "main", &ids, Retained::new(key.clone())).await.unwrap();
+    let first = compare(&api, "main", &ids, Retained::new(key.clone()))
+        .await
+        .unwrap();
     assert_eq!(first.len(), 4);
     assert_eq!(first[&ids[0]].state, State::Available);
     assert_eq!(first[&ids[1]].state, State::Merged);
     assert_eq!(first[&ids[2]].state, State::Held);
     assert_eq!(first[&ids[3]].state, State::Available);
     fixture.reads.lock().unwrap().clear();
-    let second = compare(&api, "main", &ids, Retained::new(key.clone())).await.unwrap();
+    let second = compare(&api, "main", &ids, Retained::new(key.clone()))
+        .await
+        .unwrap();
     assert_eq!(second.len(), 4);
     assert_eq!(
         fixture
@@ -367,15 +371,24 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
         .unwrap()
         .1 = sha('e');
     assert_eq!(
-        compare(&api, "main", &ids, Retained::new(key.clone())).await.unwrap()[&ids[3]].state,
+        compare(&api, "main", &ids, Retained::new(key.clone()))
+            .await
+            .unwrap()[&ids[3]]
+            .state,
         State::Merged
     );
     fixture.malformed_refs.store(true, Ordering::SeqCst);
-    assert!(compare(&api, "main", &ids, Retained::new(key.clone())).await.is_err());
+    assert!(
+        compare(&api, "main", &ids, Retained::new(key.clone()))
+            .await
+            .is_err()
+    );
     fixture.malformed_refs.store(false, Ordering::SeqCst);
     fixture.denied.store(true, Ordering::SeqCst);
     assert!(
-        compare(&api, "main", &ids, Retained::new(key)).await.is_err(),
+        compare(&api, "main", &ids, Retained::new(key))
+            .await
+            .is_err(),
         "cached parents never authorize a denied head read"
     );
     task.abort();
@@ -413,7 +426,9 @@ async fn a_held_thread_over_long_shared_history_reads_only_what_diverged() {
         token: "fixture-token".into(),
     };
     let key = (Uuid::new_v4().to_string(), api.base.to_string());
-    let branches = compare(&api, "main", &[thread], Retained::new(key)).await.unwrap();
+    let branches = compare(&api, "main", &[thread], Retained::new(key))
+        .await
+        .unwrap();
     assert_eq!(branches[&thread].state, State::Held);
     let reads = fixture
         .reads
@@ -443,7 +458,10 @@ fn chain(from: usize, to: usize) -> History {
 
 #[test]
 fn a_long_history_is_kept_and_a_dropped_read_keeps_what_it_learned() {
-    let key = ("long-history".to_string(), "http://example.test/git/r.git".to_string());
+    let key = (
+        "long-history".to_string(),
+        "http://example.test/git/r.git".to_string(),
+    );
     {
         let mut read = Retained::new(key.clone());
         assert!(read.parents.is_empty());
@@ -458,7 +476,10 @@ fn a_long_history_is_kept_and_a_dropped_read_keeps_what_it_learned() {
 
 #[test]
 fn the_cache_is_bounded_by_size_and_drops_the_least_recently_read() {
-    let first = ("bounded-first".to_string(), "http://example.test/a.git".to_string());
+    let first = (
+        "bounded-first".to_string(),
+        "http://example.test/a.git".to_string(),
+    );
     let mut big = Graph::default();
     big.bytes = CACHED_BYTES / 2 + 1;
     retain_graph(first.clone(), big.clone());
@@ -485,7 +506,10 @@ fn only_edges_learned_in_a_read_are_left_to_save() {
     let mut again = Retained::new(key.clone());
     assert!(again.fresh.is_empty());
     again.add(chain(0, 5)).unwrap();
-    assert_eq!(again.fresh, vec![format!("{:040x}", 5), format!("{:040x}", 4)]);
+    assert_eq!(
+        again.fresh,
+        vec![format!("{:040x}", 5), format!("{:040x}", 4)]
+    );
     // Loading from the store adds known edges without marking them fresh, and refuses bad ones.
     let mut loaded = Graph::default();
     loaded.insert(sha('a'), vec![], false).unwrap();

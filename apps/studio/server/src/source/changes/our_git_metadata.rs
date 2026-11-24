@@ -116,7 +116,12 @@ impl Drop for Retained {
         let mut graph = std::mem::take(&mut self.graph);
         let edges: Vec<(String, Vec<String>)> = std::mem::take(&mut graph.fresh)
             .into_iter()
-            .filter_map(|sha| graph.parents.get(&sha).map(|parents| (sha, parents.clone())))
+            .filter_map(|sha| {
+                graph
+                    .parents
+                    .get(&sha)
+                    .map(|parents| (sha, parents.clone()))
+            })
             .collect();
         retain_graph(self.key.clone(), graph);
         if let Some((pool, repository)) = self.store.take()
