@@ -1,5 +1,10 @@
 // @ts-check
 /** @import { ConversationNode, ConversationRow, ThreadSummary } from "./thread-shapes" */
+/** The rows the threads page lists: each thread's own row. A thread's documents, prototypes, releases and
+ * discussions open inside it, never as rows of their own: Threads shows only threads.
+ * @template {{ id: string, ownerId: string, parentId: string | null }} T
+ * @param {T[]} rows */
+export const threadRows = (rows) => rows.filter((row) => row.id === row.ownerId && row.parentId === null);
 // Attention states in the order the filter tabs present them (summaries and conversationState emit these).
 /** @type {(string | undefined)[]} */
 const stateOrder = ['Needs you', 'Working', 'Done'];
