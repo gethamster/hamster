@@ -339,7 +339,8 @@ mod postgres {
         // Bob's join is told with his first action, the message (`quiet`).
         assert_eq!(lines, ["Bob messaged Ana", "Ana replied to Bob"], "{seen}");
         assert_eq!(
-            seen["conversation"][0]["joined"], "Joined from a local session on oss-system bob/retries",
+            seen["conversation"][0]["joined"],
+            "Joined from a local session on oss-system bob/retries",
             "{seen}"
         );
         assert_eq!(seen["conversation"][0]["level"], "full", "{seen}");
@@ -370,7 +371,11 @@ mod postgres {
         // Bob's join is not news of its own: he messaged Ana soon after, and that message comes
         // to her as message.updated, which names the thread, not twice. She never hears of her
         // own reply.
-        assert!(wait(&ana_hears, 0).await.is_empty(), "{:?}", heard(&ana_hears));
+        assert!(
+            wait(&ana_hears, 0).await.is_empty(),
+            "{:?}",
+            heard(&ana_hears)
+        );
         let ana_messages = messages(&ana_hears);
         assert_eq!(ana_messages.len(), 1, "{ana_messages:?}");
         assert!(
@@ -609,7 +614,13 @@ mod postgres {
             "{cara_heard:?}"
         );
         // The thread read tells each change once.
-        let read = run(&state, &cara, "threads.conversation", json!({"threadId": thread})).await;
+        let read = run(
+            &state,
+            &cara,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
         let changes: Vec<&Value> = read["conversation"]
             .as_array()
             .unwrap()

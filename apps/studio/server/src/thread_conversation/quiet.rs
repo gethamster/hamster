@@ -12,7 +12,12 @@ use std::collections::HashMap;
 pub const FOLD_AT: usize = 4;
 
 /// Entry kinds that are system activity.
-const SYSTEM: [&str; 4] = ["joined", "participant_added", "participant_removed", "change"];
+const SYSTEM: [&str; 4] = [
+    "joined",
+    "participant_added",
+    "participant_removed",
+    "change",
+];
 
 /// The conversation, oldest first, made quieter. `results` maps a change id to the result notes
 /// about it (see [`results_by_change`]).
@@ -260,11 +265,13 @@ pub fn results_by_change(changes: &Value, knowledge: &Value) -> HashMap<String, 
             let branch = change["branch"].as_str().filter(|b| !b.is_empty());
             let head = change["headSha"].as_str().unwrap_or_default();
             branch.is_some_and(|b| title.contains(b))
-                || title.split(|c: char| !c.is_ascii_hexdigit()).any(|word| {
-                    word.len() >= 7 && !head.is_empty() && head.starts_with(word)
-                })
+                || title
+                    .split(|c: char| !c.is_ascii_hexdigit())
+                    .any(|word| word.len() >= 7 && !head.is_empty() && head.starts_with(word))
         };
-        let published = note["at"].as_str().and_then(|a| a.parse::<DateTime<Utc>>().ok());
+        let published = note["at"]
+            .as_str()
+            .and_then(|a| a.parse::<DateTime<Utc>>().ok());
         let home = changes.iter().find(names).or_else(|| {
             changes
                 .iter()
@@ -342,7 +349,10 @@ mod tests {
             quiet[0]["joined"],
             "Joined from a local session on oss-system chowed/rabbitfish"
         );
-        assert_eq!(quiet[0]["summary"], "Edwin raised the change “s:a”: awaiting review");
+        assert_eq!(
+            quiet[0]["summary"],
+            "Edwin raised the change “s:a”: awaiting review"
+        );
         assert_eq!(quiet[1]["level"], "full");
         let folded = quiet[2]["entries"].as_array().unwrap();
         assert_eq!(folded.len(), 4);
@@ -360,7 +370,13 @@ mod tests {
     #[test]
     fn three_system_entries_stay_and_a_lone_join_stays() {
         let entries = vec![
-            entry("j", "joined", "2026-11-24T01:00:00Z", json!({}), Value::Null),
+            entry(
+                "j",
+                "joined",
+                "2026-11-24T01:00:00Z",
+                json!({}),
+                Value::Null,
+            ),
             change("a", "2026-11-24T01:01:00Z", "raised", "s:a"),
         ];
         let mut other = entries.clone();
