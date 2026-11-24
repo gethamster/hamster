@@ -363,6 +363,7 @@ async fn execute_observed(
         | "knowledge.create"
         | "knowledge.attach"
         | "knowledge.revise"
+        | "knowledge.amend"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"
@@ -376,7 +377,7 @@ async fn execute_observed(
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
-            crate::thread_conversation::operations::execute(state, grant, operation, args).await
+            Box::pin(crate::thread_conversation::operations::execute(state, grant, operation, args)).await
         }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" => {

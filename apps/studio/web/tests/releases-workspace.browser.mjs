@@ -21,6 +21,9 @@ let changes=[ready,blocked,ongoing];
 const recorded={...ready,id:'submission:recorded',provider:'our_git',title:'Saved source review'};
 const initialDiscovery=Promise.withResolvers();
 let holdDiscovery=true;
+// `merging` answers an approval the way Studio does for Our Git: approved now, merged later by the merge worker.
+// `staleRead` holds one queue read that started before the approval landed until the test lets it answer.
+let staleRead=null, approvalGate=null;
 let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github', detailFailure=false, inspectFailure=false;
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
@@ -38,6 +41,7 @@ let gitMember=false;
 const component=(id,version,sha)=>({id,version,sourceCommit:sha.repeat(40),artifacts:[{target:'standalone-linux-x86_64',sha256:sha.repeat(64)}]});
 const tracks=['developer-preview','early-release','general-release'].map((id,i)=>({id,digest:String(i+1).repeat(64),releaseId:`system-0.1.${52-i}`,generation:52-i,components:[component('studio',`0.1.${52-i}`,String(i+1)),component('releases','0.1.24','4'),component('agent','0.1.18','5')],targets:['standalone-linux-x86_64','local-darwin-arm64'],featureFlags:{'studio.release-details':true}}));
 await page.route('**/api/**',route=>reply(route,[]));
+await page.route('**/projects/*/media?**',route=>reply(route,{media:[],canAdd:false}));
 await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',canManageInstance:!gitMember,organizations:[{id:'org-1',name:'Fixture',canManageOrganization:!gitMember}],projects:[{id:'project-1',orgId:'org-1',name:'Studio',canReadGit:gitMember},{id:'project-2',orgId:'org-1',name:'Empty project'}]}));
 await page.route('**/projects/*/source',route=>reply(route,{provider:sourceProvider}));
 await page.route('**/source/our-git/imports**',route=>{
@@ -52,6 +56,7 @@ await page.route('**/projects/*/releases**',async route=>{
  if(path.endsWith('/changes')) {
   if(url.searchParams.get('recorded')==='true')return reply(route,{changes:holdDiscovery?[recorded]:[]});
   if(holdDiscovery)await initialDiscovery.promise;
+  if(staleRead&&!staleRead.taken){staleRead.taken=true;const snapshot=changes;staleRead.started.resolve();await staleRead.answer.promise;return reply(route,{changes:snapshot});}
   return changesFailure===403?reply(route,{error:'You no longer have access to this project’s releases.'},403):changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
  }
  if(path.includes('/changes/')) {
@@ -66,6 +71,7 @@ await page.route('**/projects/*/releases**',async route=>{
    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
    if(approveMode==='stale')return reply(route,{error:'The pull request head changed. Review the current revision.'},409);
    if(approveMode==='uncertain'){approveMode='complete';return reply(route,{error:'The merge response was interrupted. Retry this operation.'},503)}
+   if(approveMode==='merging'){approvalGate.arrived.resolve();await approvalGate.answer.promise;const value={...change,state:'approved',canApprove:false,canReview:false,canReject:false};changes=changes.map(item=>item.id===id?value:item);return reply(route,value);}
    const value={...change,state:'merged',mergeSha:merged,canApprove:false};changes=changes.map(item=>item.id===id?value:item);return reply(route,value);
   }
   return change?reply(route,change):reply(route,{error:'Change not found.'},404);
@@ -312,13 +318,33 @@ try {
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  const staleToast=page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:'The pull request head changed. Review the current revision.'});
  await staleToast.waitFor();
- approveMode='complete';
+ // Studio answers an Our Git approval with the change approved; its merge worker lands it a moment later. A queue
+ // read that started before the approval landed must not put the old "Approve and merge" back on screen.
+ approveMode='merging';
+ approvalGate={arrived:Promise.withResolvers(),answer:Promise.withResolvers()};
+ staleRead={taken:false,started:Promise.withResolvers(),answer:Promise.withResolvers()};
  const approved=page.waitForResponse(response=>response.url().endsWith('/approve')&&response.status()===200);
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ await approvalGate.arrived.promise;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await staleRead.started.promise;
+ approvalGate.answer.resolve();
  await approved;
- await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ const review=page.getByLabel('Change review');
+ await review.getByText('Approved',{exact:true}).waitFor();
  // Dismissal must land well before the toast's own 4-second timer would remove it.
  await staleToast.waitFor({state:'detached',timeout:2000});
+ const lateRead=page.waitForResponse(response=>response.url().endsWith('/releases/changes'));
+ staleRead.answer.resolve();
+ await lateRead; await painted(); await painted();
+ assert.equal(await review.getByRole('button',{name:/Approve and merge|Approving/}).count(),0,'a queue read from before the approval does not offer Approve and merge again');
+ assert.equal(await review.getByText('Awaiting approval',{exact:true}).count(),0,'a queue read from before the approval does not move the change back');
+ changes=changes.map(item=>item.id==='submission:prepared'?{...item,state:'merged',mergeSha:merged}:item);
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await review.getByText('Merged',{exact:true}).waitFor();
+ await review.getByRole('button',{name:'View builds',exact:true}).waitFor();
+ assert.equal(await review.getByRole('button',{name:/Approve and merge|Approving/}).count(),0,'a merged change offers no approval');
+ approveMode='complete'; staleRead=null;
  await page.getByRole('button',{name:'Close review',exact:true}).click();
 
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();

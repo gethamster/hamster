@@ -367,8 +367,10 @@ fn effect(operation: &str) -> Effect {
         // Following a thread or not, taking someone off its people list, a comment and a
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
+        | "threads.comment"
         | "threads.unsubscribe"
         | "threads.participants.remove"
+        | "threads.participants.add"
         | "knowledge.comment"
         | "changes.comment"
         | "changes.reviewers.add" => Effect::Records,
@@ -389,6 +391,8 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.create"
         // The person's own reference text, changed in place.
         | "knowledge.revise"
+        // Targeted edits: a replacement proposal, or a proposal amended in place.
+        | "knowledge.amend"
         | "knowledge.decide"
         // A member's own step on a Source change; approval merges it into the base branch.
         | "changes.submit"
@@ -517,7 +521,9 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.comment",
             "threads.subscribe",
+            "threads.participants.add",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -525,6 +531,7 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.comment",
+            "knowledge.amend",
             "knowledge.create",
             "changes.comment",
             "changes.reviewers.add",
@@ -1254,6 +1261,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            format!("threads/{D}/comments?key=k1&media={D}"),
+            Some("Looks good"),
+            "threads.comment",
+            json!({"threadId":D,"operationId":"k1","body":"Looks good","mediaIds":[D]}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/participants/{D}?key=k1"),
+            None,
+            "threads.participants.add",
+            json!({"threadId":D,"memberId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Create,
             format!("threads/{D}/subscription?key=k1"),
             None,
             "threads.subscribe",
@@ -1768,6 +1789,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("---\ntype: note\ntitle: Claim\n---\nStill on it.\n"),
             "knowledge.revise",
             json!({"operationId":"note-1","id":D,"revision":D,"content":"---\ntype: note\ntitle: Claim\n---\nStill on it.\n"}),
+        ),
+        (
+            Verb::Create,
+            format!("knowledge/{D}/amendments?key=amend-1&revision={D}"),
+            Some(r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#),
+            "knowledge.amend",
+            json!({"operationId":"amend-1","id":D,"revision":D,"amendment":r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#}),
         ),
         (
             Verb::Update,

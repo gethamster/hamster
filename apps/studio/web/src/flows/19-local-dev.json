@@ -286,6 +286,63 @@
       "falsifier": "The pushed branch never appears as a change, appears without the thread, or Studio writes a commit to or deletes Priya's branch"
     },
     {
+      "id": "a-merge-shows-merged-at-once",
+      "label": "Merged at once",
+      "title": "Approve and merge shows the change Merged without a refresh",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:3",
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/cart-count",
+            "baseBranch": "main",
+            "headSha": "3f1c9a7e52d04b8a9e61c0d7f2a4b5c6d7e8f901",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "checks": [],
+            "state": "approved"
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:3",
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/cart-count",
+            "baseBranch": "main",
+            "headSha": "3f1c9a7e52d04b8a9e61c0d7f2a4b5c6d7e8f901",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "checks": [],
+            "state": "merged",
+            "mergeSha": "c41d7e09b3a25f8e6d1c0b9a8f7e6d5c4b3a2f10"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread and waits for approval; Lena holds Merge Git",
+      "when": "Lena opens the change in Releases › Changes and presses Approve and merge",
+      "then": "the review shows Approved at once with no Approve and merge button, then Merged with its merge as soon as Studio lands it, without a refresh",
+      "falsifier": "After the approval the review offers Approve and merge again or moves back to Awaiting approval, or Merged shows only after a refresh"
+    },
+    {
       "id": "close-out-and-release-the-claim",
       "label": "Release claim",
       "title": "On an instance without joins, the agent releases Priya's claim at close-out",
@@ -382,10 +439,10 @@
           }
         }
       ],
-      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, and goal, initiative and measure records in Knowledge",
+      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, each with its knowledge documents (a Result note, lessons, decisions), prototypes and discussions, and goal, initiative and measure records in Knowledge",
       "when": "Priya opens Studio's threads page and her bot reads the threads",
-      "then": "every thread is listed the same way, with no type label, Type filter or Type grouping, and no goal, initiative or measure record appears among them; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
-      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
+      "then": "the page lists one row per thread and nothing else: no type label, Type filter or Type grouping, no goal, initiative or measure record, and none of a thread's documents, prototypes, releases or discussions, which open inside their thread; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
+      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record or a thread's Result note, decision, prototype, release or discussion is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
     },
     {
       "id": "the-thread-shows-what-it-produced",
@@ -987,6 +1044,64 @@
   ],
   "observed": {
     "browser": [
+      {
+        "step": "a-merge-shows-merged-at-once",
+        "title": "Approve and merge shows Approved, then Merged with its merge commit, and never offers Approve and merge again",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:077bfdec-95d7-8898-bb4f-0ba6fc3470d9",
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+              "repository": "carts",
+              "branch": "priya/after-slow",
+              "baseBranch": "main",
+              "headSha": "dce81caa37db",
+              "author": "Local founder",
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "checks": [],
+              "state": "approved"
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:077bfdec-95d7-8898-bb4f-0ba6fc3470d9",
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+              "repository": "carts",
+              "branch": "priya/after-slow",
+              "baseBranch": "main",
+              "headSha": "dce81caa37db",
+              "author": "Local founder",
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "checks": [],
+              "state": "merged",
+              "mergeSha": "33a987808ce3"
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (no sandboxes) with a thread seeded by the operator command; over the MCP the founder raised a pushed Our Git branch as a change on it, pending at its head",
+        "when": "the founder opens the change in Releases › Changes and presses Approve and merge, with each queue read in the page answering 3 seconds late, as an instance with slow Git reads does",
+        "then": "the review showed Approving…, then Approved with no Approve and merge button, then about 11 seconds later Merged with \"Merged as 33a987808ce3\", Open thread and View builds, without a refresh; MCP read the change merged at that commit. The same run without the fix showed Approved, then went back to Awaiting approval with Approve and merge and stayed there while MCP read the change merged, until the button was pressed again",
+        "ranBy": "The seeded founder account standing in for Lena, in Studio on a local cargo dev stack, with the change raised over the live-eval MCP harness",
+        "departs": "The thread was seeded with the operator command, not opened by Chief. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes, and branches were pushed with the slot's Source token. The late queue reads were made in the page by wrapping its fetch; on this stack the reads answer fast enough that the race shows only sometimes. The build is main at 2f853440 with this change on top.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 2f853440"
+        }
+      },
       {
         "step": "connect-and-see-when-the-sign-in-ends",
         "title": "read / returns connection.expiresAt; near the end a detail, after it HTTP 401 invalid_token with a reconnect description",

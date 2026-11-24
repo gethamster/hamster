@@ -56,6 +56,10 @@ type ChatComposerProps = {
   controls?: ReactNode;
   /** Files picked from `+` → Upload files, pasted, or dropped on the composer. */
   onFiles?: (files: File[]) => void;
+  /** The file types the picker offers; every attachment type by default. */
+  accept?: string;
+  /** The picker's menu item. */
+  uploadLabel?: string;
   /** Pending attachments, shown above the text. */
   attachments?: ReactNode;
   /** Lets a message of only attachments send with empty text. */
@@ -82,6 +86,8 @@ export function ChatComposer({
   recoveryAction,
   controls,
   onFiles,
+  accept = ATTACHMENT_ACCEPT,
+  uploadLabel = "Upload files",
   attachments,
   canSubmitEmpty = false,
   liftToasts = false,
@@ -182,7 +188,7 @@ export function ChatComposer({
             onClick={() => filePicker.current?.click()}
           >
             <Upload size={16} aria-hidden="true" />
-            <span>Upload files</span>
+            <span>{uploadLabel}</span>
           </Menu.Item>
         )}
         {actions.map((action) => (
@@ -244,8 +250,8 @@ export function ChatComposer({
           type="file"
           multiple
           hidden
-          accept={ATTACHMENT_ACCEPT}
-          aria-label="Upload files"
+          accept={accept}
+          aria-label={uploadLabel}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";

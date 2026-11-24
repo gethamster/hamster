@@ -186,7 +186,9 @@ function conversation(thread) {
       case 'participant_added':
       case 'participant_removed':
         return [{ ...base, kind: 'person' }];
+      // A comment on the thread itself is a person's words: a bubble (`exchangeMessages`).
       case 'comment':
+        return entry.about ? [{ ...base, quote: entry.body ?? null }] : [];
       case 'review_requested':
         return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
@@ -204,21 +206,23 @@ function conversation(thread) {
 const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;
 
 /**
- * Teammate messages that name the thread, as the thread's message bubbles show people's words:
+ * Teammate messages that name the thread, and comments on the thread itself, as the thread's bubbles show people's words:
  * the author, who it was for, and the words. `outgoing` is the viewer's own.
  */
 export function exchangeMessages(thread) {
   const viewer = thread?.viewerId;
-  return (thread?.conversation ?? []).filter(entry => entry?.kind === 'message' && valid(entry.at) && entry.body).map(entry => {
+  const said = entry => (entry?.kind === 'message' && entry.body)
+    || (entry?.kind === 'comment' && !entry.about && (entry.body || entry.data?.mediaIds?.length));
+  return (thread?.conversation ?? []).filter(entry => said(entry) && valid(entry.at)).map(entry => {
     const to = (entry.to ?? []).map(member => member?.name).filter(Boolean);
     const verb = entry.data?.replyTo ? 'Reply to' : 'To';
     // Images are stored by id (`[media:<id>]`); the bubble shows them as the thread's media.
-    const marked = [...String(entry.body).matchAll(MEDIA_MARK)].map(match => match[1]);
+    const marked = [...String(entry.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
     const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
     return {
       id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
-      text: String(entry.body).replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
-      metadata: to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
+      text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
+      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
       ...(mediaIds.length ? { mediaIds } : {}),
     };
   });

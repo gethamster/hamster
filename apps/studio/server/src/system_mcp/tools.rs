@@ -89,7 +89,7 @@ impl Verb {
                 r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer (agent-kit?client=claude-code|codex). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
@@ -408,6 +408,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge.amend",
+            object(
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"amendment":{"type":"string","minLength":1,"maxLength":1048576}}),
+                &["operationId", "id", "revision", "amendment"],
+            ),
+        ),
+        (
             "knowledge.comment",
             object(
                 json!({"operationId":key(),"id":uuid(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX}}),
@@ -490,6 +497,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.comment",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()}}),
+                &["threadId", "operationId", "body"],
+            ),
+        ),
+        (
             "threads.entry",
             object(json!({"threadId":uuid(),"entryId":uuid()}), &["entryId"]),
         ),
@@ -503,6 +517,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.unsubscribe",
             object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
+            "threads.participants.add",
+            object(
+                json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
+                &["threadId", "memberId", "operationId"],
+            ),
         ),
         (
             "threads.participants.remove",
@@ -1296,6 +1317,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this instance's members, roles, groups, grants and pending invitations are visible.".into(),
+        ("forbidden", _) if route.operation == "knowledge.amend" => "An amendment publishes under the person's own edit permission on this project's knowledge and on the document. Tell the person who can grant it; nothing changed.".into(),
+        ("conflict", _) if route.operation == "knowledge.amend" => "Nothing changed. Read knowledge/<documentId> for its current text and revision, then send the edits again with that revision and a new key. If the message says the document can't be amended, do what it says.".into(),
         ("forbidden", _) if route.operation == "knowledge.revise" => "Only the person who wrote this document's current text can change it here, and only with their edit permission. Change it through Chief instead: create discovery?key=<key> with the change in body. Nothing changed.".into(),
         ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "The decision was refused under the person's own permissions. Retiring needs no approve permission only on a reference document the person wrote. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
@@ -1883,8 +1906,10 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         // Members' names and words on a thread's conversation.
         "threads.conversation" => &["conversation"],
-        "threads.entry" => &["by", "to", "about", "body", "data", "summary"],
-        "threads.participants.remove" => &["involved"],
+        "threads.entry" | "threads.comment" => {
+            &["by", "to", "about", "body", "data", "summary", "media"]
+        }
+        "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" => &["reviewers"],
         // The raised branch's name is the member's own words.

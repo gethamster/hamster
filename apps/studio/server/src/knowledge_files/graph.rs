@@ -357,7 +357,7 @@ impl Graph {
             None => (node.content.as_str(), None),
         };
         // A body that opens with an H1 repeating its title says nothing a reader doesn't
-        // already see beside the snippet: the rule the web's `omitRepeatedTitle` applies.
+        // already see beside the snippet.
         let repeats = |line: &str| {
             let heading = line
                 .trim()

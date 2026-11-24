@@ -464,6 +464,103 @@ mod postgres {
         )
         .await;
         assert_eq!(again["you"]["subscribed"], true, "{again}");
+
+        // A comment on the thread starts no work: it is an entry its followers hear of, and
+        // its author now follows the thread.
+        let before = heard(&bob_hears).len();
+        let commented = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            commented["summary"], "Cara commented on the thread",
+            "{commented}"
+        );
+        assert_eq!(
+            commented["body"], "Three retries works for me.",
+            "{commented}"
+        );
+        let replay = run(
+            &state,
+            &cara,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "cara-comment", "body": "Three retries works for me."}),
+        )
+        .await;
+        assert_eq!(
+            replay["entryId"], commented["entryId"],
+            "a retry posts once"
+        );
+        tests::sweep_and_settle(&state).await?;
+        let bob_heard = wait(&bob_hears, before + 1).await;
+        assert_eq!(
+            bob_heard
+                .last()
+                .map(|(c, s)| (c.as_str(), s.contains("Three retries"))),
+            Some(("comment", true)),
+            "{bob_heard:?}"
+        );
+        let delivered: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(delivered, 0, "a comment reaches no agent");
+
+        // Adding a teammate over MCP lists one who can read the thread, and grants nothing to
+        // one who cannot.
+        let refused = external_agents::execute(
+            &state,
+            &ana,
+            "threads.participants.add",
+            &json!({"threadId": thread, "memberId": outsider.actor_id, "operationId": "add-out"}),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(crate::error::AppError::Invalid(_))),
+            "{refused:?}"
+        );
+        let grants_before: i64 = sqlx::query_scalar("SELECT count(*) FROM authz_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+        let added = run(
+            &state,
+            &ana,
+            "threads.participants.add",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "add-bob"}),
+        )
+        .await;
+        assert_eq!(added["added"], true, "{added}");
+        let again = run(
+            &state,
+            &ana,
+            "threads.participants.add",
+            json!({"threadId": thread, "memberId": bob.actor_id, "operationId": "add-bob-2"}),
+        )
+        .await;
+        assert_eq!(again["added"], false, "{again}");
+        let grants_after: i64 = sqlx::query_scalar("SELECT count(*) FROM authz_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+        assert_eq!(
+            grants_before, grants_after,
+            "adding over MCP grants nothing"
+        );
+        let seen = run(
+            &state,
+            &bob,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert_eq!(
+            seen["conversation"].as_array().unwrap().last().unwrap()["summary"],
+            "Ana added Bob as a member",
+            "{seen}"
+        );
         Ok(())
     }
 }

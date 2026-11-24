@@ -30,6 +30,7 @@ let buildsFailure=false;
 const queuedAt=1_700_000_000, startedAt=queuedAt+600, finishedAt=startedAt+600;
 const builds=[{id,state:'succeeded',queued_at:queuedAt,started_at:startedAt,finished_at:finishedAt,source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
+await page.route('**/projects/*/media?**', route => reply(route, {media:[],canAdd:false}));
 await page.route('**/api/v1/organizations/org-1/projects/*/build-connection', route => reply(route, {connectionId:null,connections:[]}));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],

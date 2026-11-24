@@ -18,7 +18,7 @@ pub const CHANGES_REJECT: &str = "changes.reject";
 /// A branch a member pushed to Our Git, raised as a change on a thread (`source::raise`).
 pub const CHANGES_RAISE: &str = "changes.raise";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -91,6 +91,12 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
         &[Seg::Lit("knowledge"), Seg::Lit("context")],
         None,
         "search with path knowledge/context and the feature request as body",
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("amendments")],
+        None,
+        "create with path knowledge/<documentId>/amendments?key=<key>&revision=<revision> and the amendment as body",
     ),
     (
         Verb::Update,
@@ -338,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 119] = [
+pub(super) static ROUTES: [Route; 122] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -495,6 +501,17 @@ pub(super) static ROUTES: [Route; 119] = [
         &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation"), ENTRY],
         "threads.entry",
     ),
+    // A person's comment on a thread, as Studio's comment box posts it; it starts no work.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("media", "mediaIds")],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
+            "threads.comment",
+        )
+    },
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
@@ -513,6 +530,19 @@ pub(super) static ROUTES: [Route; 119] = [
                 Seg::Lit("removal"),
             ],
             "threads.unsubscribe",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("participants"),
+                MEMBER,
+            ],
+            "threads.participants.add",
         )
     },
     Route {
@@ -819,7 +849,7 @@ pub(super) static ROUTES: [Route; 119] = [
         )
     },
     // The caller's own reference document, changed in place from their exact bytes with no
-    // agent turn, under their edit permission. Any other document changes through Chief.
+    // agent turn, under their edit permission. Any other document changes by amendment or through Chief.
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
@@ -838,8 +868,22 @@ pub(super) static ROUTES: [Route; 119] = [
             "knowledge.comment",
         )
     },
+    // Targeted edits to an accepted or proposed document at the exact revision read, with no
+    // agent turn, under the member's edit permission (`knowledge_files/amend.rs`). Before the
+    // create route below, whose rest-of-path would take this path as a document path.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("amendment"),
+        query: &[REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("amendments")],
+            "knowledge.amend",
+        )
+    },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
-    // Changing an existing document still goes through Chief.
+    // Changing an existing document goes through an amendment above, or Chief.
     // `thread` puts the new document on a thread the member can read (`knowledge_files/thread.rs`).
     Route {
         verb: Verb::Create,
@@ -1757,7 +1801,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change a reference document you wrote with update knowledge/<documentId>?key=<key>&revision=<revision> and its full new OKF Markdown as body. Change any other through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change a reference document you wrote with update knowledge/<documentId>?key=<key>&revision=<revision> and its full new OKF Markdown as body. Fix the wording of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(
