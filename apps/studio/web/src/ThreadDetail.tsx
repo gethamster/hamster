@@ -7,7 +7,9 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { exchangeMessages, shownMessages, timelineEvents, timelinePlacements } from "./thread-timeline.mjs";
+import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type MessageAbout, type TimelineEvent } from "./thread-timeline.mjs";
+import { foldedNodes } from "./TimelineFold";
+import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
@@ -148,7 +150,7 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
@@ -158,17 +160,20 @@ export function Detail({
   ];
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
-  const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
+  const ordered=timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged;
+  // A person's local-session join rides on their first action on the thread (`mergeJoins`).
+  const joined = conversation.id === thread.id ? mergeJoins(timelineEvents(thread), ordered) : { events: [], messages: ordered };
+  const displayedConversation={messages:joined.messages};
   // The divider marks the thread's own timeline only, like the start images and previews below.
   const recoveryDivider = conversation.id === thread.id && timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork?.recovery) : -1;
   // What happened around the thread (its start, sandboxes, changes, knowledge, questions and people)
   // sits at its time among the thread's own messages; an untimed conversation lists it after them.
   const events = conversation.id === thread.id
-    ? timelinePlacements(displayedConversation.messages, timelineEvents(thread))
+    ? timelinePlacements(displayedConversation.messages, joined.events)
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => ({ at: placed.event.at, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} /> }));
+    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={id => onOpenRecord("artifact", id)} answering={{ threadId: thread.id, command, currentUserId }} /> }));
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -187,9 +192,9 @@ export function Detail({
   ] : [];
   const screenshotsAt = (index: number) => media.filter(placed => placed.index === index)
     .map(placed => ({ at: placed.at, node: <MediaCard key={placed.card.key} card={placed.card} /> }));
-  // Lines, previews and media that share a place among the messages read in the order they happened.
-  const placedAt = (index: number) => inTimeOrder([...eventsAt(index), ...previewsAt(index), ...screenshotsAt(index)])
-    .map(entry => entry.node);
+  // Lines, previews and media that share a place among the messages read in the order they happened;
+  // four or more system lines in a row fold into one summary (`foldedNodes`).
+  const placedAt = (index: number) => foldedNodes(inTimeOrder<{ at?: string | null; node: ReactNode; event?: TimelineEvent }>([...eventsAt(index), ...previewsAt(index), ...screenshotsAt(index)]));
   const messageMedia = (message: { id?: string; mediaIds?: string[] }) => {
     const card = messageMediaCard(message, thread.media);
     return card ? <MediaCard card={card} bare /> : null;
@@ -591,6 +596,9 @@ export function Detail({
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
+                    id={m.exchange ? m.id : undefined}
+                    // What a comment or reply is about, as a pill above the bubble.
+                    about={m.about ? <AboutPill about={m.about} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     // A teammate message on the thread says who it was for.
@@ -648,7 +656,7 @@ export function Detail({
                     {m.assistant ? (
                       <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
-                      mentionText(m.text)
+                      m.exchange ? <ClampedText>{mentionText(m.text)}</ClampedText> : mentionText(m.text)
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}

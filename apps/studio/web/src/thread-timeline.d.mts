@@ -1,14 +1,17 @@
 import type { ThreadDetail } from './thread-shapes';
 
-type Base = { key: string; at: string | null; text?: string };
+type Base = { key: string; at: string | null; text?: string; system?: boolean; actor?: string | null; joined?: string; join?: boolean; result?: { title: string; content: string } };
 export type TimelineEvent =
   | (Base & { kind: 'origin'; at: string; text: string; conversationId: string | null; opening: string | null })
   | (Base & { kind: 'person' | 'sandbox'; at: string; text: string; detail?: string | null; title?: string; entry?: string; quote?: string | null })
   | (Base & { kind: 'result'; at: string; text: string; details: string | null; checks: { command: string; passed: boolean }[]; repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[] })
-  | (Base & { kind: 'change'; at: string; text: string; change: string; href: string | null })
+  | (Base & { kind: 'change'; id: string; at: string; since: string | null; text: string; status: string | null; state: string | null; change: string; href: string | null; raisedBy: string | null; branch: string | null; heads: string[]; results: ChangeResult[] })
   | (Base & { kind: 'knowledge'; at: string; text: string; change: string; artifactId: string | null; href: string | null; quiet?: boolean; detail?: string | null })
   | (Base & { kind: 'conversation'; at: string; text: string; entry: string; quote: string | null; detail: string | null })
   | (Base & { kind: 'question'; question: string; answer: string | null; answeredBy?: string; waitingFor?: string | null; questionId?: string | null; respondentId?: string });
+
+/** A result note shown on its change's line. */
+export type ChangeResult = { key: string; title: string; artifactId: string | null; href: string | null; at: string };
 
 /** One entry of a thread's conversation (`thread_conversation.rs`). */
 export type ConversationEntry = {
@@ -16,11 +19,15 @@ export type ConversationEntry = {
   by?: { memberId: string; name?: string | null } | null; to?: { memberId: string; name?: string | null }[];
   about?: { kind: string; id: string; title?: string; name?: string } | null; data?: Record<string, any>;
 };
-export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[] };
+/** What a message is about, shown as a pill above its bubble: a change, a proposal, or the message a reply answers. */
+export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null };
+export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout };
 
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];
 export function timelinePlacements(messages: { at?: string }[], events: TimelineEvent[]): { event: TimelineEvent; index: number }[];
 export function eventTime(at: string, now?: Date): string;
+export function timeSpan(from: string, to: string, now?: Date): string;
+export function mergeJoins<M extends { author?: string; at?: string; metadata?: string | null }>(events: TimelineEvent[], messages: M[]): { events: TimelineEvent[]; messages: M[] };
 export function openingMessage(thread: Pick<ThreadDetail, 'messages' | 'title'> | null | undefined): { id: string; text: string; restatesTitle: boolean } | null;
 export function shownMessages<M extends { id?: string }>(thread: (Pick<ThreadDetail, 'messages' | 'title'> & { origin?: ThreadDetail['origin'] }) | null | undefined, messages: M[]): M[];

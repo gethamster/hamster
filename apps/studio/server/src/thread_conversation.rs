@@ -19,6 +19,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod operations;
+pub(crate) mod quiet;
 
 /// The event a member's connection subscribes to for the threads they follow.
 pub const EVENT: &str = "thread.activity";
@@ -573,11 +574,21 @@ pub async fn entry(
     Ok(Some((value, thread, project)))
 }
 
+/// How long a raised change or a join waits before its followers hear of it, so a change merged
+/// or rejected soon after is one notice ("X merged <change>") and a join is told with the
+/// person's next action.
+pub const SETTLE_SECONDS: i64 = 300;
+
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own. A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
+///
+/// Like the thread's timeline (`quiet`), a change is one notice: a raised change is heard of
+/// once it has waited [`SETTLE_SECONDS`] without being merged or rejected, and never again when
+/// it is raised again; a merge or rejection is heard of at once. A join waits the same time and
+/// is not heard of when the person did something else on the thread meanwhile.
 pub async fn changed(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -589,12 +600,19 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.created_at>$2 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
+            THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
+            ELSE e.created_at>$2 END) \
+        AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
+            AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
+        AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
+            AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit)
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64)
         .fetch_all(pool).await?)
 }
 

@@ -336,17 +336,15 @@ mod postgres {
             .iter()
             .map(|e| e["summary"].as_str().unwrap())
             .collect();
+        // Bob's join is told with his first action, the message (`quiet`).
+        assert_eq!(lines, ["Bob messaged Ana", "Ana replied to Bob"], "{seen}");
         assert_eq!(
-            lines,
-            [
-                "Bob joined from a local session on oss-system bob/retries",
-                "Bob messaged Ana",
-                "Ana replied to Bob"
-            ],
+            seen["conversation"][0]["joined"], "Joined from a local session on oss-system bob/retries",
             "{seen}"
         );
+        assert_eq!(seen["conversation"][0]["level"], "full", "{seen}");
         assert_eq!(
-            seen["conversation"][1]["body"], "Why retry twice, not three times?",
+            seen["conversation"][0]["body"], "Why retry twice, not three times?",
             "{seen}"
         );
         assert_eq!(
@@ -356,7 +354,7 @@ mod postgres {
         let thread_read = run(&state, &cara, "team.get", json!({"threadId": thread})).await;
         assert_eq!(
             thread_read["conversation"].as_array().unwrap().len(),
-            3,
+            2,
             "{thread_read}"
         );
 
@@ -369,17 +367,10 @@ mod postgres {
         )
         .await;
         tests::sweep_and_settle(&state).await?;
-        // Ana hears Bob's join on the thread; his message to her comes as message.updated, which
-        // names the thread, not twice. She never hears of her own reply.
-        let ana_heard = wait(&ana_hears, 1).await;
-        assert_eq!(
-            ana_heard
-                .iter()
-                .map(|(c, _)| c.as_str())
-                .collect::<Vec<_>>(),
-            ["joined"],
-            "{ana_heard:?}"
-        );
+        // Bob's join is not news of its own: he messaged Ana soon after, and that message comes
+        // to her as message.updated, which names the thread, not twice. She never hears of her
+        // own reply.
+        assert!(wait(&ana_hears, 0).await.is_empty(), "{:?}", heard(&ana_hears));
         let ana_messages = messages(&ana_hears);
         assert_eq!(ana_messages.len(), 1, "{ana_messages:?}");
         assert!(
@@ -406,7 +397,7 @@ mod postgres {
         .await;
         run(&state, &bob, "messages.send", json!({"operationId": "fyi", "memberId": cara.actor_id, "threadId": thread, "body": "FYI the retry count is open."})).await;
         tests::sweep_and_settle(&state).await?;
-        assert_eq!(heard(&ana_hears).len(), 1, "{:?}", heard(&ana_hears));
+        assert!(heard(&ana_hears).is_empty(), "{:?}", heard(&ana_hears));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(
             messages(&cara_hears).len(),
@@ -561,6 +552,75 @@ mod postgres {
             "Ana added Bob as a member",
             "{seen}"
         );
+
+        // A change is one notice. Raised and merged soon after: followers hear "merged" only.
+        // Raised again: no second notice. Raised and left waiting: heard once it settled.
+        let thread_id: uuid::Uuid = thread.parse()?;
+        let change = |id: &'static str, state: &'static str, actor: uuid::Uuid, op: &str| {
+            crate::thread_conversation::Entry {
+                org: ana.org_id,
+                project: Some(ana.project_id),
+                thread: Some(thread_id),
+                actor: Some(actor),
+                kind: "change",
+                subject: Some(crate::thread_conversation::Subject::Change(id)),
+                addressed: Vec::new(),
+                body: None,
+                data: json!({"state": state, "title": id}),
+                operation: op.to_owned(),
+            }
+        };
+        let before = heard(&cara_hears).len();
+        {
+            let mut conn = pool.acquire().await?;
+            for (id, state, actor, op) in [
+                ("submission:quick", "raised", bob.actor_id, "q-raised"),
+                ("submission:quick", "raised", bob.actor_id, "q-raised-again"),
+                ("submission:quick", "merged", ana.actor_id, "q-merged"),
+                ("submission:slow", "raised", bob.actor_id, "s-raised"),
+                ("submission:slow", "raised", bob.actor_id, "s-raised-again"),
+            ] {
+                crate::thread_conversation::record(&mut conn, change(id, state, actor, op)).await?;
+            }
+            // The quick change's raises happened a minute before its merge; the slow change has
+            // waited past the settle time.
+            sqlx::query("UPDATE thread_activity SET created_at=now()-interval '1 minute' WHERE operation_id LIKE 'q-raised%'")
+                .execute(&mut *conn).await?;
+            sqlx::query("UPDATE thread_activity SET created_at=now()-interval '6 minutes' WHERE operation_id='s-raised'")
+                .execute(&mut *conn).await?;
+            sqlx::query("UPDATE thread_activity SET created_at=now()-interval '5 minutes 30 seconds' WHERE operation_id='s-raised-again'")
+                .execute(&mut *conn).await?;
+            // Cara has followed the thread since before both.
+            sqlx::query("UPDATE thread_subscriptions SET updated_at=now()-interval '10 minutes' WHERE member_id=$1")
+                .bind(cara.actor_id).execute(&mut *conn).await?;
+        }
+        tests::sweep_and_settle(&state).await?;
+        let cara_heard = wait(&cara_hears, before + 2).await;
+        assert_eq!(
+            cara_heard[before..]
+                .iter()
+                .filter(|(c, _)| c == "change")
+                .map(|(c, s)| (c.as_str(), s.split(" (on").next().unwrap_or_default()))
+                .collect::<Vec<_>>(),
+            [
+                ("change", "Bob raised the change “submission:slow”"),
+                ("change", "Ana merged the change “submission:quick”"),
+            ],
+            "{cara_heard:?}"
+        );
+        // The thread read tells each change once.
+        let read = run(&state, &cara, "threads.conversation", json!({"threadId": thread})).await;
+        let changes: Vec<&Value> = read["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|e| match e["entries"].as_array() {
+                Some(folded) => folded.iter().collect::<Vec<_>>(),
+                None => vec![e],
+            })
+            .filter(|e| e["kind"] == "change")
+            .collect();
+        assert_eq!(changes.len(), 2, "{read}");
         Ok(())
     }
 }
