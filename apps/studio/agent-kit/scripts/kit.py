@@ -4,9 +4,9 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
 
 - `install --client claude` points `current` at this kit, adds its folder as the
   `hamster-oss` Claude Code plugin marketplace and installs the `hamster-oss` plugin
-  (the skill and both hooks), or updates both when they are already there.
+  (the skill and its hooks), or updates both when they are already there.
 - `install --client codex` points `current` at this kit, copies the skill to
-  `~/.agents/skills/hamster-oss` and merges the two hooks into `~/.codex/hooks.json`,
+  `~/.agents/skills/hamster-oss` and merges the three hooks into `~/.codex/hooks.json`,
   replacing earlier kit hooks and leaving the person's own hooks alone.
 - Both also point Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
@@ -143,7 +143,7 @@ def _codex_install(active, home):
     same = before.get("hooks") == written["hooks"]
     return {"skill": str(skill), "hooks": str(path),
             "next": "Ask the person to start a new Codex session; the hooks stay approved." if same
-            else "Ask the person to approve the two Hamster OSS hooks in /hooks in Codex."}
+            else "Ask the person to approve the three Hamster OSS hooks in /hooks in Codex."}
 
 
 def _claude_install(active):

@@ -81,7 +81,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
     let writes = if flag == "codex" {
         format!(
-            "{HOME}, ~/.agents/skills/hamster-oss and the two Hamster OSS hooks in ~/.codex/hooks.json"
+            "{HOME}, ~/.agents/skills/hamster-oss and the three Hamster OSS hooks in ~/.codex/hooks.json"
         )
     } else {
         format!("{HOME} and the Claude Code plugin hamster-oss")
@@ -105,7 +105,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\" --allowedTools 'mcp__<server name>__read'"
     };
     let restart = if flag == "codex" {
-        "Ask the person to start a new Codex session and approve the two Hamster OSS hooks in /hooks once."
+        "Ask the person to start a new Codex session and approve the three Hamster OSS hooks in /hooks once."
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
@@ -167,7 +167,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
             )),
             step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
-                "Removes the skill and the two hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
+                "Removes the skill and the three hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
             )),
         ],
         "doctor": [

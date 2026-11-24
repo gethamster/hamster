@@ -55,6 +55,36 @@
       "falsifier": "The hook is silent in a project repository, or names the product other than Hamster OSS"
     },
     {
+      "id": "the-session-joins-its-thread-first",
+      "label": "Join first",
+      "title": "A session on a thread joins it before anything else",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When the work file names a thread the session has not joined, the session-start hook says to join it first; the join shows on the thread as Priya working on it from a local session, and the kit records joined: yes in the work file."
+        }
+      ],
+      "given": "Her branch's work file names the idea's thread and this session has not joined it",
+      "when": "she starts a Claude Code or Codex session on that branch",
+      "then": "her agent joins the thread before other work, the thread shows her local session on it, and later sessions on the branch are not asked again",
+      "falsifier": "The session works without joining, the hook keeps asking after the join, or it asks to raise the change before the work is done"
+    },
+    {
+      "id": "progress-goes-on-the-thread-as-it-goes",
+      "label": "Share progress",
+      "title": "Her agent shares progress on the thread as it works",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "After a commit the after-tool hook asks once for a short progress comment on the thread, after a saved screenshot it asks once to share it as media, and the stop hook blocks once when nothing reached the thread since the last commit; the change is raised once, at the end."
+        }
+      ],
+      "given": "Her agent joined the thread and is building the feature on its branch",
+      "when": "it commits, saves a screenshot and comes to the end of its turn",
+      "then": "the thread shows a short progress comment after the commit and the screenshot as media while the work goes on, the change is raised once when the work is done, and no reminder repeats once the agent shares",
+      "falsifier": "The thread stays empty until close-out, a reminder repeats for the same commit or file or within ten minutes, the change is raised for progress, or any of it speaks in a delivery sandbox"
+    },
+    {
       "id": "hooks-stay-silent-elsewhere",
       "label": "Silent elsewhere",
       "title": "Every other repository stays silent",
@@ -261,6 +291,68 @@
         "note": "Pushes used a Git credential for the instance host stored by hand (the installation's source token). Screenshots: 10 thread, 11 change, 12 lesson.",
         "recorded": {
           "at": "2026-11-23",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "the-session-joins-its-thread-first",
+        "title": "Claude Code and Codex each join the work file's thread before any code",
+        "who": "Priya",
+        "given": "A carts repository switched on by hand, on a branch whose work file names a thread seeded on the stack, with no joined line",
+        "when": "she gives Claude Code (and, on another branch, Codex) a small cart task",
+        "then": "each session's start context said the session had not joined yet; both read the instance root, joined the thread as their first instance write (the thread showed \"Local founder joined from a local session on carts-claude feature\" and \"… carts-codex feature\"), and the kit wrote joined: yes into the work file; a later session on the same branch got no join line",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Carts: a free shipping note",
+              "elements": [
+                "Local founder joined from a local session on carts-claude feature"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from this branch and installed for both, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
+        "departs": "The founder stood in for Priya. The repository was switched on by hand, because this stack's Our Git could not store a repository credential without sandboxes.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "progress-goes-on-the-thread-as-it-goes",
+        "title": "A comment after the first commit, the screenshot as media, and one stop when nothing reached the thread",
+        "who": "Priya",
+        "given": "Each session joined its thread; the task asked for two commits and a screenshot",
+        "when": "Claude Code and Codex work through the task",
+        "then": "after the first commit the after-tool hook asked once for a progress comment and each agent posted one; the second commit, minutes after that comment, got no reminder; Codex's screenshot got one reminder to share it and it went on the thread as an image; the timelines read joined, comment, comment, image (Codex) and joined, comment, image, comment (Claude Code); no reminder repeated and neither agent raised a change for progress. In a later Claude Code session after Priya committed by hand and asked only for the commit subject, the stop hook blocked once (\"Nothing from this session reached the thread since the last commit\"), the agent told her in one line why it had not posted, and its next stop went through",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Carts: remove a line from the cart",
+              "elements": [
+                "Local founder joined from a local session on carts-codex feature",
+                "Each cart line now has a Remove button that redraws the list. Next I'll add the empty-cart message and check the page.",
+                "The empty cart now shows a message in place of the list. Next I'll verify removal and capture the page.",
+                "Local founder shared 1 image · Cart lines with their Remove buttons."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from this branch and installed for both, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
+        "departs": "The founder stood in for Priya. The change was not raised here: this stack's Our Git needs sandboxes to store a repository credential; raising at close-out is unchanged and was used for this work's own change on Foundry.",
+        "note": "A first Claude Code run showed a join counting as shared progress and hiding the first commit's reminder; a join no longer counts. Claude Code shared its screenshot before the reminder fired, from the start context alone. Screenshots: light, dark and 390 px of both threads, on the Foundry thread of this work.",
+        "recorded": {
+          "at": "2026-11-24",
           "on": "test instance"
         }
       },

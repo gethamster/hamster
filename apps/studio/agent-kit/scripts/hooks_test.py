@@ -413,7 +413,7 @@ class WorkFileTest(Base):
         return self.write(
             ".hamster-oss/work.md",
             f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={thread}\n"
-            f"change: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n{media}\n"
+            f"joined: yes\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n{media}\n"
             "## Close-out\n- [x] Branch pushed and raised as a change on the thread\n"
             f"{evidence}- [ ] Lessons saved\n",
         )
@@ -451,10 +451,11 @@ class WorkFileTest(Base):
         self.assertIn("no evidence is attached", reason)
         self.assertIn("close-out is open: Lessons saved.", reason)
 
-    def test_start_on_a_thread_asks_once_about_media_and_reads_teammates_media(self):
+    def test_start_on_a_thread_shares_media_and_reads_teammates_media(self):
         self.raised_work_file()
         text = self.context()
-        self.assertIn("share screenshots on the thread", text)
+        self.assertIn("share each screenshot of a working state as media", text)
+        self.assertIn("record 'media: no'", text)
         self.assertNotIn("what teammates already showed", text)
         self.write(".hamster-oss/media/threads/3895028e-3801-4054-a8bb-3fd5f60b5761.md", "# Media\n")
         self.raised_work_file(media="media: yes")
@@ -506,6 +507,196 @@ class WorkFileTest(Base):
             os.environ[key] = url
             self.assertIn("'ours'", self.context(), key)
             del os.environ[key]
+
+
+THREAD = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+
+
+class ProgressTest(Base):
+    """Join at start, nudges after commits and screenshots, and the stop gate."""
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.work(joined="")
+
+    def work(self, joined="joined: yes\n", extra=""):
+        return self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+            f"{joined}change: none\n{extra}started: 2026-11-20\n\n## Lessons\n\n"
+            "## Close-out\n- [ ] Branch pushed and raised as a change on the thread\n",
+        )
+
+    def fields(self):
+        return hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+
+    def commit(self, name, at=NOW):
+        self.write(name)
+        stamp = at.isoformat()
+        env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
+        subprocess.run(["git", "add", name], cwd=self.repo, check=True, env=env)
+        subprocess.run(["git", "commit", "-q", "-m", name], cwd=self.repo, check=True, env=env)
+
+    def post(self, at=NOW, session="s1", **payload):
+        body = json.dumps({"cwd": str(self.repo), "session_id": session, **payload})
+        out = hooks.main(["post", "--client", "claude"], io.StringIO(body), self.home, at)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def bash(self, command, at=NOW, response=""):
+        return self.post(at, tool_name="Bash", tool_input={"command": command},
+                         tool_response={"stdout": response})
+
+    def shared(self, path, at=NOW, reply='{"entryId":"e1"}'):
+        return self.post(at, tool_name="mcp__foundry__create", tool_input={"path": path},
+                         tool_response=reply)
+
+    def test_start_says_join_first_until_joined_and_never_raise_early(self):
+        text = self.context()
+        self.assertIn("has not joined the work file's thread yet: join it first", text)
+        self.assertIn(f"threads/{THREAD}/participants?key=<key>&repository="
+                      "gethamster/oss-system&branch=feature", text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIn("Raise the branch as a change once, when the work is done", text)
+        self.work()
+        self.assertNotIn("has not joined", self.context())
+
+    def test_a_join_and_a_comment_are_recorded_in_the_work_file(self):
+        self.assertIsNone(self.shared(
+            f"threads/{THREAD}/participants?key=j1&repository=r&branch=feature"))
+        self.assertEqual(self.fields()["joined"], "yes")
+        self.assertNotIn("last-shared", self.fields())  # a join is not progress
+        later = NOW + dt.timedelta(minutes=5)
+        self.shared(f"media?key=m1&type=image/png&size=1&sha256=ab&target=thread:{THREAD}", later)
+        self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:05:00Z")
+        self.shared(f"threads/{THREAD}/participants?key=j2", later)
+        text = (self.repo / ".hamster-oss/work.md").read_text()
+        self.assertEqual(text.count("joined:"), 1)
+        self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
+
+    def test_a_refused_or_unrelated_call_records_nothing(self):
+        self.shared(f"threads/{THREAD}/comments?key=c1",
+                    reply='{"error":{"code":"forbidden","status":403}}')
+        self.shared("threads/11111111-1111-1111-1111-111111111111/comments?key=c2")
+        self.shared("discovery?key=d1")
+        self.assertNotIn("last-shared", self.fields())
+
+    def test_a_commit_nudges_once_for_a_progress_comment_not_a_change(self):
+        self.work()
+        self.commit("a.rs")
+        text = self.bash("git commit -m a")
+        self.assertIn("Post a short progress comment on the thread now", text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIn("Do not raise the change yet", text)
+        self.assertIsNone(self.bash("git push -u foundry feature"))  # same commit
+        self.commit("b.rs", NOW + dt.timedelta(minutes=3))
+        self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=3)))
+        later = NOW + dt.timedelta(minutes=12)
+        self.commit("c.rs", later)
+        self.assertIn("progress comment", self.bash("git commit -am c", later))
+
+    def test_no_commit_nudge_once_the_session_is_sharing(self):
+        self.work()
+        self.shared(f"threads/{THREAD}/comments?key=c1")
+        self.commit("a.rs", NOW + dt.timedelta(minutes=4))
+        self.assertIsNone(self.bash("git commit -m a", NOW + dt.timedelta(minutes=4)))
+        self.work(extra="progress: no\n")
+        self.commit("b.rs", NOW + dt.timedelta(minutes=30))
+        self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=30)))
+
+    def test_a_join_does_not_silence_the_first_commit_nudge(self):
+        self.shared(f"threads/{THREAD}/participants?key=j1")
+        self.commit("a.rs", NOW + dt.timedelta(minutes=2))
+        text = self.bash("git commit -m a", NOW + dt.timedelta(minutes=2))
+        self.assertIn("progress comment", text)
+        self.assertNotIn("join it first", text)
+
+    def test_a_commit_before_joining_also_asks_to_join(self):
+        self.commit("a.rs")
+        text = self.bash("cd x && git -C . commit -m a")
+        self.assertIn("join it first", text)
+        self.assertIn("progress comment", text)
+
+    def test_a_saved_screenshot_nudges_once_to_share_it(self):
+        self.work()
+        shot = self.write("shots/home-dark.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        text = self.bash("agent-browser screenshot shots/home-dark.png")
+        self.assertIn("you saved home-dark.png", text)
+        self.assertIn(f"target=thread:{THREAD}", text)
+        self.assertIsNone(self.bash("agent-browser screenshot shots/home-dark.png"))
+        other = self.write("shots/phone.png")
+        os.utime(other, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.post(tool_name="Write", tool_input={"file_path": str(other)}))
+        later = NOW + dt.timedelta(minutes=11)
+        third = self.write("shots/light.png")
+        os.utime(third, (later.timestamp(), later.timestamp()))
+        self.assertIn("light.png", self.post(later, tool_name="Write",
+                                             tool_input={"file_path": str(third)}))
+
+    def test_a_command_that_commits_and_saves_a_screenshot_nudges_for_one(self):
+        self.work()
+        self.commit("a.rs")
+        shot = self.write("shots/after.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        both = "git commit -qm a && agent-browser screenshot shots/after.png"
+        self.assertIn("progress comment", self.bash(both))
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(seconds=30))
+        later = NOW + dt.timedelta(minutes=1)
+        self.commit("b.rs", later)
+        again = self.write("shots/again.png")
+        os.utime(again, (later.timestamp(), later.timestamp()))
+        text = self.bash("git commit -qm b && agent-browser screenshot shots/again.png", later)
+        self.assertIn("you saved again.png", text)
+
+    def test_old_missing_shared_or_declined_screenshots_stay_quiet(self):
+        self.work()
+        old = self.write("old.png")
+        stale = NOW - dt.timedelta(hours=1)
+        os.utime(old, (stale.timestamp(), stale.timestamp()))
+        self.assertIsNone(self.bash("open old.png missing.png"))
+        index = self.write(".hamster-oss/media/a.png")
+        os.utime(index, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.bash("ls .hamster-oss/media/a.png"))
+        self.work(extra="media: no\n")
+        shot = self.write("new.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.bash("screencapture new.png"))
+
+    def test_other_tools_main_and_small_fixes_are_silent(self):
+        self.commit("a.rs")
+        self.assertIsNone(self.post(tool_name="Read", tool_input={"file_path": "a.rs"}))
+        self.assertIsNone(self.bash("git status"))
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.assertIsNone(self.bash("git commit -m a"))
+        self.work()
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.assertIsNone(self.bash("git commit -m a"))
+
+    def test_delivery_sandboxes_stay_silent(self):
+        self.commit("a.rs")
+        os.environ["IS_SANDBOX"] = "1"
+        self.assertIsNone(self.bash("git commit -m a"))
+
+    def test_stop_gate_blocks_once_when_nothing_reached_the_thread_since_the_commit(self):
+        self.work()
+        self.commit("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("Nothing from this session reached the thread since the last commit", reason)
+        self.assertIn("Raise the change only when the work is done", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(minutes=1))
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.commit("b.rs", NOW + dt.timedelta(minutes=2))
+        self.assertIn("Nothing from this session", self.run_hook("stop", session="s2")["reason"])
+
+    def test_stop_gate_asks_to_join_and_respects_progress_no(self):
+        self.commit("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("join it first", reason)
+        self.work(joined="joined: yes\nprogress: no\n")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
 
 
 class KitTest(Base):
@@ -563,7 +754,7 @@ class KitTest(Base):
         self.assertEqual(len(config["hooks"]["Stop"]), 1)
         report = self.kit_command(kit_dir, "doctor", "--client", "codex")
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["client_setup"], {"skill": True, "hooks": 2})
+        self.assertEqual(report["client_setup"], {"skill": True, "hooks": 3})
         self.assertEqual(report["installed"], version)
         git = report["git"][0]
         self.assertEqual((git["origin"], git["helper"], git["state"]),
