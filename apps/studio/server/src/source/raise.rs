@@ -1,9 +1,13 @@
 //! A member raises a branch they pushed to Our Git as a change on a thread: a submission like
 //! any other, frozen at the exact head, base and tree, that also names the branch. The
 //! branch stays the member's: Studio fetches it to freeze, review and merge the change, and
-//! never writes to it or deletes it. When its base moves, the change is held until the
-//! member merges the base and raises it again.
-use super::{RepositoryBinding, config::valid_branch, git::Checkout, submissions};
+//! never writes to it or deletes it. When its base moves, approving it still merges the
+//! approved head into the base as it is now, with a merge commit. Only a conflict with the
+//! base holds it, until the member merges the base, resolves the conflicts and raises it
+//! again.
+use super::{
+    RepositoryBinding, config::valid_branch, git::Checkout, landing::Landing, submissions,
+};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -41,10 +45,20 @@ fn title(title: Option<&str>) -> AppResult<Option<String>> {
     Ok(Some(title.to_owned()))
 }
 
-/// The blocker of a raised change whose base moved: Studio does not write to the branch.
-/// The words are the accepted decision's (ee25dd77, rule 3.5); `base_branch` is not named.
-pub(crate) fn held_blocker(branch: &str, _base_branch: &str) -> String {
-    format!("Merge the base branch into {branch}, push, and raise it again.")
+/// The blocker of a raised change that conflicts with its base: Studio does not write to the
+/// branch (decision ee25dd77, rule 3.5), so the member resolves the conflicts. `paths` are the
+/// conflicting files when the read found them.
+pub(crate) fn held_blocker(branch: &str, base_branch: &str, paths: &[String]) -> String {
+    let conflicts = match paths.is_empty() {
+        true => format!("{branch} conflicts with {base_branch}."),
+        false => format!(
+            "{branch} conflicts with {base_branch} in {}.",
+            super::landing::listed(paths)
+        ),
+    };
+    format!(
+        "{conflicts} Merge {base_branch} into {branch}, resolve the conflicts, push, and raise it again."
+    )
 }
 
 /// The blocker of a raised change whose branch moved past the commit it was frozen at.
@@ -55,8 +69,8 @@ pub(crate) fn moved_blocker(branch: &str) -> String {
 /// The refusal to approve a raised change that is held.
 pub(super) fn held(branch: &str, base_branch: &str) -> AppError {
     refused(
-        format!("{base_branch} moved after {branch} was raised, so this change is held."),
-        held_blocker(branch, base_branch),
+        format!("{branch} conflicts with {base_branch}, so this change is held."),
+        held_blocker(branch, base_branch, &[]),
     )
 }
 
@@ -235,22 +249,14 @@ async fn freeze(
     if head == base {
         return Err(no_commits());
     }
-    let state = match checkout
-        .exit(&["merge-base", "--is-ancestor", &base, &head], None, None)
-        .await?
-    {
-        (0, _) => "pending",
-        (1, _) => {
-            // The base already contains the whole branch: there is nothing to merge.
-            if let (0, _) = checkout
-                .exit(&["merge-base", "--is-ancestor", &head, &base], None, None)
-                .await?
-            {
-                return Err(no_commits());
-            }
-            "held"
-        }
-        _ => {
+    // A branch behind its base is pending all the same when the two merge cleanly: approving
+    // it merges the head into the base as it is then. Only a conflict holds it.
+    let state = match super::landing::landing(&checkout, &base, &head).await {
+        Ok(Landing::Tree(_)) => "pending",
+        Ok(Landing::Conflict(_)) => "held",
+        // The base already contains the whole branch: there is nothing to merge.
+        Ok(Landing::Merged) => return Err(no_commits()),
+        Err(_) => {
             return Err(AppError::Conflict(
                 "Our Git could not be read. Raise the branch again.".into(),
             ));
@@ -386,10 +392,14 @@ mod tests {
     }
 
     #[test]
-    fn a_held_raised_change_names_the_merge_to_do() {
+    fn a_held_raised_change_names_the_conflicts_and_the_merge_to_do() {
         assert_eq!(
-            held_blocker("max/pc1", "main"),
-            "Merge the base branch into max/pc1, push, and raise it again."
+            held_blocker("max/pc1", "main", &[]),
+            "max/pc1 conflicts with main. Merge main into max/pc1, resolve the conflicts, push, and raise it again."
+        );
+        assert_eq!(
+            held_blocker("max/pc1", "main", &["a.rs".into(), "b.rs".into()]),
+            "max/pc1 conflicts with main in a.rs, b.rs. Merge main into max/pc1, resolve the conflicts, push, and raise it again."
         );
     }
 }

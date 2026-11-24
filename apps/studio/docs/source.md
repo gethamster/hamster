@@ -664,11 +664,19 @@ of later starts; a read that finds its repository again counts it.
 Approval and rejection use the same paths and permissions as any submission. The
 differences come from the branch belonging to the member:
 
-- Studio never writes to the branch. When the base moves (before approval, or
-  before an approved change merges), the change is held with the blocker "Merge
-  the base branch into `<branch>`, push, and raise it again." A read shows it held
-  as soon as the base moves, and approving it records the hold instead of being
-  refused. The Source worker that keeps Thread branches current never touches it.
+- Studio never writes to the branch. A branch behind its base is not held for
+  that: when the base moves (before approval, or before an approved change
+  merges), approving it still merges the approved head into the base as it is
+  then. The merge worker builds the merge commit (first parent the current base,
+  second the approved head) from `git merge-tree` and pushes it with a lease on
+  that base; if the base moves again before the push, it builds the merge again.
+  Only a conflict holds the change, with the blocker "`<branch>` conflicts with
+  `<base>` in `<files>`. Merge `<base>` into `<branch>`, resolve the conflicts,
+  push, and raise it again." A detail read and the Source worker's pass settle it:
+  a pending change that conflicts is held, and a held one that merges cleanly
+  again is released (back to approved when it was approved at that head, else to
+  pending). Approving a held change records the hold instead of being refused.
+  The Source worker that keeps Thread branches current never writes to it.
 - Raising the same branch on the same Thread again with a new head freezes the
   same open (pending, held or not yet merging approved) change at that head and
   drops an approval of the earlier head. A partial unique index on
@@ -681,7 +689,7 @@ differences come from the branch belonging to the member:
 A branch named `threads/…` is a delivery sandbox's branch and is refused. A
 branch that is missing, has no commits beyond its base, or moved since `headSha`
 is refused with `conflict`, and the refusal's `recovery` names the next step
-(push, merge the base, or read the head again).
+(push, commit, or read the head again).
 
 ### Keeping Thread branches current
 
@@ -705,8 +713,12 @@ reject the change). Studio retries a conflicting Thread once its head or the bas
 moves.
 
 Studio's persistent Source worker records a deterministic merge identity before
-pushing. It checks the expected base atomically and leaves changed inputs held
-for reconciliation. A restart or uncertain push retries the same identity; an
+pushing: a merge commit of the base as it is then and the approved head, whose
+tree is the head's own or, when the base moved since the change was frozen, their
+clean `git merge-tree` merge. A conflict, or a branch that moved past the approved
+head, leaves the change held. The push checks that base atomically; a base that
+moved again before the push gets a new identity. A restart or uncertain push
+retries the same identity; an
 already applied merge is recorded without pushing again, including when the base
 has moved past it since. Finalized commit and
 tree evidence goes into the Source merged-revision ledger even when managed

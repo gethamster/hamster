@@ -10,7 +10,7 @@ use super::metadata;
 use crate::{
     AppState,
     error::{AppError, AppResult},
-    source::{RepositoryBinding, git::Checkout, submissions},
+    source::{RepositoryBinding, git::Checkout, landing::Landing, submissions},
     team_work::base_conflict::{self, Asked},
 };
 use chrono::DateTime;
@@ -211,8 +211,8 @@ impl Brought {
 /// accepted change that waits on a conflict is moved on (its thread asked, or its
 /// resolution returned for approval).
 pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
-    if let Err(error) = hold_moved_raised(state).await {
-        tracing::warn!(%error, "Raised changes whose base moved could not be held");
+    if let Err(error) = settle_raised(state).await {
+        tracing::warn!(%error, "Raised changes could not be settled against their base");
     }
     // A change held for longer is left to its reader, whose read still moves it on: a pass
     // starts no thread again for a change nobody has touched in two weeks.
@@ -287,17 +287,47 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     failure.map_or(Ok(()), Err)
 }
 
-/// Hold each pending change raised from a member's branch whose base moved since it was
-/// frozen. Studio never writes to that branch: the member merges the base, pushes and raises
-/// it again (decision ee25dd77, rule 3.5). A change nobody touched in two weeks is left to
-/// its reader, whose read shows it held all the same.
-async fn hold_moved_raised(state: &AppState) -> AppResult<()> {
-    let raised: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid, String, String)> = sqlx::query_as(
-        "SELECT s.id,p.org_id,s.project_id,s.thread_id,s.repository_id,s.base_sha,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.state='pending' AND s.source_branch IS NOT NULL AND p.archived_at IS NULL AND s.updated_at>now()-interval '14 days'",
+/// The base and branch tips each raised change was last settled at, so a pass fetches it
+/// again only when one of them moves.
+static SETTLED_RAISED: LazyLock<Mutex<HashMap<Uuid, (String, String)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// An open change raised from a member's branch, as the pass settles it.
+#[derive(sqlx::FromRow)]
+struct OpenRaised {
+    id: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+    head: String,
+    branch: String,
+    recorded: String,
+}
+
+/// Settle each open change raised from a member's branch against its base as it is now.
+/// Studio never writes to that branch (decision ee25dd77, rule 3.5): a change that merges
+/// cleanly with the base stays pending, and approving it merges it with the base; one that
+/// conflicts is held until the member merges the base, resolves the conflicts and raises it
+/// again; a held one that merges cleanly again is released. A change nobody touched in two
+/// weeks is left to its reader, whose read settles it all the same.
+async fn settle_raised(state: &AppState) -> AppResult<()> {
+    let raised: Vec<OpenRaised> = sqlx::query_as(
+        "SELECT s.id,p.org_id AS org,s.project_id AS project,s.thread_id AS thread,s.repository_id AS repository,s.head_sha AS head,s.source_branch AS branch,s.state AS recorded FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.state IN ('pending','held') AND s.source_branch IS NOT NULL AND p.archived_at IS NULL AND s.updated_at>now()-interval '14 days'",
     )
     .fetch_all(&state.pool)
     .await?;
-    for (id, org, project, thread, repository, base_sha, branch) in raised {
+    for OpenRaised {
+        id,
+        org,
+        project,
+        thread,
+        repository,
+        head,
+        branch,
+        recorded,
+    } in raised
+    {
         let Ok(binding) =
             submissions::repository(state, org, project, thread, Some(repository)).await
         else {
@@ -306,19 +336,56 @@ async fn hold_moved_raised(state: &AppState) -> AppResult<()> {
         let Some(remote) = binding.remote.as_deref() else {
             continue;
         };
-        let Some(checkout) =
-            Checkout::fetch_if_exists(remote, &binding.base_branch, &branch).await?
+        // One repository that can't be read leaves the other changes to be settled.
+        let Ok(tips) = Checkout::heads(remote, &[&binding.base_branch, &branch]).await else {
+            continue;
+        };
+        let (Some(base), Some(tip)) = (tips.get(&binding.base_branch), tips.get(&branch)) else {
+            continue;
+        };
+        // A branch that moved past its change is raised again; there is nothing to settle.
+        if *tip != head {
+            continue;
+        }
+        let at = (base.clone(), tip.clone());
+        if SETTLED_RAISED
+            .lock()
+            .is_ok_and(|settled| settled.get(&id) == Some(&at))
+        {
+            continue;
+        }
+        let Ok(Some(checkout)) =
+            Checkout::fetch_if_exists(remote, &binding.base_branch, &branch).await
         else {
             continue;
         };
-        let base = checkout
+        let Ok(base) = checkout
             .run(&["rev-parse", "refs/heads/base"], None, None)
-            .await?;
-        if base != base_sha {
-            sqlx::query("UPDATE source_submissions SET state='held',updated_at=now() WHERE id=$1 AND state='pending'")
-                .bind(id)
-                .execute(&state.pool)
-                .await?;
+            .await
+        else {
+            continue;
+        };
+        let landing = match crate::source::landing::landing(&checkout, &base, &head).await {
+            Ok(landing) => landing,
+            Err(error) => {
+                tracing::warn!(%id, %error, "A raised change could not be settled against its base");
+                continue;
+            }
+        };
+        match (recorded.as_str(), landing) {
+            ("pending", Landing::Conflict(_)) => {
+                submissions::hold_raised(state, org, project, id).await?;
+            }
+            ("held", Landing::Tree(_)) => {
+                submissions::release_raised(state, org, project, id).await?;
+            }
+            _ => {}
+        }
+        if let Ok(mut settled) = SETTLED_RAISED.lock() {
+            if settled.len() >= 4096 {
+                settled.clear();
+            }
+            settled.insert(id, at);
         }
     }
     Ok(())

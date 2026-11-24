@@ -154,7 +154,7 @@ fn project_submission(row: &Value) -> Change {
     let thread = row["thread"].as_str().and_then(|v| v.parse().ok());
     let raised = row["sourceBranch"].as_str();
     let blockers = match (state, raised) {
-        ("held", Some(branch)) => vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"))],
+        ("held", Some(branch)) => vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"), &[])],
         ("held", None) => vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()],
         _ => Vec::new(),
     };
@@ -362,14 +362,70 @@ pub(super) async fn submission(
         let current_head = checkout
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
-        if change.state == "pending"
-            && (current_head != change.head_sha || Some(&current_base) != change.base_sha.as_ref())
-        {
-            let head_moved = current_head != change.head_sha;
+        let head_moved = current_head != change.head_sha;
+        let base_moved = Some(&current_base) != change.base_sha.as_ref();
+        if raised(&change) && !head_moved && matches!(change.state.as_str(), "pending" | "held") {
+            // A member's branch behind its base merges with it when approved, so only a
+            // conflict holds it: read which, and record it.
+            let landing =
+                crate::source::landing::landing(&checkout, &current_base, &change.head_sha).await?;
+            settle_raised(state, org, project, id, &mut change, landing).await?;
+        } else if change.state == "pending" && (head_moved || base_moved) {
             stale(&mut change, head_moved)?;
         }
     }
     Ok(change)
+}
+
+/// Settle a raised change at its frozen head against its base as it is now. One that merges
+/// cleanly is pending, and approving it merges it with the base. One that conflicts is held,
+/// and its blocker names the conflicting files. The record follows, so a listing that reads
+/// no Git shows the same.
+async fn settle_raised(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    change: &mut Change,
+    landing: crate::source::landing::Landing,
+) -> AppResult<()> {
+    use crate::source::landing::Landing;
+    match landing {
+        Landing::Tree(_) => {
+            if change.state == "held"
+                && let Some(released) = submissions::release_raised(state, org, project, id).await?
+            {
+                let pending = released == "pending";
+                change.state = released;
+                change.blockers.clear();
+                change.can_review = pending;
+                change.can_approve = pending;
+                change.can_reject = pending;
+            }
+        }
+        Landing::Conflict(paths) => {
+            if change.state == "pending" {
+                submissions::hold_raised(state, org, project, id).await?;
+            }
+            change.state = "held".into();
+            change.can_approve = false;
+            change.can_review = false;
+            change.blockers = vec![crate::source::raise::held_blocker(
+                &change.branch,
+                &change.base_branch,
+                &paths,
+            )];
+        }
+        Landing::Merged => {
+            change.can_approve = false;
+            change.can_review = false;
+            change.blockers = vec![format!(
+                "{} already contains {}. Reject this change.",
+                change.base_branch, change.branch
+            )];
+        }
+    }
+    Ok(())
 }
 
 /// Whether `change` was raised from a member's own branch rather than its thread's branch.
@@ -379,23 +435,18 @@ pub(super) fn raised(change: &Change) -> bool {
 
 /// A pending submission whose branch or base moved since it was frozen: it can no longer be
 /// approved, and its blocker names what moves it on. A thread's branch is submitted again
-/// from its live change; a member's raised branch is raised again at its new head.
+/// from its live change; a member's raised branch is raised again at its new head (its base
+/// moving alone does not make it stale).
 pub(super) fn stale(change: &mut Change, head_moved: bool) -> AppResult<()> {
     change.can_approve = false;
     change.can_review = false;
     if raised(change) {
+        // A raised change whose base moved is settled against it (`settle_raised`): only
+        // its own branch moving makes it stale.
         if head_moved {
             change
                 .blockers
                 .push(crate::source::raise::moved_blocker(&change.branch));
-        } else {
-            // The base moved: the change is held until the member merges it and raises the
-            // branch again. Approving it records the hold (`changes::approve_as`).
-            change.state = "held".into();
-            change.blockers.push(crate::source::raise::held_blocker(
-                &change.branch,
-                &change.base_branch,
-            ));
         }
         return Ok(());
     }
