@@ -202,7 +202,7 @@ export interface TeamWorkStatus {
     /** The change's own summary: its first commit's subject (`our_git::kept_stats`), once Studio has read it. */
     subject?: string | null;
     /** When it was raised, last moved and rejected (`team_work.rs` `attribute`), for the timeline. */
-    raisedAt?: string; updatedAt?: string; rejectedAt?: string;
+    raisedAt?: string; updatedAt?: string; rejectedAt?: string; rejectedBy?: string;
   }[];
   /** When the work last changed state or progress (`team_work.updated_at`). */
   updatedAt?: string | null;
@@ -351,6 +351,10 @@ export interface ThreadDetail extends ThreadFields {
   /** The conversation with Chief that opened the thread (`projection.rs` `origin`); its id only
    * for a reader who may read it. Absent or null for a thread not opened from one. */
   origin?: { conversationId: string | null; at: string; by: string | null } | null;
+  /** What happened around the thread, attributed (`thread_conversation.rs`); absent before it existed. */
+  conversation?: import("./thread-timeline.mjs").ConversationEntry[];
+  /** Whether the viewer follows the thread, and why. */
+  following?: { subscribed: boolean; reason: string | null; since: string | null };
 }
 
 /** A member working on a thread from a local session (Claude Code, Codex) on a repository and branch. */

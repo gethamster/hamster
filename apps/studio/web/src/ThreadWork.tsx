@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookMarked, Play, Rocket } from "lucide-react";
+import { BookMarked, Play, Rocket, UserMinus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import { ThreadArtifactList } from "./ThreadArtifactList";
@@ -20,8 +20,14 @@ import "./thread-work.css";
 type WorkThread = Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title" | "members"
   | "localSessions" | "media" | "acceptedKnowledge">;
 
-/** Add person on the People group, for a viewer who may add people to the thread. */
-export type PeopleAdding = { orgId: string; onAdd: (userId: string) => boolean | Promise<boolean>; initiallyOpen?: boolean };
+/**
+ * Add person on the People group, for a viewer who may add people to the thread, and Remove beside each participant
+ * but the owner. Removing is a record, not access control: a project member can still read the thread.
+ */
+export type PeopleAdding = {
+  orgId: string; onAdd: (userId: string) => boolean | Promise<boolean>; initiallyOpen?: boolean;
+  onRemove?: (userId: string) => boolean | Promise<boolean>;
+};
 
 /**
  * Everything the thread has, as one presentation: what it produced (Changes, then Artifacts), what shipped from it
@@ -111,8 +117,24 @@ function ThreadGuidance({ thread, onOpen }: { thread: WorkThread; onOpen: (id: s
 
 /** The members on the thread and the local sessions working on it, with Add person for a viewer who may add one. */
 function ThreadPeople({ thread, adding }: { thread: WorkThread; adding?: PeopleAdding }) {
+  const [removing, setRemoving] = useState<string | null>(null);
+  const listed = new Map((thread.members ?? []).map(member => [member.id, member]));
+  async function remove(userId: string) {
+    if (removing || !adding?.onRemove) return;
+    setRemoving(userId);
+    try { await adding.onRemove(userId); } finally { setRemoving(null); }
+  }
+  const people = involvedPeople(thread).map(person => {
+    const member = listed.get(person.id);
+    if (!adding?.onRemove || !member || member.role === "owner") return person;
+    return { ...person, action: <Button type="button" size="sm" variant="ghost" disabled={!!removing}
+      aria-label={`Remove ${member.name} from this thread`} title="Takes them off this list. A project member can still read the thread."
+      onClick={() => void remove(member.id)}>
+      <UserMinus size={14} aria-hidden="true" />{removing === member.id ? "Removing…" : "Remove"}
+    </Button> };
+  });
   return <WorkGroup label="People" action={adding && <AddPersonAction members={thread.members} orgId={adding.orgId}
     onAdd={adding.onAdd} initiallyOpen={adding.initiallyOpen} />}>
-    <PeopleList people={involvedPeople(thread)} />
+    <PeopleList people={people} />
   </WorkGroup>;
 }

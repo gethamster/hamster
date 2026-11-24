@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openingMessage, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { exchangeMessages, openingMessage, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -41,7 +41,7 @@ test('the timeline tells the thread from its start, in time order, with an open 
     ['knowledge', 'Published a document', 'Feedback receiver note'],
     ['change', 'Jeremiah Harvey raised a change', 'An instance sends its product reports'],
     ['change', 'Jeremiah Harvey raised a change', 'Old'],
-    ['change', 'Change rejected', 'Old'],
+    ['change', 'Rejected a change', 'Old'],
     ['change', 'Max merged a change', 'An instance sends its product reports'],
     ['person', 'Max joined from a local session on gethamster/oss-system maxtuzz/x', null],
     ['question', undefined ?? null, null],
@@ -160,4 +160,70 @@ test("Chief's opening line goes when it restates the title, and joins the start 
   const person = thread([written]);
   assert.deepEqual(shownMessages(person, person.messages).map(message => message.id), ['w']);
   assert.equal(openingMessage(person), null);
+});
+
+// "A thread carries its conversation": the exchange Edwin and Max had from their own agents,
+// the revision it led to, a review request and a removal, as the thread page shows them.
+const talked = {
+  id: 't2', projectId: 'p', title: 'Retry policy', members, viewerId: 'max', teamWork: null, records: { artifacts: [] },
+  knowledgeProposals: [{ fileId: 'd1', revision: 'r1', proposedAt: '2026-11-24T09:00:00Z', file: { path: 'decisions/retry.md', content: '---\ntype: decision\ntitle: Retry twice\n---\n' } }],
+  conversation: [
+    { entryId: 'e1', kind: 'proposal', at: '2026-11-24T09:00:00Z', summary: 'Max brought the proposal “Retry twice” to the thread, waiting on Edwin', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: {} },
+    { entryId: 'e2', kind: 'message', at: '2026-11-24T09:05:00Z', summary: 'Edwin messaged Max', body: 'Why twice? See [media:11111111-2222-3333-4444-555555555555]', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], data: {} },
+    { entryId: 'e3', kind: 'message', at: '2026-11-24T09:06:00Z', summary: 'Max replied to Edwin', body: 'Three is fine.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: { replyTo: 'm1' } },
+    { entryId: 'e4', kind: 'revision', at: '2026-11-24T09:07:00Z', summary: 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { from: 1, to: 2, changed: '1 lines added, 1 removed; changed: Decision', respondsTo: { by: 'Edwin' } } },
+    { entryId: 'e5', kind: 'review_requested', at: '2026-11-24T09:08:00Z', summary: 'Max asked Edwin to review the change “Retries”', body: 'Quick look?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'change', id: 'submission:x', title: 'Retries' }, data: {} },
+    { entryId: 'e6', kind: 'participant_removed', at: '2026-11-24T09:09:00Z', summary: 'Max removed Edwin from the thread', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'member', id: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'e7', kind: 'decision', at: '2026-11-24T09:10:00Z', summary: 'Max rejected the proposal “Retry twice”', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1' }, body: 'Superseded by v3.', data: { action: 'reject' } },
+  ],
+};
+
+test('a proposal brought to the thread names who brought it and who it waits on', () => {
+  const proposed = timelineEvents(talked).find(event => event.key.startsWith('proposal:d1'));
+  assert.equal(proposed.text, 'Max proposed a decision');
+  assert.equal(proposed.detail, 'Waiting on Edwin');
+});
+
+test('conversation lines are attributed and say what changed', () => {
+  const lines = timelineEvents(talked).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.kind, event.text]), [
+    ['conversation', 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin'],
+    ['conversation', 'Max asked Edwin to review the change “Retries”'],
+    ['person', 'Max removed Edwin from the thread'],
+    ['conversation', 'Max rejected the proposal “Retry twice”'],
+  ]);
+  assert.equal(lines[0].detail, '1 lines added, 1 removed; changed: Decision · In answer to Edwin');
+  assert.equal(lines[1].quote, 'Quick look?');
+  assert.equal(lines[3].quote, 'Superseded by v3.');
+});
+
+test('a teammate exchange on the thread reads as bubbles: the viewer\'s own on the right', () => {
+  const [asked, answered] = exchangeMessages(talked);
+  assert.deepEqual([asked.author, asked.outgoing, asked.metadata], ['Edwin', false, 'To Max']);
+  assert.equal(asked.text, 'Why twice? See');
+  assert.deepEqual(asked.mediaIds, ['11111111-2222-3333-4444-555555555555']);
+  assert.deepEqual([answered.author, answered.outgoing, answered.metadata], ['Max', true, 'Reply to Edwin']);
+});
+
+test('a rejected change names who rejected it', () => {
+  const rejected = timelineEvents(thread).find(event => event.key === 'change:submission:b:rejected');
+  assert.equal(rejected.text, 'Rejected a change');
+  const named = timelineEvents({ ...thread, teamWork: { ...work, sourceChanges: [{ ...work.sourceChanges[1], rejectedBy: 'Max' }] } })
+    .find(event => event.key === 'change:submission:b:rejected');
+  assert.equal(named.text, 'Max rejected a change');
+});
+
+test('a comment on the thread is a bubble with its images; a comment on a proposal stays a line', () => {
+  const commented = { ...talked, conversation: [
+    ...talked.conversation,
+    { entryId: 'c1', kind: 'comment', at: '2026-11-24T09:20:00Z', summary: 'Max commented on the thread with an image', body: 'Shipped behind a flag.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: { mediaIds: ['m-1'] } },
+    { entryId: 'c2', kind: 'comment', at: '2026-11-24T09:21:00Z', summary: 'Edwin added an image to the thread', body: null, by: { memberId: 'ed', name: 'Edwin' }, to: [], about: null, data: { mediaIds: ['m-2'] } },
+  ] };
+  const bubbles = exchangeMessages(commented).filter(message => message.id.startsWith('entry:c'));
+  assert.deepEqual(bubbles.map(b => [b.author, b.outgoing, b.text, b.metadata, b.mediaIds]), [
+    ['Max', true, 'Shipped behind a flag.', null, ['m-1']],
+    ['Edwin', false, '', null, ['m-2']],
+  ]);
+  const lines = timelineEvents(commented).map(event => event.key);
+  assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
 });

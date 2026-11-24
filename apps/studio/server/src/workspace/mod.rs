@@ -6,6 +6,7 @@ pub(crate) mod commands;
 pub(crate) mod join;
 #[cfg(test)]
 mod join_smoke;
+pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]
@@ -275,6 +276,15 @@ pub(crate) async fn create_thread_in_tx(
     .bind(id)
     .bind(actor)
     .execute(&mut **tx)
+    .await?;
+    // Whoever starts a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
+        input.org_id,
+        id,
+        &[actor],
+        crate::thread_conversation::Reason::Started,
+    )
     .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     let opening = Uuid::new_v4();

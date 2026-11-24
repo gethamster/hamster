@@ -1,14 +1,13 @@
-import { repositoryLabel } from './repository-label.mjs';
 import { useEffect, useRef, useState } from 'react';
-import { Ban, Check, Circle, GitMerge, X } from 'lucide-react';
+import { Check, Circle, X } from 'lucide-react';
 import { request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
 import { Button } from './components/ui/button';
-import { Badge } from './components/ui/badge';
 import { PageHeader } from './components/PageHeader';
 import { PageTabs } from './components/PageTabs';
 import { ChangeCollection } from './ChangeCollection';
+import { ChangeReviewHeader } from './ChangeReviewHeader';
 import { EmptyList } from './components/EmptyList';
 import { ConfirmInline } from './components/ConfirmInline';
 import { ImportedSourceReview } from './ImportedSourceReview';
@@ -19,7 +18,6 @@ import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
-import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
@@ -187,6 +185,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       let value!: ReleaseChange;
       if (await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
         { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null }) !== 'ok' || !alive.current) return;
+      // A queue read still in flight started before the action landed, so it carries the change as it was (an
+      // approved change back at Awaiting approval, with Approve and merge). Discard it and read the queue again.
+      generation.current++; pending.current = false;
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
@@ -211,16 +212,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
     {imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section className="release-detail" aria-label="Change review">
-        <header className="release-detail-header">
-          <div className="min-w-0"><h2>{detail.title}</h2><div className="release-metadata"><span title={detail.repository}>{repositoryLabel(detail.repository)}</span><span>{detail.branch} → {detail.baseBranch}</span>{detail.author && <span>{detail.author}</span>}<code title={detail.headSha}>{detail.headSha.slice(0, 12)}</code></div></div>
-          <div className="release-detail-actions">
-            <Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge>
-            {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Approving…' : 'Approve and merge'}</Button>
-              : acceptable && <Button disabled={busy} onClick={() => void act('review')}><Check />{busy ? 'Accepting…' : 'Accept'}</Button>}
-            {detail.canReject && !rejecting && <Button variant="outline" disabled={busy} onClick={() => setRejecting(true)}><Ban />Reject</Button>}
-            <Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button>
-          </div>
-        </header>
+        <ChangeReviewHeader change={detail} busy={busy} acceptable={acceptable} onApprove={() => void act('approve')} onAccept={() => void act('review')}
+          onReject={rejecting ? undefined : () => setRejecting(true)} onClose={close} />
         {(newerRevision || detail.latestChangeId) && <div className="release-notice" role="status"><span>A newer revision is available.</span><Button variant="outline" size="sm" disabled={busy} onClick={() => {
           if (detail.latestChangeId && !newerRevision) navigateReleases(projectId, { change: detail.latestChangeId, file: null });
           else setDetailCycle(value => value + 1);

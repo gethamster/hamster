@@ -796,7 +796,8 @@ async fn execute_authorized(
         }
         "knowledge.get" => {
             let found = retrieval::execute(state, grant, operation, args, storage).await?;
-            retrieval::with_provenance(state, grant.project_id, found, storage).await
+            let found = retrieval::with_provenance(state, grant.project_id, found, storage).await?;
+            with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
         "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
@@ -935,6 +936,7 @@ async fn publish(
     authorize(state, grant, "edit").await?;
     authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
+    record_revisions(&mut tx, grant, revision, &base, &proposed).await?;
     tx.commit().await?;
     Ok(publication_receipt(
         state,
@@ -944,6 +946,102 @@ async fn publish(
         &base,
         &proposed,
     ))
+}
+
+/// A document as its readers discuss it: its comments, revisions and decisions
+/// (`crate::thread_conversation`), and, while it is proposed, the named deciders it waits on.
+async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppResult<Value> {
+    let Some(id) = found["document"]["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(found);
+    };
+    let mut conn = state.pool.acquire().await?;
+    found["discussion"] = json!(
+        crate::thread_conversation::subject_entries(
+            &mut conn,
+            org,
+            crate::thread_conversation::Subject::Document(id),
+        )
+        .await?
+    );
+    if found["document"]["standing"] == "proposed" {
+        let deciders: Vec<Uuid> = found["document"]["deciders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
+            .collect();
+        let named: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
+                .bind(&deciders)
+                .fetch_all(&mut *conn)
+                .await?;
+        // Naming deciders routes the request; who may accept is unchanged here.
+        found["waitingOn"] = if named.is_empty() {
+            json!({"everyApprover": true, "members": []})
+        } else {
+            json!({"everyApprover": false, "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>()})
+        };
+    }
+    Ok(found)
+}
+
+/// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →
+/// v<n+1>, what changed, and who revised it (`crate::thread_conversation`).
+async fn record_revisions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Authority<'_>,
+    revision: Uuid,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    for file in files {
+        let Some(old) = base.iter().find(|b| b.0 == file.id && b.2 != file.content) else {
+            continue;
+        };
+        let proposed = |content: &str| {
+            okf::parse(content).ok().and_then(|c| c.status) == Some(okf::Status::Proposed)
+        };
+        if !proposed(&old.2) || !proposed(&file.content) {
+            continue;
+        }
+        let Some(thread) = conversation::document_thread(tx, file.id).await? else {
+            continue;
+        };
+        let earlier: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE org_id=$1 AND kind='revision' AND subject_kind='document' AND subject_id=$2")
+            .bind(grant.org_id)
+            .bind(file.id.to_string())
+            .fetch_one(&mut **tx)
+            .await?;
+        let title = okf::parse(&file.content)
+            .map(|c| c.title)
+            .unwrap_or_default();
+        let mut data = conversation::what_changed(&old.2, &file.content);
+        data["from"] = json!(earlier + 1);
+        data["to"] = json!(earlier + 2);
+        data["title"] = json!(title);
+        data["revision"] = json!(revision);
+        conversation::record(
+            tx,
+            conversation::Entry {
+                org: grant.org_id,
+                project: Some(grant.project_id),
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "revision",
+                subject: Some(Subject::Document(file.id)),
+                addressed: Vec::new(),
+                body: None,
+                data,
+                operation: conversation::revision_operation(revision, file.id),
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The publication's revision and manifest, with where a person reviews it: the project's
