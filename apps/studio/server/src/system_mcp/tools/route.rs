@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 123] = [
+pub(super) static ROUTES: [Route; 124] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -560,6 +560,11 @@ pub(super) static ROUTES: [Route; 123] = [
         )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
+    // What the thread follows: its binding, or a selection seeded from it, with lessons' text.
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
+        "threads.guidance",
+    ),
     Route {
         project: Some(("questions", Empty::List)),
         ..base(

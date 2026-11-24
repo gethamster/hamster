@@ -451,6 +451,24 @@ async fn execute_observed(
             let thread = target(state, grant, args, "threadId").await?;
             workspace::project_thread(state, grant.actor_id, thread).await
         }
+        // What the thread really follows (`knowledge_files::guidance`): a delivery's binding,
+        // or a selection seeded from the thread, with lessons' text.
+        "threads.guidance" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let guidance = crate::knowledge_files::guidance::for_thread(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                thread,
+            )
+            .await?;
+            Ok(json!({
+                "threadId": thread,
+                "guidance": guidance.unwrap_or_else(|| json!({"basis":"selection","revision":null,"decisions":[],"method":[],"lessons":[],"vocabulary":[],"detail":"This project has no published knowledge yet."})),
+                "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread: they apply without an accept; know each one and apply it where it fits. vocabulary names the words to use.",
+            }))
+        }
         // A member joins a thread they can read from a local session (`workspace/join.rs`).
         "threads.join" => {
             let thread = target(state, grant, args, "threadId").await?;

@@ -10243,6 +10243,66 @@
         "findings": [],
         "otherPaths": []
       },
+      "D48": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your coding agent publishes a lesson on the thread with no status: it applies at once, and a near-copy for the same work is refused, naming the lesson to revise or supersede.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-lesson-applies-without-an-accept"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D49": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The next delivery the lesson matches is bound with it: its prompt and the coding session's task carry it with its text, and the thread's Follows and guidance read list it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "the-next-thread-knows-the-lesson"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D50": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A local session on the thread reads the thread's guidance before any code and works from the same lessons as the delivery sandbox.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-local-session-starts-from-the-threads-guidance"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D47": {
         "moves": [
           {

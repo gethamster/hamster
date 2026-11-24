@@ -12,19 +12,28 @@ the same kind.
 
 ## Lesson
 
-One lesson per note. Search first (`search knowledge?q=<symptom words>&type=note`);
-when a note already covers it, link that note instead, or ask Chief to amend it if
-the developer wants it changed.
+One lesson per document. A lesson applies as soon as it is published, with no accept:
+every later thread it matches (a delivery sandbox, or a local session reading the thread's
+guidance) gets it with its text, as a lesson to know. It never binds like a decision.
 
-- **Path:** `notes/lessons/<short-slug>.md`; key `lesson-<short-slug>`.
+Search first (`search knowledge?q=<symptom words>&type=lesson`). When a lesson already
+covers it, revise that one (see "Revising a document") instead of adding another:
+publishing a lesson whose title closely matches an existing one for the same work is
+refused, and the refusal names it. When the new lesson replaces an older one, name it under
+`supersedes`; the older one then stops being listed. A person retires a lesson that no
+longer holds.
+
+- **Path:** `lessons/<short-slug>.md`; key `lesson-<short-slug>`.
 
 ```markdown
 ---
-type: note
+type: lesson
 title: '<Symptom in a few words> — <fix in a few words>'
 supabuild:
   applies_to: [<scope or component keys from the context search, if any>]
-  rationale: 'Lesson from local work on <repo> branch <branch> by <name>. Reference only; it decides nothing.'
+  recorded: <YYYY-MM-DD>
+  rationale: 'Lesson from local work on <repo> branch <branch> by <name>.'
+  supersedes: <documentId of the older lesson it replaces, or omit>
   links:
   - rel: references
     target: <documentId or path of a related decision or note>
@@ -44,6 +53,9 @@ What was checked, and how.
 ## Suspected
 What is believed but not checked. Write "none" when everything above was verified.
 ```
+
+Leave out `status`: a lesson needs no decision. Lessons published earlier as `type: note`
+under `notes/lessons/` still count as lessons.
 
 ## Decision
 

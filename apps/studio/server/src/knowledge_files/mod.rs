@@ -8,6 +8,8 @@ mod create;
 pub(crate) mod decision_items;
 mod drafts;
 pub(crate) mod graph;
+pub(crate) mod guidance;
+mod lessons;
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
@@ -260,31 +262,29 @@ fn terms(files: &[File]) -> AppResult<()> {
     Ok(())
 }
 
-/// A lesson (ADR 0010) is scoped guidance derived from a captured correction or
-/// verified outcome: it names its applicability, provenance and a stable capture
-/// ID, and one capture yields at most one lesson so retries cannot duplicate it.
+/// A lesson is what earlier work learned, written so later work matching it knows it. It
+/// applies without an accept, so it needs no provenance to be published; a capture ID, when
+/// given, still yields at most one lesson so retries cannot duplicate it. Near-duplicates of
+/// a lesson already published are refused by `lessons::duplicate_guard`.
 fn lessons(files: &[File]) -> AppResult<()> {
     let mut captures = BTreeSet::new();
     for file in files {
         let Ok(concept) = okf::parse(&file.content) else {
             continue;
         };
-        if !concept.kind.eq_ignore_ascii_case("lesson") {
+        if !okf::is_lesson(&concept.kind) {
             continue;
         }
-        let Some(capture) = concept.capture_id.as_deref() else {
+        if concept.title.trim().is_empty() {
             return Err(invalid(
-                "A lesson needs supabuild.capture_id, the stable ID of the correction or outcome it captures.",
-            ));
-        };
-        if concept.applies_to.is_empty() || concept.sources.is_empty() {
-            return Err(invalid(
-                "A lesson needs supabuild.applies_to (the work it changes) and supabuild.source (its evidence).",
+                "A lesson needs a title: the symptom and the fix in a few words.",
             ));
         }
-        if !captures.insert(capture.to_owned()) {
+        if let Some(capture) = concept.capture_id.as_deref()
+            && !captures.insert(capture.to_owned())
+        {
             return Err(AppError::Conflict(format!(
-                "Capture {capture} already has a lesson; revise that proposal instead of adding another."
+                "Capture {capture} already has a lesson; revise that lesson instead of adding another."
             )));
         }
     }
@@ -904,6 +904,7 @@ async fn publish(
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
+    lessons::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
     let proposed = proposed_set.clone();
     let titles: std::collections::HashMap<Uuid, String> = proposed_set

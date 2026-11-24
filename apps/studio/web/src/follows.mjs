@@ -1,7 +1,8 @@
 // What a thread follows, as the side panel shows it: grouped by kind (decisions, scopes, terms,
 // lessons, then everything else), the most relevant first in each group, and one line that counts
-// them while the group is closed. Pure, so any list Studio sends (all accepted guidance today, the
-// thread's bound guidance later) gets the same presentation.
+// them while the group is closed. Pure: it presents the list Studio sends, which is the thread's own
+// guidance (`acceptedKnowledge`, the records of `guidance`: a delivery's binding, or a selection
+// seeded from the thread).
 
 /** Group order and the words each group is counted with. */
 const KINDS = [

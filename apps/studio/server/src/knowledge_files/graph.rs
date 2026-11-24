@@ -85,7 +85,11 @@ impl Graph {
         let mut document_frequency: HashMap<String, usize> = HashMap::new();
         let mut total = 0.0;
         for (id, path, content) in files {
-            let concept = okf::parse(&content).ok();
+            // An older kit lesson note reads as a lesson (`okf::effective_kind`).
+            let concept = okf::parse(&content).ok().map(|mut c| {
+                c.kind = okf::effective_kind(&path, &c.kind);
+                c
+            });
             let mut terms: HashMap<String, f64> = HashMap::new();
             let mut length = 0.0;
             let mut add = |text: &str, weight: f64| {

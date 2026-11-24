@@ -406,6 +406,8 @@ class WorkFileTest(Base):
         text = self.context()
         self.assertIn(f"create knowledge/<path>?key=<key>&thread={thread}", text)
         self.assertIn("Name the thread in every Discovery ask", text)
+        # It starts from what the thread follows, as a delivery on it would.
+        self.assertIn(f"read threads/{thread}/guidance) and work from it", text)
         self.write("a.rs")
         reason = self.run_hook("stop")["reason"]
         self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
