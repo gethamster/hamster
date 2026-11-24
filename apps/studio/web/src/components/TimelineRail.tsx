@@ -27,7 +27,8 @@ export function TimelineRun({ children, top = false, bottom = false, className }
 /**
  * One row on the rail: a 24px round node with the row's icon in a fixed 24px column, the row's text beside it
  * on the node's centre line, and anything more (a quote, results, images) under the text. Every row has the same
- * type size; `system` rows read muted, people's words and decisions in full ink. `continues` keeps the rail
+ * type size, in two inks: `system` rows (folded runs, merges, results) read muted, people's words, proposals and
+ * decisions in full ink, so what is collapsed reads quieter than what people did. `continues` keeps the rail
  * running below the node even at a run's end (an opened fold). The `timeline-event` class is a test hook.
  */
 export function TimelineRow({ icon, system = false, continues = false, children, className, ...props }: {

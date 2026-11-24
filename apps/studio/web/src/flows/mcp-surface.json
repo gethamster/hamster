@@ -11082,6 +11082,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E15": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the thread from its shared components: every timeline line is a row on one rail in one type size, the fold opens on the same rail, the side panel uses the same rows, pills and avatars as every screen, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "one-rail-at-any-width"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
