@@ -125,6 +125,8 @@ try {
   await page.getByRole('button', { name: 'Restore Morgan Member', exact: true }).click();
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await capture('people-members');
+  // The signed-in admin's own row offers no recovery link; Personal → Security holds their credentials.
+  assert.equal(await page.getByRole('button', { name: 'Issue recovery link', exact: true }).count(), 1);
   await page.getByRole('button', { name: 'Issue recovery link', exact: true }).last().click();
   await page.getByLabel('Recovery link for Morgan Member', { exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
@@ -150,7 +152,7 @@ try {
   const pendingRow = page.getByRole('listitem').filter({ hasText: 'Invited Teammate' });
   await pendingRow.getByText('invited@example.test ·', { exact: false }).waitFor();
   assert.equal(await page.getByText('400064141877876228', { exact: true }).count(), 0);
-  const revokeInvitation = page.getByRole('button', { name: 'Revoke invitation', exact: true });
+  const revokeInvitation = page.getByRole('button', { name: 'Revoke invitation for Invited Teammate', exact: true });
   await revokeInvitation.click();
   const confirmRevoke = page.getByRole('region', { name: 'Revoke invitation for Invited Teammate', exact: true });
   await confirmRevoke.waitFor();
@@ -164,7 +166,7 @@ try {
 
   passwordPolicyUnavailable = true;
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
-  const account = page.getByRole('form', { name: 'Create identity account', exact: true });
+  const account = page.getByRole('form', { name: /^Create (a recovery account|an account)$/ });
   await account.getByRole('alert').filter({
     hasText: 'Password requirements are currently unavailable.',
   }).waitFor();
@@ -247,7 +249,7 @@ try {
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByLabel('Invitation link', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Invitation link', { exact: true }).inputValue(), 'https://identity.example.test/invitation/fixture-only');
-    const shared = 'Invitation created. Share the link privately with the invited member.';
+    const shared = 'Invitation created.';
     await page.getByRole('status').getByText(shared, { exact: true }).waitFor();
     assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: `${mode} invitee`, email: `${mode}@example.test` });
     if (mode !== 'local') continue;
@@ -307,7 +309,7 @@ try {
     const posted = writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1);
     assert.deepEqual(posted.body, { name: 'Emailed invitee', email: 'emailed@example.test' });
     assert.equal(await page.getByLabel('Invitation link', { exact: true }).count(), 0);
-    const shareNotice = 'Invitation created. Share the link privately with the invited member.';
+    const shareNotice = 'Invitation created.';
     assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
     assert.equal(await page.getByText('Invitation created.', { exact: true }).count(), 0);
     await page.getByRole('status').getByText('Invitation sent.', { exact: true }).waitFor();
@@ -337,16 +339,16 @@ try {
 
     // An emailed invitation needs no link, so the Accounts line keeps only its recovery sentence.
     await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
-    await account.getByText('This account provides recovery access.', { exact: true }).waitFor();
-    const firstSentence = page.getByText('Invite regular members', { exact: false });
-    assert.equal(await firstSentence.count(), 0);
+    await account.getByLabel('Initial password', { exact: true }).waitFor();
+    assert.equal(await account.getByText('Invite regular members', { exact: false }).count(), 0);
+    assert.equal(await account.getByText('This account provides recovery access.', { exact: false }).count(), 0, 'The heading already says it is a recovery account');
     invitationEmailed = false;
     await open('people');
   }
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
   await page.getByText('Create a recovery account', { exact: true }).waitFor();
-  await account.getByText('Invite regular members with a private invitation link from Invitations. This account provides recovery access.', { exact: true }).waitFor();
-  assert.equal(await page.getByText('Regular members sign in with single sign-on. This account provides recovery access.', { exact: true }).count(), 0);
+  await account.getByText('Invite regular members with a private invitation link from Invitations.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Regular members sign in with single sign-on.', { exact: true }).count(), 0);
   assert.equal(await account.getByLabel('Designated recovery account', { exact: true }).count(), 0);
   await account.getByLabel('Name', { exact: true }).fill('Hosted recovery');
   await account.getByLabel('Email', { exact: true }).fill('recovery@example.test');
@@ -401,7 +403,7 @@ try {
   invitationJoinLink = false;
   invitations.splice(invitations.findIndex(invitation => invitation.id === 'join-link'), 1);
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
-  await account.getByText('Regular members sign in with single sign-on. This account provides recovery access.', { exact: true }).waitFor();
+  await account.getByText('Regular members sign in with single sign-on.', { exact: true }).waitFor();
   invitationPolicyError = "Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page.";
   invitations.push({ id: 'invite', subject: '400064141877876228', name: 'Invited Teammate', email: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' });
   await open('people');
@@ -434,7 +436,7 @@ try {
   await open('people');
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-  const askAdministrator = 'Only a workspace administrator can invite people. Ask one to invite your teammate.';
+  const askAdministrator = 'Only a workspace administrator can invite people.';
   await page.getByText(askAdministrator, { exact: true }).waitFor();
   assert.equal(await invite.count(), 0);
   assert.equal(await page.getByRole('tab', { name: 'Accounts', exact: true }).count(), 0);
@@ -462,7 +464,7 @@ try {
   // A once-shown link stays, beside the refusal, when the organization reload after issuing it is refused.
   canManageIdentity = true; canInviteMembers = true;
   for (const [issue, label, url] of [
-    [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Owner', 'https://identity.example.test/recovery/fixture-only'],
+    [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Morgan Member', 'https://identity.example.test/recovery/fixture-only'],
     [async () => {
       await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
       await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited before refusal');
@@ -498,7 +500,7 @@ try {
   {
     // A one-time link and its sentences belong to the invitation just created, while it is pending.
     invitationPrivateLink = true;
-    const shareNotice = 'Invitation created. Share the link privately with the invited member.';
+    const shareNotice = 'Invitation created.';
     const linkWarning = 'This link grants account access. Share it only with its intended recipient.';
     const shownLink = page.getByLabel('Invitation link', { exact: true });
     const pendingRow = name => page.getByRole('listitem').filter({ hasText: name });
@@ -511,7 +513,7 @@ try {
       await shownLink.waitFor();
     }
     async function revoke(name) {
-      await pendingRow(name).getByRole('button', { name: 'Revoke invitation', exact: true }).click();
+      await pendingRow(name).getByRole('button', { name: `Revoke invitation for ${name}`, exact: true }).click();
       const confirm = page.getByRole('region', { name: `Revoke invitation for ${name}`, exact: true });
       await confirm.getByRole('button', { name: 'Revoke', exact: true }).click();
       await pendingRow(name).waitFor({ state: 'detached' });

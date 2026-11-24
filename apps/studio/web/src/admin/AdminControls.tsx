@@ -30,7 +30,7 @@ export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: s
   return <Button type="submit" disabled={busy} className="justify-self-start">{busy ? 'Saving…' : label}</Button>;
 }
 export function FormSection({ label, children, ...props }: ComponentPropsWithoutRef<'form'> & { label: string }) {
-  return <SettingsSection label={label}><form {...props} className={formClass}>{children}</form></SettingsSection>;
+  return <SettingsSection label={label}><form aria-label={label} {...props} className={formClass}>{children}</form></SettingsSection>;
 }
 export const formClass = 'card-surface settings-form-card rounded-panel border bg-surface-subtle';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();

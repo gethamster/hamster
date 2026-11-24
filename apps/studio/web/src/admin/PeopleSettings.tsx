@@ -20,12 +20,12 @@ import { revokeMemberGitConnections } from '@/git-connections';
 import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 
-/** The hosted Accounts line about regular members. Where the instance's identity service can
- * send mail it emails new invitations, so the line keeps only its recovery sentence. */
-function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boolean): string {
-  if (!canInviteNewIdentity) return 'Regular members sign in with single sign-on. This account provides recovery access.';
-  if (emailInvitations) return 'This account provides recovery access.';
-  return 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.';
+/** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
+ * send mail it emails new invitations, so there is nothing to add. */
+function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boolean): string | null {
+  if (!canInviteNewIdentity) return 'Regular members sign in with single sign-on.';
+  if (emailInvitations) return null;
+  return 'Invite regular members with a private invitation link from Invitations.';
 }
 
 /** A link the People page shows once: `note` replaces the panel's general warning, and `notice`
@@ -85,6 +85,7 @@ export function PeopleSettings({
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const emailInvitations = data?.capabilities?.emailInvitations === true;
   const canInvite = manageIdentity || data?.capabilities?.inviteMembers === true;
+  const membersLine = regularMembersLine(canInviteNewIdentity, emailInvitations);
   // A link ends with its invitation only after a loaded list showed that invitation pending and a
   // later one omits it; a reload that failed or was refused says nothing, so the once-shown link stays.
   const linkInvitation = privateLink?.invitationId;
@@ -153,7 +154,7 @@ export function PeopleSettings({
         return;
       }
       if (!('signInUrl' in result)) throw new Error('Studio returned no invitation link. Refresh the page.');
-      const notice = 'Invitation created. Share the link privately with the invited member.';
+      const notice = 'Invitation created.';
       setPrivateLink({
         label: 'Invitation link', url: result.signInUrl, notice, invitationId: result.invitationId,
       });
@@ -193,7 +194,7 @@ export function PeopleSettings({
           children={details.length > 0 && <p className="text-sm text-muted-foreground">{details.join(' · ')}</p>}
           actions={<>
             {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</Button>}
-            {manageIdentity && identity?.subject && person.active && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
+            {manageIdentity && identity?.subject && person.active && person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setPrivateLink(null); void act(async () => {
                 const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
                 setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
@@ -219,8 +220,8 @@ export function PeopleSettings({
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
     {tab !== 'members' && !data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
       {tab === 'invitations' && data && <>
-      {!canInvite && <p className="text-sm text-muted-foreground">Only a workspace administrator can invite people. Ask one to invite your teammate.</p>}
-      {canInvite && <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
+      {!canInvite && <p className="text-sm text-muted-foreground">Only a workspace administrator can invite people.</p>}
+      {canInvite && <FormSection label="Invite a member" onSubmit={invite}>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Email">
             <Input ref={emailInput} name="email" type="email" autoComplete="off"
@@ -238,7 +239,7 @@ export function PeopleSettings({
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
           meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
-          actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
+          actions={<Button variant="secondary" disabled={busy} aria-label={`Revoke invitation for ${person}`} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
             onConfirm={() => void act(async () => {
               await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' });
@@ -247,7 +248,7 @@ export function PeopleSettings({
             }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
       </section>
       </>}
-      {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
+      {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount}>
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
@@ -265,7 +266,7 @@ export function PeopleSettings({
             {passwordPolicy ? passwordRequirements(passwordPolicy)
               : policyError || 'Loading password requirements…'}
           </p>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">{regularMembersLine(canInviteNewIdentity, emailInvitations)}</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" />{membersLine && <p className="text-sm text-muted-foreground">{membersLine}</p>}</> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}
