@@ -171,6 +171,7 @@ const talked = {
     { entryId: 'e3', kind: 'message', at: '2026-11-24T09:06:00Z', summary: 'Max replied to Edwin', body: 'Three is fine.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: { replyTo: 'm1' } },
     { entryId: 'e4', kind: 'revision', at: '2026-11-24T09:07:00Z', summary: 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { from: 1, to: 2, changed: '1 lines added, 1 removed; changed: Decision', respondsTo: { by: 'Edwin' } } },
     { entryId: 'e5', kind: 'review_requested', at: '2026-11-24T09:08:00Z', summary: 'Max asked Edwin to review the change “Retries”', body: 'Quick look?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'change', id: 'submission:x', title: 'Retries' }, data: {} },
+    { entryId: 'e5b', kind: 'shared', at: '2026-11-24T09:08:30Z', summary: 'Max shared “Retry notes” with Edwin', body: 'FYI', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd2', title: 'Retry notes' }, data: {} },
     { entryId: 'e6', kind: 'participant_removed', at: '2026-11-24T09:09:00Z', summary: 'Max removed Edwin from the thread', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'member', id: 'ed', name: 'Edwin' }, data: {} },
     { entryId: 'e7', kind: 'decision', at: '2026-11-24T09:10:00Z', summary: 'Max rejected the proposal “Retry twice”', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1' }, body: 'Superseded by v3.', data: { action: 'reject' } },
   ],
@@ -187,12 +188,14 @@ test('conversation lines are attributed and say what changed', () => {
   assert.deepEqual(lines.map(event => [event.kind, event.text]), [
     ['conversation', 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin'],
     ['conversation', 'Max asked Edwin to review the change “Retries”'],
+    ['conversation', 'Max shared “Retry notes” with Edwin'],
     ['person', 'Max removed Edwin from the thread'],
     ['conversation', 'Max rejected the proposal “Retry twice”'],
   ]);
   assert.equal(lines[0].detail, '1 lines added, 1 removed; changed: Decision · In answer to Edwin');
   assert.equal(lines[1].quote, 'Quick look?');
-  assert.equal(lines[3].quote, 'Superseded by v3.');
+  assert.equal(lines[2].quote, 'FYI');
+  assert.equal(lines[4].quote, 'Superseded by v3.');
 });
 
 test('a teammate exchange on the thread reads as bubbles: the viewer\'s own on the right', () => {

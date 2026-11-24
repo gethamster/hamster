@@ -15,6 +15,11 @@ test("frontmatter yields top-level and extension fields without the body", () =>
   assert.equal(body, "# Body\n");
 });
 
+test("quoted YAML titles read as their text, not their escaping", () => {
+  const { meta } = splitFrontmatter("---\ntitle: 'The thread''s panel'\nother: \"Say \\\"hi\\\"\"\n---\nBody");
+  assert.deepEqual(meta, [["title", "The thread's panel"], ["other", 'Say "hi"']]);
+});
+
 test("chat text keeps a leading --- block; files still parse frontmatter", () => {
   const chat = markdownDocument("---\nImportant finding\n---\nrest", { frontmatter: false });
   assert.deepEqual(chat.meta, []);
@@ -66,4 +71,13 @@ test("raw HTML and unsafe link schemes are not rendered", () => {
   const out = html("<script>alert(1)</script>\n\ninline <b>x</b>\n\n[x](javascript:alert(1)) [ok](https://a.b)");
   assert.ok(!out.includes("<script") && !out.includes("<b>"), out);
   assert.ok(out.includes("<a href=\"\">x</a>") && out.includes("href=\"https://a.b\""), out);
+});
+
+test("a document body drops its leading H1 even when it differs from the title, and starts at H2", async () => {
+  const { documentBody } = await import("./markdown.mjs");
+  assert.deepEqual(documentBody("# Slack and Teams bots\n\n## Goal\nText"), { heading: "Slack and Teams bots", body: "\n## Goal\nText" });
+  assert.deepEqual(documentBody("# Title\n\n# Part one\n## Detail\n```\n# not a heading\n```"),
+    { heading: "Title", body: "\n## Part one\n### Detail\n```\n# not a heading\n```" });
+  assert.deepEqual(documentBody("Plain body"), { heading: null, body: "Plain body" });
+  assert.deepEqual(documentBody("# Only a heading"), { heading: "Only a heading", body: "" });
 });

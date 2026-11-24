@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 12] = [
+pub const KINDS: [&str; 13] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -14,6 +14,7 @@ pub const KINDS: [&str; 12] = [
     "comment",
     "revision",
     "review_requested",
+    "shared",
     "proposal",
     "decision",
     "change",
@@ -93,7 +94,15 @@ pub fn facts(
 ) -> (String, bool, String, Option<(&'static str, Value)>) {
     let thread = data["threadId"].as_str().unwrap_or_default();
     let entry = data["entryId"].as_str().unwrap_or_default();
-    let read = format!("threads/{thread}/conversation/{entry}");
+    // An entry about a document on no thread is read on the document itself.
+    let read = match (
+        thread,
+        data["about"]["kind"].as_str(),
+        data["about"]["id"].as_str(),
+    ) {
+        ("", Some("document"), Some(document)) => format!("knowledge/{document}"),
+        _ => format!("threads/{thread}/conversation/{entry}"),
+    };
     let line = data["line"]
         .as_str()
         .unwrap_or("Something happened on a thread you follow");
@@ -128,7 +137,15 @@ pub fn facts(
                 json!({"tool": "update", "arguments": {"path": format!("messages/{message}?key=<key>")}, "description": "Offer the person both choices in plain words: reply, or mark it as seen. The reply goes on the same thread."}),
             )
         }),
-        // A review request names the change to read.
+        // A review request names the change or proposal to read.
+        "review_requested" if addressed && data["about"]["kind"] == "document" => {
+            data["about"]["id"].as_str().map(|document| {
+                (
+                    "reviewWith",
+                    json!({"tool": "read", "arguments": {"path": format!("knowledge/{document}")}, "description": "The proposal to review. Comment with create knowledge/<documentId>/comments?key=<key>; accepting or rejecting it needs approve."}),
+                )
+            })
+        }
         "review_requested" if addressed => data["about"]["id"].as_str().map(|change| {
             (
                 "reviewWith",

@@ -11122,6 +11122,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E16": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Lena shares her proposal with Marcus (or her bot calls create knowledge/<documentId>/shares): it now waits on him and he hears of it; a note shared with Priya only tells her.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "share-a-document"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

@@ -27,7 +27,7 @@ pub(super) struct Outside {
 const ACTIVE_WITHIN: &str = "7 days";
 
 /// Timeline entries that show work on a thread. Adding or removing a participant alone does not.
-const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','proposal','decision','change','outcome','media'";
+const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
