@@ -472,6 +472,12 @@ fn thread_request(job: &Job) -> workspace::CreateThread {
 /// while Signals shows the failing instances still run code from before the merge.
 const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 
+/// Most work Start work keeps open in a project at once. A deploy that breaks many routes
+/// opens an incident for each, and each would start its own work; past this the member is
+/// told and starts the rest themselves. An installation runs three thread sandboxes at once
+/// by default, so more open work would only wait in that queue.
+const OPEN_WORK_LIMIT: i64 = 3;
+
 /// Records an incident on its Signals issue's thread and, with the hand-off's Start work on,
 /// starts work there. Returns what the hand-off member must be told, if anything.
 ///
@@ -483,9 +489,10 @@ const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// next thread opens and the member is told.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
-/// not this worker's own failure ([`discovery_failure`]), and the thread has no work yet. A
-/// start the member's rights refuse, or that keeps failing until the job's age limit, tells
-/// the member and leaves the thread without work. A retry reuses the job's thread.
+/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, and the
+/// project has under [`OPEN_WORK_LIMIT`] incidents' work open. A start held back by that
+/// limit, refused by the member's rights, or failing until the job's age limit tells the
+/// member and leaves the thread without work. A retry reuses the job's thread.
 async fn record_incident(
     state: &AppState,
     grant: &agent_access::Grant,
@@ -613,25 +620,46 @@ async fn record_incident(
         return Ok(notice);
     }
 
+    // Counted and started under one lock, so passes on other workers cannot both take the
+    // last place. A retry's own work is not counted against it.
+    let mut room = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("signals-start-work:{}", job.project_id))
+        .execute(&mut *room)
+        .await?;
+    let open: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM team_work WHERE project_id=$1 AND thread_id<>$2
+         AND start_operation LIKE 'signals-incident:%' AND state NOT IN {}",
+        crate::team_work::ENDED
+    ))
+    .bind(job.project_id)
+    .bind(thread)
+    .fetch_one(&mut *room)
+    .await?;
     let started = match incident {
+        _ if open >= OPEN_WORK_LIMIT => Ok(None),
         Some(Err(error)) => Err(error),
-        _ => {
-            crate::team_work::start_in_thread(
-                state,
-                grant,
-                thread,
-                &format!("signals-incident:{}", job.id),
-                &job.title,
-                &thread_request(job).idea,
-            )
-            .await
-        }
+        _ => crate::team_work::start_in_thread(
+            state,
+            grant,
+            thread,
+            &format!("signals-incident:{}", job.id),
+            &job.title,
+            &thread_request(job).idea,
+        )
+        .await
+        .map(Some),
     };
+    room.commit().await?;
     let refused = match started {
-        Ok(crate::team_work::ThreadStart::MemberLacks(permission)) => Some(format!(
+        Ok(None) => Some(format!(
+            "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
+             work keeps open at once"
+        )),
+        Ok(Some(crate::team_work::ThreadStart::MemberLacks(permission))) => Some(format!(
             "you lack the {permission} permission on the project, which starting work needs"
         )),
-        Ok(_) => None,
+        Ok(Some(_)) => None,
         Err(error) if job.created_at + worker::MAX_JOB_AGE > chrono::Utc::now() => {
             return Err(error);
         }

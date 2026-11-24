@@ -4,7 +4,9 @@
 //! one decision provider with its model, thresholds and, for a bring-your-own key, a reference
 //! into the secret store (as the chat app tokens do). Jev's own key is the team's OpenRouter key,
 //! which the broker uses instead of the platform key; the team pays OpenRouter. With no Jev key
-//! of its own, the OpenRouter connection saved in Settings > Providers serves the same way
+//! of its own, the key the Decisions job chose in Settings > Models serves (the broker's own
+//! key, or an instance OpenRouter connection: `provider_models::decisions`); with nothing
+//! chosen, the OpenRouter connection saved in Settings > Providers does
 //! (`provider_models::saved_openrouter`). There is no
 //! fallback: a row that cannot be built or read fails the decision, and the channel stays
 //! silent. It never falls back to Jev.
@@ -238,31 +240,83 @@ async fn stored(
 }
 
 /// The provider for a burst: the project's row, else the organization's, else the default.
-/// Jev with no key of its own takes the OpenRouter key saved in Settings > Providers.
+/// Jev with no key of its own uses, in order: the key the Decisions job chose in Settings >
+/// Models (the broker's own key, or an instance OpenRouter connection); with nothing chosen,
+/// the OpenRouter key saved in Settings > Providers (`provider_models::saved_openrouter`);
+/// else the broker's own key.
 pub(crate) async fn resolve(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Option<Uuid>,
 ) -> Result<Resolved, Failure> {
-    let resolved = resolve_choice(pool, org, project).await?;
+    let (resolved, from_row) = resolve_choice(pool, org, project).await?;
     if resolved.key.is_some() || resolved.provider.kind() != Kind::Typesafe {
         return Ok(resolved);
     }
-    match crate::provider_models::saved_openrouter::key(pool, org).await {
-        Ok(key) => Ok(Resolved { key, ..resolved }),
-        Err(error) => {
-            // The broker then uses its own key, as with no saved connection.
-            tracing::warn!(%org, %error, "chat decision: the saved OpenRouter key cannot be read");
-            Ok(resolved)
+    let failed = |message: String| Failure {
+        provider: Some(Kind::Typesafe.as_str().into()),
+        model: Some(resolved.provider.model().into()),
+        message,
+    };
+    match chosen_key(pool).await.map_err(failed)? {
+        Some((model, key)) => {
+            // A stored row names its own model; only the default takes the job's.
+            let provider = if from_row {
+                resolved.provider
+            } else {
+                Box::new(Jev {
+                    model,
+                    thresholds: jev::DEFAULT_THRESHOLDS,
+                })
+            };
+            Ok(Resolved { provider, key })
         }
+        None => match crate::provider_models::saved_openrouter::key(pool, org).await {
+            Ok(key) => Ok(Resolved { key, ..resolved }),
+            Err(error) => {
+                // The broker then uses its own key, as with no saved connection.
+                tracing::warn!(%org, %error, "chat decision: the saved OpenRouter key cannot be read");
+                Ok(resolved)
+            }
+        },
     }
+}
+
+/// The model and key the Decisions job chose, `None` when nothing is chosen. A chosen key
+/// that cannot be read is an error: the decision fails and the channel stays silent, rather
+/// than spending the platform's credits the team chose not to use.
+async fn chosen_key(
+    pool: &sqlx::PgPool,
+) -> Result<Option<(String, Option<Zeroizing<String>>)>, String> {
+    use crate::provider_models::decisions::{self, KeySource};
+    let Some(chosen) = decisions::chosen(pool)
+        .await
+        .map_err(|e| format!("settings: {e}"))?
+    else {
+        return Ok(None);
+    };
+    let key = match chosen.key {
+        KeySource::Platform => None,
+        KeySource::Connection(name) => {
+            let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+                .map_err(|_| "credential: model settings are unavailable".to_string())?;
+            Some(
+                crate::provider_models::saved_openrouter::export_named(&tenant, &name)
+                    .await
+                    .map_err(|e| {
+                        format!("credential: the chosen OpenRouter key cannot be read: {e}")
+                    })?,
+            )
+        }
+    };
+    Ok(Some((chosen.model, key)))
 }
 
 async fn resolve_choice(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Option<Uuid>,
-) -> Result<Resolved, Failure> {
+) -> Result<(Resolved, bool), Failure> {
     let unknown = |message: String| Failure {
         provider: None,
         model: None,
@@ -280,7 +334,7 @@ async fn resolve_choice(
             .map_err(|e| unknown(format!("settings: {e}")))?;
     }
     let Some(row) = row else {
-        return Ok(default_resolved());
+        return Ok((default_resolved(), false));
     };
     let failed = |message: String| Failure {
         provider: Some(row.provider.clone()),
@@ -297,7 +351,7 @@ async fn resolve_choice(
         )),
         None => return Err(failed("credential: no key is stored".into())),
     };
-    Ok(Resolved { provider, key })
+    Ok((Resolved { provider, key }, true))
 }
 
 // ---- Admin API ----
@@ -676,5 +730,75 @@ mod tests {
             own.request("s", &[]).unwrap().route,
             super::super::provider::Route::Broker { .. }
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated TEST_DATABASE_URL"]
+    async fn postgres_the_decisions_job_picks_the_key_and_fails_closed() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("ambient_decisions_job", 4).await?;
+        let result = decisions_job(scratch.pool()).await;
+        scratch.drop().await?;
+        result
+    }
+
+    async fn decisions_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        studio_db::migrate(&pool).await?;
+        // No tenant (local dev): nothing is chosen and the broker's own key serves, as before.
+        unsafe {
+            std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
+        }
+        let resolved = resolve(&pool, Uuid::new_v4(), None)
+            .await
+            .ok()
+            .expect("no tenant");
+        assert!(resolved.key.is_none());
+        unsafe {
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "decisions-test");
+            // A relay that cannot be read: any attempt to export a key fails.
+            std::env::set_var(
+                "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+                "/nonexistent/relay.json",
+            );
+        }
+        let (_state, _app, _cookie, session) =
+            crate::model_access::smoke::seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'decisions-test','openrouter','api-key','openrouter','instance',$2,'Team','team','team','active',true)")
+            .bind(connection).bind(actor).execute(&pool).await?;
+        let choose = async |connection: Option<Uuid>| {
+            sqlx::query("DELETE FROM provider_model_defaults WHERE role='decisions'")
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES('decisions-test','instance',NULL,'decisions',$1,$2,$3)")
+                .bind(connection).bind(jev::MODEL).bind(actor).execute(&pool).await
+        };
+        // Nothing chosen: the saved key cannot be read, so the broker's own key serves, as before.
+        let resolved = resolve(&pool, org, None)
+            .await
+            .ok()
+            .expect("implicit order unchanged");
+        assert!(resolved.key.is_none());
+        // The platform choice never looks for a saved key.
+        choose(None).await?;
+        let resolved = resolve(&pool, org, None).await.ok().expect("platform");
+        assert!(resolved.key.is_none());
+        assert_eq!(resolved.provider.model(), jev::MODEL);
+        // A chosen connection whose key cannot be read fails the decision. It is never the platform key.
+        choose(Some(connection)).await?;
+        let failure = resolve(&pool, org, None).await.err().expect("fails closed");
+        assert!(
+            failure.message.starts_with("credential:"),
+            "{}",
+            failure.message
+        );
+        // So does one that was revoked.
+        sqlx::query("UPDATE provider_connections SET state='revoked',selected=false WHERE id=$1")
+            .bind(connection)
+            .execute(&pool)
+            .await?;
+        assert!(resolve(&pool, org, None).await.is_err());
+        Ok(())
     }
 }

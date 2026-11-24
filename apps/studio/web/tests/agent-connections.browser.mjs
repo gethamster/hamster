@@ -32,6 +32,7 @@ let webhookRead = { status: 403, body: { error: 'Fixture webhook read refused' }
 let webhookSave = { status: 400, body: { error: 'The receiver refused the test event.' } };
 
 await page.route('**/api/**', route => reply(route, []));
+await page.route('**/api/v1/git-connections', route => reply(route, { connections: [] }));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
@@ -71,6 +72,11 @@ try {
   const row = agents.getByText('Fixture agent', { exact: true });
   await row.waitFor();
   assert.equal(await alertWith('Fixture list failure').count(), 0);
+  // A connected row says only where it works; replacing its token has one name.
+  await agents.getByText('Example project', { exact: true }).waitFor();
+  assert.equal(await agents.getByText('Connected', { exact: false }).count(), 0, 'A connected row does not say Connected.');
+  assert.equal(await agents.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0);
+  await agents.getByRole('button', { name: 'Replace token', exact: true }).waitFor();
 
   // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
   list = { status: 500, body: { error: 'Fixture list reload failure' } };

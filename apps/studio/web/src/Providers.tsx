@@ -115,6 +115,7 @@ export function Providers() {
     operation.current=crypto.randomUUID();setError('');setOversizedFile(undefined);
   }
   const selectedMethod=provider?.methods.find(item=>item.id===method);
+  const matches=data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()))??[];
   const signingIn=!!signIn;
   async function beginSignIn(){
     const popup=window.open('about:blank','_blank');
@@ -145,11 +146,11 @@ export function Providers() {
     {!data && !refusal && !loadError && <LoadingPulse label="Loading providers…" />}
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>{setLoadError('');void refresh().catch(failure=>readFailed(failure,true));}}>Try again</Button>}
     {adding&&!provider&&<>
-      <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
+      {!!data?.library.length && <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>}
       {data && !data.library.length && <SettingsStatus label="No providers available" />}
-      {data && data.library.length > 0 && !data.library.some(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())) && <SettingsStatus label="No matching providers" />}
+      {data && data.library.length > 0 && !matches.length && <SettingsStatus label="No matching providers" />}
       <div role="group" className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
-        {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
+        {matches.map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
           {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>
         </Button>)}
       </div>
@@ -157,10 +158,10 @@ export function Providers() {
     {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void (signIn?submitCode():beginSignIn());return;}void act(async()=>{applied(await connectProvider(provider,method,scope,name,values,operation.current,existing));close();await reload();});}}>
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
-      <SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
+      {(data?.canManageInstance||existing?.scope==='instance')&&<SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
         {value:'personal',label:'Just me',disabled:busy||signingIn||!!existing&&!existing.reconnect},
         {value:'instance',label:'Entire instance',disabled:busy||signingIn||!!existing&&!existing.reconnect||!data?.canManageInstance},
-      ]}/>}/>
+      ]}/>}/>}
       {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
       {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
         ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setOversizedFile(field.id);return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label>{oversizedFile===field.id&&<p role="alert" className="text-sm text-destructive">Choose a JSON file smaller than 64 KiB.</p>}</div>
@@ -174,7 +175,7 @@ export function Providers() {
     {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
     {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);
-      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{connection.name!==(item?.name??connection.libraryId)&&<>{item?.name??connection.libraryId} · </>}{connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
         {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{applied(await changeProvider(connection,'select'));await reload();},'providers:use')}>Use provider</Button>}
         {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
         <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>

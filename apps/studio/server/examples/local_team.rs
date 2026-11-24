@@ -243,6 +243,7 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Studio starts Our Git itself when the stack asks for it.
     let our_git_child = studio::our_git_child::start()?;
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
+    studio::source::listening_on(state.config.bind);
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     // Provider writes call back into Studio for authorization, so poll the import
     // alongside the HTTP server after binding its listener.

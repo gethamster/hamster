@@ -82,7 +82,7 @@ pub(super) async fn reject_as(
         .parse()
         .map_err(|_| AppError::NotFound)?;
     if let Some(recorded) = recorded(state, &input, project, thread, repository).await? {
-        retire(&binding, thread, &recorded.head_sha).await;
+        retire(state, &binding, thread, &recorded.head_sha).await;
         return Ok(access.apply(recorded));
     }
     let branch = format!("threads/{thread}");
@@ -163,7 +163,7 @@ pub(super) async fn reject_as(
     )
     .await?;
     tx.commit().await?;
-    retire(&binding, thread, &head).await;
+    retire(state, &binding, thread, &head).await;
     let change = our_git::submission(state, org, project, record, false).await?;
     Ok(access.apply(change))
 }
@@ -278,7 +278,7 @@ async fn recorded(
 /// Delete the thread branch only while it is still the rejected head, so newer work and
 /// anything merged since stay. A failure leaves the rejection in place; retrying the same
 /// rejection retires the branch.
-async fn retire(binding: &RepositoryBinding, thread: Uuid, head: &str) {
+async fn retire(state: &AppState, binding: &RepositoryBinding, thread: Uuid, head: &str) {
     let Some(remote) = binding.remote.as_deref() else {
         return;
     };
@@ -310,4 +310,5 @@ async fn retire(binding: &RepositoryBinding, thread: Uuid, head: &str) {
     if let Err(error) = result {
         tracing::warn!(%thread, %error, "A rejected thread branch could not be retired");
     }
+    studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
 }

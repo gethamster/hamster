@@ -92,7 +92,7 @@ impl Catalog {
             .ok_or_else(|| {
                 AppError::Unavailable("Installation source access is not configured.".into())
             })?;
-        let origin = super::our_git::installation_base()?;
+        let origin = super::our_git::internal_url(&super::our_git::installation_base()?);
         let http = reqwest::Client::builder()
             .user_agent(concat!("hamster-source/", env!("CARGO_PKG_VERSION")))
             .no_proxy()

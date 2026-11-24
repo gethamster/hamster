@@ -98,8 +98,8 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // A listed document is one Studio's receipt says Chief saved. The card says only that: the turn may
-    // also have recorded a decision on it, and a person may decide later, so Studio shows where it stands.
+    // A listed document is one Studio's receipt says Chief saved. The card says only that, and that agents follow it
+    // once it is accepted: the turn may also have recorded a decision on it, and a person may decide later.
     // An empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found
     // an existing proposal. Chief's reply names paths and revisions, so it reaches only the model context,
     // unless nothing was saved: then it is the answer, and it says why.

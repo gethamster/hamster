@@ -2999,13 +2999,12 @@ CREATE TABLE public.provider_model_defaults (
     scope text NOT NULL,
     owner_user_id uuid,
     role text NOT NULL,
-    connection_id uuid NOT NULL,
+    connection_id uuid,
     model_id text NOT NULL,
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
     CONSTRAINT provider_model_defaults_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
-    CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
@@ -3155,6 +3154,18 @@ CREATE TABLE public.source_change_patches (
 );
 
 --
+-- Name: source_commit_edges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_commit_edges (
+    repository_id uuid NOT NULL,
+    sha text NOT NULL,
+    parents text[] NOT NULL,
+    CONSTRAINT source_commit_edges_parents_check CHECK ((cardinality(parents) <= 64)),
+    CONSTRAINT source_commit_edges_sha_check CHECK ((sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3231,6 +3242,27 @@ CREATE TABLE public.source_release_scopes (
     credentials_project_id uuid NOT NULL,
     CONSTRAINT source_release_scopes_provider_check CHECK ((provider = ANY (ARRAY['our_git'::text, 'github'::text])))
 );
+
+--
+-- Name: source_repository_refs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_repository_refs (
+    full_name text NOT NULL,
+    version bigint NOT NULL,
+    CONSTRAINT source_repository_refs_full_name_check CHECK (((char_length(full_name) >= 1) AND (char_length(full_name) <= 512)))
+);
+
+--
+-- Name: source_repository_refs_version; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.source_repository_refs_version
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
 
 --
 -- Name: source_review_operations; Type: TABLE; Schema: public; Owner: -
@@ -5614,11 +5646,32 @@ ALTER TABLE ONLY public.provider_model_calls
     ADD CONSTRAINT provider_model_calls_pkey PRIMARY KEY (id);
 
 --
+-- Name: provider_model_defaults provider_model_defaults_decisions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_check CHECK (((role = 'decisions'::text) OR (connection_id IS NOT NULL))) NOT VALID;
+
+--
+-- Name: provider_model_defaults provider_model_defaults_decisions_instance_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_instance_check CHECK (((role <> 'decisions'::text) OR (scope = 'instance'::text))) NOT VALID;
+
+--
 -- Name: provider_model_defaults provider_model_defaults_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text, 'decisions'::text]))) NOT VALID;
 
 --
 -- Name: provider_model_defaults provider_model_defaults_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5719,6 +5772,13 @@ ALTER TABLE ONLY public.source_change_patches
     ADD CONSTRAINT source_change_patches_pkey PRIMARY KEY (repository_id, head_sha, base_sha, format);
 
 --
+-- Name: source_commit_edges source_commit_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_pkey PRIMARY KEY (repository_id, sha);
+
+--
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5759,6 +5819,13 @@ ALTER TABLE ONLY public.source_release_scopes
 
 ALTER TABLE ONLY public.source_release_scopes
     ADD CONSTRAINT source_release_scopes_pkey PRIMARY KEY (project_id, provider, repository_id);
+
+--
+-- Name: source_repository_refs source_repository_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_repository_refs
+    ADD CONSTRAINT source_repository_refs_pkey PRIMARY KEY (full_name);
 
 --
 -- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9073,6 +9140,13 @@ ALTER TABLE ONLY public.source_change_landings
 
 ALTER TABLE ONLY public.source_change_patches
     ADD CONSTRAINT source_change_patches_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_commit_edges source_commit_edges_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

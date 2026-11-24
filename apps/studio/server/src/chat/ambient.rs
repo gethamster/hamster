@@ -29,7 +29,7 @@
 pub mod decide;
 mod language;
 mod notice;
-pub(super) mod provider;
+pub(crate) mod provider;
 mod retrieve;
 pub(super) mod settings;
 
