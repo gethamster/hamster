@@ -224,13 +224,17 @@ async fn serve() -> anyhow::Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
     };
+    let connect = crate::db_watch::connect_options(&config.database_url)?;
     let pool = PgPoolOptions::new()
-        .max_connections(12)
+        .max_connections(crate::db_watch::MAX_CONNECTIONS)
+        .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
         // The check below replaces the idle ping, so an acquire stays one round trip.
         .test_before_acquire(false)
         .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
-        .connect(&config.database_url)
+        .connect_with(connect.clone())
         .await?;
+    studio_core::db_pool::register(&pool);
+    crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
         let role_sync = studio_identity::auth::role_sync();
@@ -370,7 +374,9 @@ async fn serve() -> anyhow::Result<()> {
     );
     // Thread titles cut mid-word at 85 characters, from before titles ended at a word, are
     // rewritten once; the task stops after one pass.
-    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(state.pool.clone()));
+    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(
+        state.pool.clone(),
+    ));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;

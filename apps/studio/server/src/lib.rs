@@ -8,6 +8,7 @@ pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
 pub mod cli;
+pub mod db_watch;
 pub mod dependency_preparations;
 pub mod evidence_support;
 pub mod github;

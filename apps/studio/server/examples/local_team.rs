@@ -3,11 +3,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{os::unix::fs::PermissionsExt, str::FromStr, sync::Arc};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use studio::{AppState, authz::Authorization, config::Config};
 use uuid::Uuid;
 
@@ -61,10 +58,16 @@ async fn main() -> anyhow::Result<()> {
             "persisted fixture schema is missing; refusing to replace its identity"
         );
     }
+    // The same pool limits and long-transaction watcher as `studio serve`.
+    let connect =
+        studio::db_watch::connect_options(&url)?.options([("search_path", schema.as_str())]);
     let pool = PgPoolOptions::new()
         .max_connections(16)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
+        .acquire_timeout(studio::db_watch::ACQUIRE_TIMEOUT)
+        .connect_with(connect.clone())
         .await?;
+    studio_core::db_pool::register(&pool);
+    studio::db_watch::start(connect, pool.clone());
     studio_db::migrate(&pool).await?;
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());

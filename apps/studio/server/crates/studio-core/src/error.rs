@@ -317,6 +317,9 @@ impl AppError {
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
+                if matches!(self, Self::Database(sqlx::Error::PoolTimedOut)) {
+                    crate::db_pool::log_timed_out();
+                }
                 tracing::error!(error = %self, "request failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
