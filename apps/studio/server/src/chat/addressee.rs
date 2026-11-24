@@ -83,21 +83,57 @@ pub(crate) async fn ask_text(state: &AppState, install: &Install, message: &Mess
     } else {
         Vec::new()
     };
+    let turns = if turns.len() < 2 {
+        vec![Turn {
+            user: message.user.clone(),
+            text: message.text.clone(),
+            bot: false,
+        }]
+    } else {
+        turns
+    };
+    let names = names(state, install, &turns).await;
+    let speaker = names
+        .get(&message.user)
+        .map_or("Someone", String::as_str)
+        .to_owned();
     let body = if turns.len() < 2 {
         message.text.clone()
     } else {
-        let names = names(state, install, &turns).await;
-        let speaker = names
-            .get(&message.user)
-            .map_or("Someone", String::as_str)
-            .to_owned();
         with_thread(&speaker, &named_transcript(&turns, &names))
     };
     if shared {
-        format!("{body}\n\n{AUDIENCE_NOTE}")
+        format!("{body}\n\n{}", shared_note(&speaker))
     } else {
         body
     }
+}
+
+/// A follow-up from the ask's own speaker: in a shared conversation, the same note as
+/// [`ask_text`] goes with it, so each reply addresses the person who spoke.
+pub(crate) async fn follow_up_text(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+) -> String {
+    if install.provider.private_conversation(&message.conversation) {
+        return message.text.clone();
+    }
+    let me = [Turn {
+        user: message.user.clone(),
+        text: String::new(),
+        bot: false,
+    }];
+    let names = names(state, install, &me).await;
+    let speaker = names.get(&message.user).map_or("Someone", String::as_str);
+    format!("{}\n\n{}", message.text, shared_note(speaker))
+}
+
+/// In a shared conversation the answer addresses the speaker by name (feature §3.1) and keeps
+/// to what everyone there may read.
+fn shared_note(speaker: &str) -> String {
+    let first = speaker.trim_end_matches(" (not linked)");
+    format!("Start your answer with \"{first} — \". {AUDIENCE_NOTE}")
 }
 
 /// Each person's label in the shared history: a linked member's name from their Supabuild
@@ -496,6 +532,7 @@ mod tests {
             "(new) Andrew Somervell: what do I need to focus on next?"
         );
         assert!(AUDIENCE_NOTE.contains("only what everyone there may read"));
+        assert!(shared_note("Andrew Somervell").starts_with("Start your answer with \"Andrew Somervell — \"."));
         assert!(
             state(&named_transcript(&turns, &names)).contains("(new) Andrew Somervell"),
             "Tier 1 reads the same lines"

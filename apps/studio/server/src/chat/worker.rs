@@ -581,11 +581,12 @@ async fn continue_ask(
     key: &str,
     event_id: &str,
 ) -> AppResult<()> {
+    let text = super::addressee::follow_up_text(state, install, message).await;
     let continued = run(
         state,
         grant,
         "chief.start",
-        json!({"idempotencyKey": key, "message": message.text, "continueInvocationId": earlier}),
+        json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier}),
     )
     .await;
     // The ask still waits for answers in Studio (the thread stopped following it).
