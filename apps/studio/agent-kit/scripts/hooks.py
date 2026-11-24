@@ -84,7 +84,12 @@ COMMENT_STYLE = (
 # Touched whenever the session puts something on the thread (or is reminded to): the hook
 # command's shell check starts Python for a quiet call only when this is IDLE_MINUTES old.
 IDLE_MARKER = ".shared"
-IDLE_MINUTES = 30
+IDLE_MINUTES = 30  # HAMSTER_OSS_IDLE_MINUTES changes it, for the shell check too
+
+
+def idle_minutes(environ=None):
+    value = env("IDLE_MINUTES", environ)
+    return int(value) if value.isdigit() and int(value) > 0 else IDLE_MINUTES
 # At most one progress nudge per commit and per this many minutes; none while the session
 # shared something on the thread this recently.
 NUDGE_MINUTES = 10
@@ -1094,7 +1099,7 @@ def marker_age_minutes(folder, now):
 def idle_due(cwd, now):
     """The quiet path's check, without git: is the checkout's idle marker due?"""
     age = marker_age_minutes(Path(cwd) / WORK_DIR, now)
-    return age is not None and age >= IDLE_MINUTES
+    return age is not None and age >= idle_minutes()
 
 
 def touch_marker(root, now):
@@ -1113,7 +1118,7 @@ def idle_nudge(root, work, thread, now):
     if not is_yes(work["fields"].get("joined")) or is_no(work["fields"].get("progress")):
         return None
     age = marker_age_minutes(work_dir(root), now)
-    if age is None or age < IDLE_MINUTES:
+    if age is None or age < idle_minutes():
         return None
     return (
         f"Progress ({SKILL} skill): nothing from this session has reached the thread for "

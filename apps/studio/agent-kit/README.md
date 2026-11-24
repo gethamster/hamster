@@ -77,6 +77,7 @@ works, not only at close-out. They speak only when the work file names a thread 
     in the checkout's top folder and starts Python only when the file is that old (about
     2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at most once
     every 30 minutes, stays quiet while the session shares, and is off until it joined.
+    `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
 - **Stop** blocks once per session and reason when the session has not joined, or when the
   branch has a commit of its own and nothing reached the thread since that commit.

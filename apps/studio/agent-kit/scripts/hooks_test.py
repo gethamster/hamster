@@ -1012,6 +1012,12 @@ class PostHookCommandTest(unittest.TestCase):
         for name in self.CONFIGS:
             self.assertEqual(self.run_command(name, quiet, marker_minutes=31), quiet, name)
             self.assertIsNone(self.run_command(name, quiet, marker_minutes=5), name)
+        os.environ["HAMSTER_OSS_IDLE_MINUTES"] = "2"
+        try:
+            for name in self.CONFIGS:
+                self.assertEqual(self.run_command(name, quiet, marker_minutes=3), quiet, name)
+        finally:
+            del os.environ["HAMSTER_OSS_IDLE_MINUTES"]
 
     def test_prefilter_starts_python_only_when_the_call_can_matter(self):
         for name in self.CONFIGS:
