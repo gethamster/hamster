@@ -19,7 +19,7 @@ const work = {
     { id: 'q2', question: 'Close the thread?', respondentId: 'jh', answer: null, answeredBy: null, answeredAt: null },
   ],
   sourceChanges: [
-    { id: 'submission:a', repository: 'gethamster/oss-system', state: 'merged', sourceBranch: 'feat/instance-sends-product-reports', raisedBy: 'Jeremiah Harvey', approvedBy: 'Max', raisedAt: '2026-11-21T14:00:00Z', approvedAt: '2026-11-21T15:00:00Z', subject: 'feat(studio): an instance sends its product reports' },
+    { id: 'submission:a', repository: 'gethamster/oss-system', state: 'merged', sourceBranch: 'feat/instance-sends-product-reports', raisedBy: 'Jeremiah Harvey', approvedBy: 'Max', raisedAt: '2026-11-21T14:00:00Z', approvedAt: '2026-11-21T15:00:00Z', subject: 'An instance sends its product reports' },
     { id: 'submission:b', repository: 'gethamster/oss-system', state: 'rejected', sourceBranch: 'fix/old', raisedBy: 'Jeremiah Harvey', raisedAt: '2026-11-21T14:05:00Z', rejectedAt: '2026-11-21T14:10:00Z' },
   ],
 };

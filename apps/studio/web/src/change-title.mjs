@@ -47,7 +47,8 @@ export function changeOrigin(change) {
  * sandbox's own change) the newest delivered title, the bound scope's title or the thread's.
  */
 export function changeTitle(change, work, threadTitle) {
-  const subject = subjectTitle(change?.subject);
+  // Studio sends the change's own title as its subject, already read as a title.
+  const subject = String(change?.subject ?? '').trim();
   if (subject) return subject;
   const origin = changeOrigin(change ?? {});
   if (origin.branch) return branchTitle(origin.branch) || origin.branch;
@@ -69,7 +70,7 @@ export function changeDescription(change) {
  * change is only named by that thread.
  */
 export function releaseTitle(change) {
-  const title = subjectTitle(change?.title) || String(change?.title ?? '').trim() || 'Change';
+  const title = String(change?.title ?? '').trim() || 'Change';
   const thread = String(change?.threadTitle ?? '').trim();
   return { title, thread: thread && thread !== String(change?.title ?? '').trim() ? thread : null };
 }

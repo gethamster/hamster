@@ -17,6 +17,7 @@ mod landing;
 mod imports;
 mod merge;
 pub use merge::run;
+pub(crate) mod change_title;
 pub(crate) mod changes;
 pub(crate) mod github;
 mod github_observer;

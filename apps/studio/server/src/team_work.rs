@@ -544,7 +544,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -555,7 +555,12 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
-            subject: row.get("subject"),
+            // The change's own title, as every surface names it (`source::change_title`).
+            subject: crate::source::change_title::own_title(
+                row.get::<Option<String>, _>("subject").as_deref(),
+                row.get::<Option<String>, _>("subject_from").as_deref(),
+                row.get::<Option<String>, _>("delivered_title").as_deref(),
+            ),
             description: row.get("description"),
             raised_at: row.get("created_at"),
             updated_at: row.get("updated_at"),

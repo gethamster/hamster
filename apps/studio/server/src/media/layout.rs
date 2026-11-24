@@ -176,14 +176,28 @@ async fn titles(
         }
     }
     let submissions: Vec<Uuid> = submissions.into_iter().collect();
-    type Row = (Uuid, Option<String>, Option<String>, Option<String>);
-    for (id, own, title, branch) in sqlx::query_as::<_, Row>(
-        "SELECT s.id,NULLIF(btrim(s.file_stats->>'subject'),''),COALESCE(w.title,r.data->>'title'),s.source_branch FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
-    )
-    .bind(&submissions)
-    .fetch_all(&state.pool)
-    .await?
+    type Row = (
+        Uuid,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let query = format!(
+        "SELECT s.id,COALESCE(w.title,r.data->>'title'),s.source_branch,{} FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
+        crate::source::change_title::PARTS
+    );
+    for (id, title, branch, subject, from, delivered) in sqlx::query_as::<_, Row>(&query)
+        .bind(&submissions)
+        .fetch_all(&state.pool)
+        .await?
     {
+        let own = crate::source::change_title::own_title(
+            subject.as_deref(),
+            from.as_deref(),
+            delivered.as_deref(),
+        );
         if let Some(own) = own {
             out.insert(format!("change:submission:{id}"), own);
             continue;

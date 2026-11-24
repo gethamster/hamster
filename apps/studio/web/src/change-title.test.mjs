@@ -6,7 +6,7 @@ import { timelineEvents } from './thread-timeline.mjs';
 
 // Max, 25 November 2026: two changes on one thread both read as the thread's name in Releases.
 test('Releases names each change by its own title, with its thread as context', () => {
-  assert.deepEqual(releaseTitle({ title: 'feat(studio): ask before raising', threadTitle: 'Studio UI on shadcn components' }),
+  assert.deepEqual(releaseTitle({ title: 'Ask before raising', threadTitle: 'Studio UI on shadcn components' }),
     { title: 'Ask before raising', thread: 'Studio UI on shadcn components' });
   // A change named only by its thread does not repeat it.
   assert.deepEqual(releaseTitle({ title: 'Studio UI on shadcn components', threadTitle: 'Studio UI on shadcn components' }),

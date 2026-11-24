@@ -222,14 +222,28 @@ pub async fn record_change(
     state: &'static str,
     actor: Option<Uuid>,
 ) -> AppResult<()> {
-    type Row = (Uuid, Uuid, Uuid, String, Option<String>, Option<String>);
-    let row: Option<Row> = sqlx::query_as("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.file_stats->>'subject',s.description FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1")
+    type Row = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.description,{} FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1", crate::source::change_title::PARTS))
         .bind(submission)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((org, project, thread, head, title, description)) = row else {
+    let Some((org, project, thread, head, description, subject, from, delivered)) = row else {
         return Ok(());
     };
+    let title = crate::source::change_title::own_title(
+        subject.as_deref(),
+        from.as_deref(),
+        delivered.as_deref(),
+    );
     let change = format!("submission:{submission}");
     record(
         conn,

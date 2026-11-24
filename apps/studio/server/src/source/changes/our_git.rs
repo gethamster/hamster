@@ -25,7 +25,7 @@ pub(super) mod reconcile;
 pub(super) mod status;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(NULLIF(btrim(s.file_stats->>'subject'),''),w.title,r.data->>'title',s.thread_id::text),'threadTitle',COALESCE(w.title,r.data->>'title'),'description',s.description,'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+    let rows: Vec<Value> = sqlx::query_scalar(&format!("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'threadTitle',COALESCE(w.title,r.data->>'title'),{PARTS},'description',s.description,'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50", PARTS = crate::source::change_title::JSON_PARTS))
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(rows.iter().map(project_submission).collect())
 }
@@ -197,7 +197,12 @@ fn project_submission(row: &Value) -> Change {
         provider: "our_git".into(),
         thread_title: row["threadTitle"].as_str().map(str::to_owned),
         description: row["description"].as_str().map(str::to_owned),
-        title: text(row, "title"),
+        title: crate::source::change_title::own_title(
+            row["subject"].as_str(),
+            row["subjectFrom"].as_str(),
+            row["deliveredTitle"].as_str(),
+        )
+        .unwrap_or_else(|| text(row, "title")),
         repository_id: text(row, "repositoryId"),
         repository: text(row, "repository"),
         branch: raised.map_or_else(
@@ -236,7 +241,7 @@ async fn recorded_submission(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(NULLIF(btrim(s.file_stats->>'subject'),''),w.title,r.data->>'title',s.thread_id::text),'threadTitle',COALESCE(w.title,r.data->>'title'),'description',s.description,'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row: Value = sqlx::query_scalar(&format!("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'threadTitle',COALESCE(w.title,r.data->>'title'),{PARTS},'description',s.description,'author',u.name,'sourceBranch',s.source_branch,'conflicts',s.file_stats->'conflicts','url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id AND s.source_branch IS NULL)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3", PARTS = crate::source::change_title::JSON_PARTS))
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(project_submission(&row))
 }
@@ -638,7 +643,7 @@ pub(super) async fn thread(
         .bind(thread).bind(project).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     if detail {
         match kept_thread(state, &binding, thread, &title).await {
-            Some(KeptThread::Review(change)) => return Ok(change),
+            Some(KeptThread::Review(change)) => return Ok(*change),
             Some(KeptThread::Branch(branch)) => {
                 if let Some(change) =
                     light_thread(state, org, project, thread, &binding, &title, branch).await?
@@ -840,13 +845,13 @@ async fn kept_thread(
     let mut change = project_thread_change(binding.clone(), thread, title.to_owned(), branch);
     change.files = Some(files);
     change.diff = Some(diff);
-    Some(KeptThread::Review(change))
+    Some(KeptThread::Review(Box::new(change)))
 }
 
 /// What `kept_thread` read without downloading the branch.
 enum KeptThread {
     /// The review, from the branch heads and the kept patch.
-    Review(Change),
+    Review(Box<Change>),
     /// Only the branch heads: a held thread, or an available one whose patch is not kept.
     Branch(metadata::Branch),
 }
