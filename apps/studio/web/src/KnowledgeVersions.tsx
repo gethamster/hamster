@@ -7,6 +7,7 @@ import { knowledgeHash } from "./knowledge.mjs";
 import { lineDiff } from "./line-diff.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
+import { cn } from "cn";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./components/ui/sheet";
@@ -66,11 +67,13 @@ export function KnowledgeVersions({ view, projectId, open, onOpenChange, initial
           {history.map((item, index) => {
             const status = statusOf(view, item);
             return <li key={item.revision}>
-              <Button variant={index === selected ? "secondary" : "ghost"} className="knowledge-version-row" aria-current={index === selected ? "true" : undefined} onClick={() => setSelected(index)}>
-                <span className="knowledge-version-title">{versionLabel(view, index) ?? new Date(item.at).toLocaleDateString()}{index === 0 && <Badge variant="outline">Current</Badge>}</span>
-                <span className="knowledge-version-meta">{status.label}{status.reason ? ` · ${status.reason}` : ""}</span>
-                <span className="knowledge-version-meta">{item.actor} · <time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time></span>
-              </Button>
+              <button type="button" aria-current={index === selected ? "true" : undefined} onClick={() => setSelected(index)}
+                className={cn("knowledge-version-row relative flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md px-3 py-2.5 text-left transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring",
+                  index === selected && "bg-muted hover:bg-muted before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary")}>
+                <span className={cn("flex items-center gap-2 text-sm font-medium", index === selected ? "text-foreground" : "text-foreground/80")}>{versionLabel(view, index) ?? new Date(item.at).toLocaleDateString()}{index === 0 && <Badge variant="outline">Current</Badge>}</span>
+                <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{status.label}{status.reason ? ` · ${status.reason}` : ""}</span>
+                <span className="text-xs text-muted-foreground">{item.actor} · <time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time></span>
+              </button>
             </li>;
           })}
         </ol>
