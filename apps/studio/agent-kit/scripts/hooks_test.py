@@ -566,10 +566,11 @@ class ProgressTest(Base):
         self.assertIsNone(self.shared(
             f"threads/{THREAD}/participants?key=j1&repository=r&branch=feature"))
         self.assertEqual(self.fields()["joined"], "yes")
-        self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:00:00Z")
+        self.assertNotIn("last-shared", self.fields())  # a join is not progress
         later = NOW + dt.timedelta(minutes=5)
         self.shared(f"media?key=m1&type=image/png&size=1&sha256=ab&target=thread:{THREAD}", later)
         self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:05:00Z")
+        self.shared(f"threads/{THREAD}/participants?key=j2", later)
         text = (self.repo / ".hamster-oss/work.md").read_text()
         self.assertEqual(text.count("joined:"), 1)
         self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
@@ -603,6 +604,13 @@ class ProgressTest(Base):
         self.work(extra="progress: no\n")
         self.commit("b.rs", NOW + dt.timedelta(minutes=30))
         self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=30)))
+
+    def test_a_join_does_not_silence_the_first_commit_nudge(self):
+        self.shared(f"threads/{THREAD}/participants?key=j1")
+        self.commit("a.rs", NOW + dt.timedelta(minutes=2))
+        text = self.bash("git commit -m a", NOW + dt.timedelta(minutes=2))
+        self.assertIn("progress comment", text)
+        self.assertNotIn("join it first", text)
 
     def test_a_commit_before_joining_also_asks_to_join(self):
         self.commit("a.rs")

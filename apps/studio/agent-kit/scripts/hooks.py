@@ -8,8 +8,8 @@ claude|codex` runs after each tool call and keeps the thread current while the s
 works: after a commit or push it asks for a short progress comment on the thread, and after
 a screenshot or recording is saved it asks to share it as media, at most once per commit
 and once every `NUDGE_MINUTES`. It stays quiet once the session shares: it notices the
-session's own posts to the thread and records `joined:` and `last-shared:` in the work
-file. `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
+session's own posts to the thread and records `joined:` (a join) and `last-shared:` (a
+comment, media, a document or a change) in the work file. `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
 once per reason and session, to join larger work's thread, to share progress when nothing
 reached the thread since the last commit, to keep lessons and close-out current, and to
 attach evidence when a UI change was raised without any.
@@ -1002,9 +1002,9 @@ def post_context(client, root, home, now, payload, project_hook=False):
         return None
     if event[0] == "posted":
         if about_thread(event[1], thread) and not refused(event[2]):
-            updates = {"last-shared": stamp(now)}
-            if event[1].lstrip("/").startswith(f"threads/{thread}/participants"):
-                updates["joined"] = "yes"
+            # A join is not progress: it records `joined` and leaves `last-shared` alone.
+            joining = event[1].lstrip("/").startswith(f"threads/{thread}/participants")
+            updates = {"joined": "yes"} if joining else {"last-shared": stamp(now)}
             try:
                 set_fields(work["path"], updates)
             except OSError:
