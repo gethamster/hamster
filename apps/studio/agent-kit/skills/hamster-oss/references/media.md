@@ -67,6 +67,28 @@ A client that cannot run `curl` (a chat-only host) leaves out `type`, `size` and
 `sha256` and puts one image of at most 1 MiB in the body, after the caption on its own
 line, as `data:image/png;base64,<data>`.
 
+## Take the screenshots yourself
+
+The session takes its own screenshots; it does not ask the developer to take them. For
+the app it runs locally, use its normal browser tooling.
+
+**Screens outside the app.** Some features show up elsewhere: a Slack DM or channel, an
+email, another vendor's UI. Capture them through the developer's own browser (for
+example Claude in Chrome), in a new tab.
+
+- Driving the developer's signed-in browser is acting as them. Get their explicit OK
+  first, once, naming the place and the actions, for example "click Accept on the 3 test
+  cards in my DM with <bot>". Record their words in the work file.
+- Your agent's permission checks may block the browser until that OK is given. Quote the
+  OK when asked.
+- Never act beyond the named place and actions. Never post, read or click anywhere else.
+- A text-only connector (for example a Slack MCP) can verify content but gives no image.
+  It is not visual evidence.
+- No browser, or the OK is refused: ask the developer once for the screenshots, and
+  attach what they send.
+- The same rules apply: no secrets, tokens or other people's private messages in a
+  screenshot. Crop to the relevant message.
+
 ## Evidence on the change, at close-out
 
 After raising the change (step 4 of the skill), attach the chosen items to it. This
