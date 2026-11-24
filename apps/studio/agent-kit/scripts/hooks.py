@@ -74,6 +74,13 @@ OLD_WORK_DIR = ".supabuild"
 WORK_FILE = "work.md"
 NAGS_FILE = ".nags.json"
 PROGRESS_FILE = ".progress.json"
+# How a progress comment reads (skill step 3): every reminder repeats it.
+COMMENT_STYLE = (
+    "Keep it to a few sentences, as a teammate would say it: what changed for people, "
+    "what is next, and anything someone needs to decide. No commit hashes, branch names, "
+    "file paths, test counts, ids or tool names; those belong in the result note or the "
+    "change. With images, say in one sentence what to look at."
+)
 # Touched whenever the session puts something on the thread (or is reminded to): the hook
 # command's shell check starts Python for a quiet call only when this is IDLE_MINUTES old.
 IDLE_MARKER = ".shared"
@@ -865,9 +872,8 @@ def progress_context(work):
     return [
         "People follow this work on the thread, so share progress there as you go, not "
         "only at the end: after each commit, post a short comment on the thread (create "
-        f"threads/{found}/comments?key=<key>, with what is done and what is next in plain "
-        f"words){screenshots}. Raise the branch as a change once, when the work is done "
-        "(close-out).",
+        f"threads/{found}/comments?key=<key>){screenshots}. {COMMENT_STYLE} Raise the "
+        "branch as a change once, when the work is done (close-out).",
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
@@ -1112,8 +1118,8 @@ def idle_nudge(root, work, thread, now):
     return (
         f"Progress ({SKILL} skill): nothing from this session has reached the thread for "
         f"about {int(age)} minutes while you keep working. People follow the work there: post "
-        f"a short comment now (create threads/{thread}/comments?key=<key>) with what you are "
-        "doing, what is done and what is next, in plain words. Then carry on."
+        f"a short comment now (create threads/{thread}/comments?key=<key>) on what you are "
+        f"doing and what is next. {COMMENT_STYLE} Then carry on."
     )
 
 
@@ -1130,10 +1136,10 @@ def commit_nudge(root, work, thread, now, state):
             return None, state
     line = (
         f"Progress ({SKILL} skill): you committed on a branch people follow on its thread. "
-        "Post a short progress comment on the thread now, in plain words: what is done "
-        f"and what is next (create threads/{thread}/comments?key=<key>; add media=<mediaId> "
-        "for screenshots already on the thread). Do not raise the change yet: raise it "
-        "once, when the work is done. Then carry on."
+        "Post a short progress comment on the thread now (create threads/"
+        f"{thread}/comments?key=<key>; add media=<mediaId> for screenshots already on the "
+        f"thread). {COMMENT_STYLE} Do not raise the change yet: raise it once, when the "
+        "work is done. Then carry on."
     )
     return line, {**state, "nudgedHead": head, "nudgedAt": stamp(now)}
 
@@ -1265,9 +1271,8 @@ def progress_reasons(root, home, work):
             "no-progress:" + head[:12],
             "Nothing from this session reached the thread since the last commit, and people "
             "follow the work there: post a short progress comment on the thread (create "
-            f"threads/{thread}/comments?key=<key>: what is done, what is next) and share "
-            "any screenshot of a working state as media. Raise the change only when the "
-            "work is done.",
+            f"threads/{thread}/comments?key=<key>) and share any screenshot of a working "
+            f"state as media. {COMMENT_STYLE} Raise the change only when the work is done.",
         ))
     return reasons
 

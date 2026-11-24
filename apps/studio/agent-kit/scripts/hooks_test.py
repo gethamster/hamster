@@ -593,6 +593,8 @@ class ProgressTest(Base):
         self.assertIn("Post a short progress comment on the thread now", text)
         self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
         self.assertIn("Do not raise the change yet", text)
+        self.assertIn("a few sentences, as a teammate would say it", text)
+        self.assertIn("No commit hashes, branch names, file paths, test counts", text)
         self.assertIsNone(self.bash("git push -u foundry feature"))  # same commit
         self.commit("b.rs", NOW + dt.timedelta(minutes=3))
         self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=3)))
