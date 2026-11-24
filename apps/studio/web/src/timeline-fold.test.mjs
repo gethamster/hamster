@@ -39,7 +39,7 @@ test('each change is one line at its latest event, saying how it ended', () => {
     ['Edwin Chow merged', null, '2026-11-23T18:13:19Z', true],
     ['Edwin Chow dropped', null, '2026-11-23T18:37:04Z', true],
     ['Edwin Chow merged', null, '2026-11-23T20:31:52Z', true],
-    ['Edwin Chow', 'Awaiting review · its base branch moved', '2026-11-24T00:05:10Z', true],
+    ['Edwin Chow', 'Awaiting review · it conflicts with its base branch', '2026-11-24T00:05:10Z', true],
     ['Edwin Chow merged', null, '2026-11-24T01:12:56Z', true],
   ]);
   assert.ok(lines.every(line => line.system));

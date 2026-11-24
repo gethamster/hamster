@@ -229,8 +229,12 @@ lists documents in `published`, put each on the thread with
    one-line title of what this branch does (up to 200 characters, URL-encoded), so
    each change on the thread reads as its own work. An instance that refuses `title`
    as unknown is older: raise without it, under a new key. A
-   refusal's `recovery` names the next step (for example, merge the base and push
-   again). Raising the same branch again with a new head updates the same change.
+   refusal's `recovery` names the next step (for example, push the branch first).
+   Raising the same branch again with a new head updates the same change.
+   A base that moved after raising needs nothing: approving the change merges its
+   exact head into the base as it is then. Do not tell the developer to merge the
+   base and raise again unless the change reads `held`: then its `blockers` name the
+   conflicting files, and that merge, with the conflicts resolved, is the next step.
    Record the change's link in the work file's `change:` line and give it to the
    developer; a person with Merge Git approves it.
 3. **Attach evidence to the change:** the final state, plus a before/after pair for a UI

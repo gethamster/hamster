@@ -10783,6 +10783,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D42": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Approving a raised change whose main moved on merges its exact head into main as it is then with a merge commit, from Releases or over MCP; only a change that conflicts with main is held, naming the conflicting files.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-change-merges-past-a-moved-main"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {

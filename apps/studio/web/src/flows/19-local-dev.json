@@ -408,6 +408,65 @@
       "falsifier": "The review fails with 'Our Git revision changed or could not be read', says nothing about merging, or a moment of Our Git trouble leaves it unavailable with no way to try again"
     },
     {
+      "id": "a-change-merges-past-a-moved-main",
+      "label": "Merges past main",
+      "title": "A change whose main moved on still merges when nothing conflicts",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Saved lists",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:4",
+            "branch": "priya/saved-lists",
+            "headSha": "083cd8f4d80b1294293e73cc6d2f2b4486a605ef",
+            "baseSha": "60e6b07a1d2c3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "state": "merged",
+            "mergeSha": "2e553a9a99ce18d1f580cb0f6c402b53fdfc4d2e"
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Cart totals",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:5",
+            "branch": "priya/cart-totals",
+            "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
+            "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+            "blockers": [
+              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, push, and raise it again."
+            ],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": true,
+            "state": "held"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread, and main then moves with commits that touch other files; Lena holds Merge Git",
+      "when": "Lena presses Approve and merge in Releases › Changes, or her bot approves the change at its head",
+      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them, push and raise it again",
+      "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
+    },
+    {
       "id": "close-out-and-release-the-claim",
       "label": "Release claim",
       "title": "On an instance without joins, the agent releases Priya's claim at close-out",
@@ -2172,6 +2231,70 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 48baf589"
+        }
+      },
+      {
+        "step": "a-change-merges-past-a-moved-main",
+        "title": "Approved over MCP and from Releases after main moved, both merged with a merge commit of the current main and the approved head; a conflicting change was held naming its file",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Saved lists",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "baseBranch": "main",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:6bc3b62f-2ae4-89c6-93ec-f17fca4ba43d",
+              "branch": "max/saved-lists-484316",
+              "headSha": "083cd8f4d80b",
+              "baseSha": null,
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "state": "merged",
+              "mergeSha": "2e553a9a99ce"
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Cart totals",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "baseBranch": "main",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:e37a1c9b-e711-81fb-b0cf-5341e0446ec8",
+              "branch": "max/cart-totals-484316",
+              "headSha": "e83bfd853a47",
+              "baseSha": null,
+              "blockers": [
+                "max/cart-totals-484316 conflicts with main in totals-484316.txt. Merge main into max/cart-totals-484316, resolve the conflicts, push, and raise it again."
+              ],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": true,
+              "state": "held"
+            }
+          }
+        ],
+        "given": "A full local cargo dev stack (slot 8). Over the MCP the founder created the Our Git repository merge-demo, and the local Chief opened a record thread with no delivery (startDelivery false). Branches and main commits were pushed with the slot's Source token",
+        "when": "the founder raised max/saved-carts-484316 over MCP, main took an unrelated commit, and the founder approved it over MCP (update changes/<changeId>/approval at its head); then raised max/saved-lists-484316, main took three more commits, and the founder pressed Approve and merge in Releases › Changes; then raised max/cart-totals-484316, which changes a file main changed after the branch left it, and approved it over MCP",
+        "then": "after main moved, read changes/<changeId> gave pending, canApprove true and no blockers, and the listing showed it pending. The MCP approval returned approved and the change read merged within seconds; main's new commit had main as it was then (the unrelated commit) as first parent and the approved head as second, and the branch stayed at its head. In Releases the review showed Awaiting approval with Approve and merge, then Approved and Merged as 2e553a9a99ce, whose parents were main three commits past the raise and the approved head 083cd8f. The conflicting branch raised held, with the blocker \"max/cart-totals-484316 conflicts with main in totals-484316.txt. Merge main into max/cart-totals-484316, resolve the conflicts, push, and raise it again.\" over MCP, in the listing and in Releases; approving it kept it held and the branch untouched. A conflicting change held by the build before this one gained its file in the listing within a minute of restart, with nobody opening it",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "One account raised and approved, and git pushes used the slot's Source token rather than a member's kit credential. Screenshots: light, dark and 390 px of the merged review and the held conflict, and the thread page",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 4cdb7f7a"
         }
       }
     ]
