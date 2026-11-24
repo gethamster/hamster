@@ -771,6 +771,21 @@
       "falsifier": "Priya is not told, the change does not list her, or asking grants approval"
     },
     {
+      "id": "add-a-teammate-to-the-thread",
+      "label": "Add a teammate",
+      "title": "Lena's bot puts Priya on the thread's people list",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Adding a teammate who can already read the thread lists them, tells them and starts them following, and grants nothing; one who cannot read it is refused with how an admin gives access."
+        }
+      ],
+      "given": "Lena manages access to the thread and Priya can read its project",
+      "when": "Lena's bot sends create threads/<threadId>/participants/<memberId>?key=<key>",
+      "then": "Priya is on the people list as a member, follows the thread and hears she was added; her access is unchanged; a member without manage access is refused, and a teammate who cannot read the thread is refused with the access route",
+      "falsifier": "Adding raises someone's access, they are not told, or anyone without manage access can add people"
+    },
+    {
       "id": "take-someone-off-the-thread",
       "label": "Remove person",
       "title": "Lena takes Priya off the thread's people list",
@@ -1304,6 +1319,38 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 2f853440"
+        }
+      },
+      {
+        "step": "add-a-teammate-to-the-thread",
+        "title": "create threads/<threadId>/participants/<memberId> listed the teammate and told them; the teammate's own try was refused",
+        "who": "Lena",
+        "given": "The teammate had been removed from the people list and could still read the thread as a project member",
+        "when": "the harness, as the founder, sends create threads/<threadId>/participants/<teammate>?key=<key>",
+        "then": "the result said added true and that it gave no access; the teammate's receiver got participant_added \"Local founder added Demo teammate as a member\"; the teammate's own add was refused with forbidden; adding the same member again said added false; the database smoke also showed an outsider refused and no new grant",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create threads/<threadId>/participants/<memberId>",
+              "elements": [
+                "added: true",
+                "teammate receiver: participant_added",
+                "teammate's own add: forbidden"
+              ],
+              "actions": [
+                "create threads/<threadId>/participants/<memberId>?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate, each through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system a5bfb5f2"
         }
       }
     ]
