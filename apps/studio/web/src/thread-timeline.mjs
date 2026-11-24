@@ -6,7 +6,7 @@
 // words, so they show as message bubbles (`exchangeMessages`), not as lines.
 import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
-import { changeTitle, changeOrigin } from './change-title.mjs';
+import { changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
@@ -267,7 +267,7 @@ const firstLine = text => String(text ?? '').replace(MEDIA_MARK, '').trim().spli
 function aboutOf(thread, entry) {
   const about = entry.about;
   if (entry.kind === 'comment' && about?.kind === 'change') {
-    return { kind: 'change', text: about.title || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null };
+    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null };
   }
   if (entry.kind === 'comment' && about?.kind === 'document') {
     const href = thread?.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: about.id })}` : null;
@@ -373,11 +373,14 @@ export function timelineEvents(thread) {
  */
 export function mergeJoins(events, messages) {
   const joins = events.filter(event => event.join && event.actor);
-  const after = join => item => Date.parse(item.at) >= Date.parse(join.at);
+  // A change's line stands at its latest move, but it was the person's action when it was raised.
+  const began = item => Date.parse(item.since ?? item.at);
+  const after = join => item => began(item) >= Date.parse(join.at);
   const firsts = joins.map(join => {
-    const line = events.find(event => !event.join && event.actor === join.actor && event.at && after(join)(event));
+    const line = events.filter(event => !event.join && (event.kind === 'change' ? event.raisedBy : event.actor) === join.actor && event.at && after(join)(event))
+      .sort((a, b) => began(a) - began(b))[0];
     const message = messages.find(item => item.author === join.actor && item.at && after(join)(item));
-    const first = [line, message].filter(Boolean).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+    const first = [line, message].filter(Boolean).sort((a, b) => began(a) - began(b))[0];
     return { join, first };
   }).filter(pair => pair.first);
   const noteFor = item => firsts.filter(pair => pair.first === item).map(pair => pair.join.joined);

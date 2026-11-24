@@ -656,7 +656,7 @@ export function Detail({
                     {m.assistant ? (
                       <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
-                      m.exchange ? <ClampedText>{mentionText(m.text)}</ClampedText> : mentionText(m.text)
+                      m.exchange ? <ClampedText><MarkdownView compact frontmatter={false} content={m.text} /></ClampedText> : mentionText(m.text)
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}
