@@ -49,7 +49,7 @@ export function AddPersonAction({ members, orgId, onAdd, initiallyOpen = false }
     try { await onAdd(userId); } finally { setAdding(null); }
   }
   return (
-    <div className="panel-add-action compact-controls">
+    <div className="panel-add-action panel-add-action-compact compact-controls">
       <Popover.Root open={open} onOpenChange={next => {
           if (adding) return;
           setOpen(next);

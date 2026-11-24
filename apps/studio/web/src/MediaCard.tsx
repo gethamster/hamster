@@ -3,7 +3,7 @@ import { Camera, Images, Play } from "lucide-react";
 import { ImageLightbox } from "./components/ImageLightbox";
 import type { MediaCardModel, MediaTileImage } from "./media-card.mjs";
 import { cn } from "cn";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { TimelineRow } from "./components/TimelineRail";
 
 /** "2 images and 1 video". */
 function countLabel(rows: MediaTileImage[][]) {
@@ -31,7 +31,7 @@ function VideoTile({ tile }: { tile: MediaTileImage }) {
 /** A tile's frame: the capture edge to edge in a hairline border. */
 const FRAME = "block w-full overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
-/** One timeline card of a thread's media: images and videos in order, each captioned, a Before / After pair side by
+/** A thread's media as one row on the timeline rail: who shared what, then the images and videos in order, each captioned, a Before / After pair side by
  * side. An image opens full size; a video plays in place. A walkthrough's card says "Walkthrough"; a message's own
  * media (`bare`) show without a heading. */
 export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?: boolean }) {
@@ -56,15 +56,10 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
   const lightbox = <ImageLightbox image={open} onClose={() => setOpen(null)} />;
   if (bare) return <div className="media-card mt-2 grid gap-3" data-media-card={card.key}>{rows}{lightbox}</div>;
   return (
-    <Card size="sm" className="media-card my-4 bg-surface-panel text-xs shadow-none ring-border" data-media-card={card.key}>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-xs font-normal">
-          <Icon aria-hidden="true" className="size-4 shrink-0 text-secondary-foreground" />
-          <span className="min-w-0 wrap-anywhere">{label}</span>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-3">{rows}</CardContent>
+    <TimelineRow icon={<Icon aria-hidden="true" />} className="media-card" data-media-card={card.key}>
+      <span className="wrap-anywhere">{label}</span>
+      <div className="grid gap-3 pt-1">{rows}</div>
       {lightbox}
-    </Card>
+    </TimelineRow>
   );
 }

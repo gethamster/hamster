@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
+import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
@@ -24,17 +25,14 @@ const ENTRY_ICONS: Record<string, typeof Box> = {
 export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
   const entry = "entry" in event ? event.entry : undefined;
   const Icon = event.kind === "change" ? changeIcon(event.state) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
-  // System activity reads as a small muted line; people's words, proposals and outcomes full size.
+  // System activity reads muted; people's words, proposals and outcomes in full ink, at the same size.
   const system = "system" in event && event.system;
   const link = (label: string, artifactId?: string | null, href?: string | null) => artifactId
     ? <Button variant="link" size="inline" nativeButton={false} render={<span />} className={cn("timeline-event-link", LINK)} onClick={() => onOpenArtifact(artifactId)}>{label}</Button>
     : href ? <a className={LINK} href={href}>{label}</a> : <span>{label}</span>;
   return (
-    <div className={cn("timeline-event flex", system ? "my-1 gap-2 text-xs text-muted-foreground" : "my-3 gap-3 text-sm text-secondary-foreground",
-      "quiet" in event && event.quiet && "-mt-1 text-xs")}
+    <TimelineRow icon={<Icon aria-hidden="true" />} system={!!system}
       data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
-      <Icon aria-hidden="true" className={cn("timeline-event-icon shrink-0", system ? "mt-0.5 size-3.5" : "mt-0.5 size-4")} />
-      <div className={cn("grid min-w-0 flex-1", system ? "gap-1" : "gap-2")}>
         <p className="timeline-event-line m-0 wrap-anywhere">
           <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
@@ -54,14 +52,13 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
         {/* Chief's opening line, when it says more than the thread's title. */}
         {event.kind === "origin" && event.opening && <div className={QUOTE}><MarkdownView compact content={event.opening} /></div>}
         {event.kind === "origin" && event.conversationId && <OriginConversation id={event.conversationId} />}
-      </div>
-    </div>
+    </TimelineRow>
   );
 }
 
 /** A link inside a line: the line's own ink, underlined on a hairline until hovered. */
 const LINK = "text-foreground underline decoration-border underline-offset-3 hover:decoration-current focus-visible:decoration-current";
-const DETAIL = "m-0 text-xs wrap-anywhere";
+const DETAIL = "m-0 text-xs text-muted-foreground wrap-anywhere";
 /** A question, its answer, or someone's words: quoted text in primary ink, like the conversation. */
 const QUOTE = "grid gap-2 border-l-2 border-border pl-3 text-foreground";
 const LIST = "m-0 mt-2 grid list-none gap-1 p-0 [&_code]:text-xs";
@@ -70,7 +67,7 @@ const changeIcon = (state: string | null) => state === "merged" ? GitMerge : sta
 
 /** When it happened: a change spans from when it was raised to its latest event ("7:09 → 7:12 AM"). */
 function EventTime({ at, since }: { at: string; since: string | null }) {
-  return <time className="ml-2 text-xs whitespace-nowrap" dateTime={at}>{since ? timeSpan(since, at) : eventTime(at)}</time>;
+  return <time className="ml-1.5 text-xs whitespace-nowrap text-muted-foreground" dateTime={at}>{since ? timeSpan(since, at) : eventTime(at)}</time>;
 }
 
 type ChangeEvent = Extract<TimelineEvent, { kind: "change" }>;
@@ -83,7 +80,7 @@ function ChangeResults({ results, onOpenArtifact }: { results: ChangeEvent["resu
         {result.artifactId
           ? <Button variant="link" size="inline" nativeButton={false} render={<span />} className={LINK} onClick={() => onOpenArtifact(result.artifactId!)}>{result.title}</Button>
           : result.href ? <a className={LINK} href={result.href}>{result.title}</a> : result.title}
-        {" "}<time className="ml-2 text-xs whitespace-nowrap" dateTime={result.at}>{eventTime(result.at)}</time>
+        {" "}<time className="ml-1.5 text-xs whitespace-nowrap text-muted-foreground" dateTime={result.at}>{eventTime(result.at)}</time>
       </li>)}
     </ul>
   </EvidenceDisclosure>;

@@ -14,7 +14,7 @@ through the shadcn token names in `src/index.css` (`:root` and `.dark`), so ligh
    `npx shadcn@4.21.1 add <name>` from this directory. Answer "no" when it offers to overwrite an existing file:
    Button, Badge and Input carry Studio's pill shapes and control heights.
 2. **Compose, then extend.** A Studio component (`MessageBubble`, `ListRow`, `DetailRow`, `WorkGroup`, `StatusPill`,
-   `PersonAvatar`, `EvidenceDisclosure`, `TimelineFold`) is a shadcn component with Studio's props. Add a variant to
+   `PersonAvatar`, `EvidenceDisclosure`, `TimelineFold`, `TimelineRow` on its rail) is a shadcn component with Studio's props. Add a variant to
    the shadcn component (`cva`) rather than restyling it at a call site.
 3. **Tailwind tokens only.** Colours, radii, type and spacing come from the theme: `bg-surface-panel`,
    `text-muted-foreground`, `rounded-panel`, `text-label`, `h-(--height-control)`, the 4px spacing scale. No
@@ -24,7 +24,9 @@ through the shadcn token names in `src/index.css` (`:root` and `.dark`), so ligh
    stylesheets that existed when this rule was set as its allowlist. That list only shrinks: when a screen moves to
    shadcn, delete its CSS and its entry.
 5. **Legacy CSS stays below the utilities.** An unlayered element rule (`textarea { … }`) outranks every Tailwind
-   utility, so a shadcn component looks wrong under it. Element defaults go in `@layer base`.
+   utility, so a shadcn component looks wrong under it. Element defaults go in `@layer base`. The remaining legacy stylesheets are unlayered too, so a class they set
+   (`.panel-add-action`) still beats a utility on the same element: change the markup's classes or move the screen
+   off that file, never fight it with `!important`.
 6. **Class names a test needs stay as hooks.** Browser tests and the MCP index's per-bot skins select on classes
    such as `chat-message`, `chat-composer-bar`, `timeline-event` and `list-row-title`. Keep the class on the
    rebuilt element; it carries no style.

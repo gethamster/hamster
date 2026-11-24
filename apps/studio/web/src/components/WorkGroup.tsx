@@ -6,7 +6,7 @@ import { cn } from "cn";
  * what the thread produced. */
 export function WorkGroup({ label, action, tone, children }: { label: string; action?: ReactNode; tone?: "release"; children: ReactNode }) {
   return <section className="work-group mt-8 min-w-0 first:mt-0" data-tone={tone} aria-label={label}>
-    <header className={cn("flex min-h-(--height-control) items-center justify-between gap-3 [&>.panel-add-action]:m-0", tone !== "release" && "border-b pb-1")}>
+    <header className={cn("flex min-h-(--height-control) items-center justify-between gap-3", tone !== "release" && "border-b pb-1")}>
       <h3 className="m-0 text-label text-muted-foreground uppercase">{label}</h3>
       {action}
     </header>
