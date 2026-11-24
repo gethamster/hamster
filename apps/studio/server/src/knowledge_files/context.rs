@@ -104,7 +104,11 @@ pub(crate) fn lessons(graph: &Graph, selected: &[(Uuid, Value)]) -> Vec<Value> {
             let mut value = entry(graph, *id, per_item);
             value["fileId"] = json!(id);
             value["why"] = json!([why]);
-            if let Some(recorded) = graph.nodes[id].concept.as_ref().and_then(|c| c.recorded.as_deref()) {
+            if let Some(recorded) = graph.nodes[id]
+                .concept
+                .as_ref()
+                .and_then(|c| c.recorded.as_deref())
+            {
                 value["recorded"] = json!(recorded);
             }
             value

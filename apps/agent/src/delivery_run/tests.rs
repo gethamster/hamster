@@ -2973,8 +2973,14 @@ fn the_task_carries_lessons_to_know_with_their_text_and_says_nothing_without_the
         "path":"lessons/exports.md","excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
     let text = task(&with, &[], None, None);
     assert!(text.contains("Lessons to know"), "{text}");
-    assert!(text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"), "{text}");
-    assert!(text.contains("  Page the ledger query.\n  It times out past 10k rows."), "{text}");
+    assert!(
+        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Page the ledger query.\n  It times out past 10k rows."),
+        "{text}"
+    );
     // An older binding has no lessons: the task is as before.
     let without = task(&json!({"threadId":"t","scopeBinding":{}}), &[], None, None);
     assert!(!without.contains("Lessons"), "{without}");

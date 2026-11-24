@@ -22,7 +22,12 @@ fn keys(graph: &Graph, id: Uuid) -> BTreeSet<String> {
     graph.nodes[&id]
         .concept
         .as_ref()
-        .map(|c| c.applies_to.iter().map(|k| selection::normalize(k)).collect())
+        .map(|c| {
+            c.applies_to
+                .iter()
+                .map(|k| selection::normalize(k))
+                .collect()
+        })
         .unwrap_or_default()
 }
 

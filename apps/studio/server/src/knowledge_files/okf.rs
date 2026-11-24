@@ -322,7 +322,9 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         recorded: field("recorded")
             .and_then(|v| match v {
                 Yaml::String(s) => Some(s.trim().to_owned()),
-                other => serde_yaml::to_string(other).ok().map(|s| s.trim().to_owned()),
+                other => serde_yaml::to_string(other)
+                    .ok()
+                    .map(|s| s.trim().to_owned()),
             })
             .filter(|r| !r.is_empty() && r.len() <= 32),
         body,

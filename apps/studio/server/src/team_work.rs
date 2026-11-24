@@ -3550,7 +3550,10 @@ pub(crate) fn lessons_block(lessons: &Value) -> String {
                 lesson["title"].as_str().unwrap_or("Lesson"),
                 lesson["path"].as_str().unwrap_or(""),
                 lesson["fileId"],
-                lesson["excerpt"].as_str().unwrap_or("").replace('\n', "\n  ")
+                lesson["excerpt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .replace('\n', "\n  ")
             )
         })
         .collect();

@@ -496,8 +496,13 @@ fn lessons_to_know(
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
             let score = score?;
-            Some((1, recorded(graph, id), score, id,
-                json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0})))
+            Some((
+                1,
+                recorded(graph, id),
+                score,
+                id,
+                json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0}),
+            ))
         })
         .collect();
     found.sort_by(|a, b| {

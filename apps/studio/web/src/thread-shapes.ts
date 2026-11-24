@@ -262,6 +262,18 @@ export interface TeamWorkStatus {
 
 /** An accepted knowledge file at the project's head: `knowledge_files/graph.rs::summary` plus the
  * `fileId` that `knowledge_files/acceptance.rs::current` adds. */
+/** A thread's guidance: a delivery's binding at its revision, or a selection seeded from the thread at the head. */
+export interface ThreadGuidance {
+  basis: "binding" | "selection";
+  revision: string;
+  decisions: AcceptedKnowledge[];
+  method: AcceptedKnowledge[];
+  /** What earlier work learned that matches the thread; each carries its text in `excerpt`. */
+  lessons: (AcceptedKnowledge & { excerpt?: string; recorded?: string })[];
+  vocabulary: AcceptedKnowledge[];
+  detail?: string;
+}
+
 export interface AcceptedKnowledge {
   id: string;
   fileId: string;
@@ -347,8 +359,10 @@ export interface ThreadDetail extends ThreadFields {
   prototype?: Record<string, unknown> | null;
   acceptanceOperationId?: string | null;
   knowledgeProposals: KnowledgeProposal[];
-  /** Present only when the viewer can read the thread's project. */
+  /** Present only when the viewer can read the thread's project: every record of `guidance`, once each. */
   acceptedKnowledge?: AcceptedKnowledge[];
+  /** What the thread really follows (`knowledge_files/guidance.rs`); the data Follows reads. */
+  guidance?: ThreadGuidance;
   /** The local sessions working on the thread, from joining it; absent where Studio does not record them. */
   localSessions?: LocalSession[];
   /** The images and videos on its timeline, oldest first (`media/composer.rs::thread_media`). */

@@ -1277,7 +1277,11 @@ fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
         (
             feature,
             "features/export.md".into(),
-            concept("Feature", "Invoice export", "  applies_to: [billing-export]\n"),
+            concept(
+                "Feature",
+                "Invoice export",
+                "  applies_to: [billing-export]\n",
+            ),
         ),
         (
             older,
@@ -1312,7 +1316,9 @@ fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
             concept(
                 "lesson",
                 "Exports run on the job queue",
-                &format!("  applies_to: [billing-export]\n  supersedes: {replaced}\n  recorded: 2026-11-01\n"),
+                &format!(
+                    "  applies_to: [billing-export]\n  supersedes: {replaced}\n  recorded: 2026-11-01\n"
+                ),
             ),
         ),
         (
@@ -1360,7 +1366,10 @@ fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
     let lessons: Vec<Uuid> = s.lessons.iter().map(|l| l.0).collect();
     // Keyed lessons first, newest first; then the older kit note the words match.
     assert_eq!(lessons[..3], [newer, replacement, older], "{lessons:?}");
-    assert!(lessons.contains(&legacy), "an older kit lesson note is a lesson");
+    assert!(
+        lessons.contains(&legacy),
+        "an older kit lesson note is a lesson"
+    );
     assert_eq!(s.lessons[0].1["kind"], "appliesTo");
     for out in [replaced, retired, elsewhere] {
         assert!(!lessons.contains(&out), "{out} is not to know");

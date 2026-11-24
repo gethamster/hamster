@@ -55,7 +55,11 @@ pub(crate) fn records(guidance: &Value) -> Vec<Value> {
     ["decisions", "method", "lessons", "vocabulary"]
         .iter()
         .flat_map(|key| guidance[*key].as_array().cloned().unwrap_or_default())
-        .filter(|r| r["fileId"].as_str().is_some_and(|id| seen.insert(id.to_owned())))
+        .filter(|r| {
+            r["fileId"]
+                .as_str()
+                .is_some_and(|id| seen.insert(id.to_owned()))
+        })
         .map(|mut r| {
             // The flat list names records; lesson text stays in `guidance`.
             if let Some(map) = r.as_object_mut() {
@@ -115,10 +119,7 @@ pub(crate) async fn for_thread(
     let title: String = row.get("title");
     let brief: String = row.get("brief");
     let binding: Option<Value> = row.get("scope_binding");
-    let request = cut(
-        &format!("{title}\n{brief}"),
-        REQUEST,
-    );
+    let request = cut(&format!("{title}\n{brief}"), REQUEST);
     let bound_revision = binding
         .as_ref()
         .and_then(|b| b["revision"].as_str())
