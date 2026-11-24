@@ -65,7 +65,9 @@ pub(crate) async fn settings_for(
     let unusable:Vec<_>=other.iter().filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
-    let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Uuid,_>("connection_id"),"modelId":row.get::<String,_>("model_id")})).collect();
+    // A Decisions row with no connection is the platform choice.
+    let platform = decisions::platform_id(&tenant()?);
+    let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Option<Uuid>,_>("connection_id").unwrap_or(platform),"modelId":row.get::<String,_>("model_id")})).collect();
     let reasoning: Vec<Value> = sqlx::query("SELECT scope,role,effort FROM provider_model_reasoning WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?
         .iter().map(|row| json!({"scope":row.get::<String,_>("scope"),"role":row.get::<String,_>("role"),"effort":row.get::<String,_>("effort")})).collect();
@@ -81,7 +83,7 @@ pub(crate) async fn settings_for(
         };
     }
     Ok(
-        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options}),
+        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
     )
 }
 /// The provider and model Discovery uses for `scope` in Settings: its own choice, else
@@ -184,6 +186,9 @@ pub(crate) async fn save_default(
     can_manage_instance: bool,
     input: Save,
 ) -> AppResult<()> {
+    if input.role == decisions::ROLE {
+        return decisions::save(state, user, can_manage_instance, input).await;
+    }
     if !matches!(input.role.as_str(), "system" | "discovery" | "delivery")
         || !matches!(input.scope.as_str(), "personal" | "instance")
     {

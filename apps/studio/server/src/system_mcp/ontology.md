@@ -1004,7 +1004,7 @@ at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these
 ## models
 
 The model each job runs on. As Settings > Models shows, the jobs are `system` (Default, used
-by every job without its own choice), `discovery` and `delivery`. A `personal` choice is the person's own
+by every job without its own choice), `discovery`, `delivery` and `decisions` (which OpenRouter key Jev decisions use, instance only; `decisions` in the result lists its options). A `personal` choice is the person's own
 and comes before the `instance` one. Every member changes their own; only an installation
 administrator changes the instance's (`canManageInstance`). Use the scope the person named;
 ask when unknown. Take `connection` from `connections` whose `state` is `active`, with `selected` and
@@ -1013,9 +1013,9 @@ person gives.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `models` | none | `defaults` (each `role`, `scope`, `connectionId`, `modelId`), `connections`, `unusable` providers and why, `canManageInstance` and `installationDefault`. |
+| read | `models` | none | `defaults` (each `role`, `scope`, `connectionId`, `modelId`), `connections`, `unusable` providers and why, `canManageInstance`, `installationDefault` and `decisions` (the platform choice, the instance connections that can serve a decision model, and the models). |
 | read | `models/connections/<connectionId>/catalog` | none | The model IDs that connection offers; empty when it takes any exact ID. |
-| update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. |
+| update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. The `decisions` job (which key Jev decisions use) takes only `scope=instance`; its `connection` is `decisions.platformConnectionId` from `read models` (Hamster's platform key, billed) or an instance OpenRouter connection (the team's own key, unbilled), and the body is a model from `decisions.models`. |
 | update | `models/defaults/<job>/removal?scope=personal\|instance` | none | Clears that job's choice, so it falls back to Default, then the instance, then the installation default. |
 
 ## webhook
