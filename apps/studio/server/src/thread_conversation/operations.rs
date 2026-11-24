@@ -642,17 +642,17 @@ async fn readable_change(
     grant: &Grant,
     change: &str,
 ) -> AppResult<(Value, Option<Uuid>, Option<Uuid>)> {
-    let mut read = crate::source::change_as_member(state, grant, change).await?;
+    let read = crate::source::change_as_member(state, grant, change).await?;
     let thread = read["threadId"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
-    // A raised change is named by its own subject, as the thread's timeline names it.
-    let submission: Option<(Uuid, Option<String>)> = match change
+    // The read already names a raised change by its own title (`source::change_title`).
+    let raiser: Option<Uuid> = match change
         .strip_prefix("submission:")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(id) => sqlx::query_as(
-            "SELECT requested_by,file_stats->>'subject' FROM source_submissions WHERE id=$1 AND project_id=$2",
+        Some(id) => sqlx::query_scalar(
+            "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
         )
         .bind(id)
         .bind(grant.project_id)
@@ -660,10 +660,6 @@ async fn readable_change(
         .await?,
         None => None,
     };
-    let raiser = submission.as_ref().map(|(by, _)| *by);
-    if let Some(subject) = submission.and_then(|(_, subject)| subject) {
-        read["title"] = json!(subject);
-    }
     Ok((read, thread, raiser))
 }
 

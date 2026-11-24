@@ -1379,9 +1379,7 @@ pub(in crate::system_mcp) async fn grant_test_role(
 
 /// A project whose owner may decide (Admin of the org) on ChatGPT, and an invited
 /// Editor who may not, each with an agent connection.
-pub(in crate::system_mcp) async fn decider_and_editor(
-    state: &AppState,
-) -> anyhow::Result<(Grant, Grant)> {
+pub(crate) async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> {
     let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
     let mut tx = state.pool.begin().await?;
     for (user, name) in [(owner, "Decider"), (editor, "Editor")] {
@@ -1426,7 +1424,7 @@ pub(in crate::system_mcp) async fn decider_and_editor(
 
 /// A member of the decider's organization invited to its project as Reviewer (read and
 /// approve), with an agent connection.
-async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Result<Grant> {
+pub(crate) async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Result<Grant> {
     let user = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reviewer')")
@@ -1478,7 +1476,7 @@ async fn hide(state: &AppState, owner: &Grant, document: Uuid) -> anyhow::Result
 }
 
 /// One knowledge call as the grant's agent makes it.
-async fn knowledge(
+pub(crate) async fn knowledge(
     state: &AppState,
     grant: &Grant,
     operation: &str,
@@ -1488,7 +1486,12 @@ async fn knowledge(
 }
 
 /// An agent's new proposal (`create knowledge/decisions/<slug>.md`): its document ID.
-async fn propose(state: &AppState, grant: &Grant, slug: &str, title: &str) -> anyhow::Result<Uuid> {
+pub(crate) async fn propose(
+    state: &AppState,
+    grant: &Grant,
+    slug: &str,
+    title: &str,
+) -> anyhow::Result<Uuid> {
     let content = format!(
         "---\ntype: Decision\ntitle: {title:?}\nsupabuild:\n  status: proposed\n---\n{title}.\n"
     );

@@ -325,20 +325,44 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts `text` to `user` in their direct conversation with the app, with a button
-    /// for each of `options` when given. Returns the conversation and the message's id there.
+    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
+    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         text: &str,
+        section: &str,
         prompt: Uuid,
         options: &[Value],
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(text, prompt, options);
+                let blocks = slack::prompt_blocks(section, prompt, options);
                 slack::api::post_blocks(&install.token, user, None, text, blocks).await
+            }
+        }
+    }
+
+    /// Prompt: replaces the prompt's message at `ts` with its question and its outcome
+    /// (`detail.outcome`), with no buttons left.
+    async fn show_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        question: &str,
+        detail: &Value,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::outcome_blocks(question, detail);
+                // A message that can no longer be edited keeps its old look; the answer is
+                // already recorded, so nothing is posted in its place.
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
             }
         }
     }

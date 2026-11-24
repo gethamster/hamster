@@ -54,7 +54,7 @@ test('a change is named by its own words and says its state, repository and wher
   const sourceChanges = [
     { id: 'submission:1', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'pending', branch: `threads/${threadId}`, requestedBy: 'Delivery' },
     { id: 'submission:2', repository: 'gethamster/shop', state: 'held', branch: 'feature/retry-failed-payments', requestedBy: 'Grace Hopper' },
-    { id: 'submission:3', repository: 'gethamster/shop', state: 'merged', sourceBranch: 'fix/x', subject: 'feat(checkout): retry a failed payment once', raisedBy: 'Ada' },
+    { id: 'submission:3', repository: 'gethamster/shop', state: 'merged', sourceBranch: 'fix/x', subject: 'Retry a failed payment once', raisedBy: 'Ada' },
   ];
   // Listed apart from the artifacts: what waits for a merge first, then what is settled.
   const reordered = threadChanges({ ...base, teamWork: { ...base.teamWork, sourceChanges: [sourceChanges[2], sourceChanges[0]] } });

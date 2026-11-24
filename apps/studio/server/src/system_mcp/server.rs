@@ -1442,6 +1442,7 @@ impl SystemMcp {
                 text("branch").ok_or(AppError::NotFound)?,
                 text("headSha").ok_or(AppError::NotFound)?,
                 text("title"),
+                text("body"),
                 operation,
             )
             .await?;
