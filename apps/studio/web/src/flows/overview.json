@@ -254,6 +254,17 @@
           }
         },
         {
+          "id": "D51",
+          "label": "A long quiet stretch gets one reminder",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "20-agent-kit.json",
+            "step": "a-long-quiet-stretch-gets-one-reminder"
+          }
+        },
+        {
           "id": "D47",
           "label": "Your coding agent proposes a design choice",
           "actor": "bot",
