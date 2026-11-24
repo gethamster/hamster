@@ -157,6 +157,7 @@ async fn reconcile_submission(
                     None,
                 )
                 .await?;
+            studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
         }
         // The tree that landed: the approved head's own, or its merge with a base that moved.
         let landed = checkout

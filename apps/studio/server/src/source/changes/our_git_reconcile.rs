@@ -629,6 +629,7 @@ async fn bring_up_to_date_in(
             None,
         )
         .await?;
+    studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
     let frozen = match &latest {
         Some(latest) if latest.follows(checkout, &head).await => {
             latest.freeze(&mut tx, &head, &base, commit, tree).await?;

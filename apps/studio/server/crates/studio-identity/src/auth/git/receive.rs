@@ -111,7 +111,7 @@ pub(super) async fn receive_request(
 
 /// Give `repository`'s refs a new version. A failure is logged only: a list then shows the
 /// push after its short safety-net age.
-pub(super) async fn bump_refs(pool: &sqlx::PgPool, repository: &str) {
+pub async fn bump_refs(pool: &sqlx::PgPool, repository: &str) {
     if let Err(error) = sqlx::query(
         "INSERT INTO source_repository_refs(full_name,version) VALUES($1,nextval('source_repository_refs_version')) \
          ON CONFLICT (full_name) DO UPDATE SET version=nextval('source_repository_refs_version')",

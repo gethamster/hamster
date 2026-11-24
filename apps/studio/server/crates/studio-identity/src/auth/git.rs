@@ -4,6 +4,7 @@
 mod member;
 mod public;
 mod receive;
+pub use receive::bump_refs;
 use super::{identity::ZitadelClient, tenant_roles};
 use crate::{AppState, agent_access::GitMember, error::AppError};
 use axum::{
