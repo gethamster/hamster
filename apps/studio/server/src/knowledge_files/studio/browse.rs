@@ -231,11 +231,13 @@ mod tests {
             },
         );
         assert_eq!(terms["total"], 60);
-        assert!(terms["documents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|d| d["type"] == "term"));
+        assert!(
+            terms["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["type"] == "term")
+        );
     }
 
     #[test]
