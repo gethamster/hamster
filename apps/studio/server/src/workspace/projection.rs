@@ -302,8 +302,19 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
         && state.authz.check(actor, org, project, "read").await.is_ok()
     {
-        result["acceptedKnowledge"] =
-            crate::knowledge_files::acceptance::current(state, actor, org, project, None).await?;
+        // Follows: what the thread really follows (`knowledge_files::guidance`). The flat
+        // list keeps the current panel working; `guidance` is the data the panel reads.
+        match crate::knowledge_files::guidance::for_thread(state, actor, org, project, id).await {
+            Ok(Some(guidance)) => {
+                result["acceptedKnowledge"] =
+                    json!(crate::knowledge_files::guidance::records(&guidance));
+                result["guidance"] = guidance;
+            }
+            Ok(None) => result["acceptedKnowledge"] = json!([]),
+            Err(error) => {
+                tracing::warn!(thread = %id, error = %error, "the thread's guidance could not be read; Follows is left out");
+            }
+        }
         if let Some(incident) =
             crate::signal_discovery::incident_for_thread(state, org, project, id).await?
         {

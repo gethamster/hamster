@@ -6837,10 +6837,28 @@ CREATE INDEX source_change_patches_format_idx ON public.source_change_patches US
 CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
 
 --
+-- Name: source_submissions_head_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_head_idx ON public.source_submissions USING btree (repository_id, head_sha);
+
+--
 -- Name: source_submissions_open_branch_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX source_submissions_open_branch_idx ON public.source_submissions USING btree (thread_id, repository_id, source_branch) WHERE ((source_branch IS NOT NULL) AND (state = ANY (ARRAY['pending'::text, 'held'::text])));
+
+--
+-- Name: source_submissions_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_project_idx ON public.source_submissions USING btree (project_id, updated_at);
+
+--
+-- Name: source_submissions_thread_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_thread_idx ON public.source_submissions USING btree (thread_id, repository_id, created_at);
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -

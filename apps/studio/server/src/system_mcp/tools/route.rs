@@ -560,6 +560,11 @@ pub(super) static ROUTES: [Route; 124] = [
         )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
+    // What the thread follows: its binding, or a selection seeded from it, with lessons' text.
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
+        "threads.guidance",
+    ),
     Route {
         project: Some(("questions", Empty::List)),
         ..base(

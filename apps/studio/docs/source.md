@@ -627,9 +627,21 @@ the base moved on, Studio reads the base's history from Our Git's API. If the
 base still contains the old base commit and gained none of the head's own
 commits, the merge base is unchanged: Studio fetches only the base, the head
 and the merge base, without file contents, and merges them again with
-`merge-tree --merge-base`. Otherwise, for example after the base was forced
-back, it reads the branch in full, once. A held Thread change still reads in
-full, since that read brings the Thread up to date.
+`merge-tree --merge-base`. Without a kept check, or when it no longer holds, the
+candidate is the commit nearest the head that the base's history holds, shown the
+same way. Only when the history Studio may read can't show one merge base (for
+example after criss-cross merges, which leave two) does it read the branch in
+full, once. The Source worker's pass settles raised changes the same way.
+
+A held Thread change is read, and brought up to date, the same way: Studio shows the
+merge base of the Thread head and the base from Our Git's history, fetches those
+three commits without their history or file contents, merges them with
+`merge-tree --merge-base`, and pushes the merge commit from there. The reader's
+read and the Source worker's pass both do so, and both keep the merge commit's
+review, so its first open downloads nothing. An available Thread whose review is
+not kept yet is read from its base and head alone. A Thread whose held submission
+names an earlier head is read in full, since whether the Thread moved on from that
+head is a question of history.
 
 A missing row is read from Git again, so rows can be deleted at any time.
 Studio deletes, every hour and in batches of 500, patches of an older format,
@@ -755,17 +767,30 @@ the next step (ask the Thread to merge the base branch and resolve them, or
 reject the change). Studio retries a conflicting Thread once its head or the base
 moves.
 
+Studio holds no database connection while it fetches or pushes Git. It reads the
+submission, then lets the connection go, pushes the merge commit, and then decides
+from the submission as it is now. The Git host refuses to move a branch back, so a
+decision made at the old head while the push ran keeps the merge commit: an approval
+still lands the approved head (the merge worker takes a Thread branch whose one new
+commit is Studio's merge of the base onto that head), and a rejection deletes the
+branch with a lease on the merge commit, as it would have deleted it at the old
+head. A push that loses its lease to another writer is not an error: nothing was
+pushed, and the next read or pass sees the new head.
+
 Studio's persistent Source worker records a deterministic merge identity before
 pushing: a merge commit of the base as it is then and the approved head, whose
 tree is the head's own or, when the base moved since the change was frozen, their
 clean `git merge-tree` merge. A conflict, or a branch that moved past the approved
-head, leaves the change held. The push checks that base atomically; a base that
+head by anything but Studio's own merge of the base onto it, leaves the change held. The push checks that base atomically; a base that
 moved again before the push gets a new identity. A restart or uncertain push
 retries the same identity; an
 already applied merge is recorded without pushing again, including when the base
 has moved past it since. Finalized commit and
 tree evidence goes into the Source merged-revision ledger even when managed
-Releases is disabled. For Studio-managed Our Git releases, the private
+Releases is disabled. The merge worker claims an approved change, fetches and pushes
+with no database connection held, and records the result only while the change is
+still approved at the head and merge identity it read; a worker that loses that race
+records nothing. For Studio-managed Our Git releases, the private
 `POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must
 confirm that exact ledger identity before a build can be queued.
 

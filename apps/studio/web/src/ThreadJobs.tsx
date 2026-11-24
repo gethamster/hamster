@@ -282,7 +282,7 @@ export function ThreadArtifacts({
   const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).map(record => ({
     id: `guidance:${record.fileId}`,
     title: displayTitle(record),
-    producer: "Accepted guidance",
+    producer: record.type?.toLowerCase() === "lesson" && record.standing !== "accepted" ? "Lesson to know" : "Accepted guidance",
     record,
   })) : [];
   const selected = !browsing && documents.find(document => document.id === selectedRecordId);

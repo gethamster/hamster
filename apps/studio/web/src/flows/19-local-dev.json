@@ -160,11 +160,11 @@
             "items": [
               {
                 "id": "lesson",
-                "type": "note",
+                "type": "lesson",
                 "title": "Cargo started from the xcrun python3 shim fails to link",
                 "standing": "reference",
                 "revision": "fixture-current",
-                "path": "notes/lessons/cargo-from-xcrun-python.md",
+                "path": "lessons/cargo-from-xcrun-python.md",
                 "snippet": "Run the script with Homebrew Python first on PATH."
               },
               {
@@ -180,8 +180,8 @@
         }
       ],
       "given": "Priya's agent hits a lesson worth keeping and a real design choice while it works",
-      "when": "the agent saves the lesson as a note and raises the choice as a decision proposal that links its guidance and the record it replaces by path",
-      "then": "both are published; the proposal's links and supersedes resolve, and accepting it makes the replaced record historical",
+      "when": "the agent saves the lesson (type lesson, no status) and raises the choice as a decision proposal that links its guidance and the record it replaces by path",
+      "then": "both are published; the lesson applies at once with no decision waiting; the proposal's links and supersedes resolve, and accepting it makes the replaced record historical",
       "falsifier": "A link or supersedes written as a path from the knowledge root shows as unresolved, or the replaced record stays accepted after acceptance"
     },
     {
@@ -1186,6 +1186,240 @@
       "when": "it publishes a lesson, a decision proposal and a result note with the thread, Lena accepts the proposal and Priya's change merges",
       "then": "the thread lists each in Artifacts with its kind and standing (Lesson · Reference, Decision · Accepted, Result · Reference), its timeline says who published, proposed and accepted each, and the thread reads Merged · Done",
       "falsifier": "A note the session published is missing from the thread, a proposal decided elsewhere still reads Review needed, or a thread whose change merged still asks for input"
+    },
+    {
+      "id": "a-lesson-applies-without-an-accept",
+      "label": "Lessons apply",
+      "title": "A lesson applies as soon as it is published, and a near-copy is refused",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "standing": "reference",
+                "revision": "fixture-current",
+                "path": "lessons/notes-csv-quoting.md",
+                "snippet": "Quote every CSV field and double any quote inside it (RFC 4180)."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's local session joined thread A (a record thread Chief opened for a spreadsheet import) and the export broke on a comma in a note title",
+      "when": "her agent publishes the lesson on thread A as type lesson with applies_to csv export and no status, then tries to publish a near-copy of it for the same work",
+      "then": "the lesson reads reference standing with no decision waiting; the near-copy is refused, naming the existing lesson and saying to revise it or publish with supersedes",
+      "falsifier": "The lesson waits for an accept, never reaches later work until someone accepts it, or a second lesson saying the same for the same work is published"
+    },
+    {
+      "id": "the-next-thread-knows-the-lesson",
+      "label": "Next thread knows",
+      "title": "The next matching delivery gets the lesson with its text, and Follows shows it",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Notes app: CSV export of all notes behind an Export button",
+            "revision": 1,
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T22:22:30Z"
+              }
+            ],
+            "records": {
+              "artifacts": [],
+              "prototypes": [],
+              "approvals": [],
+              "releases": [
+                {
+                  "id": "r1",
+                  "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                  "title": "Version 1",
+                  "revision": 1,
+                  "prototypeId": "pr1",
+                  "artifactIds": [],
+                  "artifactVersions": null,
+                  "at": "2026-11-23T22:30:00Z"
+                }
+              ]
+            },
+            "knowledgeProposals": [],
+            "acceptedKnowledge": [
+              {
+                "id": "73cd4ef1",
+                "fileId": "73cd4ef1",
+                "path": "lessons/notes-csv-quoting.md",
+                "revision": "581d4d02",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "status": null,
+                "standing": "reference",
+                "appliesTo": [
+                  "csv export"
+                ]
+              }
+            ],
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b1",
+                "attachmentId": "b1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:40Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b2",
+                "attachmentId": "b2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:41Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b3",
+                "attachmentId": "b3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:42Z"
+              }
+            ],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/carts",
+                  "state": "held",
+                  "sourceBranch": "priya/cart-count",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): count items in a saved cart"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/carts",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): show a saved-cart badge"
+                },
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "approvedBy": "Lena",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            },
+            "guidance": {
+              "basis": "binding",
+              "revision": "581d4d02",
+              "decisions": [],
+              "method": [],
+              "lessons": [
+                {
+                  "id": "73cd4ef1",
+                  "fileId": "73cd4ef1",
+                  "path": "lessons/notes-csv-quoting.md",
+                  "revision": "581d4d02",
+                  "type": "lesson",
+                  "title": "Notes export breaks on commas in titles — quote every CSV field",
+                  "status": null,
+                  "standing": "reference",
+                  "appliesTo": [
+                    "csv export"
+                  ],
+                  "excerpt": "Quote every CSV field and double any quote inside it (RFC 4180). Add a test with a comma and a quote in a title.",
+                  "recorded": "2026-11-25"
+                }
+              ],
+              "vocabulary": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's lesson from thread A is published and nobody accepted it; Lena asks Chief for a CSV export of all notes, which starts delivery thread B",
+      "when": "thread B is bound and its delivery sandbox runs the coding session",
+      "then": "B's binding lists the lesson under lessons; the delivery prompt and the coding session's task carry it under Lessons to know with its text; the coding session quotes every field and tests a title with a comma and a quote; Follows on B lists exactly that lesson, and read threads/B/guidance returns it with its text (basis binding)",
+      "falsifier": "The lesson is missing from B's prompt, task, Follows or guidance read, binds B like a decision, or Follows lists every accepted record in the project instead of what B follows"
+    },
+    {
+      "id": "a-local-session-starts-from-the-threads-guidance",
+      "label": "Starts from guidance",
+      "title": "A local session on the thread starts from the same guidance as its delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "standing": "reference",
+                "revision": "581d4d02",
+                "path": "lessons/notes-csv-quoting.md",
+                "snippet": "From read threads/<thread B>/guidance: a lesson to know, with its text."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Thread B delivered the export; Priya picks it up in a local session with the agent kit",
+      "when": "her session starts on a work file naming thread B, joins it and follows the skill",
+      "then": "the session-start context tells it to read threads/B/guidance before any code; that read and knowledge/context for the request return the same lesson with its text that B's delivery got",
+      "falsifier": "The local session works without the thread's guidance, or gets different lessons than the delivery sandbox on the same thread"
     },
     {
       "id": "session-hooks-prompt-and-stay-quiet-in-delivery",

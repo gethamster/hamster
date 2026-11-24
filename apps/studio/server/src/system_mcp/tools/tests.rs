@@ -319,6 +319,7 @@ fn effect(operation: &str) -> Effect {
         | "collaboration.feature"
         | "threads.list"
         | "team.get"
+        | "threads.guidance"
         | "chief.get"
         | "chief.waiting"
         | "knowledge.list"
@@ -1367,6 +1368,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             format!("threads/{T}"),
             None,
             "team.get",
+            json!({"threadId":T}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{T}/guidance"),
+            None,
+            "threads.guidance",
             json!({"threadId":T}),
         ),
         (

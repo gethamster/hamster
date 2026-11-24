@@ -497,6 +497,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid()}), &["threadId"]),
         ),
         (
+            "threads.guidance",
+            object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
             "threads.conversation",
             object(
                 json!({"threadId":uuid(),"limit":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::PAGE},"before":{"type":"string","format":"date-time","maxLength":64}}),
@@ -1371,7 +1375,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 16] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 17] = [
     "title",
     // Members' names and words on the thread's conversation.
     "conversation",
@@ -1392,6 +1396,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 16] = [
     "sourceChanges",
     // Members' names and what their local sessions said they work on.
     "involved",
+    // What it follows: knowledge titles and paths, written by their authors.
+    "guidance",
     // Its knowledge documents' titles and paths are their authors'.
     "knowledge",
 ];
@@ -1913,6 +1919,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         // Members' names and words on a thread's conversation.
         "threads.conversation" => &["conversation"],
+        // Titles, lesson text and reasons are written by people and agents.
+        "threads.guidance" => &["guidance"],
         "threads.entry" | "threads.comment" => {
             &["by", "to", "about", "body", "data", "summary", "media"]
         }
