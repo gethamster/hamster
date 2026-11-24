@@ -77,6 +77,21 @@ fn a_merge_base_holds_while_the_base_gains_none_of_the_heads_own_commits() {
         Err(BTreeSet::from([sha('x')])),
         "an unread base asks for its history"
     );
+    // With no merge base read before, the commit nearest the head that main holds is the
+    // candidate, and the same proof from it to itself shows it is their one merge base.
+    let found = |base: char| {
+        let candidate = graph.nearest_shared(&sha('9'), &sha(base))?;
+        let shown = graph.keeps_merge_base(&candidate, &sha(base), &sha('9'), &candidate);
+        Some((candidate, shown))
+    };
+    assert_eq!(found('f'), Some((sha('b'), Ok(true))));
+    assert_eq!(found('e'), Some((sha('8'), Ok(true))), "main merged 8");
+    assert_eq!(graph.nearest_shared(&sha('9'), &sha('x')), None);
+    // A shared commit below the real merge base is not shown to be it.
+    assert_eq!(
+        graph.keeps_merge_base(&sha('a'), &sha('f'), &sha('9'), &sha('a')),
+        Ok(false)
+    );
 }
 
 #[test]

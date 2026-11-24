@@ -10,7 +10,12 @@ use super::metadata;
 use crate::{
     AppState,
     error::{AppError, AppResult},
-    source::{RepositoryBinding, git::Checkout, landing::Landing, submissions},
+    source::{
+        RepositoryBinding,
+        git::Checkout,
+        landing::{self, Landing},
+        submissions,
+    },
     team_work::base_conflict::{self, Asked},
 };
 use chrono::DateTime;
@@ -54,33 +59,35 @@ fn unreadable() -> AppError {
 /// Merge `base` into the thread at `head` without a working tree. The commit's parents are
 /// the thread head then the base, its date is the later of theirs, and its author is
 /// Studio's Source principal, so the same inputs always give the same commit.
+///
+/// `merge_base` is their one merge base when commit metadata showed it (`held_checkout`):
+/// the checkout then holds only the three commits, without history, where Git's own
+/// ancestry answers would be wrong, so they are read from it instead.
 pub(in crate::source::changes) async fn merge(
     checkout: &Checkout,
     base_branch: &str,
     thread: Uuid,
-    base: &str,
-    head: &str,
+    (base, head): (&str, &str),
+    merge_base: Option<&str>,
 ) -> AppResult<Merge> {
-    if is_ancestor(checkout, base, head).await? {
+    let (current, merged) = match merge_base {
+        Some(merge_base) => (merge_base == base, merge_base == head),
+        None => (
+            is_ancestor(checkout, base, head).await?,
+            is_ancestor(checkout, head, base).await?,
+        ),
+    };
+    if current {
         return Ok(Merge::Current);
     }
-    if is_ancestor(checkout, head, base).await? {
+    if merged {
         return Ok(Merge::Merged);
     }
-    let (code, output) = checkout
-        .exit(
-            &[
-                "merge-tree",
-                "--write-tree",
-                "--name-only",
-                "--no-messages",
-                head,
-                base,
-            ],
-            None,
-            None,
-        )
-        .await?;
+    let known = merge_base.map(|merge_base| format!("--merge-base={merge_base}"));
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+    args.extend(known.as_deref());
+    args.extend([head, base]);
+    let (code, output) = checkout.exit(&args, None, None).await?;
     let mut lines = output.lines();
     let tree = lines.next().unwrap_or_default().to_owned();
     match code {
@@ -270,7 +277,7 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
             if !due || settled(id, thread, &branch.base, &branch.head, accepted) {
                 continue;
             }
-            match bring_up_to_date(state, org, project, thread, &binding).await {
+            match bring_up_to_date(state, org, project, thread, &binding, &branch).await {
                 // A clean merge moved the head, and a conflict recorded what it found.
                 Ok(Brought {
                     merge: Merge::Clean { .. } | Merge::Conflict(_),
@@ -333,11 +340,10 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
         else {
             continue;
         };
-        let Some(remote) = binding.remote.as_deref() else {
-            continue;
-        };
-        // One repository that can't be read leaves the other changes to be settled.
-        let Ok(tips) = Checkout::heads(remote, &[&binding.base_branch, &branch]).await else {
+        // One repository that can't be read leaves the other changes to be settled. The
+        // heads come with their recent history, which shows the merge base below.
+        let branches = [binding.base_branch.as_str(), branch.as_str()];
+        let Ok(tips) = metadata::heads_with_history(&binding, &branches).await else {
             continue;
         };
         let (Some(base), Some(tip)) = (tips.get(&binding.base_branch), tips.get(&branch)) else {
@@ -354,18 +360,13 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
         {
             continue;
         }
-        let Ok(Some(checkout)) =
-            Checkout::fetch_if_exists(remote, &binding.base_branch, &branch).await
-        else {
-            continue;
-        };
-        let Ok(base) = checkout
-            .run(&["rev-parse", "refs/heads/base"], None, None)
+        let landed = match super::landing_without_download(state, &binding, repository, base, &head)
             .await
-        else {
-            continue;
+        {
+            Some(landed) => Ok(landed),
+            None => land_from_checkout(state, &binding, repository, &branch, &head).await,
         };
-        let landing = match crate::source::landing::landing(&checkout, &base, &head).await {
+        let landing = match landed {
             Ok(landing) => landing,
             Err(error) => {
                 tracing::warn!(%id, %error, "A raised change could not be settled against its base");
@@ -392,6 +393,36 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
+/// What merging a raised change's `head` into its base gives, read from a checkout of the
+/// whole branch: the fallback when commit metadata can't show their merge base. The result
+/// is kept, so the next base move fetches only the three commits.
+async fn land_from_checkout(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    repository: Uuid,
+    branch: &str,
+    head: &str,
+) -> AppResult<Landing> {
+    let remote = binding.remote.as_deref().ok_or(AppError::Forbidden)?;
+    let checkout = Checkout::fetch_if_exists(remote, &binding.base_branch, branch)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let base = checkout
+        .run(&["rev-parse", "refs/heads/base"], None, None)
+        .await?;
+    let landing = landing::landing(&checkout, &base, head).await?;
+    let merge_base = landing::merge_base(&checkout, &base, head).await;
+    super::patch::keep_landing(
+        state,
+        repository,
+        (&base, head),
+        merge_base.as_deref(),
+        &landing,
+    )
+    .await;
+    Ok(landing)
+}
+
 /// What a reader's request to bring a held thread up to date came to.
 pub(in crate::source::changes) enum Update {
     /// The thread's turn is still running, so its branch stays its own until it settles.
@@ -411,17 +442,18 @@ pub(in crate::source::changes) async fn bring_up_to_date_now(
     project: Uuid,
     thread: Uuid,
     binding: &RepositoryBinding,
-    checkout: Checkout,
+    (checkout, merge_base): (Checkout, Option<String>),
 ) -> (Option<Checkout>, AppResult<Update>) {
     let (state, binding) = (state.clone(), binding.clone());
     let task = tokio::spawn(async move {
         let outcome = async {
+            let merge_base = merge_base.as_deref();
             let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting'))")
                 .bind(thread).fetch_one(&state.pool).await?;
             if working {
-                return resolving(&state, project, thread, &binding, &checkout).await;
+                return resolving(&state, project, thread, &binding, &checkout, merge_base).await;
             }
-            bring_up_to_date_in(&state, org, project, thread, &binding, &checkout)
+            bring_up_to_date_in(&state, org, project, thread, &binding, &checkout, merge_base)
                 .await
                 .map(Update::Tried)
         }
@@ -443,6 +475,7 @@ async fn resolving(
     thread: Uuid,
     binding: &RepositoryBinding,
     checkout: &Checkout,
+    merge_base: Option<&str>,
 ) -> AppResult<Update> {
     let repository: Uuid = binding
         .repository_id
@@ -454,7 +487,14 @@ async fn resolving(
     let head = checkout
         .run(&["rev-parse", "refs/heads/submission"], None, None)
         .await?;
-    let merge = merge(checkout, &binding.base_branch, thread, &base, &head).await?;
+    let merge = merge(
+        checkout,
+        &binding.base_branch,
+        thread,
+        (&base, &head),
+        merge_base,
+    )
+    .await?;
     if !matches!(merge, Merge::Conflict(_)) {
         return Ok(Update::Working);
     }
@@ -490,7 +530,20 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     project: Uuid,
     thread: Uuid,
     binding: &RepositoryBinding,
+    branch: &metadata::Branch,
 ) -> AppResult<Brought> {
+    if let Some((checkout, merge_base)) = held_checkout(state, binding, thread, branch).await {
+        return bring_up_to_date_in(
+            state,
+            org,
+            project,
+            thread,
+            binding,
+            &checkout,
+            Some(&merge_base),
+        )
+        .await;
+    }
     let Some(checkout) = Checkout::fetch_if_exists(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
@@ -500,7 +553,68 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     else {
         return Err(AppError::NotFound);
     };
-    bring_up_to_date_in(state, org, project, thread, binding, &checkout).await
+    bring_up_to_date_in(state, org, project, thread, binding, &checkout, None).await
+}
+
+/// The thread's base and head with their one merge base, fetched without history or file
+/// contents (`Checkout::fetch_commits`) when commit metadata shows that merge base: all that
+/// bringing the thread up to date needs, as `refs/heads/base` and `refs/heads/submission`.
+/// `None` sends the caller to a checkout of the whole branch: when the merge base can't be
+/// shown, or when the thread's held submission names an earlier head, since whether the
+/// thread moved on from it is a question of history.
+pub(in crate::source::changes) async fn held_checkout(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    thread: Uuid,
+    branch: &metadata::Branch,
+) -> Option<(Checkout, String)> {
+    let repository: Uuid = binding.repository_id.parse().ok()?;
+    let latest: Option<(String, String)> = sqlx::query_as("SELECT state,head_sha FROM source_submissions WHERE thread_id=$1 AND repository_id=$2 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind(thread).bind(repository).fetch_optional(&state.pool).await.ok()?;
+    if latest.is_some_and(|(state, head)| state == "held" && head != branch.head) {
+        return None;
+    }
+    let kept = super::patch::landing(state, repository, &branch.head)
+        .await
+        .ok()
+        .flatten();
+    let hint = kept
+        .as_ref()
+        .and_then(|kept| Some((kept.base.as_str(), kept.merge_base.as_deref()?)));
+    let merge_base = metadata::merge_base(binding, &branch.base, &branch.head, hint)
+        .await
+        .inspect_err(|error| tracing::debug!(%thread, %error, "A thread's merge base could not be shown"))
+        .ok()??;
+    let checkout = commits_checkout(binding, branch, &merge_base).await?;
+    Some((checkout, merge_base))
+}
+
+/// Only the thread's base and head and their merge base, without history or file contents,
+/// as `refs/heads/base` and `refs/heads/submission`. Git answers no ancestry question in it
+/// correctly beyond the merge commit Studio makes on top: the caller knows the merge base.
+pub(in crate::source::changes) async fn commits_checkout(
+    binding: &RepositoryBinding,
+    branch: &metadata::Branch,
+    merge_base: &str,
+) -> Option<Checkout> {
+    let mut commits = vec![branch.base.as_str(), branch.head.as_str()];
+    if !commits.contains(&merge_base) {
+        commits.push(merge_base);
+    }
+    let checkout = Checkout::fetch_commits(binding.remote.as_deref()?, &commits)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "A thread's commits could not be fetched"))
+        .ok()?;
+    for (reference, sha) in [
+        ("refs/heads/base", &branch.base),
+        ("refs/heads/submission", &branch.head),
+    ] {
+        checkout
+            .run(&["update-ref", reference, sha], None, None)
+            .await
+            .ok()?;
+    }
+    Some(checkout)
 }
 
 /// The thread's latest submission of its own branch in one repository. A change a member
@@ -564,7 +678,8 @@ impl Latest {
     }
 }
 
-/// [`bring_up_to_date`] on a checkout that already holds the base and the thread.
+/// [`bring_up_to_date`] on a checkout that already holds the base and the thread: their
+/// whole branches, or only the three commits when `merge_base` was shown (`held_checkout`).
 async fn bring_up_to_date_in(
     state: &AppState,
     org: Uuid,
@@ -572,6 +687,7 @@ async fn bring_up_to_date_in(
     thread: Uuid,
     binding: &RepositoryBinding,
     checkout: &Checkout,
+    merge_base: Option<&str>,
 ) -> AppResult<Brought> {
     let repository: Uuid = binding
         .repository_id
@@ -584,7 +700,14 @@ async fn bring_up_to_date_in(
     let head = checkout
         .run(&["rev-parse", "refs/heads/submission"], None, None)
         .await?;
-    let outcome = merge(checkout, &binding.base_branch, thread, &base, &head).await?;
+    let outcome = merge(
+        checkout,
+        &binding.base_branch,
+        thread,
+        (&base, &head),
+        merge_base,
+    )
+    .await?;
     let (commit, tree) = match &outcome {
         Merge::Clean { commit, tree } => (commit, tree),
         Merge::Conflict(paths) => {
@@ -637,13 +760,15 @@ async fn bring_up_to_date_in(
         _ => false,
     };
     tx.commit().await?;
-    if let (true, Some(latest)) = (frozen, &latest) {
-        keep_review(state, binding, checkout, (&base, commit), tree).await;
-        if latest.head != *commit
-            && let Ok(repository) = binding.repository_id.parse()
-        {
-            super::patch::replaced(state, repository, &latest.head).await;
-        }
+    // The merge commit's review is kept whether or not it was submitted, so its first open
+    // downloads nothing. The commit's second parent is the base, its merge base with it.
+    keep_review(state, binding, checkout, (&base, commit), tree).await;
+    // What was kept for the head it replaced is read by nothing that no submission names.
+    super::patch::replaced(state, repository, &head).await;
+    if let (true, Some(latest)) = (frozen, &latest)
+        && latest.head != head
+    {
+        super::patch::replaced(state, repository, &latest.head).await;
     }
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
     // The thread's own work is current for the first time, so its change may now be ready
@@ -717,9 +842,9 @@ async fn conflict(
     Ok(asked)
 }
 
-/// Keep the review of a submission just frozen at `head` on `base`, from the checkout that
-/// holds both, so its first review after the base moved downloads nothing. The head contains
-/// the base, so it lands as its own tree.
+/// Keep the review of a thread just brought to `head` on `base`, from the checkout that holds
+/// both, so its first review after the base moved downloads nothing. The head contains the
+/// base, so it lands as its own tree, and the base is their merge base.
 async fn keep_review(
     state: &AppState,
     binding: &RepositoryBinding,
@@ -727,13 +852,16 @@ async fn keep_review(
     (base, head): (&str, &str),
     tree: &str,
 ) {
-    super::patch::keep_from(
+    let Ok(repository) = binding.repository_id.parse() else {
+        return;
+    };
+    super::patch::keep_at(
         state,
         checkout,
-        &binding.repository_id,
+        repository,
         (base, head),
-        None,
-        Some(&crate::source::landing::Landing::Tree(tree.to_owned())),
+        base,
+        Some(&Landing::Tree(tree.to_owned())),
     )
     .await;
 }
