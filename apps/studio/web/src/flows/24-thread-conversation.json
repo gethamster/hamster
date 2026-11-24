@@ -996,6 +996,21 @@
       "when": "Lena's bot messages Marcus with them (message teammates/<memberId>?key=<key>&thread=<threadId>&media=<mediaId>,<mediaId>)",
       "then": "Marcus's read and his event show both images with links issued to him, and the body stores no link of Lena's",
       "falsifier": "The message carries Lena's own links, a recipient sees only a thread link, or someone without access gets a working link"
+    },
+    {
+      "id": "comment-on-the-thread",
+      "label": "Comment on thread",
+      "title": "Lena leaves a comment on the thread, with a screenshot, from Studio's comment box",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread page's composer says Leave a comment; sending posts an attributed bubble with its images, starts no agent work, and its followers hear of it with their own preview links."
+        }
+      ],
+      "given": "Lena reads the idea's thread in Studio and Marcus follows it",
+      "when": "she writes a comment, adds a screenshot with + and sends it (or her bot sends create threads/<threadId>/comments?key=<key>&media=<mediaId>)",
+      "then": "the comment shows as her bubble with the screenshot, Marcus hears of it through thread.activity with a preview link issued to him, Lena follows the thread, and no Chief turn, delivery or session starts",
+      "falsifier": "The comment starts or steers agent work, shows without its author or image, a follower is not told, or the link they get acts as Lena"
     }
   ],
   "observed": {
@@ -1255,6 +1270,40 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 0d8b4409"
+        }
+      },
+      {
+        "step": "comment-on-the-thread",
+        "title": "Studio's comment box posts an attributed bubble with its screenshot; the follower hears of it with their own preview link; no agent work starts",
+        "who": "Lena",
+        "given": "A thread seeded with the studio operator command, which the teammate joined from a local session; each member had a Studio webhook to a local receiver",
+        "when": "the founder, signed in to Studio in a real browser, typed a comment in the box that says Leave a comment, added a screenshot with +, and pressed Post comment",
+        "then": "the comment showed as the founder's bubble with the screenshot, on the right for her and on the left for the teammate; the teammate's receiver got thread.activity \"Local founder commented on the thread with an image\" with a preview link issued to the teammate; no delivery was queued and no thread message was stored; the teammate's create threads/<threadId>/comments with media= showed as their bubble with the image and reached the founder the same way",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "live-eval harness",
+              "title": "Leave a comment",
+              "elements": [
+                "Local founder: Backoff chart after the change (with backoff.png)",
+                "teammate receiver: comment, Preview link issued to them",
+                "team_deliveries: 0"
+              ],
+              "actions": [
+                "Post comment",
+                "create threads/<threadId>/comments?key=<key>&media=<mediaId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena in Studio in a real browser, and the seeded teammate through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack",
+        "departs": null,
+        "note": "Screenshots in light, dark and phone width, and the teammate's view, are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 2f853440"
         }
       }
     ]
