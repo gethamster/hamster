@@ -169,14 +169,20 @@ is older than local joins: check live claim notes as
 
 ## 2. Discover
 
-1. `search knowledge/context` with the feature request as body. It returns the
-   accepted decisions and method the feature must follow, pending replacements, open
-   proposals, open questions and related work.
-2. `search vocabulary?q=<the request and your plan>` for the team's terms.
-3. If the plan conflicts with an accepted decision, name the decision to the
+1. **Start from the thread's guidance.** On a joined thread, `read threads/<threadId>/guidance`
+   first and work from it: it is what a delivery sandbox on the same thread follows. Its
+   `decisions` and `method` bind the work. Its `lessons` are what earlier work learned that
+   matches the thread, with their text: they need no accept and do not bind like decisions,
+   but know each one and apply it where it fits. `basis` and `revision` say how it was
+   chosen and at which revision. Read it again when you resume a session.
+2. `search knowledge/context` with the feature request as body. It returns the
+   accepted decisions and method the feature must follow, the lessons to know with their
+   text, pending replacements, open proposals, open questions and related work.
+3. `search vocabulary?q=<the request and your plan>` for the team's terms.
+4. If the plan conflicts with an accepted decision, name the decision to the
    developer in plain words and stop before coding. Continue only on their word:
    change the plan, or propose replacing the decision (step 3).
-4. Use each term's preferred name in code, copy and notes, never an avoided one.
+5. Use each term's preferred name in code, copy and notes, never an avoided one.
    If a pending replacement or open question affects the plan, tell the developer.
 
 ## 3. Capture as you go
@@ -202,9 +208,11 @@ lists documents in `published`, put each on the thread with
 - **Lessons.** Whatever cost time: an environment trap, a misleading error, a
   non-obvious invariant, a flaky check, a workaround. Add it to the work file's
   Lessons as `unsaved` when it happens. Before publishing, `search knowledge?q=` for
-  a duplicate; if one exists, link it instead. Publish one lesson per note
+  a duplicate; if one exists, revise it instead. Publish one lesson per document
   ([notes](references/notes.md#lesson)): the symptom, then the fix, what was verified
-  and what is only suspected, linked to related decisions and code. Then mark it saved.
+  and what is only suspected, linked to related decisions and code. A lesson applies as
+  soon as it is published: later threads it matches, in delivery sandboxes and local
+  sessions, get it with its text. Then mark it saved.
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work

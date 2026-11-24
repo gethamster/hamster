@@ -638,6 +638,39 @@
             "file": "19-local-dev.json",
             "step": "a-record-thread-waits-for-nobody"
           }
+        },
+        {
+          "id": "D48",
+          "label": "Lessons apply without an accept",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-lesson-applies-without-an-accept"
+          }
+        },
+        {
+          "id": "D49",
+          "label": "The next thread knows the lesson",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-next-thread-knows-the-lesson"
+          }
+        },
+        {
+          "id": "D50",
+          "label": "Your local session starts from the thread's guidance",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-local-session-starts-from-the-threads-guidance"
+          }
         }
       ]
     },

@@ -10,8 +10,11 @@ itself, and completes the thread. Nobody else reads the code for you.
 
 The task names the scope, the decisions it requires and the methods to follow as
 files under `/sandbox/knowledge`. Read them there before you change anything. They
-are read-only and do not change during this work. Published knowledge that the
-task does not name is context, not scope. Deliver the scope and nothing beside it.
+are read-only and do not change during this work. The task may also list lessons to
+know, with their text: what earlier work learned that matches this scope. They are not
+decisions and add nothing to the scope, but apply each one where it fits. Published
+knowledge that the task does not name is context, not scope. Deliver the scope and
+nothing beside it.
 
 ## The thread's media
 

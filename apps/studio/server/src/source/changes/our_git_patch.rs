@@ -100,10 +100,53 @@ pub(in crate::source) async fn keep_from(
         tracing::debug!(%repository, "A change's merge base was not one commit; nothing kept");
         return;
     };
+    keep_counted(
+        state,
+        checkout,
+        repository,
+        (base, head),
+        &merge_base,
+        files,
+        landed,
+    )
+    .await;
+}
+
+/// `keep_from` when their one merge base is known: `checkout` may then hold only the three
+/// commits, without the history Git would need to find it.
+pub(super) async fn keep_at(
+    state: &AppState,
+    checkout: &Checkout,
+    repository: Uuid,
+    (base, head): (&str, &str),
+    merge_base: &str,
+    landed: Option<&Landing>,
+) {
+    keep_counted(
+        state,
+        checkout,
+        repository,
+        (base, head),
+        merge_base,
+        None,
+        landed,
+    )
+    .await;
+}
+
+async fn keep_counted(
+    state: &AppState,
+    checkout: &Checkout,
+    repository: Uuid,
+    (base, head): (&str, &str),
+    merge_base: &str,
+    files: Option<Vec<Value>>,
+    landed: Option<&Landing>,
+) {
     if let Some(landed) = landed {
-        keep_landing(state, repository, (base, head), Some(&merge_base), landed).await;
+        keep_landing(state, repository, (base, head), Some(merge_base), landed).await;
     }
-    match super::patch_from(checkout, &merge_base, head, files).await {
+    match super::patch_from(checkout, merge_base, head, files).await {
         Ok((files, diff)) => keep(state, repository, base, head, (&files, &diff)).await,
         Err(error) => tracing::debug!(%repository, %error, "A change's patch was not read"),
     }
@@ -216,8 +259,7 @@ async fn cleanup_rows(pool: &sqlx::PgPool, format: i16, batch: i64) -> AppResult
         .execute(pool)
     })
     .await?;
-    // ponytail: the NOT EXISTS reads source_submissions by its columns, which no index
-    // covers; add one on (repository_id, head_sha) if this pass shows up in slow queries.
+    // The NOT EXISTS reads `source_submissions_head_idx`.
     let old_patches = drain(batch, || {
         sqlx::query(
             "DELETE FROM source_change_patches WHERE ctid IN (SELECT p.ctid FROM source_change_patches p \

@@ -517,6 +517,26 @@ impl Graph {
         seen
     }
 
+    /// The commit nearest `head`, in its known history, that the known history of `base`
+    /// also holds: a commit they share, which `same_merge_base` may then show is their one
+    /// merge base. `None` when their known histories meet nowhere.
+    fn nearest_shared(&self, head: &str, base: &str) -> Option<String> {
+        let shared = self.known_ancestry(base);
+        let mut seen = HashSet::new();
+        let mut pending = VecDeque::from([head]);
+        while let Some(sha) = pending.pop_front() {
+            if shared.contains(sha) {
+                return Some(sha.to_owned());
+            }
+            if seen.insert(sha)
+                && let Some(parents) = self.parents.get(sha)
+            {
+                pending.extend(parents.iter().map(String::as_str));
+            }
+        }
+        None
+    }
+
     /// `same_merge_base` from the commits known so far, or the commits whose parents it needs.
     fn keeps_merge_base(
         &self,
@@ -814,6 +834,32 @@ pub(super) async fn same_merge_base(
     }
     retain_graph(key, graph);
     Ok(false)
+}
+
+/// The one merge base of `base` and `head`, shown from commit metadata, so a merge needs only
+/// those commits and no history. `hint` is a merge base Git found when the base was at `was`
+/// (`source_change_landings`). Without one, or when it no longer holds, the candidate is the
+/// commit nearest `head` that both known histories hold. `None` when the history this may
+/// read can't show it: the caller then reads the branch in full.
+pub(super) async fn merge_base(
+    binding: &RepositoryBinding,
+    base: &str,
+    head: &str,
+    hint: Option<(&str, &str)>,
+) -> AppResult<Option<String>> {
+    if let Some((was, merge_base)) = hint
+        && same_merge_base(binding, was, base, head, merge_base).await?
+    {
+        return Ok(Some(merge_base.to_owned()));
+    }
+    let Some(candidate) = cached_graph(&graph_key(binding)?).nearest_shared(head, base) else {
+        return Ok(None);
+    };
+    // A shared commit is their one merge base when the base gained none of the head's own
+    // commits above it: `same_merge_base` from that commit to itself.
+    Ok(same_merge_base(binding, &candidate, base, head, &candidate)
+        .await?
+        .then_some(candidate))
 }
 
 pub(super) async fn branches(
