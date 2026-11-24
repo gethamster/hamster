@@ -376,7 +376,7 @@ origin matches the installation's Our Git base. Stored repository identities and
 URLs remain canonical: Git rewrites the address per command. Plain HTTP for the
 internal address is limited to loopback. It must serve the same repositories and
 enforce the same bearer authentication. Studio's own pushes go to `/git/` on its
-own listener over loopback (`STUDIO_BIND`) instead, so the receive checks still
+own listener over loopback instead, so the receive checks still
 guard the base branch and move the refs version that Releases lists read.
 
 Each list refresh reads current branch heads and performs the existing live

@@ -152,11 +152,18 @@ pub(crate) fn internal_git_config() -> Vec<String> {
     rewrites(&public, &internal, own_git_base().as_ref())
 }
 
-/// `/git/` on Studio's own listener over loopback (`STUDIO_BIND`), or `None` when Studio
+/// The address Studio listens on, recorded when it binds.
+static LISTENING: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+
+/// Record where Studio listens, so its own pushes reach its `/git/` route over loopback.
+pub fn listening_on(address: std::net::SocketAddr) {
+    let _ = LISTENING.set(address);
+}
+
+/// `/git/` on Studio's own listener over loopback, or `None` before Studio binds or when it
 /// listens on one other address only.
 fn own_git_base() -> Option<url::Url> {
-    let bind = studio_core::env::var("STUDIO_BIND").unwrap_or_else(|_| "127.0.0.1:17310".into());
-    own_git_base_at(&bind)
+    own_git_base_at(&LISTENING.get()?.to_string())
 }
 
 fn own_git_base_at(bind: &str) -> Option<url::Url> {
