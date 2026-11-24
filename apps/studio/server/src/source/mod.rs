@@ -13,6 +13,7 @@ mod bindings;
 mod bundle;
 mod catalog;
 mod git;
+mod landing;
 mod imports;
 mod merge;
 pub use merge::run;

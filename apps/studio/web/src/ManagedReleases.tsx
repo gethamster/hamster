@@ -18,7 +18,7 @@ import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
-import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { changeAction, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
@@ -225,6 +225,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           ? `Accept this change and Studio brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
+        {(() => { const note = mergeNote(detail); return note ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
         {(detail.checks.length > 0 || detail.url || detail.threadId || detail.mergeSha) && <div className="release-review-context">
           <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>
           <div className="flex flex-wrap items-center gap-3">
@@ -237,7 +238,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {detail.state === 'rejected' ? <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>
           : <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />}
       </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailError && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
-        {detailError ? <div role="alert" className="release-notice"><span>{detailError}</span></div> : !loadError && <LoadingPulse label="Loading review…" />}</>
+        {detailError ? <div role="alert" className="release-notice"><span>{detailError}</span><Button variant="outline" size="sm" onClick={() => setDetailCycle(value => value + 1)}>Try again</Button></div> : !loadError && <LoadingPulse label="Loading review…" />}</>
       : null}
     <div hidden={!!selected || imported}>
       <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId}

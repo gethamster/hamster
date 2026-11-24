@@ -238,6 +238,93 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_review_loads_after_its_base_moves_and_says_whether_it_merges()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_review_moved_base", review_moved_base).await
+}
+
+/// A change's review reads after main moves under it, with its diff, and says whether its head
+/// still merges with main as it is now, or which files conflict.
+async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    let write = |path: &str, text: &str| -> anyhow::Result<String> {
+        std::fs::write(repo.join(path), text)?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "--quiet", "-m", text])?;
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let branch = "max/review-me";
+    git(&repo, &["checkout", "-q", "-b", branch])?;
+    let head = write("totals.txt", "branch totals")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let id = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v4(),
+            thread_id: thread,
+            repository_id: repository,
+            branch: branch.into(),
+            head_sha: head.clone(),
+            title: None,
+        },
+    )
+    .await?;
+    let merge = |change: &Change| change.merge.clone().map(|m| (m.clean, m.conflicts));
+
+    // Main moves with a file the branch does not touch: the review loads, with its diff,
+    // and says the head merges cleanly.
+    let moved = write("unrelated.txt", "unrelated")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let review = submission(&state, org, project, id, true).await?;
+    assert!(
+        review
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&review), Some((true, Vec::new())));
+    assert_eq!(
+        review.merge.as_ref().map(|m| m.base_sha.as_str()),
+        Some(moved.as_str())
+    );
+
+    // Main changes the same file: the review still loads and names the conflicting file.
+    git(&repo, &["checkout", "-q", "main"])?;
+    write("totals.txt", "main totals")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let review = submission(&state, org, project, id, true).await?;
+    assert!(
+        review
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&review), Some((false, vec!["totals.txt".to_owned()])));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_raised_changes_are_named_by_their_own_work_and_read_without_git()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("changes_raised_names", named).await
