@@ -616,8 +616,14 @@ fn delivered_reads_the_optional_title_and_repositories() {
 #[test]
 fn a_delivery_describes_its_change_in_at_most_1000_characters() {
     assert_eq!(change_description(None, None), None);
-    assert_eq!(change_description(Some("  "), Some(" Summary ")).as_deref(), Some("Summary"));
-    assert_eq!(change_description(Some("Details"), Some("Summary")).as_deref(), Some("Details"));
+    assert_eq!(
+        change_description(Some("  "), Some(" Summary ")).as_deref(),
+        Some("Summary")
+    );
+    assert_eq!(
+        change_description(Some("Details"), Some("Summary")).as_deref(),
+        Some("Details")
+    );
     let long = format!("{}\n{}", "a".repeat(700), "b".repeat(700));
     let cut = change_description(None, Some(&long)).unwrap();
     assert_eq!(cut, format!("{}…", "a".repeat(700)));

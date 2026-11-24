@@ -3,7 +3,9 @@ import type { ChangeState } from './change-labels.mjs';
 import { isTransientError } from './api-errors.mjs';
 
 export type ReleaseChange = {
-  id: string; provider: 'our_git' | 'github'; title: string;
+  id: string; provider: 'our_git' | 'github';
+  /** The change's own title; `threadTitle` names the thread it is on, `description` says what it does. */
+  title: string; threadTitle?: string; description?: string;
   repositoryId: string; repository: string; branch: string; baseBranch: string;
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
   state: ChangeState;

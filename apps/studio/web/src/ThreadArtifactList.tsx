@@ -3,6 +3,7 @@ import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 import { DetailRow } from "./components/DetailRow";
+import { ClampedText } from "./components/MessageAbout";
 import { DividedList } from "./components/DividedList";
 import { EmptyList } from "./components/EmptyList";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -80,13 +81,16 @@ export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDel
   </>;
 }
 
-/** A change raised on the thread: its own title, its repository, who raised it and who merged it, its review state,
- * and Review (while it waits) or Open on Releases. */
+/** A change raised on the thread: its own title, its description on one line (Show more), its repository, who
+ * raised it and who merged it, its review state, and Review (while it waits) or Open on Releases. */
 function ChangeRow({ change }: { change: ChangeArtifact }) {
   return <DetailRow
     icon={<GitPullRequest size={18} aria-hidden="true" />}
     title={change.title}
     meta={change.meta}
+    children={change.description ? <div className="change-description text-xs text-muted-foreground">
+      <ClampedText lines={1}><MarkdownView compact frontmatter={false} content={change.description} /></ClampedText>
+    </div> : undefined}
     actions={<>
       <StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>
       <Button variant={change.open ? "secondary" : "outline"} size="sm" nativeButton={false} render={<a href={change.href} />}>{change.open ? "Review" : "Open"}</Button>

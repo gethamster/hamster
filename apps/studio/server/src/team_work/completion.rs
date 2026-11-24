@@ -383,5 +383,6 @@ pub(crate) async fn delivered_description(
         .bind(thread)
         .fetch_optional(&mut *conn)
         .await?;
-    Ok(row.and_then(|(details, summary)| change_description(details.as_deref(), summary.as_deref())))
+    Ok(row
+        .and_then(|(details, summary)| change_description(details.as_deref(), summary.as_deref())))
 }

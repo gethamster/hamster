@@ -57,6 +57,23 @@ export function changeTitle(change, work, threadTitle) {
   return threadTitle?.trim() || repositoryLabel(change?.repository) || 'Change';
 }
 
+/** The change's own short description, trimmed, or null when it has none. */
+export function changeDescription(change) {
+  const text = typeof change?.description === 'string' ? change.description.trim() : '';
+  return text || null;
+}
+
+/**
+ * How Releases names a change: its own title (as Studio keeps it, the title it was raised with or
+ * its first own commit's subject) read as a title, and the thread it is on as context, unless the
+ * change is only named by that thread.
+ */
+export function releaseTitle(change) {
+  const title = subjectTitle(change?.title) || String(change?.title ?? '').trim() || 'Change';
+  const thread = String(change?.threadTitle ?? '').trim();
+  return { title, thread: thread && thread !== String(change?.title ?? '').trim() ? thread : null };
+}
+
 /** The change's secondary line: its repository, then where it came from. */
 export function changeMeta(change) {
   return [repositoryLabel(change.repository), changeOrigin(change).words].filter(Boolean).join(' · ');

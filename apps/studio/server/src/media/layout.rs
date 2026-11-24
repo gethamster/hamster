@@ -148,7 +148,7 @@ pub(crate) async fn entries(
     Ok((entries, unlisted))
 }
 
-/// Thread titles, and an Our Git change's title as its thread's title and branch.
+/// Thread titles, and an Our Git change's own title (else its thread's title and branch).
 async fn titles(
     state: &AppState,
     attachments: impl Iterator<Item = &Attachment>,
@@ -176,13 +176,18 @@ async fn titles(
         }
     }
     let submissions: Vec<Uuid> = submissions.into_iter().collect();
-    for (id, title, branch) in sqlx::query_as::<_, (Uuid, Option<String>, Option<String>)>(
-        "SELECT s.id,COALESCE(w.title,r.data->>'title'),s.source_branch FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
+    type Row = (Uuid, Option<String>, Option<String>, Option<String>);
+    for (id, own, title, branch) in sqlx::query_as::<_, Row>(
+        "SELECT s.id,NULLIF(btrim(s.file_stats->>'subject'),''),COALESCE(w.title,r.data->>'title'),s.source_branch FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
     )
     .bind(&submissions)
     .fetch_all(&state.pool)
     .await?
     {
+        if let Some(own) = own {
+            out.insert(format!("change:submission:{id}"), own);
+            continue;
+        }
         let title = match (title, branch) {
             (Some(title), Some(branch)) => format!("{title} ({branch})"),
             (Some(title), None) => title,

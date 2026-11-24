@@ -363,8 +363,13 @@ async fn record(
                     .execute(&mut *tx).await?;
             }
             if let Some(description) = description {
-                sqlx::query("UPDATE source_submissions SET description=$2,updated_at=now() WHERE id=$1")
-                    .bind(id).bind(description).execute(&mut *tx).await?;
+                sqlx::query(
+                    "UPDATE source_submissions SET description=$2,updated_at=now() WHERE id=$1",
+                )
+                .bind(id)
+                .bind(description)
+                .execute(&mut *tx)
+                .await?;
             }
             id
         }
@@ -447,7 +452,9 @@ mod tests {
         assert_eq!(description(None).unwrap(), None);
         assert_eq!(description(Some(" \n ")).unwrap(), None);
         assert_eq!(
-            description(Some("  What changed.\n\nWhy.  ")).unwrap().as_deref(),
+            description(Some("  What changed.\n\nWhy.  "))
+                .unwrap()
+                .as_deref(),
             Some("What changed.\n\nWhy.")
         );
         assert!(description(Some(&"é".repeat(1000))).unwrap().is_some());
