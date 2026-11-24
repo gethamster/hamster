@@ -314,7 +314,9 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let (remote, server, git_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let transfers = || git_requests.load(std::sync::atomic::Ordering::SeqCst);
     seed(&pool, org, actor, project, thread, repository, &remote).await?;
     let write = |path: &str, text: &str| -> anyhow::Result<String> {
         std::fs::write(repo.join(path), text)?;
@@ -342,12 +344,33 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let merge = |change: &Change| change.merge.clone().map(|m| (m.clean, m.conflicts));
+    // The raise kept the patch and the merge: the first review downloads nothing.
+    let raised = transfers();
+    let first = submission(&state, org, project, id, true).await?;
+    assert_eq!(
+        transfers(),
+        raised,
+        "a new change's first review downloads nothing"
+    );
+    assert!(
+        first
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&first), Some((true, Vec::new())));
 
     // Main moves with a file the branch does not touch: the review loads, with its diff,
-    // and says the head merges cleanly.
+    // and says the head merges cleanly, without downloading the branch's history.
     let moved = write("unrelated.txt", "unrelated")?;
     git(&repo, &["checkout", "-q", "--detach"])?;
+    let deep = super::integration_tests::deep_fetches();
     let review = submission(&state, org, project, id, true).await?;
+    assert_eq!(
+        super::integration_tests::deep_fetches(),
+        deep,
+        "a moved base is merged from its three commits"
+    );
     assert!(
         review
             .diff
@@ -359,10 +382,18 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
         review.merge.as_ref().map(|m| m.base_sha.as_str()),
         Some(moved.as_str())
     );
+    // Opening it again reads only the branch heads: the patch and the merge are kept.
+    let before = transfers();
+    let again = submission(&state, org, project, id, true).await?;
+    assert_eq!(transfers(), before, "a repeated review downloads nothing");
+    assert_eq!(again.diff, review.diff);
+    assert_eq!(again.files, review.files);
+    assert_eq!(merge(&again), Some((true, Vec::new())));
 
-    // Main changes the same file: the review still loads and names the conflicting file.
+    // Main changes the same file: the review still loads and names the conflicting file,
+    // and still downloads no history.
     git(&repo, &["checkout", "-q", "main"])?;
-    write("totals.txt", "main totals")?;
+    let conflicting = write("totals.txt", "main totals")?;
     git(&repo, &["checkout", "-q", "--detach"])?;
     let review = submission(&state, org, project, id, true).await?;
     assert!(
@@ -372,6 +403,101 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .is_some_and(|diff| diff.contains("branch totals"))
     );
     assert_eq!(merge(&review), Some((false, vec!["totals.txt".to_owned()])));
+    assert_eq!(super::integration_tests::deep_fetches(), deep);
+    // Every Studio reads the same kept check: one row for the head, at the newest base.
+    let kept: Vec<(String, String)> = sqlx::query_as(
+        "SELECT base_sha,landing FROM source_change_landings WHERE repository_id=$1 AND head_sha=$2",
+    )
+    .bind(repository)
+    .bind(&head)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(kept, vec![(conflicting.clone(), "conflict".to_owned())]);
+
+    // Main is forced back past the base the check was kept at: nothing shows the merge base
+    // still holds, so the review reads the branch, once, and keeps the new check.
+    git(&repo, &["checkout", "-q", "main"])?;
+    git(&repo, &["reset", "-q", "--hard", &moved])?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let review = submission(&state, org, project, id, true).await?;
+    assert_eq!(merge(&review), Some((true, Vec::new())));
+    let read = super::integration_tests::deep_fetches();
+    assert!(
+        read > deep,
+        "a base that moved back is read from the branch"
+    );
+    let again = submission(&state, org, project, id, true).await?;
+    assert_eq!(merge(&again), Some((true, Vec::new())));
+    assert_eq!(super::integration_tests::deep_fetches(), read);
+
+    // A patch kept by an older or newer Studio is read from Git again, and kept in this
+    // Studio's format.
+    sqlx::query("UPDATE source_change_patches SET format=2 WHERE head_sha=$1")
+        .bind(&head)
+        .execute(&pool)
+        .await?;
+    let reread = submission(&state, org, project, id, true).await?;
+    assert_eq!(reread.diff, again.diff);
+    assert!(super::integration_tests::deep_fetches() > read);
+    let formats: Vec<i16> = sqlx::query_scalar(
+        "SELECT format FROM source_change_patches WHERE head_sha=$1 ORDER BY format",
+    )
+    .bind(&head)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(formats, vec![1, 2]);
+
+    // The member force-pushes the branch: the review still shows the frozen head's patch and
+    // says the branch moved.
+    git(&repo, &["checkout", "-q", "-B", branch, &moved])?;
+    write("totals.txt", "rewritten totals")?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let pushed = submission(&state, org, project, id, true).await?;
+    assert_eq!(pushed.head_sha, head);
+    assert_eq!(pushed.diff, again.diff);
+    assert!(!pushed.can_approve);
+    assert!(
+        pushed.blockers.iter().any(|b| b.contains(branch)),
+        "{:?}",
+        pushed.blockers
+    );
+
+    // A change over 1 MiB keeps nothing, and its review says to read it elsewhere.
+    git(&repo, &["checkout", "-q", "-b", "max/large", &moved])?;
+    std::fs::write(
+        repo.join("large.txt"),
+        "line of a large change\n".repeat(60_000),
+    )?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "--quiet", "-m", "large change"])?;
+    let large = git(&repo, &["rev-parse", "HEAD"])?;
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    let large_id = raise_as(
+        &state,
+        actor,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v4(),
+            thread_id: thread,
+            repository_id: repository,
+            branch: "max/large".into(),
+            head_sha: large.clone(),
+            title: None,
+        },
+    )
+    .await?;
+    let refused = submission(&state, org, project, large_id, true).await;
+    assert!(
+        matches!(&refused, Err(AppError::Invalid(message)) if message.contains("1 MiB")),
+        "{refused:?}"
+    );
+    let kept: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_change_patches WHERE head_sha=$1")
+            .bind(&large)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept, 0);
     server.abort();
     Ok(())
 }
@@ -748,5 +874,105 @@ async fn seed(
         .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(pool).await?;
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)")
         .bind(repository).bind(project).execute(pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_kept_patch_is_written_once_and_read_only_in_its_format() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_kept_patch", kept_patch).await
+}
+
+/// Two first reviews at once keep one row without an error, and a row of another format is not
+/// read: its review reads Git again.
+async fn kept_patch(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    seed(
+        &pool,
+        org,
+        actor,
+        project,
+        thread,
+        repository,
+        "http://127.0.0.1:9/x.git",
+    )
+    .await?;
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let files = vec![json!({"path": "a.rs", "additions": 1, "deletions": 0})];
+    let (first, second) = (
+        patch::keep(&state, repository, &base, &head, (&files, "diff one")),
+        patch::keep(&state, repository, &base, &head, (&files, "diff two")),
+    );
+    tokio::join!(first, second);
+    let kept = patch::read(&state, repository, &base, &head).await?;
+    let (read_files, diff) = kept.expect("kept");
+    assert_eq!(read_files, files);
+    assert!(diff == "diff one" || diff == "diff two");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM source_change_patches")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(rows, 1);
+    // A row in another format is not read.
+    let other = "c".repeat(40);
+    sqlx::query("INSERT INTO source_change_patches(repository_id,base_sha,head_sha,format,files,diff) VALUES($1,$2,$3,2,'[]','new shape')")
+        .bind(repository).bind(&base).bind(&other).execute(&pool).await?;
+    assert!(
+        patch::read(&state, repository, &base, &other)
+            .await?
+            .is_none()
+    );
+    // A patch that can't be kept is only logged: the review that read it still answers.
+    patch::keep(&state, repository, "not a commit", &head, (&files, "diff")).await;
+
+    // The cleanup: rows a submission names stay, as do recent rows; older rows go, in
+    // batches, and so do rows of an older format.
+    let named = "d".repeat(40);
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state) VALUES($1,$2,$3,$4,$5,$6,'t',$7,'merged')")
+        .bind(Uuid::new_v4()).bind(project).bind(thread).bind(repository).bind(&base).bind(&named).bind(actor).execute(&pool).await?;
+    for (head, days) in [
+        (named.clone(), 40),
+        ("e".repeat(40), 40),
+        ("f".repeat(40), 40),
+        ("0".repeat(40), 40),
+    ] {
+        sqlx::query("INSERT INTO source_change_patches(repository_id,base_sha,head_sha,format,files,diff,created_at) VALUES($1,$2,$3,1,'[]','old',now()-make_interval(days=>$4))")
+            .bind(repository).bind(&base).bind(&head).bind(days).execute(&pool).await?;
+    }
+    patch::keep_landing(
+        &state,
+        repository,
+        (&base, &head),
+        Some(&base),
+        &Landing::Merged,
+    )
+    .await;
+    sqlx::query("INSERT INTO source_change_landings(repository_id,head_sha,base_sha,landing,updated_at) VALUES($1,$2,$3,'clean',now()-interval '40 days')")
+        .bind(repository).bind(&other).bind(&base).execute(&pool).await?;
+    let deleted = patch::cleanup_for_test(&pool, 1, 2).await?;
+    assert_eq!(
+        deleted, 4,
+        "three old patches nobody names and one old landing"
+    );
+    let left: Vec<(String, i16)> =
+        sqlx::query_as("SELECT head_sha,format FROM source_change_patches ORDER BY head_sha")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        left,
+        vec![(head.clone(), 1), (other.clone(), 2), (named.clone(), 1)]
+    );
+    let landings: Vec<String> = sqlx::query_scalar("SELECT head_sha FROM source_change_landings")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(landings, vec![head.clone()]);
+    // A Studio on a newer format deletes the older rows, in batches of one.
+    assert_eq!(patch::cleanup_for_test(&pool, 2, 1).await?, 2);
+    let left: Vec<String> = sqlx::query_scalar("SELECT head_sha FROM source_change_patches")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(left, vec![other]);
     Ok(())
 }

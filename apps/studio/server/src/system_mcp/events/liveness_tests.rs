@@ -125,6 +125,7 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
         &[owner.project_id],
         Some(invocation),
         chrono::Utc::now() - chrono::Duration::minutes(5),
+        false,
     )
     .await?;
     assert_eq!(
@@ -187,6 +188,7 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
         &[owner.project_id],
         Some(invocation),
         chrono::Utc::now() - chrono::Duration::minutes(5),
+        false,
     )
     .await?;
     assert_eq!(

@@ -19,7 +19,8 @@ pub async fn run(state: AppState) {
     tokio::join!(
         merges(&state),
         current_threads(&state),
-        super::export::run(&state)
+        super::export::run(&state),
+        super::changes::our_git::patch::run_cleanup(&state)
     );
 }
 

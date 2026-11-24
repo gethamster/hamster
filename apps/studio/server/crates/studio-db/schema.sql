@@ -3107,6 +3107,43 @@ CREATE TABLE public.signals_discovery_settings (
 );
 
 --
+-- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_landings (
+    repository_id uuid NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    merge_base_sha text,
+    landing text NOT NULL,
+    conflicts jsonb DEFAULT '[]'::jsonb NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_change_landings_base_sha_check CHECK ((base_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_landings_conflicts_check CHECK ((jsonb_typeof(conflicts) = 'array'::text)),
+    CONSTRAINT source_change_landings_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_landings_landing_check CHECK ((landing = ANY (ARRAY['clean'::text, 'merged'::text, 'conflict'::text]))),
+    CONSTRAINT source_change_landings_merge_base_sha_check CHECK ((merge_base_sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
+-- Name: source_change_patches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_patches (
+    repository_id uuid NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    format smallint NOT NULL,
+    files jsonb NOT NULL,
+    diff text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_change_patches_base_sha_check CHECK ((base_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_patches_files_check CHECK ((jsonb_typeof(files) = 'array'::text)),
+    CONSTRAINT source_change_patches_format_check CHECK ((format > 0)),
+    CONSTRAINT source_change_patches_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
 -- Name: source_commit_edges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5683,6 +5720,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: source_change_landings source_change_landings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_landings
+    ADD CONSTRAINT source_change_landings_pkey PRIMARY KEY (repository_id, head_sha);
+
+--
+-- Name: source_change_patches source_change_patches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_pkey PRIMARY KEY (repository_id, head_sha, base_sha, format);
+
+--
 -- Name: source_commit_edges source_commit_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6716,6 +6767,24 @@ CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs
 --
 
 CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: source_change_landings_updated_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_landings_updated_idx ON public.source_change_landings USING btree (updated_at);
+
+--
+-- Name: source_change_patches_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_patches_created_idx ON public.source_change_patches USING btree (created_at);
+
+--
+-- Name: source_change_patches_format_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_patches_format_idx ON public.source_change_patches USING btree (format);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
@@ -9012,6 +9081,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
 
 ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: source_change_landings source_change_landings_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_landings
+    ADD CONSTRAINT source_change_landings_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_change_patches source_change_patches_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_commit_edges source_commit_edges_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -347,6 +347,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(first.repository_id, repository.to_string());
+    // Opening a live thread change again reads its heads and kept patch: no Git transfer.
+    let transfers = network_requests.load(std::sync::atomic::Ordering::SeqCst);
+    let reopened = changes::detail(
+        State(state.clone()),
+        user,
+        Path((org, project, format!("thread:{thread}"))),
+    )
+    .await?
+    .0;
+    assert_eq!(
+        network_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers
+    );
+    assert_eq!(
+        (&reopened.diff, &reopened.files),
+        (&first.diff, &first.files)
+    );
+    assert_eq!(reopened.state, first.state);
     assert!(matches!(
         changes::review(
             State(state.clone()),
@@ -536,7 +554,8 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
-    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let (remote, server, git_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own merge','own-merge')")
         .bind(project)
         .bind(org)
@@ -570,13 +589,56 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "-b", &format!("threads/{own}")])?;
     let head = commit(&repo, "own change")?;
     let tree = git(&repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+    let submitted = Uuid::new_v4();
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
-        .bind(Uuid::new_v4()).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
+        .bind(submitted).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
     crate::source::merge::reconcile(&state).await?;
     crate::source::merge::reconcile(&state).await?;
     assert_eq!(work_of(&pool, actor, own).await?["state"], "stopped");
     assert_eq!(work_of(&pool, actor, follow_up).await?, untouched);
     assert_eq!(changed_at(&pool, follow_up).await?, at);
+    // A merged change's review is its kept patch: once read, it never downloads again, even
+    // after its branch is rewritten.
+    let first = super::submission(&state, org, project, submitted, true).await?;
+    assert_eq!(first.state, "merged");
+    assert!(
+        first
+            .diff
+            .as_deref()
+            .is_some_and(|d| d.contains("own change"))
+    );
+    // The merged thread's own change has nothing left to show: however often main moves on
+    // and it is opened again, it keeps no rows and downloads nothing.
+    let rows = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_change_patches").fetch_one(&pool)
+    };
+    let (kept, transfers) = (
+        rows().await?,
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    git(&repo, &["checkout", "-q", "main"])?;
+    for n in 0..3 {
+        write(&repo, &format!("later-{n}.md"), "later")?;
+        let change = super::thread(&state, org, project, own, Some(repository), true).await?;
+        assert_eq!(change.state, "merged");
+        assert_eq!(change.files, Some(Vec::new()));
+        assert_eq!(change.diff.as_deref(), Some(""));
+    }
+    assert_eq!(rows().await?, kept, "main moving on adds no rows");
+    assert_eq!(
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers
+    );
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    git(&repo, &["branch", "-f", &format!("threads/{own}"), &base])?;
+    let transfers = git_requests.load(std::sync::atomic::Ordering::SeqCst);
+    let again = super::submission(&state, org, project, submitted, true).await?;
+    assert_eq!(
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers,
+        "a merged review downloads nothing"
+    );
+    assert_eq!((&again.diff, &again.files), (&first.diff, &first.files));
     server.abort();
     Ok(())
 }
@@ -718,6 +780,16 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(held.can_reject);
     assert!(held.can_review, "a change main moved past can be accepted");
+    // A held change is read from Git each time, since its read may bring the thread up to
+    // date, so its patch is not kept.
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM source_change_patches WHERE head_sha=$1 AND base_sha=$2",
+    )
+    .bind(&change)
+    .bind(held.base_sha.as_deref())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, 0, "a held change keeps no patch");
     // Accepting a thread that main moved past is not refused: the acceptance is recorded,
     // and the change stays held until Studio has brought the thread up to date.
     let operation = Uuid::new_v4();
@@ -864,7 +936,10 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     let again = write(&repo, "NOTES.md", "notes")?;
     super::reconcile::pass(&state).await?;
+    // The pass kept the refrozen change's review, so opening it downloads no history.
+    let deep = deep_fetches();
     let refrozen = detail(accepted.id.clone()).await?.0;
+    assert_eq!(deep_fetches(), deep, "a refrozen change's review is kept");
     let head = git(&repo, &["rev-parse", &branch])?;
     assert_eq!(
         (
@@ -883,6 +958,29 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .map(|file| file["path"].clone())
         .collect();
     assert_eq!(files, vec![json!("README.md")]);
+
+    // Main keeps moving: each pass freezes the change again at a new head, keeps its review
+    // and deletes the one it replaced, so main commits add no rows.
+    let rows = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM source_change_patches),(SELECT count(*) FROM source_change_landings)",
+        )
+        .fetch_one(&pool)
+    };
+    let kept = rows().await?;
+    for n in 0..3 {
+        write(&repo, &format!("MAIN-{n}.md"), "main")?;
+        super::reconcile::pass(&state).await?;
+    }
+    assert_eq!(rows().await?, kept, "main commits add no rows");
+    let deep = deep_fetches();
+    let refrozen = detail(accepted.id.clone()).await?.0;
+    assert_eq!(deep_fetches(), deep);
+    let head = git(&repo, &["rev-parse", &branch])?;
+    assert_eq!(
+        (refrozen.state.as_str(), refrozen.head_sha.as_str()),
+        ("pending", head.as_str())
+    );
 
     // Rejecting records who rejected which head, retires the branch, and is idempotent.
     let reject = |id: String, operation: Uuid, head: &str| {
@@ -1202,6 +1300,16 @@ async fn finished_thread_resolves_its_conflict(
     Ok(())
 }
 
+/// Requests that fetch a branch's history (`Checkout::fetch`; one fetch may take several),
+/// the download a review avoids. The database tests run one at a time, so one count serves
+/// them all.
+pub(super) static DEEP_FETCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub(super) fn deep_fetches() -> usize {
+    DEEP_FETCHES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[derive(Clone)]
 struct HttpFixture {
     root: std::path::PathBuf,
@@ -1289,6 +1397,9 @@ async fn source_http(
         Ok(body) => body,
         Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
     };
+    if body.windows(11).any(|window| window == b"deepen 1000") {
+        DEEP_FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let output = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
         use std::io::Write;
         let executable = git(&state.repo, &["--exec-path"])?;
@@ -1304,6 +1415,12 @@ async fn source_http(
             .env("CONTENT_TYPE", content_type)
             .env("CONTENT_LENGTH", body.len().to_string())
             .env("REMOTE_USER", "source")
+            // Our Git serves fetches of exact commits without file contents.
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "uploadpack.allowFilter")
+            .env("GIT_CONFIG_VALUE_0", "true")
+            .env("GIT_CONFIG_KEY_1", "uploadpack.allowAnySHA1InWant")
+            .env("GIT_CONFIG_VALUE_1", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

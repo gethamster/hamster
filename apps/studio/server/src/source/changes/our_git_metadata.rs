@@ -352,16 +352,19 @@ impl Api {
                 ],
             )
             .await?;
-        if !oid(&history.sha)
-            || expected.is_some_and(|sha| history.sha != sha)
-            || history.commits.is_empty()
-            || history.commits.len() > 200
-            || history.commits[0].sha != history.sha
-        {
+        if expected.is_some_and(|sha| history.sha != sha) || !valid_page(&history) {
             return Err(invalid("history shape"));
         }
         Ok(history)
     }
+}
+
+/// A history page that starts at the commit it names and holds at most 200 commits.
+fn valid_page(history: &History) -> bool {
+    oid(&history.sha)
+        && !history.commits.is_empty()
+        && history.commits.len() <= 200
+        && history.commits[0].sha == history.sha
 }
 
 fn api_base(
@@ -475,6 +478,12 @@ struct Reach {
     found: bool,
     missing: BTreeSet<String>,
 }
+#[derive(Default)]
+struct Above {
+    visited: HashSet<String>,
+    missing: BTreeSet<String>,
+    reached: bool,
+}
 impl Graph {
     fn add(&mut self, history: History) -> AppResult<()> {
         for commit in history.commits {
@@ -519,6 +528,42 @@ impl Graph {
             }
         }
         seen
+    }
+
+    /// `same_merge_base` from the commits known so far, or the commits whose parents it needs.
+    fn keeps_merge_base(
+        &self,
+        was: &str,
+        base: &str,
+        head: &str,
+        merge_base: &str,
+    ) -> Result<bool, BTreeSet<String>> {
+        let gained = self.above(base, &self.known_ancestry(was), was);
+        let own = self.above(head, &self.known_ancestry(merge_base), merge_base);
+        if gained.missing.is_empty() && own.missing.is_empty() {
+            return Ok(gained.reached && gained.visited.is_disjoint(&own.visited));
+        }
+        Err(gained.missing.union(&own.missing).cloned().collect())
+    }
+
+    /// The commits reachable from `start` without passing through `stop`, whether one of them
+    /// is `target`, and those among them whose parents are not known yet.
+    fn above(&self, start: &str, stop: &HashSet<String>, target: &str) -> Above {
+        let mut above = Above::default();
+        let mut pending = vec![start];
+        while let Some(sha) = pending.pop() {
+            above.reached |= sha == target;
+            if stop.contains(sha) || !above.visited.insert(sha.to_owned()) {
+                continue;
+            }
+            match self.parents.get(sha) {
+                Some(parents) => pending.extend(parents.iter().map(String::as_str)),
+                None => {
+                    above.missing.insert(sha.to_owned());
+                }
+            }
+        }
+        above
     }
 
     #[cfg(test)]
@@ -681,6 +726,107 @@ async fn refs_version(pool: &sqlx::PgPool, full_name: &str) -> Option<i64> {
     .await
     .map_err(|error| tracing::warn!(%error, "Our Git refs version could not be read"))
     .ok()
+}
+
+/// `heads`, with each branch's last commits and their parents kept, so a `same_merge_base`
+/// that follows reads no more history: the heads and the history arrive in one round trip.
+pub(super) async fn heads_with_history(
+    binding: &RepositoryBinding,
+    branches: &[&str],
+) -> AppResult<HashMap<String, String>> {
+    let api = Api::new(binding)?;
+    let key = graph_key(binding)?;
+    let pages = futures::future::try_join_all(branches.iter().map(|branch| {
+        let api = &api;
+        async move {
+            let reference = format!("refs/heads/{branch}");
+            let page: Option<History> = api
+                .find("commits", &[("ref", reference), ("n", "200".into())])
+                .await?;
+            match page {
+                None => Ok(None),
+                Some(page) if valid_page(&page) => Ok(Some(((*branch).to_owned(), page))),
+                Some(_) => Err(invalid("history shape")),
+            }
+        }
+    }))
+    .await?;
+    let mut graph = cached_graph(&key);
+    let mut heads = HashMap::new();
+    for (branch, page) in pages.into_iter().flatten() {
+        heads.insert(branch, page.sha.clone());
+        graph.add(page)?;
+    }
+    retain_graph(key, graph);
+    Ok(heads)
+}
+
+fn graph_key(binding: &RepositoryBinding) -> AppResult<(String, String)> {
+    Ok((
+        binding.repository_id.clone(),
+        binding
+            .remote
+            .clone()
+            .ok_or_else(|| invalid("remote config"))?,
+    ))
+}
+
+/// How many more rounds of history pages `same_merge_base` reads before it answers no.
+const PROOF_ROUNDS: usize = 2;
+
+/// Whether `merge_base`, the one merge base Git found for `head` and `was`, is still the merge
+/// base of `head` and `base`. It is when `base` contains `was` and none of the commits `base`
+/// gained since `was` is one of the head's own commits above `merge_base`: the two then share
+/// exactly the commits they shared before. It answers no when the history it may read can't
+/// show that, and the caller reads the merge from a checkout instead.
+pub(super) async fn same_merge_base(
+    binding: &RepositoryBinding,
+    was: &str,
+    base: &str,
+    head: &str,
+    merge_base: &str,
+) -> AppResult<bool> {
+    let api = Api::new(binding)?;
+    let key = graph_key(binding)?;
+    let mut graph = cached_graph(&key);
+    // `heads_with_history` usually read both already.
+    let unread: Vec<&str> = [base, head]
+        .into_iter()
+        .filter(|sha| !graph.parents.contains_key(*sha))
+        .collect();
+    let pages =
+        futures::future::try_join_all(unread.iter().map(|sha| api.history(sha, Some(sha)))).await?;
+    for page in pages {
+        graph.add(page)?;
+    }
+    let mut requested = HashSet::from([base.to_owned(), head.to_owned()]);
+    for round in 0..=PROOF_ROUNDS {
+        let missing = match graph.keeps_merge_base(was, base, head, merge_base) {
+            Ok(same) => {
+                retain_graph(key, graph);
+                return Ok(same);
+            }
+            Err(missing) => missing,
+        };
+        let next: Vec<_> = missing
+            .iter()
+            .filter(|sha| !requested.contains(*sha))
+            .take(4)
+            .cloned()
+            .collect();
+        if round == PROOF_ROUNDS || next.is_empty() {
+            break;
+        }
+        requested.extend(next.iter().cloned());
+        let pages =
+            futures::future::try_join_all(next.iter().map(|sha| api.history(sha, Some(sha))))
+                .await?;
+        for page in pages {
+            graph.add(page)?;
+        }
+    }
+    retain_graph(key, graph);
+    Ok(false)
 }
 
 pub(super) async fn branches(

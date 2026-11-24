@@ -32,20 +32,13 @@ pub(super) async fn landing(checkout: &Checkout, base: &str, head: &str) -> AppR
     if ancestor(checkout, head, base).await? {
         return Ok(Landing::Merged);
     }
-    let (code, output) = checkout
-        .exit(
-            &[
-                "merge-tree",
-                "--write-tree",
-                "--name-only",
-                "--no-messages",
-                base,
-                head,
-            ],
-            None,
-            None,
-        )
-        .await?;
+    merge_tree(checkout, &[base, head]).await
+}
+
+async fn merge_tree(checkout: &Checkout, commits: &[&str]) -> AppResult<Landing> {
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+    args.extend_from_slice(commits);
+    let (code, output) = checkout.exit(&args, None, None).await?;
     let mut lines = output.lines();
     let tree = lines.next().unwrap_or_default().trim().to_owned();
     match code {
@@ -62,6 +55,38 @@ pub(super) async fn landing(checkout: &Checkout, base: &str, head: &str) -> AppR
         }
         _ => Err(unreadable()),
     }
+}
+
+/// What merging `head` into `base` gives when `merge_base` is their one merge base. The three
+/// commits must be in `checkout` (`Checkout::fetch_commits`); their history need not be.
+pub(super) async fn landing_at(
+    checkout: &Checkout,
+    base: &str,
+    head: &str,
+    merge_base: &str,
+) -> AppResult<Landing> {
+    if merge_base == head {
+        return Ok(Landing::Merged);
+    }
+    if merge_base == base {
+        let tree = checkout
+            .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
+            .await?;
+        return Ok(Landing::Tree(tree));
+    }
+    let merge_base = format!("--merge-base={merge_base}");
+    merge_tree(checkout, &[&merge_base, base, head]).await
+}
+
+/// The one merge base of `base` and `head`, or none when Git finds several.
+pub(super) async fn merge_base(checkout: &Checkout, base: &str, head: &str) -> Option<String> {
+    let found = checkout
+        .run(&["merge-base", "--all", base, head], None, None)
+        .await
+        .ok()?;
+    let mut lines = found.lines();
+    let only = lines.next().filter(|sha| is_oid(sha))?;
+    lines.next().is_none().then(|| only.to_owned())
 }
 
 async fn ancestor(checkout: &Checkout, ancestor: &str, of: &str) -> AppResult<bool> {
