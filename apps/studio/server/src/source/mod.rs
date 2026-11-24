@@ -22,6 +22,7 @@ pub(crate) mod github;
 mod github_observer;
 mod our_git;
 pub(crate) use our_git::ensure_our_git_profile;
+pub use our_git::listening_on;
 mod project_source;
 mod providers;
 pub(crate) mod raise;

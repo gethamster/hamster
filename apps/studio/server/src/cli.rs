@@ -377,6 +377,7 @@ async fn serve() -> anyhow::Result<()> {
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.
     let listener = listener::bind_shared(config.bind)?;
+    crate::source::listening_on(config.bind);
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
     let mut app = crate::router(state);
     // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
