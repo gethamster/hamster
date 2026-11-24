@@ -142,7 +142,7 @@ export function AgentConsent() {
       const response = await fetch('/auth/session/end', {
         method: 'POST', credentials: 'same-origin', headers: { 'X-Studio-CSRF': view.csrfToken },
       });
-      if (!response.ok) throw new Error('Supabuild couldn’t sign you out. Reload the page and try again.');
+      if (!response.ok) throw new Error();
       window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
     } catch (failure) {
       setError(userMessage(failure, 'Supabuild couldn’t sign you out. Reload the page and try again.'));
@@ -163,7 +163,7 @@ export function AgentConsent() {
         return;
       }
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
+      if (!response.ok) throw new Error(result.error);
       window.location.assign(result.redirectUrl);
     } catch (failure) {
       const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
@@ -185,7 +185,7 @@ export function AgentConsent() {
         return '';
       }
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Studio couldn’t create the project. Try again.');
+      if (!response.ok) throw new Error(result.error);
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
@@ -226,7 +226,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); onDecide(true, project, alsoChosen); }
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const org = view.createProjectIn?.find(item => item.id === createOrg) ?? view.createProjectIn?.[0];
+    const org = view.createProjectIn?.find(item => item.id === createOrg);
     if (busy || !org || !projectName.trim()) return;
     const id = await onCreateProject(org.id, projectName.trim());
     // The button names both steps, so the person's one click also approves the connection.
@@ -239,13 +239,13 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
-    {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
-    <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
-    <p>The connection expires in 30 days. You can revoke it at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    {!view.client.verified && <p><strong>Unverified agent:</strong> it named itself. Continue only if you started this at <strong>{view.client.redirectHost}</strong>; you return there after connecting.</p>}
+    <p>It acts with your current permissions in each project you select: it can read and update shared work, submit builds, and make decisions. The selected projects’ content goes to the agent’s provider.</p>
+    <p>The connection expires in 30 days; revoke it anytime in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
-      <p>You don’t have a project yet. Name one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+      <p>Name a project for this agent to work in. Then connect GitHub and pick its repositories so it can deliver code.</p>
       {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
-        value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
+        value={createOrg} disabled={busy} onChange={setCreateOrg}
         options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
       <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
       <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Connecting…' : 'Create project and connect'}</Button>
@@ -256,7 +256,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
         options={view.projects.map(item => ({ value: item.id, label: item.name }))} /></Field>
       {others.length > 0 && <>
         <ProjectChecks projects={others} value={alsoChosen} disabled={busy} onChange={setAlso} />
-        <p className="text-sm text-muted-foreground">The agent works in the first project unless it names another. It can carry what it reads in one project into another.</p>
+        <p className="text-sm text-muted-foreground">The agent works in the project above unless it names another. It can carry what it reads in one project into another.</p>
       </>}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !project}>{busy ? 'Connecting…' : 'Connect agent'}</Button>

@@ -88,7 +88,7 @@ try {
   assert.equal(initial.headers()['referrer-policy'], 'no-referrer');
   await page.getByRole('heading', { name: 'Connect Example <b>agent</b>', exact: true }).waitFor();
   assert.equal(await page.locator('b').count(), 0, 'Client-provided names are rendered as text.');
-  await page.getByText('Unverified agent.', { exact: true }).waitFor();
+  await page.getByText('Unverified agent:', { exact: true }).waitFor();
   await page.getByText('client.example', { exact: true }).waitFor();
   assert.equal(await page.locator('select').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).isEnabled(), false);
@@ -137,7 +137,7 @@ try {
   // An admin with no project names one here; one click creates it and connects the agent to it.
   mode = 'no-project';
   await page.goto(url);
-  await page.getByText('You don’t have a project yet.', { exact: false }).waitFor();
+  await page.getByText('Name a project for this agent to work in.', { exact: false }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).count(), 0);
   await nameProject();
   if (process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT });

@@ -12,7 +12,7 @@ import { runAction } from './run-action';
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
-  { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
+  { value: 'decision.requested', label: 'Decisions: proposals to accept or reject' },
 ];
 
 /**
@@ -41,8 +41,8 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     event.preventDefault();
     void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
   }}>
-    <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
-    {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
+    <p className="text-muted-foreground">For agents that cannot subscribe to events, such as a Grok routine.</p>
+    {current && <p role="status">Sending to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
     <StatusRegion className={!status ? 'sr-only' : 'text-muted-foreground'}>{status}</StatusRegion>
     {delivery && !delivery.ok && <p role="alert" className="text-destructive">{delivery.text}</p>}
     <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>

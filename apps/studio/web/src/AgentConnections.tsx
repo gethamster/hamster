@@ -31,6 +31,8 @@ const LABEL_MAX = 120;
 type RowMode = 'webhook' | 'projects' | 'reconnect' | 'revoke';
 const statuses = { pending: 'Waiting for agent handshake', connected: 'Connected', expired: 'Expired', revoked: 'Revoked' };
 
+const PROJECT_SCOPE = 'It uses your permissions in each selected project and can carry what it reads in one into another.';
+
 /** A connection's first project, then the further projects it covers. */
 function projectNames(connection: AgentConnection) {
   return [connection.projectName, ...(connection.alsoProjects ?? []).map(item => item.name)].join(', ');
@@ -162,7 +164,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return <>
       {editable && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
       {editable && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
-      {connection.clientId === 'other' && data?.mcpUrl && button('reconnect', 'Reconnect')}
+      {connection.clientId === 'other' && data?.mcpUrl && button('reconnect', 'Replace token')}
       {button('revoke', 'Revoke')}
     </>;
   }
@@ -170,15 +172,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const close = () => { webhooks.current.delete(connection.id); setOpen(null); };
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); } };
     if (mode === 'webhook') return <section aria-label="Webhook" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-      <h3 className="font-medium">Webhook</h3>
       <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} />
     </section>;
     if (mode === 'projects') {
       const others = projects.filter(item => item.id !== connection.projectId);
       const chosen = alsoRow.filter(id => others.some(item => item.id === id));
       return <section aria-label="Projects" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-        <h3 className="font-medium">Projects</h3>
-        <p className="text-muted-foreground">This agent works in {connection.projectName}. It can also work in the projects you select here, with your permissions in each. It can carry what it reads in one project into another.</p>
+        <p className="text-muted-foreground">This agent works in {connection.projectName}. {PROJECT_SCOPE}</p>
         <ProjectChecks projects={others} value={chosen} disabled={busy} onChange={setAlsoRow} />
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={busy} onClick={() => void act(async () => {
@@ -199,14 +199,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         if (mounted.current) { close(); show({ ...connection, status: 'revoked' }); }
         await reload();
       }, 'agents:revoke')} />;
-    return <section aria-label="Replace token" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-      <h3 className="font-medium">Replace token</h3>
-      <p className="text-muted-foreground">Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.</p>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy} onClick={() => void act(async () => { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }, 'agents:replace-token')}>Replace token</Button>
-        <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={close}>Cancel</Button>
-      </div>
-    </section>;
+    return <ConfirmInline label="Replace token" message="The current token stops working immediately. Put the new token in your agent. The webhook stays."
+      confirmLabel="Replace token" busy={busy} onCancel={close} onConfirm={() => void act(async () => { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }, 'agents:replace-token')} />;
   }
   function title(connection: AgentConnection) {
     if (renaming?.id === connection.id) return <Input aria-label="Connection name" autoFocus value={renaming.label} maxLength={LABEL_MAX} disabled={busy} className="-my-1.5 -ml-2.5 h-8 w-72 max-w-full"
@@ -229,14 +223,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     <div className="grid gap-2">
       <p>In your agent, add a remote MCP server. Use these values:</p>
       <ul className="list-disc pl-5 text-muted-foreground">
-        <li>Address: <code className="font-mono">{access.mcpUrl}</code></li>
+        <li>Address: {data?.mcpUrl ? 'the MCP server above' : <code className="font-mono">{access.mcpUrl}</code>}</li>
         <li>Header: <code className="font-mono">Authorization: Bearer &lt;token&gt;</code></li>
       </ul>
-      <p className="text-muted-foreground">The status is "Waiting for agent handshake" until the agent calls the server. An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>
+      <p className="text-muted-foreground">An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>
     </div>
     <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
   </div>;
 
+  const visible = data?.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked') ?? [];
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
@@ -245,7 +240,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(reload)}>Try again</Button>}
     {!data && tokenBlock}
     {data && <>
-      {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
+      {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             if (await runAction(() => navigator.clipboard.writeText(data.mcpUrl!), { toastId: 'agents:copy-address', describe: () => 'Studio cannot copy the MCP server address. Select the address and copy it.' }) === 'ok' && mounted.current) setCopiedUrl(true);
@@ -254,21 +249,19 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         {adding && <div role="group" aria-label="Connect agent" className={formClass}>
           {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} />}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
-            <p className="text-muted-foreground">Agents with sign-in (Claude, ChatGPT, Grok Bot, Cursor) do not use a token. Add the MCP server address in the agent. The agent opens Studio. Approve the connection in Studio. The connection then shows in this list. Create a token only if the agent asks for a header.</p>
+            <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens Studio. Create a token only for an agent that asks for a header.</p>
             <Field label="Name"><Input value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
             <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
             {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
-            <p className="text-muted-foreground">The agent uses your permissions in each project you select. It works in the first project unless it names another.</p>
+            <p className="text-muted-foreground">{PROJECT_SCOPE} It works in the project above unless it names another.</p>
             <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>Create token</Button>
           </>)}
           {tokenBlock}
         </div>}
       </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
-      {!adding && data.mcpUrl && projects.length > 0 && !data.connections.some(connection => connection.orgId === orgId && connection.status !== 'revoked') && <SettingsStatus label="No agents connected" />}
-      {!adding && <DividedList card>{data.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked').map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={`${statuses[connection.status]} · ${projectNames(connection)}`} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)}>
-        {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
-      </DetailRow>)}</DividedList>}
+      {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
+      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)} />)}</DividedList>}
     </>}
   </section>;
 }
