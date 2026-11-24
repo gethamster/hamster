@@ -635,6 +635,21 @@ class ProgressTest(Base):
         self.assertIn("light.png", self.post(later, tool_name="Write",
                                              tool_input={"file_path": str(third)}))
 
+    def test_a_command_that_commits_and_saves_a_screenshot_nudges_for_one(self):
+        self.work()
+        self.commit("a.rs")
+        shot = self.write("shots/after.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        both = "git commit -qm a && agent-browser screenshot shots/after.png"
+        self.assertIn("progress comment", self.bash(both))
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(seconds=30))
+        later = NOW + dt.timedelta(minutes=1)
+        self.commit("b.rs", later)
+        again = self.write("shots/again.png")
+        os.utime(again, (later.timestamp(), later.timestamp()))
+        text = self.bash("git commit -qm b && agent-browser screenshot shots/again.png", later)
+        self.assertIn("you saved again.png", text)
+
     def test_old_missing_shared_or_declined_screenshots_stay_quiet(self):
         self.work()
         old = self.write("old.png")

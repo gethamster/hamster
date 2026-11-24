@@ -898,9 +898,10 @@ def media_context(root, work):
 def tool_event(payload):
     """What a finished tool call means for the thread, decided from the payload alone (no
     git, no files) so the hook returns at once for everything else:
-    ("posted", path, reply) for a create call on the instance, ("commit",) for a git
-    commit or push, ("media", candidate paths) for a call that may have saved a screenshot
-    or recording, or None."""
+    ("posted", path, reply) for a create call on the instance, ("commit", candidate paths)
+    for a git commit or push, ("media", candidate paths) for a call that may have saved a
+    screenshot or recording, or None. Candidate paths are files with an image or video
+    suffix the call named; a command that commits may also have saved one."""
     name = str(payload.get("tool_name") or "")
     raw = payload.get("tool_input")
     given = raw if isinstance(raw, dict) else {}
@@ -913,15 +914,16 @@ def tool_event(payload):
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     command = str(command)
-    if command and GIT_COMMIT_OR_PUSH.search(command):
-        return ("commit",)
     written = given.get("file_path") or given.get("path") or ""
     found = []
     if isinstance(written, str) and written.lower().endswith(MEDIA_SUFFIXES):
         found.append(written)
     if command or "screenshot" in name.lower() or "record" in name.lower():
         found += MEDIA_PATH.findall(command + "\n" + reply_text[:20000])
-    return ("media", list(dict.fromkeys(found))) if found else None
+    found = list(dict.fromkeys(found))
+    if command and GIT_COMMIT_OR_PUSH.search(command):
+        return ("commit", found)
+    return ("media", found) if found else None
 
 
 def refused(reply_text):
@@ -1012,9 +1014,10 @@ def post_context(client, root, home, now, payload, project_hook=False):
         return None
     state_path = work_dir(root) / PROGRESS_FILE
     state = _load_json(state_path)
+    line = None
     if event[0] == "commit":
         line, state = commit_nudge(root, work, thread, now, state)
-    else:
+    if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
                                   Path(payload.get("cwd") or root))
     if line:
