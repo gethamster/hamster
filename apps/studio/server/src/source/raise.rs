@@ -157,7 +157,7 @@ pub(super) async fn raise_as(
     let others =
         super::changes::our_git::others(state, raise.thread_id, raise.repository_id, &raise.branch)
             .await?;
-    let frozen = freeze(&binding, &raise, &others, title.as_deref()).await?;
+    let frozen = freeze(state, &binding, &raise, &others, title.as_deref()).await?;
     let id = record(
         state,
         actor,
@@ -210,6 +210,7 @@ struct Frozen {
 /// member named and holds commits beyond the base. `others` is what the thread's other raised
 /// changes hold, so the change is named by its own commits (`kept_stats`).
 async fn freeze(
+    app: &AppState,
     binding: &RepositoryBinding,
     raise: &Raise,
     others: &super::changes::our_git::Others,
@@ -251,7 +252,11 @@ async fn freeze(
     }
     // A branch behind its base is pending all the same when the two merge cleanly: approving
     // it merges the head into the base as it is then. Only a conflict holds it.
-    let (state, conflicts) = match super::landing::landing(&checkout, &base, &head).await {
+    let landed = super::landing::landing(&checkout, &base, &head).await;
+    if let (Ok(landing), Ok(repository)) = (&landed, binding.repository_id.parse()) {
+        super::changes::our_git::patch::keep_landing(repository, &base, &head, landing);
+    }
+    let (state, conflicts) = match landed {
         Ok(Landing::Tree(_)) => ("pending", Vec::new()),
         Ok(Landing::Conflict(paths)) => ("held", paths),
         // The base already contains the whole branch: there is nothing to merge.
@@ -277,6 +282,9 @@ async fn freeze(
             }
             stats
         });
+    // The review's patch too, so opening the change downloads nothing.
+    super::changes::our_git::patch::keep_from(app, &checkout, &binding.repository_id, &base, &head)
+        .await;
     Ok(Frozen {
         base,
         head,

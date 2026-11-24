@@ -347,6 +347,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(first.repository_id, repository.to_string());
+    // Opening a live thread change again reads its heads and kept patch: no Git transfer.
+    let transfers = network_requests.load(std::sync::atomic::Ordering::SeqCst);
+    let reopened = changes::detail(
+        State(state.clone()),
+        user,
+        Path((org, project, format!("thread:{thread}"))),
+    )
+    .await?
+    .0;
+    assert_eq!(
+        network_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers
+    );
+    assert_eq!(
+        (&reopened.diff, &reopened.files),
+        (&first.diff, &first.files)
+    );
+    assert_eq!(reopened.state, first.state);
     assert!(matches!(
         changes::review(
             State(state.clone()),

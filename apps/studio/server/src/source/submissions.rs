@@ -273,6 +273,24 @@ pub(super) async fn submit_as(
         }
         _ => None,
     };
+    // The review's patch and merge too, so opening the change downloads nothing. A pending
+    // head contains its base, so it lands as its own tree.
+    if submitted == "pending" {
+        super::changes::our_git::patch::keep_landing(
+            repository_id,
+            &base,
+            &head,
+            &super::landing::Landing::Tree(tree.clone()),
+        );
+    }
+    super::changes::our_git::patch::keep_from(
+        state,
+        &checkout,
+        &repository_id.to_string(),
+        &base,
+        &head,
+    )
+    .await;
     let mut tx = state.pool.begin().await?;
     state
         .authz

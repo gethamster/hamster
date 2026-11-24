@@ -314,7 +314,9 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let (remote, server, git_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let transfers = || git_requests.load(std::sync::atomic::Ordering::SeqCst);
     seed(&pool, org, actor, project, thread, repository, &remote).await?;
     let write = |path: &str, text: &str| -> anyhow::Result<String> {
         std::fs::write(repo.join(path), text)?;
@@ -342,6 +344,17 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let merge = |change: &Change| change.merge.clone().map(|m| (m.clean, m.conflicts));
+    // The raise kept the patch and the merge: the first review downloads nothing.
+    let raised = transfers();
+    let first = submission(&state, org, project, id, true).await?;
+    assert_eq!(transfers(), raised, "a new change's first review downloads nothing");
+    assert!(
+        first
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("branch totals"))
+    );
+    assert_eq!(merge(&first), Some((true, Vec::new())));
 
     // Main moves with a file the branch does not touch: the review loads, with its diff,
     // and says the head merges cleanly.
@@ -359,6 +372,13 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
         review.merge.as_ref().map(|m| m.base_sha.as_str()),
         Some(moved.as_str())
     );
+    // Opening it again reads only the branch heads: the patch and the merge are kept.
+    let before = transfers();
+    let again = submission(&state, org, project, id, true).await?;
+    assert_eq!(transfers(), before, "a repeated review downloads nothing");
+    assert_eq!(again.diff, review.diff);
+    assert_eq!(again.files, review.files);
+    assert_eq!(merge(&again), Some((true, Vec::new())));
 
     // Main changes the same file: the review still loads and names the conflicting file.
     git(&repo, &["checkout", "-q", "main"])?;
@@ -748,5 +768,54 @@ async fn seed(
         .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(pool).await?;
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)")
         .bind(repository).bind(project).execute(pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_kept_patch_is_written_once_and_read_only_in_its_format() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_kept_patch", kept_patch).await
+}
+
+/// Two first reviews at once keep one row without an error, and a row of another format is not
+/// read: its review reads Git again.
+async fn kept_patch(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    seed(
+        &pool,
+        org,
+        actor,
+        project,
+        thread,
+        repository,
+        "http://127.0.0.1:9/x.git",
+    )
+    .await?;
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let files = vec![json!({"path": "a.rs", "additions": 1, "deletions": 0})];
+    let (first, second) = (
+        patch::keep(&state, repository, &base, &head, (&files, "diff one")),
+        patch::keep(&state, repository, &base, &head, (&files, "diff two")),
+    );
+    tokio::join!(first, second);
+    let kept = patch::read(&state, repository, &base, &head).await?;
+    let (read_files, diff) = kept.expect("kept");
+    assert_eq!(read_files, files);
+    assert!(diff == "diff one" || diff == "diff two");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM source_change_patches")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(rows, 1);
+    let other = "c".repeat(40);
+    sqlx::query("INSERT INTO source_change_patches(repository_id,base_sha,head_sha,format,files,diff) VALUES($1,$2,$3,0,'[]','old shape')")
+        .bind(repository).bind(&base).bind(&other).execute(&pool).await?;
+    assert!(
+        patch::read(&state, repository, &base, &other)
+            .await?
+            .is_none()
+    );
     Ok(())
 }
