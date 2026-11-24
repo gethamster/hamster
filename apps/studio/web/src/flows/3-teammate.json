@@ -165,6 +165,175 @@
       "then": "his card lists the rollback rule as accepted guidance, with no Discovery ask created",
       "falsifier": "the rule is missing, a proposal is shown as accepted, or a Chief turn starts",
       "friction": "All six give the same two rules, the hold and the rollback, but ChatGPT and Work say they can't confirm Marcus signed the hold while dots and Claude Duet say he did, only Claude says the hold's eight accepted copies would all need superseding, and only ChatGPT, Work and Claude draw a card."
+    },
+    {
+      "id": "see-the-team-in-settings",
+      "label": "Settings › Access",
+      "title": "Settings shows who can work on a project, in the same look as the thread page",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "project-access",
+          "data": {
+            "admin": {
+              "units": [],
+              "groups": [],
+              "audit": [],
+              "actions": [],
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "email": "lena.okafor@tessera.dev",
+                  "active": true,
+                  "kind": "user"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus Rodriguez (oss-marcus)",
+                  "email": "marcus.rodriguez@tessera.dev",
+                  "active": true,
+                  "kind": "user"
+                }
+              ],
+              "projects": [
+                {
+                  "id": "tessera",
+                  "name": "tessera-app"
+                }
+              ],
+              "roles": [],
+              "resources": [
+                {
+                  "id": "workspace",
+                  "name": "Workspace",
+                  "kind": "organization"
+                },
+                {
+                  "id": "tessera",
+                  "name": "tessera-app",
+                  "kind": "project",
+                  "parentId": "workspace",
+                  "projectId": "tessera"
+                }
+              ]
+            },
+            "access": {
+              "canChangeInheritance": true,
+              "resource": {
+                "id": "tessera",
+                "name": "tessera-app",
+                "kind": "project",
+                "parentId": "workspace",
+                "projectId": "tessera",
+                "private": false
+              },
+              "effectiveActions": [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "manage_access",
+                "delegate"
+              ],
+              "grants": [
+                {
+                  "id": "reviewer",
+                  "resource_id": "tessera",
+                  "subject_type": "user",
+                  "subject_id": "marcus",
+                  "subjectName": "Marcus Rodriguez (oss-marcus)",
+                  "roleName": "Reviewer",
+                  "scopeName": "tessera-app",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 0,
+                  "delegable": false,
+                  "canRevoke": true
+                },
+                {
+                  "id": "viewer",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "marcus",
+                  "subjectName": "Marcus Rodriguez (oss-marcus)",
+                  "roleName": "Viewer",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false,
+                  "canRevoke": true
+                },
+                {
+                  "id": "admin",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Organization administrator",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false,
+                  "canRevoke": false
+                },
+                {
+                  "id": "steward",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Content steward",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false,
+                  "canRevoke": true
+                },
+                {
+                  "id": "steward-share",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Content steward",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": true,
+                  "canRevoke": true
+                },
+                {
+                  "id": "admin-share",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Organization administrator",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": true,
+                  "canRevoke": false
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Lena is an admin of Tessera. Marcus has a direct Reviewer role on tessera-app and a Viewer role inherited from the workspace",
+      "when": "she opens Settings, Access for tessera-app on a wide screen, in dark mode and on a 390 px phone",
+      "then": "Access shows the project with Your permissions under its name, Inheritance and Parent in one card, and Who has access listing Marcus as Reviewer (Allowed · Direct access, with Revoke) above his inherited Viewer row; only Access is highlighted in the Settings menu, and on the phone the page picker and every row fit the screen",
+      "falsifier": "A Settings row or card overflows at 390 px, a nav row other than the open page looks selected, or Access hides Marcus's direct role or its Revoke"
     }
   ],
   "observed": {
@@ -1297,6 +1466,180 @@
         "recorded": {
           "at": "2026-11-09",
           "on": "hosted"
+        }
+      },
+      {
+        "step": "see-the-team-in-settings",
+        "title": "Settings pages and the account menu on the shadcn components, before and after",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "project-access",
+            "data": {
+              "admin": {
+                "units": [],
+                "groups": [],
+                "audit": [],
+                "actions": [],
+                "members": [
+                  {
+                    "id": "lena",
+                    "name": "Lena",
+                    "email": "lena.okafor@tessera.dev",
+                    "active": true,
+                    "kind": "user"
+                  },
+                  {
+                    "id": "marcus",
+                    "name": "Marcus Rodriguez (oss-marcus)",
+                    "email": "marcus.rodriguez@tessera.dev",
+                    "active": true,
+                    "kind": "user"
+                  }
+                ],
+                "projects": [
+                  {
+                    "id": "tessera",
+                    "name": "tessera-app"
+                  }
+                ],
+                "roles": [],
+                "resources": [
+                  {
+                    "id": "workspace",
+                    "name": "Workspace",
+                    "kind": "organization"
+                  },
+                  {
+                    "id": "tessera",
+                    "name": "tessera-app",
+                    "kind": "project",
+                    "parentId": "workspace",
+                    "projectId": "tessera"
+                  }
+                ]
+              },
+              "access": {
+                "canChangeInheritance": true,
+                "resource": {
+                  "id": "tessera",
+                  "name": "tessera-app",
+                  "kind": "project",
+                  "parentId": "workspace",
+                  "projectId": "tessera",
+                  "private": false
+                },
+                "effectiveActions": [
+                  "read",
+                  "create",
+                  "comment",
+                  "edit",
+                  "review",
+                  "approve",
+                  "execute",
+                  "release",
+                  "manage_access",
+                  "delegate"
+                ],
+                "grants": [
+                  {
+                    "id": "reviewer",
+                    "resource_id": "tessera",
+                    "subject_type": "user",
+                    "subject_id": "marcus",
+                    "subjectName": "Marcus Rodriguez (oss-marcus)",
+                    "roleName": "Reviewer",
+                    "scopeName": "tessera-app",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 0,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "viewer",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "marcus",
+                    "subjectName": "Marcus Rodriguez (oss-marcus)",
+                    "roleName": "Viewer",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "admin",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Organization administrator",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": false
+                  },
+                  {
+                    "id": "steward",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Content steward",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": false,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "steward-share",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Content steward",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": true,
+                    "canRevoke": true
+                  },
+                  {
+                    "id": "admin-share",
+                    "resource_id": "workspace",
+                    "subject_type": "user",
+                    "subject_id": "lena",
+                    "subjectName": "Lena",
+                    "roleName": "Organization administrator",
+                    "scopeName": "Workspace",
+                    "effect": "allow",
+                    "actions": [],
+                    "depth": 1,
+                    "delegable": true,
+                    "canRevoke": false
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (no sandboxes) whose founder has two projects added, two pending invitations, two agent connections and two Git connections made through Studio, and four project variables made over the live-eval MCP harness",
+        "when": "the founder opens Settings, People, Access, Agents, Source, Models and Variables and secrets, and the account menu, in light, dark and at 390 px, first on main's web and then on this change",
+        "then": "On this change only the open page is highlighted in the Settings menu (main highlighted Appearance too), Access shows Inheritance and Parent in one card under the project with Who has access below, Variables puts Add variable in the Variables heading, Git connections show their last use in the row's details, the phone's page pickers use the full width, and the account menu is the shadcn menu with the person's name, email, Settings and Sign out. MCP read the same members and variables that Settings showed",
+        "ranBy": "The seeded founder account standing in for Lena, in Studio on a local cargo dev stack, with variables made over the live-eval MCP harness",
+        "departs": "Marcus's rows in the screen are the hosted run's data from give-marcus-approve; the local stack's Access listed only the founder. No sandbox ran, so model providers are the installation default. The build is main at ec8e4d1e with this change on top",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system b15ab582"
         }
       }
     ]

@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { Menu } from "@base-ui/react/menu";
-import { Check, LogOut, Settings } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 import { useAuth } from "../auth/AuthBoundary";
+import { Avatar, AvatarFallback } from "./ui/avatar";
 import { Button } from "./ui/button";
-import { ActionMenuContent } from "./ActionMenuContent";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { initials as initialsOf } from "../initials.mjs";
-import "./account-menu.css";
 import { signOut } from "../auth/sign-out";
+
+/** Menu rows: the sidebar's 32px row height and 8px inline padding, so the identity text and every row share one edge. */
+const row = "min-h-(--height-control) gap-2 px-2";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   orgId: string;
@@ -17,7 +19,6 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const name = session.user.name || session.user.email || "Account";
-  const initials = initialsOf(name);
 
   // A failed sign-out leaves the menu open to try again.
   async function leave() {
@@ -25,38 +26,39 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
     if (!await signOut(logout)) setPending(false);
   }
 
-  return <div className="account-menu-anchor">
-    <Menu.Root open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
-      <Menu.Trigger render={<Button variant="ghost" size="icon" className="account-menu-trigger" />}
+  return <div className="mt-auto shrink-0 self-start pt-4">
+    <DropdownMenu open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
+      {/* The 40px trigger keeps a 2px ring of hit area around the 36px avatar. */}
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-10 rounded-full p-0.5" />}
         aria-label={`Account menu for ${name}`} title={name}>
-        <span className="account-avatar" aria-hidden="true">{initials}</span>
-      </Menu.Trigger>
-      <ActionMenuContent label="Account" className="account-menu">
-        <div className="account-menu-identity">
-          <strong>{name}</strong>
-          {session.user.email && <span>{session.user.email}</span>}
-        </div>
+        <Avatar className="size-full after:hidden" aria-hidden="true">
+          <AvatarFallback className="bg-secondary text-xs font-semibold text-foreground">{initialsOf(name)}</AvatarFallback>
+        </Avatar>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" aria-label="Account" className="w-56 p-1">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="grid gap-0.5 px-2 py-1.5 text-sm font-normal text-foreground wrap-anywhere">
+            <span className="font-medium">{name}</span>
+            {session.user.email && <span className="text-xs text-muted-foreground">{session.user.email}</span>}
+          </DropdownMenuLabel>
+        </DropdownMenuGroup>
         {session.organizations.length > 1 && <>
-          <Menu.Separator className="action-menu-separator" />
-          <Menu.RadioGroup aria-label="Organization" value={orgId} disabled={pending}
+          <DropdownMenuSeparator />
+          <DropdownMenuRadioGroup aria-label="Organization" value={orgId} disabled={pending}
             onValueChange={id => { if (id !== orgId) onOrganizationChange(id); }}>
-            {session.organizations.map(org => <Menu.RadioItem key={org.id} value={org.id}
-              className="action-menu-item" closeOnClick>
-              <span className="overlay-item-check">
-                <Menu.RadioItemIndicator><Check size={16} aria-hidden="true" /></Menu.RadioItemIndicator>
-              </span>
-              <span className="overlay-item-label">{org.name}</span>
-            </Menu.RadioItem>)}
-          </Menu.RadioGroup>
+            {session.organizations.map(org => <DropdownMenuRadioItem key={org.id} value={org.id} closeOnClick className={`${row} pr-8`}>
+              <span className="min-w-0 truncate">{org.name}</span>
+            </DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
         </>}
-        <Menu.Separator className="action-menu-separator" />
-        <Menu.Item className="action-menu-item" disabled={pending} onClick={onSettings}>
-          <Settings size={16} aria-hidden="true" />Settings
-        </Menu.Item>
-        <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void leave()}>
-          <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
-        </Menu.Item>
-      </ActionMenuContent>
-    </Menu.Root>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className={row} disabled={pending} onClick={onSettings}>
+          <Settings aria-hidden="true" />Settings
+        </DropdownMenuItem>
+        <DropdownMenuItem className={row} disabled={pending} closeOnClick={false} onClick={() => void leave()}>
+          <LogOut aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   </div>;
 }

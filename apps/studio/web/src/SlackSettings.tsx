@@ -4,7 +4,7 @@ import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { toast } from './components/ui/sonner';
 import { Field, formClass } from './admin/AdminControls';
-import { SettingsRow, SettingsSection } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsActions } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -116,10 +116,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <Field label="Bot User OAuth Token"><Input id="slack-bot-token" name="botToken" type="password" required autoComplete="off" placeholder="xoxb-…" disabled={busy || !settings.available} /></Field>
     <Field label="Signing Secret"><Input id="slack-signing-secret" name="signingSecret" type="password" required autoComplete="off" disabled={busy || !settings.available} /></Field>
     {formError}
-    <div className="settings-form-actions">
+    <SettingsActions>
       <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Checking with Slack…' : install ? 'Replace' : 'Connect'}</Button>
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(install ? 'manage' : null)}>Cancel</Button>
-    </div>
+    </SettingsActions>
   </form>;
 
   const manifestControls = <div className="grid gap-2">
@@ -157,10 +157,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       {projects.length > 1 && <Field label="Project asks run in"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
       <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Slack asks you to allow it, then sends you back here.</span></div>
-      <div className="settings-form-actions">
+      <SettingsActions>
         <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Making the app…' : 'Continue to Slack'}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(null)}>Cancel</Button>
-      </div>
+      </SettingsActions>
     </form>
     <Button size="sm" type="button" variant="link" className="justify-self-start p-0" onClick={() => open('manual')}>Set it up by hand instead</Button>
   </div>;
@@ -184,7 +184,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
     {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><span className="text-sm text-muted-foreground">{tokenSteps} If the update adds permissions, Slack asks you to allow the app again.</span>
       <form className="grid gap-3" aria-label="Update the Slack app" onSubmit={update}>{tokenField}{formError}
-        <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy ? 'Updating…' : 'Update'}</Button><Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open('manage')}>Cancel</Button></div>
+        <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy ? 'Updating…' : 'Update'}</Button><Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open('manage')}>Cancel</Button></SettingsActions>
       </form></div>
       : mode === 'replace' ?<div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or regenerate its signing secret. Linked people and open asks stay.</span>{credentials}</div>
       : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering, everyone's Slack link ends, and Studio deletes the token and signing secret." confirmLabel="Disconnect" busy={busy}
