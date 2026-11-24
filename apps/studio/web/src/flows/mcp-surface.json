@@ -10723,6 +10723,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A thread with no delivery reads In progress while someone works on it, Open while nobody does, and Needs you only when a person must act.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-record-thread-waits-for-nobody"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {

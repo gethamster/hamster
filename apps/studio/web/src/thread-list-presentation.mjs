@@ -7,7 +7,7 @@
 export const threadRows = (rows) => rows.filter((row) => row.id === row.ownerId && row.parentId === null);
 // Attention states in the order the filter tabs present them (summaries and conversationState emit these).
 /** @type {(string | undefined)[]} */
-const stateOrder = ['Needs you', 'Working', 'Done'];
+const stateOrder = ['Needs you', 'Working', 'Open', 'Done'];
 /** @param {string | undefined} state */
 const stateRank = (state) => (stateOrder.indexOf(state) + 1 || stateOrder.length + 1);
 /** Status groups ordered by the most urgent attention state among their rows; ties keep list order.
@@ -48,6 +48,6 @@ export function threadListPresentation(row, node, owner) {
     : row.state === 'Needs you'
       ? (kind || ['prototype', 'review'].includes(owner.phase) ? 'Review needed' : 'Needs your input')
       : row.state === 'Working'
-        ? 'In progress' : 'No action needed';
+        ? 'In progress' : row.state === 'Open' ? 'Open' : 'No action needed';
   return { description, status };
 }

@@ -134,6 +134,30 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Err(AppError::Invalid(_))
     ));
 
+    // Foundry, 24 November 2026: a record thread (phase discovery, no delivery) with nothing
+    // waiting read "Needs you · Shape the idea". Before anyone works on it, it is open.
+    let states = |filter: Value| {
+        let state = &state;
+        let grant = &owner_grant;
+        async move {
+            let listed = external_agents::execute(state, grant, "threads.list", &filter).await?;
+            anyhow::Ok(
+                listed
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| (t["id"].clone(), t["stage"].clone(), t["state"].clone()))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let quiet = states(json!({"state":"open"})).await?;
+    assert!(
+        quiet.contains(&(json!(open), json!("Shape the idea"), json!("Open"))),
+        "{quiet:?}"
+    );
+    assert!(states(json!({"state":"needsYou"})).await?.is_empty());
+
     let join = json!({"threadId":open,"operationId":"join-1","repository":"oss-system","branch":"reader/fix-retry","note":"Fixing the retry copy."});
     let joined = external_agents::execute(&state, &reader_grant, "threads.join", &join).await?;
     assert_eq!(joined["role"], "member");
@@ -256,5 +280,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .map(|s| &s["name"])
         .collect();
     assert_eq!(sessions, [&json!("Owner"), &json!("Reader")]);
+
+    // With local sessions on it and nothing waiting, the thread is in progress and asks nobody;
+    // the list, its filters and the thread's detail agree. The quiet thread stays open.
+    let attention = &detail["teamWork"]["attention"];
+    assert_eq!(
+        (&detail["stage"], &detail["state"], &attention["waitingFor"]),
+        (&json!("In progress"), &json!("Working"), &Value::Null),
+        "{detail}"
+    );
+    assert_eq!(detail["phase"], "discovery");
+    let working = states(json!({"state":"working"})).await?;
+    assert_eq!(
+        working,
+        [(json!(open), json!("In progress"), json!("Working"))]
+    );
+    let quiet = states(json!({"state":"open"})).await?;
+    assert!(
+        quiet.contains(&(json!(other), json!("Shape the idea"), json!("Open"))),
+        "{quiet:?}"
+    );
+    assert!(!quiet.iter().any(|(id, _, _)| id == &json!(open)));
+    assert!(states(json!({"state":"needsYou"})).await?.is_empty());
     Ok(())
 }
