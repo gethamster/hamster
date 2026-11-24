@@ -1,5 +1,5 @@
 //! `models`: what Settings > Models shows and changes, the model each job (Default, Discovery,
-//! Delivery) runs on, through the same Studio code under the member's own role. Only an
+//! Delivery, Decisions) runs on, through the same Studio code under the member's own role. Only an
 //! installation administrator changes the instance's defaults; every member changes their own.
 use crate::{
     AppState,
@@ -40,11 +40,11 @@ pub(super) async fn execute(
             }
             if !matches!(
                 args["job"].as_str(),
-                Some("system" | "discovery" | "delivery")
+                Some("system" | "discovery" | "delivery" | "decisions")
             ) || !matches!(args["scope"].as_str(), Some("personal" | "instance"))
             {
                 return Err(AppError::Invalid(
-                    "Use models/defaults/<job> with job system, discovery or delivery, and ?scope=personal or ?scope=instance.".into(),
+                    "Use models/defaults/<job> with job system, discovery, delivery or decisions, and ?scope=personal or ?scope=instance (decisions: only instance).".into(),
                 ));
             }
             let input = Save {
