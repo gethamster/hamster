@@ -871,6 +871,7 @@ CREATE TABLE public.chat_asks (
     next_check_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    stopped_at timestamp with time zone,
     CONSTRAINT chat_asks_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
@@ -1052,6 +1053,21 @@ CREATE TABLE public.chat_links (
 );
 
 --
+-- Name: chat_mute_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_mute_notes (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text DEFAULT ''::text NOT NULL,
+    external_user_id text NOT NULL,
+    noted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_mute_notes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_mute_notes_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_mute_notes_thread_id_check CHECK ((char_length(thread_id) <= 512))
+);
+
+--
 -- Name: chat_mutes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1065,6 +1081,17 @@ CREATE TABLE public.chat_mutes (
     CONSTRAINT chat_mutes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_mutes_muted_by_check CHECK (((char_length(muted_by) >= 1) AND (char_length(muted_by) <= 512))),
     CONSTRAINT chat_mutes_thread_id_check CHECK ((char_length(thread_id) <= 512))
+);
+
+--
+-- Name: chat_quiet; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_quiet (
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_quiet_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
 
 --
@@ -4337,11 +4364,25 @@ ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_mute_notes chat_mute_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mute_notes
+    ADD CONSTRAINT chat_mute_notes_pkey PRIMARY KEY (install_id, conversation_id, thread_id, external_user_id);
+
+--
 -- Name: chat_mutes chat_mutes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_quiet chat_quiet_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_quiet
+    ADD CONSTRAINT chat_quiet_pkey PRIMARY KEY (install_id, external_user_id);
 
 --
 -- Name: chat_setups chat_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7297,11 +7338,25 @@ ALTER TABLE ONLY public.chat_links
     ADD CONSTRAINT chat_links_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
+-- Name: chat_mute_notes chat_mute_notes_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mute_notes
+    ADD CONSTRAINT chat_mute_notes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
 -- Name: chat_mutes chat_mutes_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_quiet chat_quiet_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_quiet
+    ADD CONSTRAINT chat_quiet_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_setups chat_setups_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -153,6 +153,23 @@ const ACKS: [&str; 7] = [
 ];
 
 impl Message {
+    /// A whole message that is a stop word. From the starter of an ask it ends the app's turns in
+    /// the thread until they mention the app again (feature note, section 3.3).
+    pub(crate) fn is_stop(&self) -> bool {
+        const STOP_WORDS: &[&str] = &[
+            "stop",
+            "cancel",
+            "never mind",
+            "nevermind",
+            "go away",
+            "shut up",
+            "be quiet",
+            "quiet",
+        ];
+        let text = self.text.trim().trim_end_matches(['.', '!']).to_lowercase();
+        STOP_WORDS.contains(&text.as_str())
+    }
+
     /// Tier 0: a reply that only acknowledges (rule 0.6), or that hands off to another person
     /// without the app (rule 0.7), is kept out of the ask. A mention of the app always runs.
     // ponytail: "no turn" only; the feature's shared history for these replies has no store yet.
@@ -580,6 +597,43 @@ mod tests {
         // In a direct message every reply runs, including a thank-you or another person's name.
         assert!(!message("thanks", false, false, true).runs_no_turn());
         assert!(!message("and what about <@U2>?", false, true, true).runs_no_turn());
+    }
+
+    #[test]
+    fn only_a_whole_stop_word_message_stops() {
+        let message = |text: &str, mention: bool, mentions_other: bool, direct: bool| Message {
+            user: "U1".into(),
+            conversation: "C1".into(),
+            thread: "1.1".into(),
+            in_thread: true,
+            text: text.into(),
+            direct,
+            mention,
+            mentions_other,
+        };
+        for stop in [
+            "stop",
+            "Stop.",
+            "  never mind! ",
+            "nevermind",
+            "go away",
+            "Shut up",
+            "be quiet",
+            "quiet",
+            "cancel",
+        ] {
+            assert!(message(stop, false, false, false).is_stop(), "{stop}");
+        }
+        for not in [
+            "stop the deploy",
+            "please stop",
+            "quiet hours are 10pm",
+            "don't cancel it",
+            "",
+            "stopping",
+        ] {
+            assert!(!message(not, false, false, false).is_stop(), "{not}");
+        }
     }
 
     #[test]
