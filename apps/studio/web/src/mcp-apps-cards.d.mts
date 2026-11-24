@@ -132,7 +132,7 @@ export function cardMeta(result: ToolResultLike | null | undefined): { kind: str
 export function cardProject(result: ToolResultLike | null | undefined): string;
 export function inProject(name: string, args: Record<string, unknown>, project: string): Record<string, unknown>;
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
-export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
+export function documentUrl(studioUrl: string | undefined, id: string | null): string;
 export function decisionsCard(data: unknown): DecisionsCard;
 export function typeLabel(type: unknown): string;
 export function decisionCard(data: unknown): DecisionCard;

@@ -532,6 +532,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     learning_loop(&w, finance_scope).await?;
     provenance(&w).await?;
     let amended = amendments(&w).await?;
+    revisions(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     // Revocation: B loses project access (the participant grant B gained as a participant,
@@ -806,10 +807,11 @@ fn amend_args(key: &str, id: Uuid, revision: Uuid, new: &str) -> Value {
     json!({"operationId":key,"id":id,"revision":revision,"amendment":amendment.to_string()})
 }
 
-/// Targeted edits with no Chief turn: an accepted decision gets a replacement proposal that
-/// supersedes it, proposed by the member, with its deciders; a stale revision or a missing
-/// text changes nothing; a retry after head moved returns the first result; a proposal is
-/// amended in place. Returns the accepted decision.
+/// Targeted edits with no Chief turn: a member who cannot decide gives an accepted decision a
+/// pending version that revises it, proposed by the member, with its deciders; accepting it
+/// writes it into the same document. Someone who may decide fixes the accepted text in place.
+/// A stale revision or a missing text changes nothing; a retry after head moved returns the
+/// first result; a proposal is amended in place. Returns the accepted decision.
 async fn amendments(w: &World) -> anyhow::Result<Uuid> {
     let decider = w.owner;
     let body =
@@ -843,7 +845,7 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
 
     let args = amend_args("amend-1", source, accepted_at, "Wait 10 minutes.");
     let receipt = w.agent(&w.b, "knowledge.amend", args.clone()).await?;
-    assert_eq!(receipt["supersedes"], json!(source), "{receipt}");
+    assert_eq!(receipt["revises"], json!(source), "{receipt}");
     let replacement: Uuid = serde_json::from_value(receipt["documentId"].clone())?;
     let read = w
         .agent(&w.a, "knowledge.get", json!({"id":replacement}))
@@ -861,7 +863,7 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
         "{content}"
     );
     assert_eq!(read["proposedBy"]["actorId"], json!(w.b.actor_id), "{read}");
-    assert_eq!(read["links"]["outgoing"][0]["rel"], "supersedes", "{read}");
+    assert_eq!(read["links"]["outgoing"][0]["rel"], "revises", "{read}");
     assert_eq!(
         read["links"]["outgoing"][0]["document"]["id"],
         json!(source)
@@ -876,7 +878,7 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
     w.publish(&w.a, "amend-unrelated", vec![json!({"id":Uuid::new_v4(),"path":"notes/amend-unrelated.md","content":"---\ntype: note\n---\nX"})]).await?;
     assert_eq!(w.agent(&w.b, "knowledge.amend", args).await?, receipt);
 
-    // Accepting the replacement supersedes the source, as for Chief's replacements.
+    // Accepting the pending version writes it into the source: same id, new version.
     let swap = w
         .decide(
             "amend-accept-replacement",
@@ -886,6 +888,30 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
         )
         .await?;
     assert_eq!(swap["superseded"], json!([source]), "{swap}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    let text = now["document"]["content"].as_str().unwrap();
+    assert!(
+        text.contains("Wait 10 minutes.") && !text.contains("revises"),
+        "{text}"
+    );
+    let pending = w
+        .agent(&w.a, "knowledge.get", json!({"id":replacement}))
+        .await?;
+    assert_eq!(pending["document"]["standing"], "historical", "{pending}");
+
+    // Someone who may decide fixes the wording of accepted text in place; it stays accepted.
+    let fix = json!({"operationId":"amend-owner","id":source,"revision":w.head().await?,"amendment":json!({"rationale":"Typo.","edits":[{"old":"Keep.","new":"Keep it."}]}).to_string()});
+    let fixed = w.agent(&w.a, "knowledge.amend", fix).await?;
+    assert_eq!(fixed["documentId"], json!(source), "{fixed}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert!(
+        now["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Keep it.")
+    );
 
     // A proposal is amended in place and stays proposed.
     let proposal = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-proposal","path":"decisions/cooldown-draft.md","content":okf("decision","Draft","  status: proposed\n  rationale: First.\n",body)})).await?;
@@ -906,6 +932,98 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
         "First.\n\nAmended: The cooldown is longer."
     );
     Ok(source)
+}
+
+/// Revising keeps one document: anyone who may edit revises another's proposal, a rejected
+/// one reopens as a proposal with its rejection kept, and an accepted one gets a pending
+/// version while its text stays current.
+async fn revisions(w: &World) -> anyhow::Result<()> {
+    let text = |content: &Value| content["document"]["content"].as_str().unwrap().to_owned();
+    let made = w.agent(&w.a, "knowledge.create", json!({"operationId":"revise-make","path":"decisions/revise.md","content":okf("decision","Revise","  status: proposed\n","First text.")})).await?;
+    let id: Uuid = serde_json::from_value(made["documentId"].clone())?;
+    // The proposal is on a thread, so each revision shows there.
+    let thread = Uuid::new_v4();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Revise','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    super::artifacts::link_in_transaction(
+        &w.state, &mut tx, w.owner, w.org, thread, id, "document",
+    )
+    .await?;
+    tx.commit().await?;
+    let revise = |key: &str, id: Uuid, revision: Uuid, status: &str, body: &str| json!({"operationId":key,"id":id,"revision":revision,"content":okf("decision","Revise",&format!("  status: {status}\n"),body)});
+    // B revises A's proposal; it stays a proposal under the same id.
+    let by_b = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise("revise-b", id, w.head().await?, "proposed", "Second text."),
+        )
+        .await?;
+    assert_eq!(by_b["documentId"], json!(id), "{by_b}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed");
+    assert!(text(&read).contains("Second text."));
+    // A, who wrote the text B changed, is addressed; B, who made the revision, is not.
+    let addressed: Vec<Uuid> = sqlx::query_scalar("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2")
+        .bind(thread)
+        .bind(id.to_string())
+        .fetch_one(&w.state.pool)
+        .await?;
+    assert_eq!(addressed, vec![w.a.actor_id]);
+
+    // Rejected, then revised: it reopens as a proposal and keeps the rejection.
+    w.decide("revise-reject", id, w.head().await?, "reject")
+        .await?;
+    let reopened = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-reopen",
+                id,
+                w.head().await?,
+                "rejected",
+                "Third text.",
+            ),
+        )
+        .await?;
+    assert_eq!(reopened["documentId"], json!(id), "{reopened}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed", "{read}");
+    assert!(!text(&read).contains("decided_by"), "{read}");
+    assert_eq!(read["receipts"][0]["action"], "reject", "{read}");
+
+    // Accepted, then revised: a pending version; the accepted text stays current.
+    w.decide("revise-accept", id, w.head().await?, "accept")
+        .await?;
+    let pending = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-pending",
+                id,
+                w.head().await?,
+                "accepted",
+                "Fourth text.",
+            ),
+        )
+        .await?;
+    assert_eq!(pending["revises"], json!(id), "{pending}");
+    assert_ne!(pending["documentId"], json!(id));
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "accepted");
+    assert!(text(&read).contains("Third text."), "{read}");
+    let draft = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending["documentId"]}))
+        .await?;
+    assert_eq!(draft["document"]["standing"], "proposed", "{draft}");
+    Ok(())
 }
 
 /// An agent's publication can't carry what only a decision writes, on either agent path:

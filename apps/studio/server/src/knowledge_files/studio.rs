@@ -335,8 +335,29 @@ async fn document(
         json!({"id":id,"revision":revision}),
     )
     .await?;
+    // A pending version of this document (`supabuild.revises`): it shows here, with its diff,
+    // and is accepted or rejected from here.
+    let pending = found["links"]["backlinks"].as_array().and_then(|links| {
+        links
+            .iter()
+            .find(|link| link["rel"] == okf::REVISES && link["document"]["standing"] == "proposed")
+    });
+    if let Some(id) = pending.and_then(|link| link["document"]["id"].as_str()) {
+        // One the viewer may not read is left out, not an error for the whole page.
+        if let Ok(read) = run(&state, &user, project, "knowledge.get", json!({"id":id})).await {
+            found["pending"] = json!({"id":id,"revision":read["revision"],"content":read["document"]["content"],"rationale":read["document"]["rationale"]});
+        }
+    }
     let org = authority(&state, &user, project).await?;
-    found["history"] = history(&state, project, id, &Storage::configured()?).await?;
+    found["history"] = versions(&state, project, id, &Storage::configured()?).await?;
+    // The history holds every version only while the project has no more publications than
+    // its window; the page numbers versions only then, so a number never changes meaning.
+    let publications: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM knowledge_file_publications WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&state.pool)
+            .await?;
+    found["historyComplete"] = json!(publications <= HISTORY_WINDOW as i64);
     found["receipts"] = acceptance::receipts(&state, project, id).await?;
     found["head"] = json!(head(&state, project).await?);
     found["canDecide"] = json!(
@@ -395,8 +416,61 @@ pub(super) async fn history(
     Ok(json!(found.remove(&id).unwrap_or_default()))
 }
 
+/// `history` with each version's `status` as its own text gave it then (`null` for reference
+/// text), for the document page's version history. Reads one object per version.
+async fn versions(
+    state: &AppState,
+    project: Uuid,
+    id: Uuid,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let mut found = entries(state, project, &[id], storage).await?;
+    let mut history = found.remove(&id).unwrap_or_default();
+    let objects = history
+        .iter_mut()
+        .map(|entry| serde_json::from_value::<ObjectRef>(entry["object"].take()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(anyhow::Error::from)?;
+    let texts: Vec<Vec<u8>> = futures::stream::iter(objects)
+        .map(|object| {
+            let storage = storage.clone();
+            async move { storage.read(&object).await }
+        })
+        .buffered(MANIFEST_READS)
+        .try_collect()
+        .await?;
+    for (entry, text) in history.iter_mut().zip(texts) {
+        let status = std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| okf::parse(text).ok())
+            .and_then(|concept| concept.status)
+            .map(|status| status.as_str());
+        let object = entry.as_object_mut().expect("history entries are objects");
+        object.remove("object");
+        object.insert("status".into(), json!(status));
+    }
+    Ok(json!(history))
+}
+
 /// `history` for several files from one read of the publications' manifests.
 pub(super) async fn histories(
+    state: &AppState,
+    project: Uuid,
+    ids: &[Uuid],
+    storage: &Storage,
+) -> AppResult<HashMap<Uuid, Vec<Value>>> {
+    let mut found = entries(state, project, ids, storage).await?;
+    for entry in found.values_mut().flatten() {
+        entry
+            .as_object_mut()
+            .expect("history entries are objects")
+            .remove("object");
+    }
+    Ok(found)
+}
+
+/// `histories`, each entry also naming its content's stored `object`.
+async fn entries(
     state: &AppState,
     project: Uuid,
     ids: &[Uuid],
@@ -438,7 +512,7 @@ pub(super) async fn histories(
         for file in &manifest.files {
             if let Some(&i) = wanted.get(&file.id) {
                 *publications[i].last_mut().expect("pushed above") = Some(
-                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
+                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"object":file.object,"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
                 );
             }
         }

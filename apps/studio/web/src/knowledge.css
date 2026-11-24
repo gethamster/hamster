@@ -20,7 +20,18 @@
 .document-activity li > div { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
 .document-activity time, .document-activity span { color: var(--text-muted); font-size: var(--text-meta); }
 .document-activity strong { font-size: var(--text-body); font-weight: var(--weight-medium); }
-.document-history-notice { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); margin-bottom: var(--space-4); }
+.document-pending { display: grid; gap: var(--space-3); margin: var(--space-4) 0; padding: var(--space-4); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--muted); }
+.document-pending-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.document-current-note { margin: 0 0 var(--space-4); }
+.knowledge-versions-body { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: var(--space-4); min-height: 0; flex: 1; padding: 0 var(--space-4) var(--space-4); overflow: hidden; }
+@media (max-width: 640px) { .knowledge-versions-body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+.knowledge-versions-list { list-style: none; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--space-1); align-content: start; overflow-y: auto; }
+.knowledge-version-view { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; overflow-y: auto; }
+.knowledge-version-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.knowledge-version-diff { margin: 0; font-size: var(--text-meta); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); }
+.knowledge-version-diff > div { display: flex; gap: var(--space-2); padding-inline: var(--space-2); border-radius: 2px; }
+.knowledge-version-diff .diff-add { background: color-mix(in oklab, var(--success) 14%, transparent); }
+.knowledge-version-diff .diff-del { background: color-mix(in oklab, var(--destructive) 14%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--destructive) 50%, transparent); }
 .document-save-error { margin-block: var(--space-4); color: var(--destructive); }
 .document-save-error button { margin-inline-end: var(--space-2); }
 .document-review-prompt { margin: var(--space-6) 0 var(--space-4); font-size: var(--text-body); line-height: var(--text-body--line-height); }

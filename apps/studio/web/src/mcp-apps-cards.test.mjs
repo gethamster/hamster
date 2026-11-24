@@ -17,7 +17,7 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
 const OTHER = "33333333-3333-4333-8333-333333333333";
 const ORIGIN = "https://studio.example";
-const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}&revision=r1`;
+const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}`;
 const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
@@ -649,7 +649,7 @@ test("get_guidance explains why each item applies and flags gaps", () => {
     studioUrl: KNOWLEDGE,
   }));
   assert.deepEqual(card.decisions.map(item => item.why), ["Double charges cost more.", "Applies to billing"]);
-  assert.equal(card.decisions[1].studioUrl, `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${OTHER}&revision=r1`);
+  assert.equal(card.decisions[1].studioUrl, `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${OTHER}`);
   assert.equal(card.method[0].why, "Applies to all project work");
   assert.equal(card.complete, false);
   assert.deepEqual(card.gaps, ["scopes/billing.md is missing."]);

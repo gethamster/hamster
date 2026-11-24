@@ -94,8 +94,8 @@ test('a proposal brought to the thread shows when it was proposed and who accept
     file: { id: 'f9', path: 'decisions/declined-card.md', content: '---\ntitle: Declined card shows the reason\n---\n' } };
   const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, knowledgeProposals: [proposal] });
   assert.deepEqual(events.map(event => [event.text, event.change, event.href]), [
-    ['Proposed a document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
-    ['Max accepted the document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9&revision=r9'],
+    ['Proposed a document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9'],
+    ['Max accepted the document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9'],
   ]);
 });
 

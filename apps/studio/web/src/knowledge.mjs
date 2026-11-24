@@ -1,4 +1,6 @@
-// Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>&revision=<id>.
+// Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>[&version=<revision>].
+// A document always opens on its current version. `version` opens its version history at that
+// version; an old link's `revision` is ignored and only noted (`pinned`).
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 export function isKnowledgeHash(hash) {
@@ -11,15 +13,15 @@ export function knowledgeRoute(hash) {
     const value = params.get(key);
     return value && UUID.test(value) ? value : null;
   };
-  return { project: id("project"), doc: id("doc"), revision: id("revision") };
+  return { project: id("project"), doc: id("doc"), version: id("version"), pinned: !!id("revision") };
 }
 
-export function knowledgeHash({ project, doc, revision, filters } = {}) {
+export function knowledgeHash({ project, doc, version, filters } = {}) {
   const params = new URLSearchParams();
   params.set("knowledge", "");
   if (project) params.set("project", project);
   if (doc) params.set("doc", doc);
-  if (revision) params.set("revision", revision);
+  if (version) params.set("version", version);
   if (filters?.query) params.set("q", filters.query);
   if (filters?.standings?.length) params.set("standing", [...new Set(filters.standings)].sort().join(","));
   if (filters?.types?.length) params.set("type", [...new Set(filters.types)].sort().join(","));

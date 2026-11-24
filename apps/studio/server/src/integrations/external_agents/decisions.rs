@@ -115,8 +115,7 @@ pub(super) async fn overview(
         item["studioUrl"] = json!(crate::system_mcp::links::document(
             state.config.origin(),
             project,
-            &id,
-            None
+            &id
         ));
         item["deliveryContext"] = linked_deliveries(state, &viewer, &item).await?;
         let group = if !pending {

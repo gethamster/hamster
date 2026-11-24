@@ -118,7 +118,10 @@ fn page(graph: &Graph, query: &Browse) -> Value {
             .as_ref()
             .map(|c| c.kind.as_str())
             .unwrap_or("");
-        (query.include_system || !kind.eq_ignore_ascii_case("term"))
+        // A pending version shows on the document it revises, not as a document of its own.
+        let pending = graph.outgoing(*id).any(|e| e.rel == okf::REVISES);
+        !pending
+            && (query.include_system || !kind.eq_ignore_ascii_case("term"))
             && (types.is_empty() || types.iter().any(|t| t.eq_ignore_ascii_case(kind)))
             && (standings.is_empty() || standings.contains(&graph.standing(*id)))
     });

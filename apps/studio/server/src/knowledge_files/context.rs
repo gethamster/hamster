@@ -210,9 +210,8 @@ pub(super) async fn prepare(
             value["pendingReplacements"] = json!(
                 graph
                     .incoming(item.0)
-                    .filter(
-                        |e| e.rel == "supersedes" && graph.status(e.from) == Some(Status::Proposed)
-                    )
+                    .filter(|e| (e.rel == "supersedes" || e.rel == okf::REVISES)
+                        && graph.status(e.from) == Some(Status::Proposed))
                     .map(|e| graph.summary(e.from))
                     .collect::<Vec<_>>()
             );

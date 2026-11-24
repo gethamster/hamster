@@ -35,14 +35,10 @@ pub fn pin_origin(text: &str, origin: &str) -> String {
         .into_owned()
 }
 
-/// `{origin}/#knowledge&project=…&doc=…&revision=…`, as the Knowledge page shares documents.
-pub(crate) fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> String {
-    let mut url = format!("{origin}/#knowledge&project={project}&doc={id}");
-    if let Some(revision) = revision {
-        url.push_str("&revision=");
-        url.push_str(revision);
-    }
-    url
+/// `{origin}/#knowledge&project=…&doc=…`: the document's current version. A link never pins
+/// a revision: the page's version history makes a link to one version on purpose.
+pub(crate) fn document(origin: &str, project: Uuid, id: &str) -> String {
+    format!("{origin}/#knowledge&project={project}&doc={id}")
 }
 
 /// `{origin}/#knowledge&project=…`: the project's Knowledge page, where a person reviews
@@ -104,17 +100,15 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             .and_then(|s| Uuid::parse_str(s).ok())
             .map(|id| id.to_string())
     };
-    let revision = uuid(&result["revision"]);
     let link_document = |item: &mut Value| {
         if let Some(id) = uuid(&item["id"]) {
-            let at = uuid(&item["revision"]).or(revision.clone());
-            item["studioUrl"] = json!(document(origin, project, &id, at.as_deref()));
+            item["studioUrl"] = json!(document(origin, project, &id));
         }
     };
     match operation {
         "knowledge.create" | "knowledge.revise" | "knowledge.amend" | "knowledge.attach" => {
             if let Some(id) = uuid(&result["documentId"]) {
-                result["studioUrl"] = json!(document(origin, project, &id, revision.as_deref()));
+                result["studioUrl"] = json!(document(origin, project, &id));
             }
             // The thread a document was put on (`knowledge_files/thread.rs`).
             let on = if operation == "knowledge.attach" {
@@ -150,7 +144,7 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             result["studioUrl"] = json!(thread(origin, &id));
             for item in result["knowledge"].as_array_mut().into_iter().flatten() {
                 if let Some(document_id) = uuid(&item["documentId"]) {
-                    item["studioUrl"] = json!(document(origin, project, &document_id, None));
+                    item["studioUrl"] = json!(document(origin, project, &document_id));
                 }
             }
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
@@ -243,7 +237,7 @@ mod tests {
         annotate("knowledge.get", &mut got, ORIGIN, project);
         assert_eq!(
             got["document"]["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
+            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
         );
         let mut listed = json!({"revision":rev,"documents":[{"id":doc},{"id":"../evil"},{"id":other,"revision":other}]});
         annotate("knowledge.list", &mut listed, ORIGIN, project);
@@ -251,7 +245,7 @@ mod tests {
             listed["documents"][0]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("doc={doc}&revision={rev}"))
+                .ends_with(&format!("doc={doc}"))
         );
         assert!(
             listed["documents"][1].get("studioUrl").is_none(),
@@ -261,13 +255,13 @@ mod tests {
             listed["documents"][2]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("revision={other}"))
+                .ends_with(&format!("doc={other}"))
         );
         let mut created = json!({"documentId":doc,"path":"scopes/a.md","revision":rev});
         annotate("knowledge.create", &mut created, ORIGIN, project);
         assert_eq!(
             created["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
+            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
         );
         let thread_id = Uuid::new_v4();
         let mut threads = json!([{"id":thread_id}]);

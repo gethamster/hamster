@@ -1,9 +1,9 @@
 //! A person's own reference text. Whoever wrote a document's current bytes, while it has no
 //! lifecycle status (reference standing), changes it in place under their edit permission, and
 //! retires it (`acceptance`) without approve permission. Decisions keep their own paths: Chief
-//! to change them, a person with approve to decide them (ADR 0007). A proposal's author may
-//! also revise it while it waits, so the revision answers the exchange that asked for it
-//! (decision "A thread carries its conversation", rule 3); it stays proposed, and a decision
+//! to change them, a person with approve to decide them. `revise` also gives a proposal a new
+//! version in place: anyone who may edit it revises it, a rejected one reopens as a proposal,
+//! and an accepted one gets a pending version (decision 8a7ff55c, rules 3 to 5). A decision
 //! taken at the earlier revision is refused as stale.
 use super::*;
 
@@ -128,37 +128,62 @@ pub(super) async fn revise(
         .iter()
         .find(|f| f.0 == input.id)
         .ok_or(AppError::NotFound)?;
-    let status = |text: &str| okf::parse(text).ok().and_then(|c| c.status);
-    let proposal = status(content) == Some(okf::Status::Proposed);
-    if proposal {
-        // The author of its current text revises a proposal; it stays a proposal.
-        if writer(state, grant.project_id, *id, input.revision, storage).await?
-            != Some(grant.actor_id)
-        {
-            return Err(AppError::Forbidden);
+    let status = okf::parse(content).ok().and_then(|c| c.status);
+    let new_content = normalize::repair(path, &input.content).unwrap_or(input.content);
+    let file = match status {
+        // Anyone who may edit it revises a proposal; a rejected one reopens as a proposal.
+        // The new text stays a proposal whatever status it names: a person with approve decides.
+        Some(okf::Status::Proposed | okf::Status::Rejected) => File {
+            id: *id,
+            path: path.clone(),
+            content: as_proposal(&new_content)?,
+        },
+        // An accepted document keeps its text until a person accepts the new version.
+        Some(okf::Status::Accepted) => {
+            let (meta, body) = okf::split(&new_content).map_err(invalid)?;
+            super::amend::pending_version(
+                grant.project_id,
+                &input.operation_id,
+                *id,
+                path,
+                meta,
+                &body,
+                "",
+            )?
         }
-        if status(&input.content) != Some(okf::Status::Proposed) {
-            return Err(invalid(
-                "Keep the proposal proposed: its status stays proposed. A person with approve decides it.",
-            ));
+        None => {
+            require_own_reference(
+                state,
+                grant.project_id,
+                grant.actor_id,
+                *id,
+                input.revision,
+                content,
+                storage,
+            )
+            .await?;
+            if okf::parse(&new_content)
+                .ok()
+                .and_then(|c| c.status)
+                .is_some()
+            {
+                return Err(invalid(
+                    "Keep the document reference text: leave out status. Publish a decision or proposal as a new document.",
+                ));
+            }
+            File {
+                id: *id,
+                path: path.clone(),
+                content: new_content,
+            }
         }
-    } else {
-        require_own_reference(
-            state,
-            grant.project_id,
-            grant.actor_id,
-            *id,
-            input.revision,
-            content,
-            storage,
-        )
-        .await?;
-        if status(&input.content).is_some() {
-            return Err(invalid(
-                "Keep the document reference text: leave out status. Publish a decision or proposal as a new document.",
-            ));
+        Some(other) => {
+            return Err(AppError::Conflict(format!(
+                "This document is {}: it no longer applies, so it can't be revised. Revise the document that replaced it. Nothing changed.",
+                other.as_str()
+            )));
         }
-    }
+    };
     let answers = match input.responds_to {
         Some(reference) => Some(
             crate::thread_conversation::exchange(state, grant.org_id, grant.actor_id, reference)
@@ -170,15 +195,15 @@ pub(super) async fn revise(
         operation_id: input.operation_id,
         expected_revision: Some(input.revision),
         files: None,
-        changed: Some(vec![File {
-            id: *id,
-            path: path.clone(),
-            content: input.content,
-        }]),
+        changed: Some(vec![file.clone()]),
         removed: None,
     };
     let published = publish(state, grant, publication, storage).await?;
-    let mut receipt = json!({"documentId":id,"path":path,"revision":published["revision"]});
+    let mut receipt =
+        json!({"documentId":file.id,"path":file.path,"revision":published["revision"]});
+    if file.id != *id {
+        receipt["revises"] = json!(id);
+    }
     if let (Some(answers), Some(revision)) = (
         answers,
         published["revision"]
@@ -196,4 +221,38 @@ pub(super) async fn revise(
         receipt["onThread"] = json!(linked);
     }
     Ok(receipt)
+}
+
+/// `content` as a proposal: what only a decision writes (status, who decided and when) is
+/// dropped and the status is `proposed`, so a revision never carries an earlier decision.
+fn as_proposal(content: &str) -> AppResult<String> {
+    let (mut meta, body) = okf::split(content).map_err(invalid)?;
+    super::acceptance::strip_lifecycle(&mut meta, false);
+    let mut ext = meta
+        .get(okf::EXTENSION)
+        .and_then(serde_yaml::Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    ext.insert("status".into(), "proposed".into());
+    meta.insert(okf::EXTENSION.into(), serde_yaml::Value::Mapping(ext));
+    okf::compose(&meta, &body).map_err(invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_revision_is_a_proposal_whatever_status_it_names() {
+        let rejected = "---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: rejected\n  decided_by: someone\n  decision_note: Too slow.\n  applies_to: [billing]\n---\n# Retry\n";
+        let out = as_proposal(rejected).unwrap();
+        let concept = okf::parse(&out).unwrap();
+        assert_eq!(concept.status, Some(okf::Status::Proposed));
+        assert_eq!(concept.applies_to, ["billing"]);
+        assert!(
+            !out.contains("decided_by") && !out.contains("Too slow"),
+            "{out}"
+        );
+        assert_eq!(concept.body, "# Retry\n");
+    }
 }
