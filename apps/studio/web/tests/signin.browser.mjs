@@ -291,7 +291,7 @@ try {
       await mkdir(process.env.STUDIO_SIGNIN_SCREENSHOT_DIR, { recursive: true });
       await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin.png` });
     }
-    if (!conditional) await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
+    if (!conditional) await page.getByRole('button', { name: 'Use a passkey', exact: true }).click();
     await page.waitForFunction(() => window.ceremonies.length === 1);
     const begin = requests.find(request => request.path === '/auth/passkeys/begin');
     assert.deepEqual(begin.body, { loginToken: 'binding', authRequest: null, returnPath: '/' });
@@ -347,7 +347,7 @@ try {
   }
   {
     const { context, page, requests } = await fixture();
-    await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
+    await page.getByRole('button', { name: 'Use a passkey', exact: true }).click();
     await page.waitForFunction(() => window.ceremonies.length === 1);
     await page.getByRole('button', { name: 'Cancel passkey sign-in', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('button[type=submit]')?.disabled);
@@ -409,7 +409,7 @@ try {
   {
     const { context, page, requests } = await fixture(true, true, { methods: { password: false, passkey: false } });
     assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Use a passkey', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
     assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
     await context.close();
@@ -538,7 +538,7 @@ try {
       if (reason === 'accessDenied') {
         await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
       }
-      await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
+      await page.getByRole('button', { name: 'Use a passkey', exact: true }).click();
       await page.waitForFunction(() => typeof window.selectPasskey === 'function');
       assert.equal(requests.find(request => request.path === '/auth/passkeys/begin').body.returnPath,
         consentReturn);
@@ -731,7 +731,7 @@ try {
   {
     const { context, page } = await fixture(false, true, { methods: { password: false, passkey: true } });
     assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Use a passkey', exact: true }).count(), 1);
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
     await context.close();
   }

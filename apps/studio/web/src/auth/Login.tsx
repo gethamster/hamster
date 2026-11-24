@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CircleAlert, CircleCheck, KeyRound, Lock, Mail, Ticket } from 'lucide-react';
+import { ArrowLeft, CircleAlert, CircleCheck, KeyRound } from 'lucide-react';
 import { HamsterLogo } from '../components/HamsterLogo';
 import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
@@ -11,11 +11,13 @@ import { userMessage } from "../api-errors.mjs";
 /** The server's sentences for a join link it will not take, for the redirected sign-ins. */
 const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
 const INVITATION_OTHER_ACCOUNT = 'This invitation is for another account. Sign in with the account that uses the invited email address.';
+const SIGN_IN_EXPIRED = 'Your sign-in expired. Start sign-in again.';
+const PASSKEY_CANCELLED = 'Passkey sign-in cancelled or timed out. Try again, or use your password.';
 function providerFailureMessage(code: string): string {
   switch (code) {
-    case 'accessDenied': return 'This account doesn’t have access to this instance. Use another Hamster account or ask an administrator for access.';
+    case 'accessDenied': return 'This account doesn’t have access to this instance. Ask an administrator for access.';
     case 'cancelled': return 'Sign-in was cancelled. Choose a sign-in method to continue.';
-    case 'expired': return 'Your sign-in expired. Start sign-in again.';
+    case 'expired': return SIGN_IN_EXPIRED;
     case 'unavailable': return 'The sign-in service is unavailable. Try again in a few minutes.';
     case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
     case 'invitationLinkDead': return INVITATION_LINK_DEAD;
@@ -173,13 +175,13 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   }
   useEffect(() => {
     if (!flow) return;
-    const timer = window.setTimeout(() => { restart(); setError('Verification expired. Sign in again to restart.'); }, Math.max(0, flow.expiresAt - Date.now()));
+    const timer = window.setTimeout(() => { restart(); setError(SIGN_IN_EXPIRED); }, Math.max(0, flow.expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [flow]);
   async function freshBinding(expected?: string) {
     const value = await loadConfiguration();
     if (alive.current) setConfig(value);
-    if (expected && value.loginToken !== expected) { restart(); throw new Error('Verification expired. Sign in again to restart.'); }
+    if (expected && value.loginToken !== expected) { restart(); throw new Error(SIGN_IN_EXPIRED); }
     // Each sign-in carries the held join token under its own binding.
     if (joinCode.current) await send('/auth/join', { ...joinCode.current, loginToken: value.loginToken });
     return value;
@@ -251,7 +253,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       // A dead link lands on sign-in, its sentence in the slot a redirected sign-in failure uses.
       if (e instanceof IdentityError && e.code && DEAD_LINK_CODES[e.code]) { restart(); setLink(noLink); }
       if (e instanceof IdentityError && e.code && JOIN_ENDED_CODES[e.code]) forgetJoin();
-      setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
+      setError(bindingExpired(e) ? SIGN_IN_EXPIRED : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? PASSKEY_CANCELLED : userMessage(e, 'Sign-in failed. Try again.'));
     } finally { operating.current = false; if (alive.current && !navigating.current) setBusy(false); }
   }
   function submit(event: FormEvent) {
@@ -259,7 +261,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     void act(async () => {
       const binding = await freshBinding(flow?.token);
       if (flow) {
-        if (Date.now() >= flow.expiresAt) throw new Error('Verification expired. Sign in again to restart.');
+        if (Date.now() >= flow.expiresAt) throw new Error(SIGN_IN_EXPIRED);
         await finish(await send('/auth/mfa/finish', { loginToken: binding.loginToken, flowId: flow.id, code, enroll: flow.enrollment }), binding);
       } else if (recovery) {
         await finish(await send('/auth/recovery/finish', { ...recovery, password, loginToken: binding.loginToken }), binding);
@@ -283,7 +285,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     const expiresAt = expiry(challenge.expiresIn);
     const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
     const credential = await navigator.credentials.get({ publicKey: assertionOptions(value), mediation, signal: controller.signal }) as PublicKeyCredential | null;
-    if (!credential) throw new Error('Passkey sign-in cancelled. Try again, or use your password.');
+    if (!credential) throw new Error(PASSKEY_CANCELLED);
     controller.signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error('Passkey verification expired. Start passkey sign-in again.');
     return { binding, flowId: challenge.flowId, credential };
@@ -363,7 +365,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
     <section className="grid w-full max-w-100 gap-6 rounded-2xl border border-border bg-surface-panel p-6 sm:p-8">
     <header className="grid gap-1">
-      <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
+      <h1 id="signin-title" tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
     {!passwordError && !codeError && (error || sessionMessage) &&
@@ -382,7 +384,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
         {hamster && <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(hamster, true)}>Use another Hamster account</Button>}
         <Button variant="outline" size="lg" disabled={busy} onClick={() => changeScreen('login')}>Back to sign in</Button>
       </div>}
-      {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
+      {showForm && <form onSubmit={submit} aria-labelledby="signin-title">
         <fieldset
           disabled={busy}
           aria-describedby={!passwordError && !codeError && (error || sessionMessage)
@@ -405,12 +407,11 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
               hint={codeError} hintError={!!codeError} />
             <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
+            {!recovery && <AuthField label="Email" type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
             {/* Keyed by screen so a password revealed on sign-in is masked again on sign-up. */}
             {screen !== 'recover' && <AuthField
               key={screen}
               label={recovery ? 'New password' : 'Password'}
-              icon={Lock}
               type="password"
               ref={passwordInput}
               name={newPassword ? 'new-password' : 'password'}
@@ -426,7 +427,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
               </> : newPassword && passwordHint}
               hintError={!!passwordError || policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
-            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" icon={Ticket} type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
+            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
             <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
@@ -434,7 +435,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       {alternatives && !accessDenied && <>
         {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
         <div className="grid gap-3">
-          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
+          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Use a passkey</Button>}
           {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
