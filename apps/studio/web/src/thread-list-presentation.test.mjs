@@ -22,6 +22,14 @@ test('statuses distinguish approval, incoming message, progress and no action', 
   assert.equal(threadListPresentation({...row,state:'Done'}, {}, owner).status,'No action needed');
   assert.equal(threadListPresentation({...row,parentId:'root',state:'Working',object:{kind:'artifact'}}, {}, owner).status,'In progress');
 });
+test('a record thread waits for nobody: in progress while worked on, open while quiet', () => {
+  // Foundry, 2026-11-24: "A quieter thread timeline" (phase discovery, stage "Shape the idea", waitingFor null)
+  // read "Needs your input" while a local session built it.
+  const record = { ...owner, teamWork: { attention: { stage: 'In progress', state: 'Working', waitingFor: null } } };
+  assert.equal(threadListPresentation({ ...row, stage: 'In progress', state: 'Working' }, {}, record).status, 'In progress');
+  const quiet = { ...owner, teamWork: { attention: { stage: 'Shape the idea', state: 'Open', waitingFor: null } } };
+  assert.equal(threadListPresentation({ ...row, stage: 'Shape the idea', state: 'Open' }, {}, quiet).status, 'Open');
+});
 test('team work that needs a person names the action', () => {
   const work = { ...owner, teamWork: { attention: { waitingFor: { kind: 'coding_subscription', actionRequired: true } } } };
   assert.equal(threadListPresentation({ ...row, stage: 'Connect a coding subscription' }, {}, work).status, 'Connect a coding subscription');
@@ -43,9 +51,10 @@ test('status groups follow the attention states every emitted stage maps to', ()
     ['In progress', [row('Execution in progress', 'Working')]],
     ['Needs your input', [row('Shape the idea', 'Needs you')]],
     ['Unknown', [row('?', undefined)]],
+    ['Open', [row('Shape the idea', 'Open')]],
     ['Question for you', [row('Question for you', 'Needs you')]],
   ]);
-  assert.deepEqual(statusGroupOrder(grouped), ['Needs your input', 'Question for you', 'In progress', 'No action needed', 'Unknown']);
+  assert.deepEqual(statusGroupOrder(grouped), ['Needs your input', 'Question for you', 'In progress', 'Open', 'No action needed', 'Unknown']);
 });
 test('the threads page lists only threads: a thread\'s documents, prototypes and discussions are not rows', () => {
   // Foundry, 2026-11-24: each thread's knowledge documents ("Result: …" notes, lessons, decisions) listed as rows.

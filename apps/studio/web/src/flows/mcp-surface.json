@@ -10203,7 +10203,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D43": {
+      "D45": {
         "moves": [
           {
             "kind": "system",
@@ -10223,7 +10223,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D44": {
+      "D46": {
         "moves": [
           {
             "kind": "system",
@@ -10763,6 +10763,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A thread with no delivery reads In progress while someone works on it, Open while nobody does, and Needs you only when a person must act.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-record-thread-waits-for-nobody"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D16": {
         "moves": [
           {
@@ -10956,6 +10976,26 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "ask-for-a-review"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E14": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A busy thread reads quietly: each change is one line at its latest move with its results, a join rides on the person's first action, four or more system lines fold into one summary, and comments read as bubbles with what they are about above them; the MCP read gives the same shape.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-timeline-stays-quiet"
               }
             ]
           }

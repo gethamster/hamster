@@ -1026,6 +1026,252 @@
       "when": "she writes a comment, adds a screenshot with + and sends it (or her bot sends create threads/<threadId>/comments?key=<key>&media=<mediaId>)",
       "then": "the comment shows as her bubble with the screenshot, Marcus hears of it through thread.activity with a preview link issued to him, Lena follows the thread, and no Chief turn, delivery or session starts",
       "falsifier": "The comment starts or steers agent work, shows without its author or image, a follower is not told, or the link they get acts as Lena"
+    },
+    {
+      "id": "the-timeline-stays-quiet",
+      "label": "Quiet timeline",
+      "title": "Max reads Edwin's busy thread: one line per change, conversation first, long runs folded",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+            "projectId": "tessera",
+            "title": "Slack ambient engagement",
+            "viewerId": "max",
+            "members": [
+              {
+                "id": "edwin",
+                "name": "Edwin",
+                "role": "owner"
+              },
+              {
+                "id": "max",
+                "name": "Max",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Edwin",
+                "authorId": "edwin",
+                "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                "at": "2026-11-23T05:50:00Z"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "edwin",
+                "name": "Edwin",
+                "repository": "gethamster/oss-system",
+                "branch": "chowed/rabbitfish",
+                "at": "2026-11-23T21:40:14Z"
+              }
+            ],
+            "teamWork": {
+              "sourceChanges": [
+                {
+                  "id": "submission:7d1a1116",
+                  "repository": "gethamster/oss-system",
+                  "branch": "feat/studio-slack-ambient-shadow",
+                  "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                  "raisedAt": "2026-11-23T05:58:45Z",
+                  "state": "rejected",
+                  "requestedBy": "Edwin",
+                  "headSha": "7d1a11160000",
+                  "rejectedBy": "Edwin",
+                  "rejectedAt": "2026-11-23T18:37:04Z"
+                },
+                {
+                  "id": "submission:23c857c8",
+                  "repository": "gethamster/oss-system",
+                  "branch": "feat/model-broker-typesafe",
+                  "subject": "feat(model-broker): decision calls go through the broker",
+                  "raisedAt": "2026-11-23T06:56:41Z",
+                  "state": "merged",
+                  "requestedBy": "Edwin",
+                  "headSha": "23c857c80000",
+                  "approvedBy": "Edwin",
+                  "approvedAt": "2026-11-23T06:56:50Z"
+                },
+                {
+                  "id": "submission:8f33a543",
+                  "repository": "gethamster/oss-system",
+                  "branch": "feat/studio-slack-ambient-post",
+                  "subject": "feat(studio): every channel takes part in ambient engagement",
+                  "raisedAt": "2026-11-23T18:09:16Z",
+                  "state": "merged",
+                  "requestedBy": "Edwin",
+                  "headSha": "8f33a5430000",
+                  "approvedBy": "Edwin",
+                  "approvedAt": "2026-11-23T18:12:26Z"
+                },
+                {
+                  "id": "submission:ea6eb895",
+                  "repository": "gethamster/oss-system",
+                  "branch": "feat/studio-slack-bot-engagement",
+                  "subject": "feat(studio): Jev decisions through the model broker",
+                  "raisedAt": "2026-11-23T18:09:22Z",
+                  "state": "merged",
+                  "requestedBy": "Edwin",
+                  "headSha": "ea6eb8950000",
+                  "approvedBy": "Edwin",
+                  "approvedAt": "2026-11-23T18:13:19Z"
+                },
+                {
+                  "id": "submission:9c0ecab2",
+                  "repository": "gethamster/oss-system",
+                  "branch": "feat/slack-ambient-modes",
+                  "subject": "feat(chat): per-channel ambient off, shadow and on",
+                  "raisedAt": "2026-11-23T20:27:22Z",
+                  "state": "merged",
+                  "requestedBy": "Edwin",
+                  "headSha": "9c0ecab20000",
+                  "approvedBy": "Edwin",
+                  "approvedAt": "2026-11-23T20:31:52Z"
+                },
+                {
+                  "id": "submission:48fd2750",
+                  "repository": "gethamster/oss-system",
+                  "branch": "chowed/rabbitfish",
+                  "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                  "raisedAt": "2026-11-23T21:43:08Z",
+                  "state": "held",
+                  "requestedBy": "Edwin",
+                  "headSha": "48fd27500000",
+                  "updatedAt": "2026-11-24T00:05:10Z"
+                },
+                {
+                  "id": "submission:7ee7aeeb",
+                  "repository": "gethamster/oss-system",
+                  "branch": "chowed/cooldown-ambient",
+                  "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                  "raisedAt": "2026-11-24T00:01:46Z",
+                  "state": "merged",
+                  "requestedBy": "Edwin",
+                  "headSha": "7ee7aeeb0000",
+                  "approvedBy": "Edwin",
+                  "approvedAt": "2026-11-24T01:12:56Z"
+                }
+              ]
+            },
+            "records": {
+              "artifacts": [
+                {
+                  "id": "f",
+                  "fileId": "f",
+                  "title": "Slack and Teams bots",
+                  "path": "features/slack.md",
+                  "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                  "publishedAt": "2026-11-23T20:21:44Z",
+                  "publishedBy": "Edwin"
+                },
+                {
+                  "id": "r1",
+                  "fileId": "r1",
+                  "title": "Jev decision calls through OpenRouter",
+                  "path": "results/jev-openrouter.md",
+                  "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                  "publishedAt": "2026-11-23T21:43:23Z",
+                  "publishedBy": "Edwin"
+                },
+                {
+                  "id": "r2",
+                  "fileId": "r2",
+                  "title": "Credit-gated and billed at cost",
+                  "path": "results/jev-gate.md",
+                  "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                  "publishedAt": "2026-11-23T23:06:56Z",
+                  "publishedBy": "Edwin"
+                },
+                {
+                  "id": "d",
+                  "fileId": "d",
+                  "title": "Jev through the install's own broker",
+                  "path": "decisions/own-broker.md",
+                  "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                  "publishedAt": "2026-11-24T01:06:08Z",
+                  "publishedBy": "Edwin",
+                  "acceptedAt": "2026-11-24T01:12:56Z",
+                  "acceptedBy": "Edwin"
+                }
+              ]
+            },
+            "conversation": [
+              {
+                "entryId": "c1",
+                "kind": "comment",
+                "at": "2026-11-24T01:13:30Z",
+                "summary": "Edwin commented on the change",
+                "body": "What: a per-channel cooldown between unprompted bot posts.\n\nBehaviour: a held burst is logged as a cooldown row, not posted; another channel is not held; an @mention bypasses the cooldown and is queued.\n\nEvidence: live on a local dev stack, signed Slack events, HTTP 200.",
+                "by": {
+                  "memberId": "edwin",
+                  "name": "Edwin"
+                },
+                "to": [],
+                "about": {
+                  "kind": "change",
+                  "id": "submission:7ee7aeeb",
+                  "title": "Per-channel cooldown between unprompted bot posts"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "c2",
+                "kind": "message",
+                "at": "2026-11-24T01:20:00Z",
+                "summary": "Max messaged Edwin",
+                "body": "Nice. Does the cooldown hold across a restart?",
+                "by": {
+                  "memberId": "max",
+                  "name": "Max"
+                },
+                "to": [
+                  {
+                    "memberId": "edwin",
+                    "name": "Edwin"
+                  }
+                ],
+                "about": {
+                  "kind": "message",
+                  "id": "msg-1"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "c3",
+                "kind": "message",
+                "at": "2026-11-24T01:22:00Z",
+                "summary": "Edwin replied to Max",
+                "body": "Yes: the cooldown is a row, not memory.",
+                "by": {
+                  "memberId": "edwin",
+                  "name": "Edwin"
+                },
+                "to": [
+                  {
+                    "memberId": "max",
+                    "name": "Max"
+                  }
+                ],
+                "about": {
+                  "kind": "message",
+                  "id": "msg-2"
+                },
+                "data": {
+                  "replyTo": "msg-1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Edwin's thread has seven changes (raised, re-raised, merged, one dropped, one held), two result notes, a join from a local session, a feature note, a proposal and its acceptance, two images, a comment on a change and a short exchange",
+      "when": "Max opens the thread in Studio, or his bot reads threads/<threadId>",
+      "then": "each change is one small line at its latest move (\"Edwin merged · <title> · 6:09 → 6:12 PM\", \"Edwin dropped\", \"Edwin · <title> · Awaiting review\") with its result notes on it; the join rides on Edwin's first action after it; four or more system lines between full-size items fold into one summary (\"Edwin: 4 changes merged, 1 dropped, 1 awaiting review, 2 results, 1 note\") that opens to show them all; the proposal, its acceptance, the images, the comment and the exchange read full size, the comment and the reply as bubbles with what they are about in a pill above; the MCP read gives the same shape (one entry per change, level, folded), and followers get one notice per change",
+      "falsifier": "A change shows a raised line and a merged line, a result note or a join is its own line beside its change or action, a run of four or more system lines stays unfolded, a fold hides an entry, a comment on a change reads as a line with a quote, or a follower hears raised and merged separately"
     }
   ],
   "observed": {
@@ -1351,6 +1597,40 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system a5bfb5f2"
+        }
+      },
+      {
+        "step": "the-timeline-stays-quiet",
+        "title": "Edwin's thread shape on a local stack: one line per change, joins on the first action, a folded run, comment bubbles with an about pill; the MCP read gives the same shape",
+        "who": "Max",
+        "given": "Edwin's \"Slack ambient engagement\" thread reproduced in its order through MCP as Edwin and Max: seven changes raised and merged, one dropped, one held, a join from a local session, a feature note, two results, a proposal and its acceptance, two images and a long comment on a change; plus a thread with a teammate exchange, a reply, a comment on a proposal and an image",
+        "when": "Max opens each thread in Studio (light, dark, 390px phone width, fold closed and open), and the harness reads threads/<threadId>/conversation",
+        "then": "Studio showed each change as one muted line at its latest move, the held change with \"2 results\" and \"Joined from a local session on oss-system chowed/rabbitfish\", the first four change lines folded as \"Edwin Chow: 3 changes merged, 1 dropped, 1 note\" (opening it listed all five), and the comment on the change and the reply as bubbles with a pill naming the change or the message; the MCP read returned one folded entry of four changes, one entry per change with level system, the join on Edwin's first raise and the proposal, images, acceptance and comment as level full; before the change the same thread showed a raised and a merged line per change, each result and the join as their own lines, and the comment as a line with a quote",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread timeline",
+              "by": "Studio on cargo dev",
+              "title": "Slack ambient engagement in trial (shadow) mode",
+              "elements": [
+                "Edwin Chow: 3 changes merged, 1 dropped, 1 note · 3:06 PM – 3:07 PM",
+                "Edwin Chow merged · Per-channel ambient off|shadow|on, /hamster commands and mutes",
+                "Edwin Chow · Jev decision calls go through OpenRouter and are billed per instance · Awaiting review · its base branch moved · 2 results",
+                "Pill: Per-channel cooldown between unprompted bot posts… above Edwin's comment bubble"
+              ],
+              "actions": [
+                "read threads/<threadId>/conversation"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Max standing in as the founder and Edwin as the seeded teammate, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack without sandboxes, screenshots with agent-browser",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create` and the Our Git repository was marked active and selected in the slot, because a stack without sandboxes cannot store its credential or start Chief; the two seeded accounts were renamed Edwin Chow and Max Tuzzolino. All events ran within two minutes.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 06aaf9bd"
         }
       }
     ]

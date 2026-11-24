@@ -6,7 +6,7 @@ import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 
 /** The statuses the threads page filters by. A thread has no type: every thread is listed the same way. */
-export const THREAD_STATUS_FILTERS = ["Needs you", "Pinned", "Working", "Done"];
+export const THREAD_STATUS_FILTERS = ["Needs you", "Pinned", "Working", "Open", "Done"];
 /** How the threads page can group its rows. */
 export const THREAD_GROUPS = ["None", "Status"];
 
