@@ -84,14 +84,44 @@ pub(super) async fn receive_request(
         .await?;
     }
     let forwarded = member::forwarded(&headers, config, &target, &caller)?;
-    forward(
-        &forwarded,
-        config,
-        target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
-        prelude,
-        delegated,
+    let repository = target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?;
+    // Releases lists keep what they read from Our Git while this number stays. It moves when
+    // a push starts, so a push the client drops still counts, and again when the answer ends,
+    // so a list read between the push and its end cannot keep the old state.
+    let counted = !prelude.updates.is_empty();
+    if counted {
+        bump_refs(&state.pool, repository).await;
+    }
+    let response = forward(&forwarded, config, repository, prelude, delegated).await?;
+    if !counted {
+        return Ok(response);
+    }
+    let (parts, body) = response.into_parts();
+    let pool = state.pool.clone();
+    let repository = repository.to_owned();
+    let tail = stream::once(async move {
+        bump_refs(&pool, &repository).await;
+    })
+    .filter_map(|()| async { None::<Result<Bytes, axum::Error>> });
+    Ok(Response::from_parts(
+        parts,
+        Body::from_stream(body.into_data_stream().chain(tail)),
+    ))
+}
+
+/// Give `repository`'s refs a new version. A failure is logged only: a list then shows the
+/// push after its short safety-net age.
+pub async fn bump_refs(pool: &sqlx::PgPool, repository: &str) {
+    if let Err(error) = sqlx::query(
+        "INSERT INTO source_repository_refs(full_name,version) VALUES($1,nextval('source_repository_refs_version')) \
+         ON CONFLICT (full_name) DO UPDATE SET version=nextval('source_repository_refs_version')",
     )
+    .bind(repository)
+    .execute(pool)
     .await
+    {
+        tracing::warn!(%error, "Our Git refs version could not be moved");
+    }
 }
 
 const BASE_REFUSAL: &str = "The base branch changes only through a change. Push another branch, then raise it as a change on its thread.";

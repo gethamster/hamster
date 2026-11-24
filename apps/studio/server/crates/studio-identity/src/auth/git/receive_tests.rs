@@ -241,6 +241,37 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses isolated migrated schema"]
+async fn postgres_every_push_gives_the_repository_a_new_rising_version() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("git_refs_version", |pool| async move {
+        let version = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COALESCE((SELECT version FROM source_repository_refs WHERE full_name=$1),0)",
+                )
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+            }
+        };
+        assert_eq!(version("team/app").await?, 0);
+        bump_refs(&pool, "team/app").await;
+        let first = version("team/app").await?;
+        bump_refs(&pool, "team/app").await;
+        let second = version("team/app").await?;
+        assert!(first > 0 && second > first);
+        // Another repository has its own version, and a deleted row never reuses a number.
+        assert_eq!(version("team/other").await?, 0);
+        sqlx::query("DELETE FROM source_repository_refs").execute(&pool).await?;
+        bump_refs(&pool, "team/app").await;
+        assert!(version("team/app").await? > second);
+        Ok(())
+    })
+    .await
+}
+
 #[test]
 fn receive_route_rejects_alternate_operations_and_encoded_bodies() {
     for path in [

@@ -4,6 +4,7 @@ pub mod agents;
 pub mod email_verification;
 pub mod federation;
 mod git;
+pub use git::bump_refs as bump_our_git_refs;
 pub use git::member_token as our_git_member_token;
 mod google;
 pub mod identity;

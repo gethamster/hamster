@@ -11,7 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_COMMITS: usize = 20_000;
+const MAX_COMMITS: usize = 200_000;
 const MAX_HISTORY_REQUESTS: usize = 256;
 static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -23,36 +23,167 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 
 // Only immutable SHA-to-parent edges survive a request. Heads, credentials and
 // authorization decisions are always read again. Each edge has at most 64 parents.
-const CACHED_REPOSITORIES: usize = 4;
-const CACHED_COMMITS: usize = 4096;
+// The cache is bounded by size, not by commit count: a repository of any length is kept
+// while the total stays under CACHED_BYTES, and the least recently read repository goes
+// first. Re-walking a long history costs one Our Git round per 200 commits on every poll.
+/// Map entry and allocation overhead per edge, beyond the 40-character hashes.
+const EDGE_OVERHEAD: usize = 112;
+const CACHED_BYTES: usize = 64 * 1024 * 1024;
 type CachedGraphs = VecDeque<((String, String), Graph)>;
 static GRAPHS: LazyLock<Mutex<CachedGraphs>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 fn cached_graph(key: &(String, String)) -> Graph {
-    let Ok(mut graphs) = GRAPHS.lock() else {
-        return Graph::default();
-    };
-    let Some(index) = graphs.iter().position(|(cached, _)| cached == key) else {
-        return Graph::default();
-    };
+    kept_graph(key).unwrap_or_default()
+}
+
+fn kept_graph(key: &(String, String)) -> Option<Graph> {
+    let mut graphs = GRAPHS.lock().ok()?;
+    let index = graphs.iter().position(|(cached, _)| cached == key)?;
     let entry = graphs.remove(index).expect("a known cache entry");
     let graph = entry.1.clone();
     graphs.push_back(entry);
-    graph
+    Some(graph)
 }
 
 fn retain_graph(key: (String, String), graph: Graph) {
-    if graph.parents.len() > CACHED_COMMITS {
+    if let Ok(mut graphs) = GRAPHS.lock() {
+        keep_within_budget(&mut graphs, key, graph);
+    }
+}
+
+/// Keep `graph` as the most recently read, dropping the least recently read until the
+/// total fits. A graph larger than the whole budget is not kept. `fresh` stays on the kept
+/// graph: edges a reader added through `cached_graph` are saved by the next read that holds
+/// a store.
+fn keep_within_budget(graphs: &mut CachedGraphs, key: (String, String), graph: Graph) {
+    if graph.bytes > CACHED_BYTES {
         return;
     }
-    let Ok(mut graphs) = GRAPHS.lock() else {
-        return;
-    };
     graphs.retain(|(cached, _)| cached != &key);
-    if graphs.len() == CACHED_REPOSITORIES {
-        graphs.pop_front();
+    let mut total = graph.bytes + graphs.iter().map(|(_, graph)| graph.bytes).sum::<usize>();
+    while total > CACHED_BYTES
+        && let Some((_, evicted)) = graphs.pop_front()
+    {
+        total -= evicted.bytes;
     }
     graphs.push_back((key, graph));
+}
+
+/// The repository's commit graph for one read. Whatever the read learned is kept when it
+/// ends, also when it fails or its caller times it out, so the next read continues from
+/// there and a history too long for one timeout still converges.
+struct Retained {
+    key: (String, String),
+    graph: Graph,
+    /// Where edges the read learned are saved for other replicas and the next start.
+    store: Option<(sqlx::PgPool, Uuid)>,
+}
+impl Retained {
+    fn new(key: (String, String)) -> Self {
+        let graph = cached_graph(&key);
+        Self {
+            key,
+            graph,
+            store: None,
+        }
+    }
+
+    /// The kept graph of `repository`, or the edges saved in the database when this process
+    /// holds none (a start, another replica's work). An unreadable store starts empty.
+    async fn open(pool: &sqlx::PgPool, repository: Uuid, key: (String, String)) -> Self {
+        let graph = match kept_graph(&key) {
+            Some(graph) => graph,
+            None => load_edges(pool, repository).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "Our Git commit edges could not be read");
+                Graph::default()
+            }),
+        };
+        Self {
+            key,
+            graph,
+            store: Some((pool.clone(), repository)),
+        }
+    }
+}
+impl std::ops::Deref for Retained {
+    type Target = Graph;
+    fn deref(&self) -> &Graph {
+        &self.graph
+    }
+}
+impl std::ops::DerefMut for Retained {
+    fn deref_mut(&mut self) -> &mut Graph {
+        &mut self.graph
+    }
+}
+impl Drop for Retained {
+    fn drop(&mut self) {
+        let mut graph = std::mem::take(&mut self.graph);
+        let edges: Vec<(String, Vec<String>)> = std::mem::take(&mut graph.fresh)
+            .into_iter()
+            .filter_map(|sha| {
+                graph
+                    .parents
+                    .get(&sha)
+                    .map(|parents| (sha, parents.clone()))
+            })
+            .collect();
+        retain_graph(self.key.clone(), graph);
+        if let Some((pool, repository)) = self.store.take()
+            && !edges.is_empty()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                if let Err(error) = save_edges(&pool, repository, &edges).await {
+                    tracing::warn!(%error, "Our Git commit edges could not be saved");
+                }
+            });
+        }
+    }
+}
+
+const EDGE_BATCH: usize = 2000;
+
+/// Every saved edge of `repository`. An edge is immutable, so a saved one is never stale.
+async fn load_edges(pool: &sqlx::PgPool, repository: Uuid) -> Result<Graph, sqlx::Error> {
+    let rows: Vec<(String, Vec<String>)> =
+        sqlx::query_as("SELECT sha,parents FROM source_commit_edges WHERE repository_id=$1")
+            .bind(repository)
+            .fetch_all(pool)
+            .await?;
+    let mut graph = Graph::default();
+    for (sha, parents) in rows {
+        if graph.insert(sha, parents, false).is_err() {
+            return Ok(Graph::default());
+        }
+    }
+    Ok(graph)
+}
+
+/// Save edges a read learned. A row already there is the same edge: its sha names it.
+async fn save_edges(
+    pool: &sqlx::PgPool,
+    repository: Uuid,
+    edges: &[(String, Vec<String>)],
+) -> Result<(), sqlx::Error> {
+    for batch in edges.chunks(EDGE_BATCH) {
+        let rows = serde_json::Value::Array(
+            batch
+                .iter()
+                .map(|(sha, parents)| serde_json::json!({"sha": sha, "parents": parents}))
+                .collect(),
+        );
+        sqlx::query(
+            "INSERT INTO source_commit_edges(repository_id,sha,parents) \
+             SELECT $1,e->>'sha',ARRAY(SELECT jsonb_array_elements_text(e->'parents')) \
+             FROM jsonb_array_elements($2::jsonb) e ON CONFLICT DO NOTHING",
+        )
+        .bind(repository)
+        .bind(rows)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Every failure keeps one message for readers; the logged reason tells operators which
@@ -91,6 +222,7 @@ pub(super) enum State {
     Held,
 }
 
+#[derive(Clone)]
 pub(super) struct Branch {
     pub head: String,
     pub base: String,
@@ -324,6 +456,10 @@ struct History {
 #[derive(Clone, Default)]
 struct Graph {
     parents: HashMap<String, Vec<String>>,
+    /// An estimate of the memory the edges hold, for the cache bound.
+    bytes: usize,
+    /// Edges added since the graph was loaded or kept: the ones still to save.
+    fresh: Vec<String>,
 }
 struct Reach {
     found: bool,
@@ -338,21 +474,29 @@ struct Above {
 impl Graph {
     fn add(&mut self, history: History) -> AppResult<()> {
         for commit in history.commits {
-            if !oid(&commit.sha)
-                || commit.parents.len() > 64
-                || commit.parents.iter().any(|parent| !oid(parent))
-            {
-                return Err(invalid("commit shape"));
-            }
-            if let Some(previous) = self.parents.get(&commit.sha)
-                && *previous != commit.parents
-            {
-                return Err(invalid("commit shape"));
-            }
-            self.parents.insert(commit.sha, commit.parents);
-            if self.parents.len() > MAX_COMMITS {
-                return Err(invalid("commit cap"));
-            }
+            self.insert(commit.sha, commit.parents, true)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, sha: String, parents: Vec<String>, fresh: bool) -> AppResult<()> {
+        if !oid(&sha) || parents.len() > 64 || parents.iter().any(|parent| !oid(parent)) {
+            return Err(invalid("commit shape"));
+        }
+        if let Some(previous) = self.parents.get(&sha) {
+            return if *previous != parents {
+                Err(invalid("commit shape"))
+            } else {
+                Ok(())
+            };
+        }
+        self.bytes += EDGE_OVERHEAD + 40 * (1 + parents.len());
+        if fresh {
+            self.fresh.push(sha.clone());
+        }
+        self.parents.insert(sha, parents);
+        if self.parents.len() > MAX_COMMITS {
+            return Err(invalid("commit cap"));
         }
         Ok(())
     }
@@ -485,6 +629,92 @@ pub(super) async fn heads(
     Ok(found.into_iter().flatten().collect())
 }
 
+/// How long a list keeps a branch comparison without a push to learn of. Every push to Our
+/// Git passes Studio's `/git/` route, which moves the repository's version; a push that
+/// bypasses Studio shows after at most this long.
+const LISTED_MAX_AGE: Duration = Duration::from_secs(30);
+const LISTED_ENTRIES: usize = 256;
+type ListKey = (String, String, String, Vec<Uuid>);
+type Listed = (i64, std::time::Instant, HashMap<Uuid, Branch>);
+static LISTED: LazyLock<Mutex<VecDeque<(ListKey, Listed)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+/// `branches` for a list refresh: the last comparison of these threads is served while the
+/// repository's version, which every push moves, has not changed and is younger than
+/// [`LISTED_MAX_AGE`]. The version is read before Our Git is asked, so a push that lands
+/// meanwhile moves it past the one the answer is kept under. Reviews, approvals and the
+/// reconcile pass call `branches` and always ask Our Git.
+pub(super) async fn branches_listed(
+    pool: &sqlx::PgPool,
+    binding: &RepositoryBinding,
+    threads: &[Uuid],
+) -> AppResult<HashMap<Uuid, Branch>> {
+    let version = refs_version(pool, &binding.full_name).await;
+    let mut ids = threads.to_vec();
+    ids.sort();
+    let key = (
+        binding.repository_id.clone(),
+        binding.remote.clone().unwrap_or_default(),
+        binding.base_branch.clone(),
+        ids,
+    );
+    through_listed(key, version, LISTED_MAX_AGE, || {
+        branches(pool, binding, threads)
+    })
+    .await
+}
+
+async fn through_listed<F, Fut>(
+    key: ListKey,
+    version: Option<i64>,
+    max_age: Duration,
+    compute: F,
+) -> AppResult<HashMap<Uuid, Branch>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<HashMap<Uuid, Branch>>>,
+{
+    let Some(version) = version else {
+        return compute().await;
+    };
+    if let Ok(mut listed) = LISTED.lock()
+        && let Some(index) = listed.iter().position(|(known, _)| *known == key)
+    {
+        let entry = listed.remove(index).expect("a known entry");
+        let fresh = entry.1.0 == version && entry.1.1.elapsed() < max_age;
+        let found = fresh.then(|| entry.1.2.clone());
+        if fresh {
+            listed.push_back(entry);
+        }
+        if let Some(found) = found {
+            return Ok(found);
+        }
+    }
+    let started = std::time::Instant::now();
+    let branches = compute().await?;
+    if let Ok(mut listed) = LISTED.lock() {
+        listed.retain(|(known, _)| *known != key);
+        if listed.len() == LISTED_ENTRIES {
+            listed.pop_front();
+        }
+        listed.push_back((key, (version, started, branches.clone())));
+    }
+    Ok(branches)
+}
+
+/// The version of a repository's refs, which Studio's Git route moves on every push. A
+/// repository with no push yet is version 0. Unreadable is `None`: ask Our Git.
+async fn refs_version(pool: &sqlx::PgPool, full_name: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT COALESCE((SELECT version FROM source_repository_refs WHERE full_name=$1),0)",
+    )
+    .bind(full_name)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| tracing::warn!(%error, "Our Git refs version could not be read"))
+    .ok()
+}
+
 /// `heads`, with each branch's last commits and their parents kept, so a `same_merge_base`
 /// that follows reads no more history: the heads and the history arrive in one round trip.
 pub(super) async fn heads_with_history(
@@ -587,6 +817,7 @@ pub(super) async fn same_merge_base(
 }
 
 pub(super) async fn branches(
+    pool: &sqlx::PgPool,
     binding: &RepositoryBinding,
     threads: &[Uuid],
 ) -> AppResult<HashMap<Uuid, Branch>> {
@@ -598,14 +829,18 @@ pub(super) async fn branches(
             .clone()
             .ok_or_else(|| invalid("remote config"))?,
     );
-    compare(&api, &binding.base_branch, threads, key).await
+    let graph = match binding.repository_id.parse() {
+        Ok(repository) => Retained::open(pool, repository, key).await,
+        Err(_) => Retained::new(key),
+    };
+    compare(&api, &binding.base_branch, threads, graph).await
 }
 
 async fn compare(
     api: &Api,
     base_branch: &str,
     threads: &[Uuid],
-    key: (String, String),
+    mut graph: Retained,
 ) -> AppResult<HashMap<Uuid, Branch>> {
     let base_reference = format!("refs/heads/{base_branch}");
     let (history, heads) = tokio::try_join!(
@@ -613,21 +848,21 @@ async fn compare(
         api.thread_heads(threads),
     )?;
     let base = history.sha.clone();
-    let mut graph = cached_graph(&key);
     let mut resolved = HashMap::new();
     let mut requested = HashSet::new();
     graph.add(history)?;
     requested.insert(base.clone());
     loop {
         let mut missing = BTreeSet::new();
+        // A held thread shares most history with the base; proving neither contains
+        // the other only needs the commits after their shared ancestry. The base's side
+        // is the same for every thread, so it is walked once per round.
+        let mut below_base = graph.known_ancestry(&base);
+        below_base.remove(&base);
         for (id, head) in &heads {
             if resolved.contains_key(id) {
                 continue;
             }
-            // A held thread shares most history with the base; proving neither contains
-            // the other only needs the commits after their shared ancestry.
-            let mut below_base = graph.known_ancestry(&base);
-            below_base.remove(&base);
             let mut below_head = graph.known_ancestry(head);
             below_head.remove(head);
             let merged = graph.reaches_except(&base, head, &below_head)?;
@@ -656,7 +891,6 @@ async fn compare(
             }
         }
         if resolved.len() == heads.len() {
-            retain_graph(key, graph);
             return Ok(resolved);
         }
         let next: Vec<_> = missing
