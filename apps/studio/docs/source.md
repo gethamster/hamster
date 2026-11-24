@@ -372,8 +372,11 @@ Plain HTTP for this override is limited to loopback. The private endpoint must
 serve the same repository and enforce the same bearer authentication.
 
 Each list refresh reads current branch heads and performs the existing live
-permission checks. A bounded process-local cache holds immutable commit-parent
-relationships for up to four repositories and 4,096 commits per repository.
+permission checks, once per repository for a list. Immutable commit-parent edges are
+held in a process-local cache of at most 64 MiB (least recently read first) and saved
+in `source_commit_edges`, so a restart or another replica loads them instead of reading
+the history from Our Git again. A read that times out keeps what it learned. Studio reads
+at most 200,000 commits of one repository. An edge is never updated: its sha names it.
 Review, submission, and approval continue to fetch and verify exact Git revisions.
 
 Enrollment verifies that the credential can read the requested branch before
