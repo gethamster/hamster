@@ -3114,7 +3114,7 @@ CREATE TABLE public.source_change_patches (
     repository_id uuid NOT NULL,
     base_sha text NOT NULL,
     head_sha text NOT NULL,
-    format integer NOT NULL,
+    format bigint NOT NULL,
     files jsonb NOT NULL,
     diff text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,

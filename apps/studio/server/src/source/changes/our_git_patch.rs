@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// The shape of a kept patch (`read_patch`). Change it when that changes: rows of another
 /// format are then read from Git again.
-const FORMAT: i32 = 1;
+const FORMAT: i64 = 1;
 
 /// The kept patch of `head` against `base` in `repository`: its files and diff.
 pub(super) async fn read(

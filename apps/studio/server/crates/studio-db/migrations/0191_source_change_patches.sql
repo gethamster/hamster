@@ -13,7 +13,7 @@ CREATE TABLE source_change_patches (
     repository_id uuid NOT NULL REFERENCES our_git_repositories(id) ON DELETE CASCADE,
     base_sha text NOT NULL CHECK (base_sha ~ '^[0-9a-f]{40,64}$'),
     head_sha text NOT NULL CHECK (head_sha ~ '^[0-9a-f]{40,64}$'),
-    format integer NOT NULL,
+    format bigint NOT NULL,
     files jsonb NOT NULL,
     diff text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),

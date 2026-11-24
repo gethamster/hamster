@@ -554,7 +554,8 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
-    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let (remote, server, git_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own merge','own-merge')")
         .bind(project)
         .bind(org)
@@ -588,13 +589,34 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "-b", &format!("threads/{own}")])?;
     let head = commit(&repo, "own change")?;
     let tree = git(&repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+    let submitted = Uuid::new_v4();
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
-        .bind(Uuid::new_v4()).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
+        .bind(submitted).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
     crate::source::merge::reconcile(&state).await?;
     crate::source::merge::reconcile(&state).await?;
     assert_eq!(work_of(&pool, actor, own).await?["state"], "stopped");
     assert_eq!(work_of(&pool, actor, follow_up).await?, untouched);
     assert_eq!(changed_at(&pool, follow_up).await?, at);
+    // A merged change's review is its kept patch: once read, it never downloads again, even
+    // after its branch is rewritten.
+    let first = super::submission(&state, org, project, submitted, true).await?;
+    assert_eq!(first.state, "merged");
+    assert!(
+        first
+            .diff
+            .as_deref()
+            .is_some_and(|d| d.contains("own change"))
+    );
+    git(&repo, &["checkout", "-q", "--detach"])?;
+    git(&repo, &["branch", "-f", &format!("threads/{own}"), &base])?;
+    let transfers = git_requests.load(std::sync::atomic::Ordering::SeqCst);
+    let again = super::submission(&state, org, project, submitted, true).await?;
+    assert_eq!(
+        git_requests.load(std::sync::atomic::Ordering::SeqCst),
+        transfers,
+        "a merged review downloads nothing"
+    );
+    assert_eq!((&again.diff, &again.files), (&first.diff, &first.files));
     server.abort();
     Ok(())
 }

@@ -593,6 +593,16 @@ branch and the current base branch, never with the base branch's tip, so commits
 that reached the base after the Thread started do not appear as removals. This
 applies to held changes too.
 
+A change's patch and line counts are kept in `source_change_patches` by
+repository, base commit, head commit and format, when the branch is raised or
+submitted, or on the first review that reads them from Our Git. A merged
+change's review then reads no Git. A pending, held or approved change, and a
+Thread change that is not held, read only their branch heads (Our Git's API,
+no objects); whether the head still merges is kept in memory by the current
+base and the head, so a new base commit fetches once. A held Thread change
+still reads in full, since that read brings the Thread up to date. A missing
+row is read from Git again, so rows can be deleted at any time.
+
 **Accept** submits the exact head for review. The API is
 `POST .../source/our-git/submissions` with `operationId`, `threadId`,
 `repositoryId`, and `headSha` (Releases uses
