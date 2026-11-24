@@ -425,3 +425,50 @@ async fn a_held_thread_over_long_shared_history_reads_only_what_diverged() {
     assert!(reads <= 3, "read {reads} history pages");
     task.abort();
 }
+
+fn chain(from: usize, to: usize) -> History {
+    let id = |n: usize| format!("{n:040x}");
+    History {
+        sha: id(to),
+        commits: (from..=to)
+            .rev()
+            .map(|n| Commit {
+                sha: id(n),
+                parents: if n == 0 { vec![] } else { vec![id(n - 1)] },
+            })
+            .collect(),
+        _more: false,
+    }
+}
+
+#[test]
+fn a_long_history_is_kept_and_a_dropped_read_keeps_what_it_learned() {
+    let key = ("long-history".to_string(), "http://example.test/git/r.git".to_string());
+    {
+        let mut read = Retained::new(key.clone());
+        assert!(read.parents.is_empty());
+        // More commits than the old 4,096-commit cap allowed to be kept.
+        read.add(chain(0, 5_000)).unwrap();
+        // The read ends here as a timed-out read does: no explicit hand-back.
+    }
+    let again = cached_graph(&key);
+    assert_eq!(again.parents.len(), 5_001);
+    assert!(again.bytes > 0);
+}
+
+#[test]
+fn the_cache_is_bounded_by_size_and_drops_the_least_recently_read() {
+    let first = ("bounded-first".to_string(), "http://example.test/a.git".to_string());
+    let mut big = Graph::default();
+    big.bytes = CACHED_BYTES / 2 + 1;
+    retain_graph(first.clone(), big.clone());
+    for name in ["bounded-b", "bounded-c"] {
+        retain_graph((name.to_string(), String::new()), big.clone());
+    }
+    assert!(cached_graph(&first).parents.is_empty() && cached_graph(&first).bytes == 0);
+    let mut huge = Graph::default();
+    huge.bytes = CACHED_BYTES + 1;
+    let key = ("bounded-huge".to_string(), String::new());
+    retain_graph(key.clone(), huge);
+    assert_eq!(cached_graph(&key).bytes, 0);
+}

@@ -11,7 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_COMMITS: usize = 20_000;
+const MAX_COMMITS: usize = 200_000;
 const MAX_HISTORY_REQUESTS: usize = 256;
 static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -23,8 +23,12 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 
 // Only immutable SHA-to-parent edges survive a request. Heads, credentials and
 // authorization decisions are always read again. Each edge has at most 64 parents.
-const CACHED_REPOSITORIES: usize = 4;
-const CACHED_COMMITS: usize = 4096;
+// The cache is bounded by size, not by commit count: a repository of any length is kept
+// while the total stays under CACHED_BYTES, and the least recently read repository goes
+// first. Re-walking a long history costs one Our Git round per 200 commits on every poll.
+/// Map entry and allocation overhead per edge, beyond the 40-character hashes.
+const EDGE_OVERHEAD: usize = 112;
+const CACHED_BYTES: usize = 64 * 1024 * 1024;
 type CachedGraphs = VecDeque<((String, String), Graph)>;
 static GRAPHS: LazyLock<Mutex<CachedGraphs>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
@@ -42,17 +46,50 @@ fn cached_graph(key: &(String, String)) -> Graph {
 }
 
 fn retain_graph(key: (String, String), graph: Graph) {
-    if graph.parents.len() > CACHED_COMMITS {
+    if graph.bytes > CACHED_BYTES {
         return;
     }
     let Ok(mut graphs) = GRAPHS.lock() else {
         return;
     };
     graphs.retain(|(cached, _)| cached != &key);
-    if graphs.len() == CACHED_REPOSITORIES {
-        graphs.pop_front();
+    let mut total = graph.bytes + graphs.iter().map(|(_, graph)| graph.bytes).sum::<usize>();
+    while total > CACHED_BYTES
+        && let Some((_, evicted)) = graphs.pop_front()
+    {
+        total -= evicted.bytes;
     }
     graphs.push_back((key, graph));
+}
+
+/// The repository's commit graph for one read. Whatever the read learned is kept when it
+/// ends, also when it fails or its caller times it out, so the next read continues from
+/// there and a history too long for one timeout still converges.
+struct Retained {
+    key: (String, String),
+    graph: Graph,
+}
+impl Retained {
+    fn new(key: (String, String)) -> Self {
+        let graph = cached_graph(&key);
+        Self { key, graph }
+    }
+}
+impl std::ops::Deref for Retained {
+    type Target = Graph;
+    fn deref(&self) -> &Graph {
+        &self.graph
+    }
+}
+impl std::ops::DerefMut for Retained {
+    fn deref_mut(&mut self) -> &mut Graph {
+        &mut self.graph
+    }
+}
+impl Drop for Retained {
+    fn drop(&mut self) {
+        retain_graph(self.key.clone(), std::mem::take(&mut self.graph));
+    }
 }
 
 /// Every failure keeps one message for readers; the logged reason tells operators which
@@ -334,6 +371,8 @@ struct History {
 #[derive(Clone, Default)]
 struct Graph {
     parents: HashMap<String, Vec<String>>,
+    /// An estimate of the memory the edges hold, for the cache bound.
+    bytes: usize,
 }
 struct Reach {
     found: bool,
@@ -352,6 +391,9 @@ impl Graph {
                 && *previous != commit.parents
             {
                 return Err(invalid("commit shape"));
+            }
+            if !self.parents.contains_key(&commit.sha) {
+                self.bytes += EDGE_OVERHEAD + 40 * (1 + commit.parents.len());
             }
             self.parents.insert(commit.sha, commit.parents);
             if self.parents.len() > MAX_COMMITS {
@@ -480,21 +522,22 @@ async fn compare(
         api.thread_heads(threads),
     )?;
     let base = history.sha.clone();
-    let mut graph = cached_graph(&key);
+    let mut graph = Retained::new(key);
     let mut resolved = HashMap::new();
     let mut requested = HashSet::new();
     graph.add(history)?;
     requested.insert(base.clone());
     loop {
         let mut missing = BTreeSet::new();
+        // A held thread shares most history with the base; proving neither contains
+        // the other only needs the commits after their shared ancestry. The base's side
+        // is the same for every thread, so it is walked once per round.
+        let mut below_base = graph.known_ancestry(&base);
+        below_base.remove(&base);
         for (id, head) in &heads {
             if resolved.contains_key(id) {
                 continue;
             }
-            // A held thread shares most history with the base; proving neither contains
-            // the other only needs the commits after their shared ancestry.
-            let mut below_base = graph.known_ancestry(&base);
-            below_base.remove(&base);
             let mut below_head = graph.known_ancestry(head);
             below_head.remove(head);
             let merged = graph.reaches_except(&base, head, &below_head)?;
@@ -523,7 +566,6 @@ async fn compare(
             }
         }
         if resolved.len() == heads.len() {
-            retain_graph(key, graph);
             return Ok(resolved);
         }
         let next: Vec<_> = missing

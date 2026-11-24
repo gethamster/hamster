@@ -64,6 +64,19 @@ pub(super) async fn list(
     Ok((changes, errors))
 }
 
+fn add_to_group(
+    groups: &mut Vec<(RepositoryBinding, Vec<(Uuid, String)>)>,
+    binding: RepositoryBinding,
+    thread: Uuid,
+    title: &str,
+) {
+    if let Some((_, threads)) = groups.iter_mut().find(|(repo, _)| *repo == binding) {
+        threads.push((thread, title.to_owned()));
+    } else {
+        groups.push((binding, vec![(thread, title.to_owned())]));
+    }
+}
+
 async fn list_threads(
     state: &AppState,
     actor: Uuid,
@@ -75,6 +88,9 @@ async fn list_threads(
     // does one metadata request per source instead of fetching Git objects.
     let mut groups: Vec<(RepositoryBinding, Vec<(Uuid, String)>)> = Vec::new();
     let mut results = Vec::new();
+    // The member's access and the repository's state are the same for every thread bound
+    // to it, so each binding is checked once per list. A failed check is not remembered.
+    let mut checked: Vec<(RepositoryBinding, bool)> = Vec::new();
     for (thread, title) in threads {
         match submissions::repositories(state, org, project, thread).await {
             Ok(bindings) => {
@@ -86,13 +102,22 @@ async fn list_threads(
                     }
                 };
                 for binding in bindings {
+                    if let Some((_, live)) = checked.iter().find(|(known, _)| *known == binding) {
+                        if *live {
+                            add_to_group(&mut groups, binding, thread, &title);
+                        }
+                        continue;
+                    }
                     let access = crate::source::require_repository_access_in(
                         state, &mut tx, actor, org, project, &binding, "git_read",
                     )
                     .await;
                     match access {
                         Ok(()) => {}
-                        Err(AppError::Forbidden | AppError::NotFound) => continue,
+                        Err(AppError::Forbidden | AppError::NotFound) => {
+                            checked.push((binding, false));
+                            continue;
+                        }
                         Err(error) => {
                             results.push(Err(error));
                             continue;
@@ -100,15 +125,10 @@ async fn list_threads(
                     }
                     match submissions::require_live(&mut tx, org, project, &binding).await {
                         Ok(()) => {
-                            if let Some((_, threads)) =
-                                groups.iter_mut().find(|(repo, _)| *repo == binding)
-                            {
-                                threads.push((thread, title.clone()));
-                            } else {
-                                groups.push((binding, vec![(thread, title.clone())]));
-                            }
+                            checked.push((binding.clone(), true));
+                            add_to_group(&mut groups, binding, thread, &title);
                         }
-                        Err(AppError::Forbidden) => {}
+                        Err(AppError::Forbidden) => checked.push((binding, false)),
                         Err(error) => results.push(Err(error)),
                     }
                 }
