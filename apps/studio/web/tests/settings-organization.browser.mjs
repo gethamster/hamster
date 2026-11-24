@@ -235,7 +235,7 @@ try {
   assert.match(page.url(), /#settings\/integrations$/);
   await capture('integrations');
   await open('github');
-  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'GitHub account', exact: true }).waitFor();
   assert.match(page.url(), /#settings\/github$/);
   for (const mode of ['local', 'hosted']) {
     identityMode = mode;

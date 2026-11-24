@@ -42,7 +42,7 @@ const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "github", label: "Source", icon: GitBranch },
+  { id: "github", label: "GitHub account", icon: GitBranch },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "people", label: "People", icon: UserRound },
@@ -197,10 +197,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           </nav>
           <div className="settings-mobile-pages">
             <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
-              ...[...personalPages, ...instPages].map(item => ({ value: item.id, label: item.label })),
-              // Without section headings, "Project" tells the project Source from the personal one.
-              ...projPages.map(item => ({ value: item.id, label: `Project · ${item.label}` })),
-              ...orgPages.map(item => ({ value: item.id, label: item.label })),
+              ...[...personalPages, ...instPages, ...projPages, ...orgPages].map(item => ({ value: item.id, label: item.label })),
             ]} />
             {onProjectPage && projectPicker("field")}
           </div>
