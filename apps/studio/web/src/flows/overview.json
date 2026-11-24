@@ -254,6 +254,28 @@
           }
         },
         {
+          "id": "D41",
+          "label": "The review loads after main moves",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-review-loads-after-main-moves"
+          }
+        },
+        {
+          "id": "D42",
+          "label": "A change merges past a moved main",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-change-merges-past-a-moved-main"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",
@@ -563,7 +585,7 @@
           }
         },
         {
-          "id": "D41",
+          "id": "D43",
           "label": "Record threads wait for nobody",
           "actor": "system",
           "built": true,
@@ -754,6 +776,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "ask-for-a-review"
+          }
+        },
+        {
+          "id": "E14",
+          "label": "Read a busy thread without the noise",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-timeline-stays-quiet"
           }
         }
       ]

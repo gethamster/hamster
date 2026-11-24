@@ -39,10 +39,8 @@ test('the timeline tells the thread from its start, in time order, with an open 
     ['result', 'Delivery finished: Bind oss-system checkout at main for the feedback receiver correction', null],
     ['sandbox', 'Delivery sandbox paused', null],
     ['knowledge', 'Published a document', 'Feedback receiver note'],
-    ['change', 'Jeremiah Harvey raised a change', 'An instance sends its product reports'],
-    ['change', 'Jeremiah Harvey raised a change', 'Old'],
-    ['change', 'Rejected a change', 'Old'],
-    ['change', 'Max merged a change', 'An instance sends its product reports'],
+    ['change', 'Dropped', 'Old'],
+    ['change', 'Max merged', 'An instance sends its product reports'],
     ['person', 'Max joined from a local session on gethamster/oss-system maxtuzz/x', null],
     ['question', undefined ?? null, null],
   ]);
@@ -53,7 +51,7 @@ test('the timeline tells the thread from its start, in time order, with an open 
   assert.equal(events[1].detail, 'Started on the standard thread image · installing dependencies normally');
   // A delivery's own checks are kept; System's are not.
   assert.deepEqual(events[3].checks, [{ command: 'cargo test', passed: true }]);
-  assert.equal(events.find(event => event.kind === 'change').href, '#releases?project=p&change=submission%3Aa');
+  assert.equal(events.find(event => event.key === 'change:submission:a').href, '#releases?project=p&change=submission%3Aa');
 });
 
 test('a fresh thread has no timeline, and a reader who cannot read the Chief conversation gets no link', () => {
@@ -65,7 +63,7 @@ test('a fresh thread has no timeline, and a reader who cannot read the Chief con
 test('lines sit before the first message newer than them; an open question goes last', () => {
   const messages = [{ at: '2026-11-21T13:17:30Z' }, { at: '2026-11-21T13:35:00Z' }];
   const placed = timelinePlacements(messages, timelineEvents(thread));
-  assert.deepEqual(placed.map(entry => entry.index), [0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+  assert.deepEqual(placed.map(entry => entry.index), [0, 1, 1, 2, 2, 2, 2, 2, 2, 2]);
   // Chief's opening message and the start share a time; the start still comes first.
   assert.equal(timelinePlacements([{ at: '2026-11-21T13:16:00Z' }], timelineEvents(thread))[0].index, 0);
 });
@@ -205,15 +203,15 @@ test('a teammate exchange on the thread reads as bubbles: the viewer\'s own on t
   assert.deepEqual([answered.author, answered.outgoing, answered.metadata], ['Max', true, 'Reply to Edwin']);
 });
 
-test('a rejected change names who rejected it', () => {
-  const rejected = timelineEvents(thread).find(event => event.key === 'change:submission:b:rejected');
-  assert.equal(rejected.text, 'Rejected a change');
+test('a rejected change names who dropped it', () => {
+  const rejected = timelineEvents(thread).find(event => event.key === 'change:submission:b');
+  assert.equal(rejected.text, 'Dropped');
   const named = timelineEvents({ ...thread, teamWork: { ...work, sourceChanges: [{ ...work.sourceChanges[1], rejectedBy: 'Max' }] } })
-    .find(event => event.key === 'change:submission:b:rejected');
-  assert.equal(named.text, 'Max rejected a change');
+    .find(event => event.key === 'change:submission:b');
+  assert.equal(named.text, 'Max dropped');
 });
 
-test('a comment on the thread is a bubble with its images; a comment on a proposal stays a line', () => {
+test('a comment on the thread is a bubble with its images', () => {
   const commented = { ...talked, conversation: [
     ...talked.conversation,
     { entryId: 'c1', kind: 'comment', at: '2026-11-24T09:20:00Z', summary: 'Max commented on the thread with an image', body: 'Shipped behind a flag.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: { mediaIds: ['m-1'] } },
@@ -226,4 +224,23 @@ test('a comment on the thread is a bubble with its images; a comment on a propos
   ]);
   const lines = timelineEvents(commented).map(event => event.key);
   assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
+});
+
+// Foundry, 24 November 2026: a comment on one of Edwin's changes showed as a line with a long
+// indented quote, not as the bubble people's words use.
+test('a comment on a change or a proposal, and a reply, are bubbles with what they are about above them', () => {
+  const thread = { projectId: 'p', viewerId: 'max', conversation: [
+    { entryId: 'q', kind: 'message', at: '2026-11-24T09:00:00Z', body: 'Why twice?\nThe Frankfurt ones flake.', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], about: { kind: 'message', id: 'msg-1' }, data: {} },
+    { entryId: 'a', kind: 'message', at: '2026-11-24T09:05:00Z', body: 'Three, then.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'message', id: 'msg-2' }, data: { replyTo: 'msg-1' } },
+    { entryId: 'c', kind: 'comment', at: '2026-11-24T09:10:00Z', body: 'What: amend.\nBehaviour: same.', by: { memberId: 'ed', name: 'Edwin' }, to: [], about: { kind: 'change', id: 'submission:x', title: 'Amend a knowledge document' }, data: {} },
+    { entryId: 'd', kind: 'comment', at: '2026-11-24T09:11:00Z', body: 'Looks right.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'doc-1', title: 'Retry three times' }, data: {} },
+  ] };
+  const bubbles = exchangeMessages(thread);
+  assert.deepEqual(bubbles.map(bubble => [bubble.author, bubble.outgoing, bubble.about ?? null]), [
+    ['Edwin', false, null],
+    ['Max', true, { kind: 'message', text: 'Edwin: Why twice?', href: null, targetId: 'entry:q' }],
+    ['Edwin', false, { kind: 'change', text: 'Amend a knowledge document', href: '#releases?project=p&change=submission%3Ax', targetId: null }],
+    ['Max', true, { kind: 'document', text: 'Retry three times', href: '#knowledge&project=p&doc=doc-1', targetId: null }],
+  ]);
+  assert.equal(timelineEvents({ ...thread, members, records: { artifacts: [] }, teamWork: null }).length, 0, 'no comment is a line');
 });
