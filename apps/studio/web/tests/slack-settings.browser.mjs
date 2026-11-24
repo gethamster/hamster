@@ -20,7 +20,7 @@ async function run(theme) {
   page.setDefaultTimeout(10000);
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
-  let install = null, pending = null;
+  let install = null, pending = null, failNextRead = false;
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
   await page.route('**/auth/session', route => reply(route, session));
   // Studio's consent page is Slack's; the test only records that the browser was sent there.
@@ -28,6 +28,7 @@ async function run(theme) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
+    if (path === settingsPath && failNextRead) { failNextRead = false; return reply(route, { error: { code: 'unavailable', message: 'Studio is restarting.' } }, 503); }
     if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
     if (path === `${settingsPath}/app/update`) return reply(route, { authorizeUrl: null });
@@ -64,7 +65,10 @@ async function run(theme) {
     await open();
     await slack.getByText('Needs one step: verify in Slack').waitFor();
     assert.equal(await slack.getByRole('link', { name: 'Verify in Slack' }).getAttribute('href'), verifyUrl);
-    // Verify happens in Slack: the page notices without a reload or a tab switch.
+    // Verify happens in Slack: the page notices without a reload or a tab switch, even after a failed check.
+    failNextRead = true;
+    await page.waitForTimeout(6000);
+    assert.equal(await slack.getByRole('link', { name: 'Verify in Slack' }).count(), 1, 'a failed background check keeps the step on screen');
     install = installed;
     await slack.getByText(/Connected · 2 people linked/).waitFor({ timeout: 8000 });
 

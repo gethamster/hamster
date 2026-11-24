@@ -20,7 +20,7 @@ type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
 const MAX_COOLDOWN_MINUTES = 1440;
-/** How often the page checks whether Slack verified the Request URL, while it waits for that. */
+/** How often the page checks Slack setup while it waits for Allow or Verify. */
 const VERIFY_POLL_MS = 5000;
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
@@ -49,24 +49,28 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const load = useCallback((signal?: AbortSignal) => loadChat<{ manifest: unknown }>(orgId, 'slack', signal)
     .then(data => { if (mounted.current) setSettings(data); })
     .catch(err => { if (mounted.current && !signal?.aborted) setLoadError(userMessage(err)); }), [orgId]);
+  // A reload the person did not start (focus, timer) keeps what is on screen when it fails.
+  const reload = useCallback(() => loadChat<{ manifest: unknown }>(orgId, 'slack')
+    .then(data => { if (mounted.current) setSettings(data); })
+    .catch(() => undefined), [orgId]);
 
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
     void load(controller.signal);
     // Setup finishes in Slack: coming back to this tab shows where it stands.
-    const refresh = () => { if (document.visibilityState === 'visible') void load(); };
+    const refresh = () => { if (document.visibilityState === 'visible') void reload(); };
     document.addEventListener('visibilitychange', refresh);
     return () => { mounted.current = false; controller.abort(); document.removeEventListener('visibilitychange', refresh); };
-  }, [load]);
+  }, [load, reload]);
 
-  // Verify happens on Slack's page, maybe in another window: the step clears here without a reload.
-  const waitingForVerify = !!settings?.install && !settings.install.verifiedAt;
+  // Allow and Verify happen on Slack's pages, maybe in another window: each step clears here without a reload.
+  const waitingOnSlack = !!settings?.pending || (!!settings?.install && !settings.install.verifiedAt);
   useEffect(() => {
-    if (!waitingForVerify) return;
-    const timer = window.setInterval(() => { void load(); }, VERIFY_POLL_MS);
+    if (!waitingOnSlack) return;
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, VERIFY_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [waitingForVerify, load]);
+  }, [waitingOnSlack, reload]);
 
   async function act(operation: () => Promise<void>, toastId?: string) {
     setBusy(true); setError('');
@@ -230,7 +234,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             ? <><span>Slack allowed the app. Slack must check its Request URL once before messages arrive: choose <b>Verify</b> next to it. This page updates when it passes.</span><div>{external(install.verifyUrl, 'Verify in Slack', 'default')}</div></>
             : <><span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}</>}
         </div>}
-        {install.verifiedAt && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
+        {install.verifiedAt && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
           <b>Next:</b> in Slack, send {appName} a direct message, or invite it to a channel with <code className="text-xs">/invite @{appName}</code> and mention it. The first time, each person links their Studio account from the reply.
         </div>}
       </DetailRow>
