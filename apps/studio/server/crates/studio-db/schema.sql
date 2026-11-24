@@ -3197,6 +3197,27 @@ CREATE TABLE public.source_release_scopes (
 );
 
 --
+-- Name: source_repository_refs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_repository_refs (
+    full_name text NOT NULL,
+    version bigint NOT NULL,
+    CONSTRAINT source_repository_refs_full_name_check CHECK (((char_length(full_name) >= 1) AND (char_length(full_name) <= 512)))
+);
+
+--
+-- Name: source_repository_refs_version; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.source_repository_refs_version
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
 -- Name: source_review_operations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5709,6 +5730,13 @@ ALTER TABLE ONLY public.source_release_scopes
 
 ALTER TABLE ONLY public.source_release_scopes
     ADD CONSTRAINT source_release_scopes_pkey PRIMARY KEY (project_id, provider, repository_id);
+
+--
+-- Name: source_repository_refs source_repository_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_repository_refs
+    ADD CONSTRAINT source_repository_refs_pkey PRIMARY KEY (full_name);
 
 --
 -- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -

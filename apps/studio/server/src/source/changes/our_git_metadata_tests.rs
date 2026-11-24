@@ -517,3 +517,82 @@ fn only_edges_learned_in_a_read_are_left_to_save() {
     assert!(loaded.insert(sha('a'), vec![sha('b')], false).is_err());
     assert!(loaded.insert("not-a-sha".into(), vec![], false).is_err());
 }
+
+fn listed(head: char) -> HashMap<Uuid, Branch> {
+    HashMap::from([(
+        Uuid::nil(),
+        Branch {
+            head: sha(head),
+            base: sha('a'),
+            state: State::Available,
+        },
+    )])
+}
+
+#[tokio::test]
+async fn an_unchanged_list_asks_our_git_nothing_and_a_push_shows_in_the_next_one() {
+    let key = |name: &str| {
+        (
+            name.to_string(),
+            String::new(),
+            "main".to_string(),
+            vec![Uuid::nil()],
+        )
+    };
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let read = |head: char| {
+        let calls = &calls;
+        move || async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(listed(head))
+        }
+    };
+    let age = Duration::from_secs(30);
+    // First list asks Our Git. Polls at the same version ask nothing, whatever Our Git would say.
+    let first = through_listed(key("polls"), Some(7), age, read('b'))
+        .await
+        .unwrap();
+    assert_eq!(first[&Uuid::nil()].head, sha('b'));
+    for _ in 0..3 {
+        let again = through_listed(key("polls"), Some(7), age, read('c'))
+            .await
+            .unwrap();
+        assert_eq!(again[&Uuid::nil()].head, sha('b'));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // A push moves the version: the next list asks Our Git and shows the new head.
+    let pushed = through_listed(key("polls"), Some(8), age, read('c'))
+        .await
+        .unwrap();
+    assert_eq!(pushed[&Uuid::nil()].head, sha('c'));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Another repository or thread set is its own entry.
+    through_listed(key("other"), Some(8), age, read('d'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    // Past the safety-net age a poll asks Our Git again, so a push that bypassed Studio shows.
+    let aged = through_listed(key("polls"), Some(8), Duration::ZERO, read('e'))
+        .await
+        .unwrap();
+    assert_eq!(aged[&Uuid::nil()].head, sha('e'));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    // An unreadable version is never trusted, and nothing is kept under it.
+    through_listed(key("blind"), None, age, read('f'))
+        .await
+        .unwrap();
+    through_listed(key("blind"), None, age, read('f'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    // A failed read keeps nothing.
+    let failed = through_listed(key("fail"), Some(1), age, || async {
+        Err(invalid("fixture"))
+    })
+    .await;
+    assert!(failed.is_err());
+    through_listed(key("fail"), Some(1), age, read('g'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
+}
