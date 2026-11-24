@@ -31,29 +31,40 @@ function VideoTile({ tile }: { tile: MediaTileImage }) {
 /** A tile's frame: the capture edge to edge in a hairline border. */
 const FRAME = "block w-full overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
-/** A thread's media as one row on the timeline rail: who shared what, then the images and videos in order, each captioned, a Before / After pair side by
- * side. An image opens full size; a video plays in place. A walkthrough's card says "Walkthrough"; a message's own
- * media (`bare`) show without a heading. */
+/** A thread's media as one row on the timeline rail: who shared what, then the images as thumbnails in a row that
+ * wraps, each at one height in its own proportions with its caption on one line (in full on hover). An image opens
+ * full size, and the viewer moves through the card's images; a video plays in place, on its own line. A
+ * walkthrough's card says "Walkthrough"; a message's own media (`bare`) show without a heading. */
 export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?: boolean }) {
   const [open, setOpen] = useState<MediaTileImage | null>(null);
   const label = card.label ?? `${card.by ?? "Someone"} shared ${countLabel(card.rows)}`;
   const Icon = card.label ? Camera : Images;
-  const rows = card.rows.map(row => (
-    <div key={row[0].key} className={cn("grid items-start gap-3", row.length > 1 ? "grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,20rem))]" : "grid-cols-[minmax(0,43rem)]")}
-      data-pair={row.length > 1 || undefined}>
-      {row.map(tile => (
-        <figure key={tile.key} className="m-0 flex min-w-0 flex-col gap-1.5">
-          {tile.kind === "video"
-            ? <VideoTile tile={tile} />
-            : <button type="button" className={cn(FRAME, "cursor-zoom-in")} aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
-              <img className="block h-auto max-h-100 w-full object-cover object-top" src={tile.src} alt={tile.name} loading="lazy" />
-            </button>}
-          <figcaption className="text-xs text-secondary-foreground wrap-anywhere" dir="auto">{tile.name}</figcaption>
+  const tiles = card.rows.flat();
+  const images = tiles.filter(tile => tile.kind !== "video");
+  const runs: MediaTileImage[][] = [];
+  for (const tile of tiles) {
+    const last = runs.at(-1);
+    if (tile.kind !== "video" && last && last[0].kind !== "video") last.push(tile);
+    else runs.push([tile]);
+  }
+  const rows = runs.map(run => run[0].kind === "video"
+    ? <div key={run[0].key} className="grid grid-cols-[minmax(0,43rem)]">
+      <figure className="m-0 flex min-w-0 flex-col gap-1.5">
+        <VideoTile tile={run[0]} />
+        <figcaption className="text-xs text-secondary-foreground wrap-anywhere" dir="auto">{run[0].name}</figcaption>
+      </figure>
+    </div>
+    : <div key={run[0].key} className="flex flex-wrap items-start gap-3">
+      {run.map(tile => (
+        <figure key={tile.key} className="m-0 grid min-w-0 gap-1.5">
+          <button type="button" className={cn(FRAME, "w-auto cursor-zoom-in hover:border-stroke-hover")} aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
+            <img className="block h-28 w-auto max-w-64 object-contain" src={tile.src} alt={tile.name} loading="lazy" />
+          </button>
+          <figcaption className="w-0 min-w-full truncate text-xs text-secondary-foreground" dir="auto" title={tile.name}>{tile.name}</figcaption>
         </figure>
       ))}
-    </div>
-  ));
-  const lightbox = <ImageLightbox image={open} onClose={() => setOpen(null)} />;
+    </div>);
+  const lightbox = <ImageLightbox image={open} images={images} onChange={setOpen} onClose={() => setOpen(null)} />;
   if (bare) return <div className="media-card mt-2 grid gap-3" data-media-card={card.key}>{rows}{lightbox}</div>;
   return (
     <TimelineRow icon={<Icon aria-hidden="true" />} className="media-card" data-media-card={card.key}>
