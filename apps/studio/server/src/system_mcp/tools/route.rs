@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 124] = [
+pub(super) static ROUTES: [Route; 125] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -871,6 +871,18 @@ pub(super) static ROUTES: [Route; 124] = [
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("comments")],
             "knowledge.comment",
+        )
+    },
+    // Shares a document with a teammate: on a proposal, a review request; otherwise a notice.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[Query::Text("member", "memberId")],
+        requires: Some("member"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("shares")],
+            "knowledge.shares.add",
         )
     },
     // A new version of a document under the same id, from its full new text at the revision

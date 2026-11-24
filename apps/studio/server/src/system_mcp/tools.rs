@@ -422,6 +422,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge.shares.add",
+            object(
+                json!({"operationId":key(),"id":uuid(),"memberId":uuid(),"note":{"type":"string","maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["operationId", "id", "memberId"],
+            ),
+        ),
+        (
             "collaboration.feature",
             object(json!({"id":uuid()}), &["id"]),
         ),
@@ -1920,6 +1927,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" => &["reviewers"],
+        "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],
         "knowledge.get" => &[

@@ -865,6 +865,17 @@
             "file": "24-thread-conversation.json",
             "step": "one-rail-at-any-width"
           }
+        },
+        {
+          "id": "E16",
+          "label": "Share a document with a teammate",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "share-a-document"
+          }
         }
       ]
     }

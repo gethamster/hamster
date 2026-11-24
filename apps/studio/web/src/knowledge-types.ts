@@ -29,4 +29,11 @@ export type DocumentView = {
   /** A pending version of this accepted document: accepting it makes it the current version. */
   pending?: { id: string; revision: string; content: string; rationale?: string | null };
   receipts: Receipt[];
+  /** Who published a proposal's current content, when that can be told. */
+  proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
+  /** Who a proposal waits on: its named deciders and the people asked to review it. */
+  waitingOn?: { everyApprover: boolean; members: { memberId: string; name: string }[] };
+  /** Who the document was shared with, newest share per person; `review` when they were asked to review a proposal. */
+  sharedWith?: SharedWith[];
 };
+export type SharedWith = { memberId: string; name: string | null; review: boolean; at: string };
