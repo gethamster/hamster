@@ -41,6 +41,8 @@ impl Fixture {
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
         git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+        // Like Our Git, which protects every branch against force-pushes.
+        git(&repo, &["config", "receive.denyNonFastForwards", "true"])?;
         commit(&repo, "original")?;
         let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
         let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
@@ -209,7 +211,8 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let branch = format!("threads/{thread}");
     // The push: the thread moves to its merge with main.
     git(&fixture.repo, &["checkout", "-q", &branch])?;
-    git(&fixture.repo, &["merge", "--quiet", "--no-edit", "main"])?;
+    let subject = format!("Merge main into threads/{thread}");
+    git(&fixture.repo, &["merge", "--quiet", "-m", &subject, "main"])?;
     git(&fixture.repo, &["checkout", "-q", "main"])?;
     let merged = fixture.head(thread)?;
     let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
@@ -235,34 +238,44 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
     };
 
-    // Approved at the old head during the push: the thread goes back to that head, so the
-    // approved head merges as it is.
+    // Approved at the old head during the push: Our Git refuses to move the thread back, so
+    // it keeps the merge, and the merge worker still lands the approved head.
     let approved = fixture.submit(thread, &head, "approved").await?;
     assert_eq!(
         record()
             .await
             .map_err(|e| anyhow::anyhow!("record approved: {e}"))?,
-        Pushed::Back
+        Pushed::Decided
     );
-    assert_eq!(fixture.head(thread)?, head);
+    assert_eq!(fixture.head(thread)?, merged);
     assert_eq!(
         fixture.row(approved).await?,
         ("approved".into(), head.clone())
     );
+    git(&fixture.repo, &["checkout", "-q", "--detach"])?;
+    for _ in 0..2 {
+        merge::reconcile(&fixture.state)
+            .await
+            .map_err(|e| anyhow::anyhow!("merge approved: {e}"))?;
+    }
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    assert_eq!(fixture.row(approved).await?.0, "merged");
+    assert_eq!(git(&fixture.repo, &["rev-parse", "main^2"])?, head);
 
-    // Rejected at the old head: the same, so the rejected change does not come back.
-    git(&fixture.repo, &["branch", "-f", &branch, &merged])?;
-    sqlx::query("UPDATE source_submissions SET state='rejected' WHERE id=$1")
-        .bind(approved)
-        .execute(&pool)
-        .await?;
+    // Rejected at the old head: the branch is deleted, as the rejection would have deleted
+    // it at that head, so the rejected change does not come back.
+    let rejected = fixture.submit(thread, &head, "rejected").await?;
     assert_eq!(
         record()
             .await
             .map_err(|e| anyhow::anyhow!("record rejected: {e}"))?,
-        Pushed::Back
+        Pushed::Decided
     );
-    assert_eq!(fixture.head(thread)?, head);
+    assert!(
+        fixture.head(thread).is_err(),
+        "the rejected thread's branch is gone"
+    );
+    assert_eq!(fixture.row(rejected).await?.0, "rejected");
 
     // Accepted again at the old head: it is frozen at the merge, as if it had been
     // accepted before the push.

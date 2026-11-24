@@ -769,17 +769,19 @@ moves.
 
 Studio holds no database connection while it fetches or pushes Git. It reads the
 submission, then lets the connection go, pushes the merge commit, and then decides
-from the submission as it is now. If the submission was approved, or rejected at
-the old head, while the push ran, Studio moves the Thread back to that head with a
-lease on its merge commit, so the decision applies to the head the person saw. A
-push that loses its lease to another writer is not an error: nothing was pushed,
-and the next read or pass sees the new head.
+from the submission as it is now. The Git host refuses to move a branch back, so a
+decision made at the old head while the push ran keeps the merge commit: an approval
+still lands the approved head (the merge worker takes a Thread branch whose one new
+commit is Studio's merge of the base onto that head), and a rejection deletes the
+branch with a lease on the merge commit, as it would have deleted it at the old
+head. A push that loses its lease to another writer is not an error: nothing was
+pushed, and the next read or pass sees the new head.
 
 Studio's persistent Source worker records a deterministic merge identity before
 pushing: a merge commit of the base as it is then and the approved head, whose
 tree is the head's own or, when the base moved since the change was frozen, their
 clean `git merge-tree` merge. A conflict, or a branch that moved past the approved
-head, leaves the change held. The push checks that base atomically; a base that
+head by anything but Studio's own merge of the base onto it, leaves the change held. The push checks that base atomically; a base that
 moved again before the push gets a new identity. A restart or uncertain push
 retries the same identity; an
 already applied merge is recorded without pushing again, including when the base
