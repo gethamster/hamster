@@ -92,6 +92,83 @@ pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
     .then_some(base)
 }
 
+/// Where Studio reaches this installation's Our Git without going out through its public
+/// origin: `STUDIO_OUR_GIT_API_URL`, else the Git service Studio runs itself on loopback
+/// (`STUDIO_OUR_GIT_PROGRAM` with a loopback `STUDIO_GIT_AUTH_URL`), which is what `/git/`
+/// on the public origin forwards to. Repository paths join onto it without the `/git/`
+/// prefix. `None`: Studio uses the public address.
+pub(crate) fn internal_base() -> Option<String> {
+    let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
+    set("STUDIO_OUR_GIT_API_URL").or_else(|| {
+        set("STUDIO_OUR_GIT_PROGRAM")?;
+        child_base(&set("STUDIO_GIT_AUTH_URL")?)
+    })
+}
+
+fn child_base(auth: &str) -> Option<String> {
+    let url = url::Url::parse(auth).ok()?;
+    (url.scheme() == "http" && loopback(&url))
+        .then(|| format!("{}/", url.origin().ascii_serialization()))
+}
+
+fn loopback(url: &url::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// An internal base Studio may send its Our Git credential to: an origin with a path that
+/// ends in `/`, over HTTPS, or plain HTTP on loopback only.
+pub(crate) fn parse_internal_base(value: &str) -> Option<url::Url> {
+    let url = url::Url::parse(value).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().ends_with('/')
+        && (url.scheme() == "https" || loopback(&url)))
+    .then_some(url)
+}
+
+/// `git -c` settings that send Studio's own Git traffic for this installation's Our Git to
+/// [`internal_base`]. Stored remotes keep the public address; Git rewrites it per command,
+/// so a lazy blob fetch during `merge-tree` and a push take the same route. Every caller
+/// sends an installation credential, which the Git service checks itself. Empty without an
+/// internal base.
+pub(crate) fn internal_git_config() -> Vec<String> {
+    let Some(internal) = internal_base().and_then(|value| parse_internal_base(&value)) else {
+        return Vec::new();
+    };
+    let Some(public) = configured_base().and_then(|value| parse_installation_base(&value))
+    else {
+        return Vec::new();
+    };
+    rewrites(&public, &internal)
+}
+
+fn rewrites(public: &url::Url, internal: &url::Url) -> Vec<String> {
+    if public == internal {
+        return Vec::new();
+    }
+    // Bindings recorded before the installation moved Our Git under `/git/` keep the root
+    // form. Git uses the longest matching prefix, so `/git/` remotes take the first rule.
+    let root = format!("{}/", public.origin().ascii_serialization());
+    let mut prefixes = vec![public.to_string()];
+    if root != public.as_str() {
+        prefixes.push(root);
+    }
+    prefixes
+        .into_iter()
+        .flat_map(|prefix| ["-c".to_owned(), format!("url.{internal}.insteadOf={prefix}")])
+        .collect()
+}
+
 pub(super) fn installation_access_available() -> bool {
     studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
@@ -630,5 +707,93 @@ mod base_tests {
         ] {
             assert!(parse_installation_base(bad).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_tests {
+    use super::{child_base, parse_installation_base, parse_internal_base, rewrites};
+    use std::io::{Read, Write};
+
+    #[test]
+    fn the_internal_base_is_the_git_service_on_loopback_or_a_safe_named_origin() {
+        assert_eq!(
+            child_base("http://127.0.0.1:17460/_auth/me").as_deref(),
+            Some("http://127.0.0.1:17460/")
+        );
+        assert_eq!(child_base("http://10.0.0.2:17460/_auth/me"), None);
+        assert_eq!(child_base("https://127.0.0.1:17460/_auth/me"), None);
+        for good in ["http://127.0.0.1:17460/", "http://[::1]:1/", "https://git.internal/"] {
+            assert!(parse_internal_base(good).is_some(), "{good}");
+        }
+        for bad in [
+            "http://10.0.0.2:17460/",
+            "http://127.0.0.1:17460/git",
+            "https://u:p@git.internal/",
+            "https://git.internal/?q",
+        ] {
+            assert!(parse_internal_base(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// The paths Git asks for when `args` run with the rewrite to a loopback listener. Git
+    /// gets a 404 for each, so a command never reaches a second request.
+    fn requested(public: &str, args: &[&str]) -> Vec<String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let internal =
+            parse_internal_base(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let config = rewrites(&parse_installation_base(public).unwrap(), &internal);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = [0; 4096];
+            let read = stream.read(&mut head).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            let head = String::from_utf8_lossy(&head[..read]).into_owned();
+            let line = head.lines().next().unwrap_or_default();
+            vec![line.split(' ').nth(1).unwrap_or_default().to_owned()]
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let git = || {
+            let mut command = std::process::Command::new("git");
+            command
+                .current_dir(directory.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            command
+        };
+        assert!(git().args(["init", "--bare", "--quiet"]).status().unwrap().success());
+        let status = git()
+            .args(&config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!status.status.success());
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn studio_git_reads_and_pushes_reach_the_internal_base_not_the_public_origin() {
+        // `.invalid` never resolves: a request that is not rewritten fails without reaching
+        // the listener, and the listener's accept then never returns.
+        let public = "https://studio.invalid/git/";
+        assert_eq!(
+            requested(public, &["ls-remote", "https://studio.invalid/git/team/app.git"]),
+            ["/team/app.git/info/refs?service=git-upload-pack"]
+        );
+        // A binding recorded before Our Git moved under `/git/`.
+        assert_eq!(
+            requested(public, &["ls-remote", "https://studio.invalid/team/app.git"]),
+            ["/team/app.git/info/refs?service=git-upload-pack"]
+        );
+        assert_eq!(
+            requested(
+                public,
+                &["push", "https://studio.invalid/git/team/app.git", ":refs/heads/x"]
+            ),
+            ["/team/app.git/info/refs?service=git-receive-pack"]
+        );
     }
 }
