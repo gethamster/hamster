@@ -814,13 +814,14 @@ def is_no(value):
 
 
 def repository_name(root, home=None):
-    """The project repository this checkout pushes to, as `owner/name`, else a placeholder."""
+    """The project repository this checkout pushes to, as `owner/name`, else the name of
+    the checkout's folder (a repository switched on by hand)."""
     found = remotes(root)
     for url, entry in load_instances(home or Path.home()).items():
         for repository in entry.get("repositories") or []:
             if isinstance(repository, dict) and repository_keys(url, repository) & found:
                 return repository["fullName"]
-    return "<repository>"
+    return root.name
 
 
 def join_line(root, branch, thread, home=None):

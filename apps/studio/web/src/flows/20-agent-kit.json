@@ -55,6 +55,36 @@
       "falsifier": "The hook is silent in a project repository, or names the product other than Hamster OSS"
     },
     {
+      "id": "the-session-joins-its-thread-first",
+      "label": "Join first",
+      "title": "A session on a thread joins it before anything else",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When the work file names a thread the session has not joined, the session-start hook says to join it first; the join shows on the thread as Priya working on it from a local session, and the kit records joined: yes in the work file."
+        }
+      ],
+      "given": "Her branch's work file names the idea's thread and this session has not joined it",
+      "when": "she starts a Claude Code or Codex session on that branch",
+      "then": "her agent joins the thread before other work, the thread shows her local session on it, and later sessions on the branch are not asked again",
+      "falsifier": "The session works without joining, the hook keeps asking after the join, or it asks to raise the change before the work is done"
+    },
+    {
+      "id": "progress-goes-on-the-thread-as-it-goes",
+      "label": "Share progress",
+      "title": "Her agent shares progress on the thread as it works",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "After a commit the after-tool hook asks once for a short progress comment on the thread, after a saved screenshot it asks once to share it as media, and the stop hook blocks once when nothing reached the thread since the last commit; the change is raised once, at the end."
+        }
+      ],
+      "given": "Her agent joined the thread and is building the feature on its branch",
+      "when": "it commits, saves a screenshot and comes to the end of its turn",
+      "then": "the thread shows a short progress comment after the commit and the screenshot as media while the work goes on, the change is raised once when the work is done, and no reminder repeats once the agent shares",
+      "falsifier": "The thread stays empty until close-out, a reminder repeats for the same commit or file or within ten minutes, the change is raised for progress, or any of it speaks in a delivery sandbox"
+    },
+    {
       "id": "hooks-stay-silent-elsewhere",
       "label": "Silent elsewhere",
       "title": "Every other repository stays silent",
