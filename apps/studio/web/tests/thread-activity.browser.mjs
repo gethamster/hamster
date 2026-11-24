@@ -54,7 +54,7 @@ try {
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
-    await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+    await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
   }
 
   async function refresh(options) {
@@ -113,20 +113,20 @@ try {
 
   await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' });
   await expectActivity(false, 'Execution failed');
-  // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
+  // A viewer's comment goes through the App's command path; its response is a fresh observation of a new execution.
   generation++;
   const retry = snapshot();
   fixture.command(retry);
   fixture.hold();
   const beforeCommand = fixture.commands.length;
-  await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
-  await page.getByRole('button', { name: 'Send message' }).click();
-  await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
-  assert.equal(fixture.commands.at(-1).action, 'message');
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).fill('Retry this work in a new execution.');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await until(() => fixture.commands.length > beforeCommand, 'The comment uses the actual App command path');
+  assert.equal(fixture.commands.at(-1).action, 'comment');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
   await expectActivity(true, activeLabel);
   fixture.release();
-  console.log('PASS explicit retry: a command response with a new execution identity can animate.');
+  console.log('PASS command response: a command response with a new execution identity can animate.');
 
   const outcomes = [
     { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },

@@ -215,9 +215,8 @@ fn lexical_search_ranks_and_filters_by_standing() {
 }
 
 /// A body that opens with an H1 repeating its title (as Tessera's decisions do) gives the
-/// next line as its snippet, listed or searched, by the rule the web's `omitRepeatedTitle`
-/// applies: a closed H1 is the same heading; an H2 of the title, another H1, `#Title` without
-/// a space and a title H1 further down all stay.
+/// next line as its snippet, listed or searched: a closed H1 is the same heading; an H2 of
+/// the title, another H1, `#Title` without a space and a title H1 further down all stay.
 #[test]
 fn snippets_skip_an_h1_that_repeats_the_title() {
     let title = "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off";

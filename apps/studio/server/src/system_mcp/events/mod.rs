@@ -201,7 +201,7 @@ pub fn definitions() -> Value {
                     "project": project_payload(),
                     "change": {"type": "string", "enum": ["started", "progress", "ready", "question", "answered", "blocked", "completed", "failed", "stopped", "available", "submitted", "approved", "merged", "held"]},
                     "summary": {"type": "string", "description": SUMMARY},
-                    "readWith": call(&format!("{READ_WITH} On a finished thread it returns its pull request, its change and its screenshots: show the screenshots to the person.")),
+                    "readWith": call(&format!("{READ_WITH} On a finished thread it returns its pull request, its change and its media: show them to the person.")),
                     "answerWith": call(&format!("The System MCP call that answers the question asked of you, with the answer as body. Present only when you are the respondent. {KEY}")),
                     "messageWith": call(&format!("The System MCP call that sends the thread its next message, with the message as body: when it is ready, or when its change is held on a conflict it can still resolve. {KEY}")),
                     "retryWith": call(&format!("The System MCP call that retries the blocked delivery. {KEY}")),

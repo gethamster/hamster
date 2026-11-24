@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
+import { statusGroupOrder, threadListPresentation, threadRows } from './thread-list-presentation.mjs';
 const idle = { attention: { stage: 'Shape the idea', state: 'Needs you', waitingFor: null } };
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery', teamWork: idle };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
@@ -46,4 +46,15 @@ test('status groups follow the attention states every emitted stage maps to', ()
     ['Question for you', [row('Question for you', 'Needs you')]],
   ]);
   assert.deepEqual(statusGroupOrder(grouped), ['Needs your input', 'Question for you', 'In progress', 'No action needed', 'Unknown']);
+});
+test('the threads page lists only threads: a thread\'s documents, prototypes and discussions are not rows', () => {
+  // Foundry, 2026-11-24: each thread's knowledge documents ("Result: …" notes, lessons, decisions) listed as rows.
+  const rows = [
+    { id: 't1', ownerId: 't1', parentId: null, object: null },
+    { id: 'a1', ownerId: 't1', parentId: 't1', object: { kind: 'artifact', recordId: 'doc-result' } },
+    { id: 'p1', ownerId: 't1', parentId: 't1', object: { kind: 'prototype', recordId: 'preview' } },
+    { id: 'd1', ownerId: 't1', parentId: 't1', object: null },
+    { id: 't2', ownerId: 't2', parentId: null, object: null },
+  ];
+  assert.deepEqual(threadRows(rows).map((row) => row.id), ['t1', 't2']);
 });

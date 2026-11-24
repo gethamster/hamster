@@ -439,10 +439,10 @@
           }
         }
       ],
-      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, and goal, initiative and measure records in Knowledge",
+      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, each with its knowledge documents (a Result note, lessons, decisions), prototypes and discussions, and goal, initiative and measure records in Knowledge",
       "when": "Priya opens Studio's threads page and her bot reads the threads",
-      "then": "every thread is listed the same way, with no type label, Type filter or Type grouping, and no goal, initiative or measure record appears among them; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
-      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
+      "then": "the page lists one row per thread and nothing else: no type label, Type filter or Type grouping, no goal, initiative or measure record, and none of a thread's documents, prototypes, releases or discussions, which open inside their thread; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
+      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record or a thread's Result note, decision, prototype, release or discussion is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
     },
     {
       "id": "the-thread-shows-what-it-produced",

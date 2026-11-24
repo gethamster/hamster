@@ -28,6 +28,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   const atHead = view.revision === view.head;
   const decidable = atHead && view.canDecide && view.document.standing === "proposed";
   const retirable = atHead && view.canDecide && view.document.standing === "accepted";
+  const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   const reasonField = <>
     <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} aria-describedby={decisionError ? decisionErrorId : undefined} onChange={event => setRationale(event.target.value)} /></label>
@@ -57,7 +58,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {decidable && <>
         <p className="document-review-prompt">Use this version as guidance for agents working on this project?</p>
         {reasonField}
-        <div className="document-review-actions"><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></div>
+        <div className="document-review-actions"><Button disabled={pending || unsaved} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending || unsaved} onClick={() => void decide("reject")}>Reject proposal</Button></div>
       </>}
       <details className="knowledge-document-details"><summary>Document details</summary>
         <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
