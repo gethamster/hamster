@@ -12,11 +12,12 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
-import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, updateChatApp, type ChatSettings } from './chat';
+import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, saveChatCooldown, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
+const MAX_COOLDOWN_MINUTES = 1440;
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
 async function copy(text: string, what: string) {
@@ -102,6 +103,15 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   };
 
   const formError = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
+  const saveCooldown = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const minutes = Number(new FormData(event.currentTarget).get('cooldownMinutes'));
+    void act(async () => {
+      const { cooldownMinutes } = await saveChatCooldown(orgId, minutes);
+      if (mounted.current) setSettings(current => current && { ...current, cooldownMinutes });
+      toast.success('Quiet time saved.', { id: 'slack:cooldown-saved' });
+    }, 'slack:cooldown');
+  };
   const credentials = <form className={formClass} aria-label="Slack app credentials" onSubmit={connect}>
     <Field label="Bot User OAuth Token"><Input id="slack-bot-token" name="botToken" type="password" required autoComplete="off" placeholder="xoxb-…" disabled={busy || !settings.available} /></Field>
     <Field label="Signing Secret"><Input id="slack-signing-secret" name="signingSecret" type="password" required autoComplete="off" disabled={busy || !settings.available} /></Field>
@@ -213,6 +223,13 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             const saved = await chooseChatDirectMessages<{ manifest: unknown }>(orgId, 'slack', enabled);
             if (mounted.current) setSettings(saved);
           }, 'slack:direct-messages'); }} />On</label>} />
+      <SettingsRow label="Quiet time after a note" htmlFor="slack-cooldown-minutes" description="After the app adds a note or reaction nobody asked for, it stays quiet in that channel for this many minutes. 0 turns it off. Mentions and direct messages still get answers."
+        control={<form key={settings.cooldownMinutes} className="flex items-center gap-2" aria-label="Quiet time after a note" onSubmit={saveCooldown}>
+          <Input id="slack-cooldown-minutes" name="cooldownMinutes" type="number" min={0} max={MAX_COOLDOWN_MINUTES} step={1} required inputMode="numeric"
+            defaultValue={settings.cooldownMinutes} disabled={busy} className="w-24" />
+          <span className="text-sm text-muted-foreground">minutes</span>
+          <Button size="sm" type="submit" variant="outline" disabled={busy}>Save</Button>
+        </form>} />
     </DividedList>
   </div>);
 }

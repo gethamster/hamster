@@ -879,6 +879,17 @@ CREATE TABLE public.chat_asks (
 );
 
 --
+-- Name: chat_channel_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channel_notices (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    posted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channel_notices_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
+);
+
+--
 -- Name: chat_channels; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4385,6 +4396,13 @@ ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
+-- Name: chat_channel_notices chat_channel_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_pkey PRIMARY KEY (install_id, conversation_id);
+
+--
 -- Name: chat_channels chat_channels_ambient_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7435,6 +7453,13 @@ ALTER TABLE ONLY public.chat_asks
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.chat_links(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channel_notices chat_channel_notices_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_channels chat_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
