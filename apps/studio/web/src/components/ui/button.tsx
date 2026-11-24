@@ -13,15 +13,15 @@ const buttonVariants = cva(
     variants: {
       // Keyboard focus repeats the hover fill; bordered and filled controls also take a stroke-strong border. No ring.
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-[var(--action-hover)] focus-visible:bg-[var(--action-hover)]",
+        default: "bg-primary text-primary-foreground hover:bg-action-hover focus-visible:bg-action-hover",
         outline:
-          "border-border bg-[var(--surface-control)] hover:bg-hover-solid hover:text-foreground aria-expanded:bg-hover-solid aria-expanded:text-foreground focus-visible:border-[var(--stroke-strong)] focus-visible:bg-hover-solid dark:border-input dark:focus-visible:border-[var(--stroke-strong)]",
+          "border-border bg-surface-control hover:bg-hover-solid hover:text-foreground aria-expanded:bg-hover-solid aria-expanded:text-foreground focus-visible:border-stroke-strong focus-visible:bg-hover-solid dark:border-input dark:focus-visible:border-stroke-strong",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-hover-secondary aria-expanded:bg-secondary aria-expanded:text-secondary-foreground focus-visible:border-[var(--stroke-strong)] focus-visible:bg-hover-secondary",
+          "bg-secondary text-secondary-foreground hover:bg-hover-secondary aria-expanded:bg-secondary aria-expanded:text-secondary-foreground focus-visible:border-stroke-strong focus-visible:bg-hover-secondary",
         ghost:
           "hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground focus-visible:bg-hover focus-visible:text-foreground",
         destructive:
-          "bg-[var(--destructive-surface)] text-destructive hover:bg-[var(--hover-solid)] focus-visible:border-destructive/40 focus-visible:bg-[var(--hover-solid)]",
+          "bg-destructive-surface text-destructive hover:bg-hover-solid focus-visible:border-destructive/40 focus-visible:bg-hover-solid",
         link: "text-primary underline-offset-4 hover:underline focus-visible:underline",
       },
       // Heights are the --height-control* tokens (index.css), so a token change moves every button.
@@ -29,7 +29,7 @@ const buttonVariants = cva(
         default:
           "h-(--height-control) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         xs: "h-(--height-control-xs) gap-1 px-2 text-xs has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-(--height-control) gap-1 px-2.5 text-xs leading-[18px] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        sm: "h-(--height-control) gap-1 px-2.5 text-xs leading-4.5 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-(--height-control-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         icon: `size-(--height-control) ${touchTarget}`,
         "icon-xs":
@@ -37,6 +37,9 @@ const buttonVariants = cva(
         "icon-sm":
           `size-(--height-control-sm) ${touchTarget}`,
         "icon-lg": `size-(--height-control-lg) ${touchTarget}`,
+        // A link or action inside running text: the text's own size, weight and line, no padding. Render it as a span
+        // (`nativeButton={false} render={<span />}`): a <button> is always an inline block, so a long label would not wrap with the line.
+        inline: "inline h-auto rounded-none border-0 p-0 align-baseline font-[inherit] text-[length:inherit] whitespace-normal",
       },
     },
     defaultVariants: {

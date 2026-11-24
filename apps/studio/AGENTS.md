@@ -7,8 +7,10 @@ another contributor review, test suite, or approval round.
 Studio owns the human workspace, Google authentication, PostgreSQL state, and
 Casbin authorization. The Adam harness runs sessions inside sandboxes; Studio
 owns durable state. System runs the native Discovery and Delivery roles through Adam and OpenShell; Releases and Signals retain their separate domains. The retained Run bridge remains a distinct integration contract.
-Reuse existing React components and
-[interface-design](../../.agents/skills/interface-design/SKILL.md).
+Build Studio web from its shadcn/ui (Base UI) components and Tailwind tokens, as
+[web/AGENTS.md](web/AGENTS.md) says: the shadcn component first, no new hand-written CSS files, no one-off pixel
+values (`npm test` runs the guard). It is the design contract
+[interface-design](../../.agents/skills/interface-design/SKILL.md) defers to.
 Toasts go through `apps/studio/web/src/components/ui/sonner.tsx` (`toast` and `Toaster`); one `Toaster` is mounted in `apps/studio/web/src/main.tsx`, and call sites never style a toast.
 A failed read the person did not start (a timer poll, a focus or visibility reload) shows nothing while data is on screen, a failed read the person started or the reload after their own action reports its server sentence (a toast while data stays, the reason in place when the pane is empty), and a refusal (`isAccessRefusal`) replaces the content with that sentence. A form shows the server's rejection of its submission at the form (inline, `role="alert"`, linked with `aria-describedby`), and an action with no form reports its failure as a toast. An action whose outcome is not known (`isTransientError`) shows its sentence inline, not as a toast, until something settles that action: a later read that shows its effect, the action tried again, or the person leaving or dismissing it (where one line serves all of a panel's actions, the panel's next action clears it).
 New or edited user-facing copy in `apps/studio/web/src` uses the typographic ellipsis `…` and the curly apostrophe `’`. Code, comments, identifiers, string delimiters and server messages keep a straight `'`.

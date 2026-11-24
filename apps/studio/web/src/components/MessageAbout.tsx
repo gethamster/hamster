@@ -1,26 +1,31 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { FileText, GitPullRequest, Reply } from "lucide-react";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { MessageAbout } from "../thread-timeline.mjs";
-import "./message-about.css";
 
 const ICONS = { change: GitPullRequest, document: FileText, message: Reply };
 
 /**
- * What a message is about, as a small outlined pill above its bubble and aligned with it: one
- * truncated line that links to the change or proposal, or goes to the message a reply answers.
+ * What a message is about, as a small outlined pill between its label and its bubble, on the bubble's side:
+ * one truncated line that links to the change or proposal, or goes to the message a reply answers.
  */
 export function AboutPill({ about }: { about: MessageAbout }) {
   const Icon = ICONS[about.kind];
-  const label = <><Icon size={12} aria-hidden="true" /><span className="message-about-text">{about.text}</span></>;
-  if (about.href) return <a className="message-about" href={about.href} title={about.text}>{label}</a>;
+  const pill = "message-about max-w-full text-muted-foreground sm:max-w-sm";
+  const label = <><Icon aria-hidden="true" /><span className="min-w-0 truncate">{about.text}</span></>;
+  if (about.href) {
+    return <Badge variant="outline" className={pill} title={about.text} render={<a href={about.href} />}>{label}</Badge>;
+  }
   if (about.targetId) {
     const go = () => document.getElementById(about.targetId!)?.scrollIntoView({ behavior: "smooth", block: "center" });
-    return <button type="button" className="message-about" onClick={go} title={about.text}>{label}</button>;
+    return <Badge variant="outline" className={pill} title={about.text} render={<button type="button" onClick={go} />}>{label}</Badge>;
   }
-  return <span className="message-about" title={about.text}>{label}</span>;
+  return <Badge variant="outline" className={pill} title={about.text}>{label}</Badge>;
 }
 
-/** A long message clamped to a few lines, with Show more and Show less. */
+/** A long message clamped to six lines, with Show more and Show less. */
 export function ClampedText({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -30,7 +35,8 @@ export function ClampedText({ children }: { children: ReactNode }) {
     if (element && !open) setLong(element.scrollHeight > element.clientHeight + 1);
   }, [children, open]);
   return <>
-    <div ref={ref} className="message-clamp" data-open={open ? "true" : undefined}>{children}</div>
-    {(long || open) && <button type="button" className="message-clamp-toggle" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
+    <div ref={ref} className={cn("message-clamp", !open && "line-clamp-6")}>{children}</div>
+    {(long || open) && <Button type="button" variant="link" size="xs" className="message-clamp-toggle mt-1 h-auto px-0 text-muted-foreground"
+      onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</Button>}
   </>;
 }

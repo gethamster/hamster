@@ -103,7 +103,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, environment: event.target.value })} /></Field>
       {secret ? <Field label={form.expectedRevision ? 'Replacement secret' : 'Secret value'}><Input type="password" autoComplete="new-password" required maxLength={65536}
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>
-        : <Field label="Value"><textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
+        : <Field label="Value"><textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-surface-control p-2 text-sm"
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>}
       <SettingsRow label="Available to" control={<div className="flex flex-wrap gap-4" role="group" aria-label="Available to">{consumers.filter(consumer => !secret || consumer.value !== 'delivery').map(consumer => <label key={consumer.value} className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.consumers.includes(consumer.value)} disabled={busy} onChange={event => setForm({ ...form,

@@ -49,7 +49,7 @@ export function AddPersonAction({ members, orgId, onAdd, initiallyOpen = false }
     try { await onAdd(userId); } finally { setAdding(null); }
   }
   return (
-    <div className="panel-add-action compact-controls">
+    <div className="panel-add-action panel-add-action-compact compact-controls">
       <Popover.Root open={open} onOpenChange={next => {
           if (adding) return;
           setOpen(next);
@@ -95,7 +95,7 @@ export function AddPersonAction({ members, orgId, onAdd, initiallyOpen = false }
                       onMouseDown={event => event.preventDefault()}
                       onClick={() => void add(person.id)}
                     >
-                      <PersonAvatar name={person.name} />
+                      <PersonAvatar name={person.name} size="default" />
                       <span className="people-picker-person">
                         <span dir="auto">{person.name}</span>
                         {person.detail && <small dir="auto">{person.detail}</small>}

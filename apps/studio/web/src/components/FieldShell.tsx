@@ -35,7 +35,7 @@ export function FieldSubmit({ label, disabled = false, stop, ref }: {
   // A keyboard press has no pointer down (`detail` 0) and does what the button is.
   const pressedAs = useRef<"stop" | "submit" | null>(null);
   const role = stop ? "stop" : "submit";
-  return <Button ref={ref} className="field-submit" size="icon" type={stop ? "button" : "submit"} aria-label={label} title={stop ? label : undefined}
+  return <Button ref={ref} className="field-submit disabled:bg-hover-solid disabled:text-muted-foreground disabled:opacity-100" size="icon" type={stop ? "button" : "submit"} aria-label={label} title={stop ? label : undefined}
     disabled={disabled} {...(stop && confirmButtonProps(stop.expanded, stop.onSelect))}
     onPointerDown={() => { pressedAs.current = role; }}
     onClick={event => {

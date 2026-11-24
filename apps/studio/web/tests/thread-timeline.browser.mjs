@@ -83,21 +83,20 @@ try {
     }));
     // No row of "Open change in …" links: the artifacts list names each change.
     assert.equal(await detail.getByText(/^Open change in/).count(), 0, 'No change chips in the header');
-    const story = await texts();
+    // A fold's summary ends in its time span, in the reader's time zone.
+    const story = (await texts()).map(line => line.replace(/ · \w{3} \d+, .*$/, ''));
     assert.deepEqual(story, [
       "Started from Jeremiah Harvey's conversation with Chief",
       'Delivery sandbox started',
       'The delivery sandbox asked a question',
       'Delivery finished: Bind oss-system checkout at main for the feedback receiver correction',
+      // One line per change at its latest move; a run of four or more system lines folds into one summary.
+      'Max Tuzzolino: 4 changes merged, 1 join, 1 sandbox update',
       'Delivery sandbox paused',
-      'Jeremiah Harvey raised a change · The hosted feedback receiver trusts the manager identity',
-      'Jeremiah Harvey raised a change · An instance sends its product reports',
-      'Jeremiah Harvey raised a change · Relayed reports reach discovery',
-      'Jeremiah Harvey raised a change · The receiver treats an omitted about as tool',
-      'Max Tuzzolino merged a change · The hosted feedback receiver trusts the manager identity',
-      'Max Tuzzolino merged a change · An instance sends its product reports',
-      'Max Tuzzolino merged a change · Relayed reports reach discovery',
-      'Max Tuzzolino merged a change · The receiver treats an omitted about as tool',
+      'Max Tuzzolino merged · The hosted feedback receiver trusts the manager identity',
+      'Max Tuzzolino merged · An instance sends its product reports',
+      'Max Tuzzolino merged · Relayed reports reach discovery',
+      'Max Tuzzolino merged · The receiver treats an omitted about as tool',
       'Max Tuzzolino joined from a local session on gethamster/oss-system maxtuzz/receiver',
     ]);
     // The opening message sits after the conversation that led to it and before the sandbox started.
@@ -123,7 +122,7 @@ try {
     await sandbox.getByText(/repository ID b7aee483-5fff-4c8d-a441-552a65b39a80/).waitFor();
     // Ended work has no bar above the composer: the timeline says how it ended. The composer stays.
     assert.equal(await page.locator('[data-thread-activity="conversation"]').count(), 0, 'No status bar for ended work');
-    await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+    await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
     await capture('delivery');
     await narrow('delivery');
     console.log('PASS delivery: the Chief conversation, sandbox start, question, finish, pause, changes and a local session read in time order among the messages.');
@@ -151,11 +150,11 @@ try {
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:9', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'held', sourceBranch: 'grace/retry-payments', raisedBy: 'Grace Hopper', raisedAt: '2026-11-21T00:30:00.000Z', updatedAt: '2026-11-21T00:50:00.000Z' }] },
       localSessions: [{ memberId: 'grace', name: 'Grace Hopper', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'grace/retry-payments', at: '2026-11-21T00:25:00.000Z' }],
     }));
+    // One line for the change at its latest move; the join rides on it as its detail.
     assert.deepEqual(await texts(), [
-      'Grace Hopper joined from a local session on shop grace/retry-payments',
-      'Grace Hopper raised a change · Retry payments',
-      'Change held: its base branch moved · Retry payments',
+      'Grace Hopper · Retry payments · Awaiting review · it conflicts with its base branch',
     ]);
+    await conversation.getByText('Joined from a local session on shop grace/retry-payments', { exact: true }).waitFor();
     await capture('outside-change');
     await narrow('outside-change');
     console.log('PASS outside change: the session joining, the change raised and held.');
@@ -194,7 +193,7 @@ try {
       'Max Tuzzolino proposed a decision · Media is one stored item',
       'Max Tuzzolino accepted the decision · Media is one stored item',
       'Max Tuzzolino added the decision to this thread · Media is one stored item',
-      'Max Tuzzolino raised a change · Media store and model',
+      'Max Tuzzolino · Media store and model · Awaiting review',
     ]);
     assert.equal(await lines.filter({ hasText: 'added the decision' }).getAttribute('data-quiet'), 'true');
     // Each screenshot sits at the time it was shared, among the lines around it, not after all of them.
@@ -211,7 +210,7 @@ try {
       'Max Tuzzolino accepted the decision',
       'media: The store schema',
       'Max Tuzzolino added the decision to this thread',
-      'Max Tuzzolino raised a change',
+      'Max Tuzzolino',
       'media: The change review with evidence',
     ]);
     // The change waiting for a merge has its own section, before Artifacts.

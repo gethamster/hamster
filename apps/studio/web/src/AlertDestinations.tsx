@@ -103,9 +103,9 @@ function DestinationForm({ initial, busy, error, onSave }: { initial: AlertDesti
       onValueChange={value => { changed(); setAuthentication(value); }} />
     {authentication === 'header' && <Field label="Header name"><Input required value={header} maxLength={128} disabled={busy} onChange={event => { changed(); setHeader(event.target.value); }} /></Field>}
     {authentication !== 'none' && <Field label={authentication === 'bearer' ? 'Token' : 'API key'}><Input type="password" required maxLength={4096} value={key} disabled={busy} autoComplete="new-password" onChange={event => { changed(); setKey(event.target.value); }} /></Field>}
-    <Field label="Additional headers (optional JSON)"><textarea aria-label="Additional headers (optional JSON)" rows={2} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
+    <Field label="Additional headers (optional JSON)"><textarea aria-label="Additional headers (optional JSON)" rows={2} className="rounded-lg border border-input bg-surface-control p-2 text-sm"
       value={extraHeaders} disabled={busy} maxLength={8192} spellCheck={false} autoComplete="off" onChange={event => { changed(); setExtraHeaders(event.target.value); }} /></Field>
-    <Field label="Request body (optional JSON)"><textarea aria-label="Request body (optional JSON)" rows={4} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
+    <Field label="Request body (optional JSON)"><textarea aria-label="Request body (optional JSON)" rows={4} className="rounded-lg border border-input bg-surface-control p-2 text-sm"
       value={template} disabled={busy} maxLength={16384} spellCheck={false} placeholder={'{"text":"{{summary}}"}'} onChange={event => { changed(); setTemplate(event.target.value); }} /></Field>
     <p className="text-sm text-muted-foreground">Leave empty to send the alert event. Templates support {'{{summary}}, {{event}}, {{alert}}, {{value}}, and {{status}}'}.</p>
     <Field label="Signing secret (optional)"><Input type="password" value={signingSecret} disabled={busy} maxLength={4096} autoComplete="new-password" onChange={event => { changed(); setSigningSecret(event.target.value); }} /></Field>
