@@ -941,6 +941,20 @@ async fn revisions(w: &World) -> anyhow::Result<()> {
     let text = |content: &Value| content["document"]["content"].as_str().unwrap().to_owned();
     let made = w.agent(&w.a, "knowledge.create", json!({"operationId":"revise-make","path":"decisions/revise.md","content":okf("decision","Revise","  status: proposed\n","First text.")})).await?;
     let id: Uuid = serde_json::from_value(made["documentId"].clone())?;
+    // The proposal is on a thread, so each revision shows there.
+    let thread = Uuid::new_v4();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Revise','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    super::artifacts::link_in_transaction(
+        &w.state, &mut tx, w.owner, w.org, thread, id, "document",
+    )
+    .await?;
+    tx.commit().await?;
     let revise = |key: &str, id: Uuid, revision: Uuid, status: &str, body: &str| json!({"operationId":key,"id":id,"revision":revision,"content":okf("decision","Revise",&format!("  status: {status}\n"),body)});
     // B revises A's proposal; it stays a proposal under the same id.
     let by_b = w
@@ -954,6 +968,13 @@ async fn revisions(w: &World) -> anyhow::Result<()> {
     let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
     assert_eq!(read["document"]["standing"], "proposed");
     assert!(text(&read).contains("Second text."));
+    // A, who wrote the text B changed, is addressed; B, who made the revision, is not.
+    let addressed: Vec<Uuid> = sqlx::query_scalar("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2")
+        .bind(thread)
+        .bind(id.to_string())
+        .fetch_one(&w.state.pool)
+        .await?;
+    assert_eq!(addressed, vec![w.a.actor_id]);
 
     // Rejected, then revised: it reopens as a proposal and keeps the rejection.
     w.decide("revise-reject", id, w.head().await?, "reject")

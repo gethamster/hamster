@@ -93,7 +93,8 @@ After a commit with signals it has not named before, the agent is asked once to 
 decision proposal on the thread: the choice, the options considered, why, and the
 consequences. At Stop it blocks once per set of signals while the work has no proposal. A
 proposal the session publishes (`create knowledge/decisions/…` or a document of type
-`decision`, with the thread) is recorded as `proposed: <time>` in the work file and settles
+`decision`, with the thread), or a revision of a document (`create knowledge/<id>/revisions`),
+is recorded as `proposed: <time>` in the work file and settles
 both, including signals that land after it (propose first, then build). `decision: none` in
 the work file settles it when the choice is already made. Session start says to propose first
 when the planned work is itself a design choice. A branch with no signals gets nothing.

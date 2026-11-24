@@ -860,6 +860,17 @@ class DesignNudgeTest(Base):
         self.assertNotIn("design choice", text or "")
         self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
 
+    def test_a_revision_counts_as_the_proposal(self):
+        doc = "8a7ff55c-64f8-4562-a1e9-6dd1ba20c232"
+        self.assertIsNone(self.post(NOW, tool_name="mcp__foundry__create",
+                                    tool_input={"path": f"knowledge/{doc}/revisions?key=r1&revision=x",
+                                                "body": "---\ntype: decision\n---\n# Use shadcn"},
+                                    tool_response='{"documentId":"%s"}' % doc))
+        fields = hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+        self.assertEqual(fields["proposed"], "2026-11-20T00:00:00Z")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertNotIn("design choice", text or "")
+
     def test_small_fixes_get_nothing(self):
         text = self.commit("src.ts", "export {}")
         self.assertNotIn("design choice", text or "")

@@ -13,7 +13,8 @@ session's own posts to the thread and records `joined:` (a join) and `last-share
 comment, media, a document or a change) in the work file. After a commit it also checks the
 branch for design-choice signals (design.py: a new dependency, migration, agent-rule file,
 MCP route or ontology section, top-level area, or many removed files) and asks once per new
-set for a decision proposal on the thread; a published proposal is recorded as `proposed:`.
+set for a decision proposal on the thread; a published proposal, or a revision of a document,
+is recorded as `proposed:`.
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
 once per reason and session, to join larger work's thread, to share progress when nothing
 reached the thread since the last commit, to propose a decision when the branch shows
@@ -1013,6 +1014,13 @@ def post_context(client, root, home, now, payload, project_hook=False):
     work, thread = thread_work(client, root, home, project_hook)
     if not work or not thread:
         return None
+    if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):
+        # A revision of a document is this work's proposal, as a new proposal is.
+        try:
+            set_fields(work["path"], {"proposed": stamp(now)})
+        except OSError:
+            pass
+        return None
     if event[0] == "posted":
         if about_thread(event[1], thread) and not refused(event[2]):
             # A join is not progress: it records `joined` and leaves `last-shared` alone.
@@ -1209,6 +1217,11 @@ def is_proposal(path, body):
     path = path.lstrip("/")
     return path.startswith("knowledge/") and (
         path.startswith("knowledge/decisions/") or re.search(r"(?m)^type:\s*decision\b", body))
+
+
+def is_revision(path):
+    """A new version of an existing document (create knowledge/<documentId>/revisions)."""
+    return re.match(r"knowledge/[0-9a-fA-F-]{36}/revisions(\?|$)", path.lstrip("/")) is not None
 
 
 def design_signals(root):
