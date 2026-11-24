@@ -317,6 +317,9 @@ impl AppError {
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
+                if self.pool_timed_out() {
+                    crate::db_pool::log_timed_out();
+                }
                 tracing::error!(error = %self, "request failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -374,6 +377,20 @@ impl AppError {
             body["code"] = json!("invitation_other_account");
         }
         (status, body)
+    }
+}
+
+impl AppError {
+    /// No pool connection was free in time, directly or under an `anyhow` context.
+    fn pool_timed_out(&self) -> bool {
+        let timed_out = |error: &sqlx::Error| matches!(error, sqlx::Error::PoolTimedOut);
+        match self {
+            Self::Database(error) => timed_out(error),
+            Self::Internal(error) => error
+                .chain()
+                .any(|cause| cause.downcast_ref::<sqlx::Error>().is_some_and(timed_out)),
+            _ => false,
+        }
     }
 }
 
