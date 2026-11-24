@@ -147,7 +147,7 @@ pub(super) async fn list_thread_page_in_tx(
         return Ok((Vec::new(), next));
     }
     // The selected IDs were authorized in this snapshot; hydrate them without rechecking.
-    let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
+    let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name,r.updated_at,r.creator_id,cu.name AS creator_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN users cu ON cu.id=r.creator_id WHERE r.id=ANY($1)")
             .bind(&ids).fetch_all(&mut *conn).await?;
     let pins = sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT thread_id,resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=ANY($2)",
@@ -331,7 +331,7 @@ pub(super) async fn list_thread_page_in_tx(
         } else {
             Vec::new()
         };
-        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
+        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"creatorId":r.get::<Option<Uuid>,_>("creator_id"),"creator":r.get::<Option<String>,_>("creator_name"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339(),"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
         let activity = activities.remove(&id);
         let execution = r.get::<Option<&str>, _>("execution");
         if activity.is_some() || execution == Some("cancelled") {
