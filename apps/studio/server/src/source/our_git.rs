@@ -145,8 +145,7 @@ pub(crate) fn internal_git_config() -> Vec<String> {
     let Some(internal) = internal_base().and_then(|value| parse_internal_base(&value)) else {
         return Vec::new();
     };
-    let Some(public) = configured_base().and_then(|value| parse_installation_base(&value))
-    else {
+    let Some(public) = configured_base().and_then(|value| parse_installation_base(&value)) else {
         return Vec::new();
     };
     rewrites(&public, &internal)
@@ -165,7 +164,12 @@ fn rewrites(public: &url::Url, internal: &url::Url) -> Vec<String> {
     }
     prefixes
         .into_iter()
-        .flat_map(|prefix| ["-c".to_owned(), format!("url.{internal}.insteadOf={prefix}")])
+        .flat_map(|prefix| {
+            [
+                "-c".to_owned(),
+                format!("url.{internal}.insteadOf={prefix}"),
+            ]
+        })
         .collect()
 }
 
@@ -723,7 +727,11 @@ mod internal_tests {
         );
         assert_eq!(child_base("http://10.0.0.2:17460/_auth/me"), None);
         assert_eq!(child_base("https://127.0.0.1:17460/_auth/me"), None);
-        for good in ["http://127.0.0.1:17460/", "http://[::1]:1/", "https://git.internal/"] {
+        for good in [
+            "http://127.0.0.1:17460/",
+            "http://[::1]:1/",
+            "https://git.internal/",
+        ] {
             assert!(parse_internal_base(good).is_some(), "{good}");
         }
         for bad in [
@@ -764,12 +772,14 @@ mod internal_tests {
                 .env("GIT_TERMINAL_PROMPT", "0");
             command
         };
-        assert!(git().args(["init", "--bare", "--quiet"]).status().unwrap().success());
-        let status = git()
-            .args(&config)
-            .args(args)
-            .output()
-            .unwrap();
+        assert!(
+            git()
+                .args(["init", "--bare", "--quiet"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = git().args(&config).args(args).output().unwrap();
         assert!(!status.status.success());
         server.join().unwrap()
     }
@@ -780,18 +790,28 @@ mod internal_tests {
         // the listener, and the listener's accept then never returns.
         let public = "https://studio.invalid/git/";
         assert_eq!(
-            requested(public, &["ls-remote", "https://studio.invalid/git/team/app.git"]),
+            requested(
+                public,
+                &["ls-remote", "https://studio.invalid/git/team/app.git"]
+            ),
             ["/team/app.git/info/refs?service=git-upload-pack"]
         );
         // A binding recorded before Our Git moved under `/git/`.
         assert_eq!(
-            requested(public, &["ls-remote", "https://studio.invalid/team/app.git"]),
+            requested(
+                public,
+                &["ls-remote", "https://studio.invalid/team/app.git"]
+            ),
             ["/team/app.git/info/refs?service=git-upload-pack"]
         );
         assert_eq!(
             requested(
                 public,
-                &["push", "https://studio.invalid/git/team/app.git", ":refs/heads/x"]
+                &[
+                    "push",
+                    "https://studio.invalid/git/team/app.git",
+                    ":refs/heads/x"
+                ]
             ),
             ["/team/app.git/info/refs?service=git-receive-pack"]
         );
