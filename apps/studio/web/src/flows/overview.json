@@ -243,6 +243,17 @@
           }
         },
         {
+          "id": "D40",
+          "label": "A merge shows Merged at once",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-merge-shows-merged-at-once"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",
