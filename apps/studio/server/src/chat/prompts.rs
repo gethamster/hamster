@@ -28,6 +28,8 @@ use uuid::Uuid;
 pub(crate) const HOURLY: i64 = 20;
 /// A prompt whose post keeps failing is closed after this many tries.
 const MAX_POSTS: i32 = 5;
+/// A Studio-started ask waits this long for an answer in Studio before it posts as a DM.
+const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
 const TEXT_MAX: usize = 2900;
 /// More options than this go as a numbered list without buttons.
@@ -238,9 +240,22 @@ pub(crate) async fn record(
             .bind(install).bind(&user).bind(kind).bind(target).bind(open)
             .execute(&state.pool).await?;
     }
-    for item in items(&event) {
+    for mut item in items(&event) {
         if started_in_chat(&state.pool, install, &item).await? {
             continue;
+        }
+        if studio_started(&state.pool, subscription.grant_id, &item).await? {
+            // Answered in Studio: held in case it is, then a DM that carries the question and
+            // the link only, with nothing to answer from chat.
+            item.detail["hold"] = json!(true);
+            item.detail["notify"] = json!(true);
+            // The event has no link for it: Chief's chat in Studio is where it is answered.
+            item.detail["link"] = json!(format!(
+                "{}/#system",
+                state.config.origin().trim_end_matches('/')
+            ));
+            item.detail["options"] = json!([]);
+            item.detail["freeform"] = json!(false);
         }
         insert(&state.pool, install, &user, &item).await?;
     }
@@ -263,6 +278,16 @@ async fn started_in_chat(pool: &sqlx::PgPool, install: Uuid, item: &Item) -> App
         .bind(item.target)
         .fetch_one(pool)
         .await?)
+}
+
+/// An ask the member started in Studio's own chat: they may answer there, so its prompt waits
+/// out [`HOLD_MINUTES`] before it posts.
+async fn studio_started(pool: &sqlx::PgPool, connection: Uuid, item: &Item) -> AppResult<bool> {
+    if item.kind != "discovery_input" {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN agent_connections n ON n.actor_id=c.creator_id WHERE c.id=$1 AND n.id=$2 AND c.creation_operation NOT LIKE 'mcp-invocation-%')")
+        .bind(item.target).bind(connection).fetch_one(pool).await?)
 }
 
 /// What [`insert`] did.
@@ -365,6 +390,12 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         text = text.chars().take(TEXT_MAX).collect::<String>() + "…";
     }
     let options = detail["options"].as_array().cloned().unwrap_or_default();
+    if detail["notify"] == true {
+        return format!(
+            "{text}\n{}",
+            in_supabuild("Answer it", detail["link"].as_str().unwrap_or_default())
+        );
+    }
     for (n, option) in options.iter().enumerate() {
         text.push_str(&format!(
             "\n{}. {}",
@@ -421,7 +452,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     sqlx::query("UPDATE chat_prompts SET state='closed',updated_at=now() WHERE state='open' AND message_ts IS NULL AND attempts>=$1")
         .bind(MAX_POSTS).execute(&state.pool).await?;
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}"
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}"
     ))
     .fetch_optional(&state.pool)
     .await?
@@ -605,6 +636,10 @@ pub(crate) async fn answer(
         .filter(|l| !l.is_empty())
         .unwrap_or(origin)
         .to_owned();
+    // A Studio-started ask is answered in Studio, not from chat.
+    if prompt.detail["notify"] == true {
+        return Ok(in_supabuild("This one is answered", &link));
+    }
     let (call, args) = match prompt.kind.as_str() {
         "thread_question" => {
             let Given::Text(text) = given else {
