@@ -1,6 +1,7 @@
 //! Filesystem OKF knowledge: the only store for documents, decisions and the graph.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
+mod amend;
 pub mod artifacts;
 pub(crate) mod context;
 mod create;
@@ -751,6 +752,12 @@ async fn execute_authorized(
                 invalid("Give document as a document ID from read knowledge, and the thread's ID.")
             })?;
             thread::attach(state, grant, input.thread_id, input.document_id).await
+        }
+        "knowledge.amend" => {
+            let input: amend::Amend = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, the document id, the revision you read and the amendment.")
+            })?;
+            amend::amend(state, grant, input, storage).await
         }
         "knowledge.revise" => {
             let input: own::Revise = serde_json::from_value(args.clone()).map_err(|_| {
