@@ -1065,6 +1065,7 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
             branch: raised.into(),
             head_sha: head.clone(),
             title: None,
+            description: None,
         },
     )
     .await?;
