@@ -121,7 +121,7 @@ export function GitHubAccount() {
   const expiresAt = nextGitHubExpiry(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? [], now);
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
-    <PanelContentHeader title="Source" />
+    <PanelContentHeader title="GitHub account" />
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
     {!data && !loadError && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
@@ -155,8 +155,7 @@ export function GitHubOrganization({ orgId, manageApp = false }: { orgId: string
   return <GitHubSettings key={orgId} orgId={orgId} manageApp={manageApp} />;
 }
 
-/** Project: select repositories from the organization's connected installations. `onSaved` gets whether the GitHub reload after a save loaded. */
-/** `canConnect`: the member administers the organization, so may connect GitHub installations. Choosing repositories needs only the project. */
+/** Project: select repositories from the organization's connected installations. `canConnect`: the member administers the organization, so may connect GitHub installations; choosing repositories needs only the project. `onSaved` gets whether the GitHub reload after a save loaded. */
 export function GitHubProject({ orgId, projectId, onSaved, canConnect = true }: { orgId: string; projectId: string; onSaved?: (github: Promise<boolean>) => Promise<unknown>; canConnect?: boolean }) {
   return <GitHubSettings key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} onSaved={onSaved} canConnect={canConnect} />;
 }
@@ -354,8 +353,10 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
     {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
-    {!canConnect && <p className="text-sm text-muted-foreground">An admin of this instance connects GitHub installations.</p>}
+    {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}
   </div>;
+  const repositoriesUnavailable = data?.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>;
+  const project = data?.projects.find(item => item.id === projectId);
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
@@ -382,16 +383,16 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
               setDisconnecting(null);
             }, 'github-installations:disconnect')} />} />)}</DividedList>}
         {installActions}
-        {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
+        {repositoriesUnavailable}
       </div>
       </>}
       {projectId && <>
-      {!data.projects.some(project => project.id === projectId) && <SettingsStatus label="Project unavailable" />}
+      {!project && <SettingsStatus label="Project unavailable" />}
       {(data.installations.length === 0 || data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone'))) && <div className="grid gap-2">
-        {!waiting && <p className="text-sm text-muted-foreground">Install {appName} on the GitHub account that owns your code. Then connect it here.</p>}
+        {!waiting && <p className="text-sm text-muted-foreground">Install the GitHub App on the account that owns your code{canConnect ? ', then connect it' : ''}.</p>}
         {installActions}
       </div>}
-      {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
+      {repositoriesUnavailable}
       {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
       {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); }, 'github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the App installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
@@ -400,11 +401,13 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
       {pendingRepositories.some(r => r.waiting === 'binder_must_reconnect') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_must_reconnect').map(r => r.fullName).join(', ')} must reconnect their GitHub account once. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
       {pendingRepositories.some(r => r.waiting === 'installation_not_connected') && <p role="alert" className="text-sm text-destructive">No member linked in Studio reaches the GitHub installation of some of these repositories. A member who can push to one of them connects (or reconnects) their GitHub account. Until then, they get no GitHub access.</p>}
       <div className="grid gap-2">
-        <DividedList card>{data.projects.filter(project => project.id === projectId && (!data.repositoriesUnavailable || selected(project.id).length > 0)).map(project => {
+        {project && (() => {
           const current = selected(project.id);
-          return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
+          if (data.repositoriesUnavailable && !current.length) return null;
+          if (data.linkToListRepositories && !current.length) return null;
+          return <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
-            actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable} onClick={() => { setFormError(''); setEditing(project.id); }}>Choose</Button>}>
+            actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Choose</Button>}>
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
@@ -412,8 +415,8 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
               notes={<p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>}
               onSave={chosen => void act(() => save(project.id, chosen))}
               onCancel={() => { setEditing(null); setFormError(''); }} />}
-          </DetailRow>;
-        })}</DividedList>
+          </DetailRow></DividedList>;
+        })()}
         {data.installations.some(i => i.newRepositoryUrl) && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           Starting fresh?
           {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}

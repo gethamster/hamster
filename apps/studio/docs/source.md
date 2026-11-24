@@ -364,12 +364,21 @@ not valid credential destinations. Existing sandbox-access configuration must
 point to an OpenShell installation supporting the `our-git` provider profile.
 
 
-Source lists read the native Our Git branch and commit-metadata APIs. The
-operator may set `STUDIO_OUR_GIT_API_URL` to a private API origin ending in `/`.
-This transport override applies only to repositories whose stored origin matches
-`STUDIO_OUR_GIT_URL`. Stored repository identities and URLs remain canonical.
-Plain HTTP for this override is limited to loopback. The private endpoint must
-serve the same repository and enforce the same bearer authentication.
+Source lists read the native Our Git branch and commit-metadata APIs. Studio's
+own Our Git traffic (these API reads, and every Git fetch and `ls-remote` it
+runs with an installation credential) goes to an internal address when there
+is one, not out through the public origin and back. With a loopback
+`STUDIO_GIT_AUTH_URL`, that address is the Git service's loopback origin, which
+`/git/` on the public origin forwards to. The operator may instead set
+`STUDIO_OUR_GIT_API_URL` to a private origin ending in `/`, or to the public
+Our Git base to turn the internal route off. Studio logs the route it uses
+once at start ("Studio reaches Our Git internally"). Either applies only to repositories whose stored
+origin matches the installation's Our Git base. Stored repository identities and
+URLs remain canonical: Git rewrites the address per command. Plain HTTP for the
+internal address is limited to loopback. It must serve the same repositories and
+enforce the same bearer authentication. Studio's own pushes go to `/git/` on its
+own listener over loopback instead, so the receive checks still
+guard the base branch and move the refs version that Releases lists read.
 
 Each list refresh reads current branch heads and performs the existing live
 permission checks, once per repository for a list. Immutable commit-parent edges are

@@ -238,9 +238,7 @@ impl Api {
         let base = api_base(
             binding,
             crate::source::our_git::configured_base().as_deref(),
-            studio_core::env::var("STUDIO_OUR_GIT_API_URL")
-                .ok()
-                .as_deref(),
+            crate::source::our_git::internal_base().as_deref(),
         )?;
         Ok(Self {
             base,
@@ -407,19 +405,8 @@ fn api_base(
             // The private transport is optional; public metadata still uses the
             // installation's current path when the binding predates that path.
             if let Some(internal) = internal {
-                let internal = url::Url::parse(internal).map_err(|_| invalid("api config"))?;
-                let loopback = internal.host_str().is_some_and(|host| {
-                    host == "localhost"
-                        || host
-                            .parse::<std::net::IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                });
-                if !origin(&internal)
-                    || !internal.path().ends_with('/')
-                    || internal.scheme() == "http" && !loopback
-                {
-                    return Err(invalid("api config"));
-                }
+                let internal = crate::source::our_git::parse_internal_base(internal)
+                    .ok_or_else(|| invalid("api config"))?;
                 base = internal
                     .join(&expected)
                     .map_err(|_| invalid("api config"))?;

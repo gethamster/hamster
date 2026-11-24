@@ -1810,6 +1810,26 @@ mod tests {
                 .bind(project).execute(&state.pool).await?;
             let (_, joined, notice) = incident("checkout", open.clone(), true).await?;
             assert_eq!((joined, notice), (next, None));
+
+            // One bad deploy opens an incident per route. Start work keeps at most three
+            // incidents' work open (the Chief turn's is the first) and tells the member of each
+            // start it holds back; a place frees once work ends.
+            sqlx::query("UPDATE signals_discovery_settings SET start_work=true WHERE project_id=$1")
+                .bind(project).execute(&state.pool).await?;
+            for route in ["route-a", "route-b"] {
+                let (_, thread, notice) = incident(route, open.clone(), true).await?;
+                assert_eq!((work(thread).await?, notice), (1, None), "{route}");
+            }
+            let (_, held, notice) = incident("route-c", open.clone(), true).await?;
+            assert_eq!(work(held).await?, 0, "a fourth incident's work is held back");
+            assert!(
+                notice.as_deref().is_some_and(|notice| notice.contains("already has 3 incidents' work open")),
+                "{notice:?}"
+            );
+            sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+                .bind(chief_turn).execute(&state.pool).await?;
+            let (_, freed, notice) = incident("route-d", open.clone(), true).await?;
+            assert_eq!((work(freed).await?, notice), (1, None), "an ended piece of work frees its place");
             Ok(())
         })
         .await

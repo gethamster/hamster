@@ -300,8 +300,8 @@ try {
   const options = await page.getByRole('option').allTextContents();
   assert.equal(options.length, 4 + 4 + 4 + 8);
   assert.equal(new Set(options).size, options.length);
-  assert.ok(options.includes('Source') && options.includes('Project · Source'));
-  await page.getByRole('option', { name: 'Project · Variables and secrets', exact: true }).click();
+  assert.ok(options.includes('GitHub account') && options.includes('Source'));
+  await page.getByRole('option', { name: 'Variables and secrets', exact: true }).click();
   await page.getByText('No variables configured', { exact: true }).waitFor();
   await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');

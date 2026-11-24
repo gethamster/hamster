@@ -41,6 +41,12 @@ the original license notice when reusing upstream-derived component code.
 
 ## Keep the surface focused
 
+Hide first: start from an empty surface and add back only what the user needs to
+finish the step. Leave other detail where the user can open it when they want it.
+
+Say it once: each fact has one place on a page, so a heading, a list, and a button
+do not repeat it. A card in a chat and the page it links to use the same words.
+
 Omit redundant counts, decorative labels, repeated branding, and explanatory
 footers that do not help the user act. Do not replace removed filler with a
 badge, tooltip, or helper sentence that says the same thing. Avoid invented

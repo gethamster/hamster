@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/gethamster/oss-delivery",
-  "revision": "d1028c95456a1dffc593bd9470d68931349b14af",
+  "revision": "af753ffd490afca72052f6072f8e2eec50eea928",
   "files": {
     ".agents/oss-delivery/AGENTS.md": {
       "sha256": "11926399475158b7b837b5b76a298d3c705396d8aec54ea6c24e6c2910bd1475",
@@ -39,7 +39,7 @@
       "mode": 420
     },
     ".agents/skills/interface-design/SKILL.md": {
-      "sha256": "2d5e3f9395efec7451188c77d968f96de79ba8ac9cb7df11b6ff72d87c2b5b6a",
+      "sha256": "078ddb78cfe58196c4536af2d876bd451e1d2fc8198f999f86cbb5f9a5cf56f7",
       "mode": 420
     },
     ".agents/skills/interface-design/agents/openai.yaml": {

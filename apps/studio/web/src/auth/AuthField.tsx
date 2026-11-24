@@ -5,11 +5,10 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 
 /** A sign-in form field: label above a full-width pill input, with an optional
- *  leading icon, a label-row action (such as "Forgot password?") and help or
+ *  label-row action (such as "Forgot password?") and help or
  *  error text under the input. Password fields get a show/hide toggle. */
-export function AuthField({ label, icon: Icon, action, hint, hintError = false, type, className, ...input }: Omit<ComponentProps<'input'>, 'id' | 'aria-describedby'> & {
+export function AuthField({ label, action, hint, hintError = false, type, className, ...input }: Omit<ComponentProps<'input'>, 'id' | 'aria-describedby'> & {
   label: string;
-  icon?: LucideIcon;
   action?: ReactNode;
   hint?: ReactNode;
   hintError?: boolean;
@@ -21,10 +20,9 @@ export function AuthField({ label, icon: Icon, action, hint, hintError = false, 
   return <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
     <label htmlFor={id} className="col-start-1 row-start-1 text-sm font-medium">{label}</label>
     <div className="relative col-span-2 row-start-2">
-      {Icon && <Icon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />}
       <Input id={id} type={password && revealed ? 'text' : type} aria-describedby={hint ? hintId : undefined}
         aria-invalid={hintError || undefined}
-        className={cn('h-(--height-control-lg) rounded-full px-3', Icon && 'pl-9', password && 'pr-10', className)} {...input} />
+        className={cn('h-(--height-control-lg) rounded-full px-3', password && 'pr-10', className)} {...input} />
       {password && <span className="absolute inset-y-0 right-1 flex items-center">
         <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`${revealed ? 'Hide' : 'Show'} ${label.toLowerCase()}`} onClick={() => setRevealed(value => !value)}>
           {revealed ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}

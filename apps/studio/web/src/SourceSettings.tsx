@@ -36,7 +36,6 @@ export function SourceSettings(props:ProjectSettingsProps) {
 /** A project with no repository yet opens on Our Git where this installation can create one: GitHub is a choice, not a requirement. */
 const firstView=(source:Source):Provider=>source.provider==='github'&&!source.repositories.length&&!!source.ourGitAvailable&&!!source.ourGitCreationAvailable?'our_git':source.provider;
 
-/** A project uses one source provider. Open on its current provider. */
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  // Contributors choose, create and connect the project’s repositories. Pasted tokens and exports stay with the organization’s admins.
  const {session}=useAuth();
