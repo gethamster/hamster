@@ -2968,6 +2968,19 @@ fn the_task_names_the_preview_only_when_the_project_asks() {
 }
 
 #[test]
+fn the_task_carries_lessons_to_know_with_their_text_and_says_nothing_without_them() {
+    let with = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Exports time out — page them",
+        "path":"lessons/exports.md","excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
+    let text = task(&with, &[], None, None);
+    assert!(text.contains("Lessons to know"), "{text}");
+    assert!(text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"), "{text}");
+    assert!(text.contains("  Page the ledger query.\n  It times out past 10k rows."), "{text}");
+    // An older binding has no lessons: the task is as before.
+    let without = task(&json!({"threadId":"t","scopeBinding":{}}), &[], None, None);
+    assert!(!without.contains("Lessons"), "{without}");
+}
+
+#[test]
 fn the_completion_carries_the_title_and_repositories_as_fields() {
     let report = |title: Value| {
         Report::parse(

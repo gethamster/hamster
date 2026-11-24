@@ -795,7 +795,8 @@ def work_context(root, home=None):
             *([] if joined else [join_line(root, branch, fields["thread"], home)]),
             f"Resume the work file {label} (thread: {fields['thread']}; "
             f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
-            "since the last session. " + on_thread(fields["thread"]),
+            "since the last session. " + guidance_line(fields["thread"]) + " "
+            + on_thread(fields["thread"]),
             *progress_context(work),
             *media_context(root, work),
         ])
@@ -871,6 +872,17 @@ def thread_id(thread):
     """The thread's ID from its link (`…#thread=<id>`) or the bare ID, else None."""
     match = re.search(r"(?:thread=)?([0-9a-fA-F-]{36})\s*$", thread.strip())
     return match.group(1) if match else None
+
+
+def guidance_line(thread):
+    """Start from what the thread follows, as a delivery sandbox on it would (skill step 2)."""
+    found = thread_id(thread) or "<threadId>"
+    return (
+        f"Before any code, read the thread's guidance (read threads/{found}/guidance) and "
+        "work from it, as a delivery on this thread would: its decisions and method bind "
+        "the work, and its lessons are what earlier work learned, to know and apply where "
+        "they fit."
+    )
 
 
 def on_thread(thread):
