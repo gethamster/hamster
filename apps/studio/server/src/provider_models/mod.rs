@@ -3,6 +3,7 @@ pub(crate) mod budgets;
 mod catalog;
 pub(crate) mod credentials;
 mod reasoning;
+pub(crate) mod saved_openrouter;
 mod selection;
 mod settings;
 use crate::{

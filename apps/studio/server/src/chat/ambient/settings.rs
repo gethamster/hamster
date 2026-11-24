@@ -3,7 +3,9 @@
 //! the model broker on the platform OpenRouter key, billed to the instance's credits. A row picks
 //! one decision provider with its model, thresholds and, for a bring-your-own key, a reference
 //! into the secret store (as the chat app tokens do). Jev's own key is the team's OpenRouter key,
-//! which the broker uses instead of the platform key; the team pays OpenRouter. There is no
+//! which the broker uses instead of the platform key; the team pays OpenRouter. With no Jev key
+//! of its own, the OpenRouter connection saved in Settings > Providers serves the same way
+//! (`provider_models::saved_openrouter`). There is no
 //! fallback: a row that cannot be built or read fails the decision, and the channel stays
 //! silent. It never falls back to Jev.
 use super::decide::Thresholds;
@@ -236,7 +238,27 @@ async fn stored(
 }
 
 /// The provider for a burst: the project's row, else the organization's, else the default.
+/// Jev with no key of its own takes the OpenRouter key saved in Settings > Providers.
 pub(crate) async fn resolve(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Option<Uuid>,
+) -> Result<Resolved, Failure> {
+    let resolved = resolve_choice(pool, org, project).await?;
+    if resolved.key.is_some() || resolved.provider.kind() != Kind::Typesafe {
+        return Ok(resolved);
+    }
+    match crate::provider_models::saved_openrouter::key(pool, org).await {
+        Ok(key) => Ok(Resolved { key, ..resolved }),
+        Err(error) => {
+            // The broker then uses its own key, as with no saved connection.
+            tracing::warn!(%org, %error, "chat decision: the saved OpenRouter key cannot be read");
+            Ok(resolved)
+        }
+    }
+}
+
+async fn resolve_choice(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Option<Uuid>,
