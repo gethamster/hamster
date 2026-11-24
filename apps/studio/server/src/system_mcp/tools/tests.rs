@@ -370,6 +370,7 @@ fn effect(operation: &str) -> Effect {
         | "threads.comment"
         | "threads.unsubscribe"
         | "threads.participants.remove"
+        | "threads.participants.add"
         | "knowledge.comment"
         | "changes.comment"
         | "changes.reviewers.add" => Effect::Records,
@@ -520,6 +521,7 @@ fn search_and_read_split_queries_from_lookups() {
             "knowledge.attach",
             "threads.comment",
             "threads.subscribe",
+            "threads.participants.add",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -1260,6 +1262,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("Looks good"),
             "threads.comment",
             json!({"threadId":D,"operationId":"k1","body":"Looks good","mediaIds":[D]}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/participants/{D}?key=k1"),
+            None,
+            "threads.participants.add",
+            json!({"threadId":D,"memberId":D,"operationId":"k1"}),
         ),
         (
             Verb::Create,

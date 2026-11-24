@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The operations this module serves.
-pub const OPERATIONS: [&str; 9] = [
+pub const OPERATIONS: [&str; 10] = [
+    "threads.participants.add",
     "threads.conversation",
     "threads.comment",
     "threads.entry",
@@ -39,6 +40,7 @@ pub(crate) async fn execute(
         "threads.subscribe" => follow(state, grant, args, true).await,
         "threads.unsubscribe" => follow(state, grant, args, false).await,
         "threads.participants.remove" => remove_participant(state, grant, parse(args)?).await,
+        "threads.participants.add" => add_participant(state, grant, parse(args)?).await,
         "knowledge.comment" => comment_document(state, grant, parse(args)?).await,
         "changes.comment" => comment_change(state, grant, parse(args)?).await,
         "changes.reviewers.add" => ask_review(state, grant, parse(args)?).await,
@@ -150,7 +152,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "threadId",
     )
     .await?;
-    crate::workspace::execute_command(
+    Box::pin(crate::workspace::execute_command(
         state,
         grant.actor_id,
         thread,
@@ -160,7 +162,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             action: "comment".into(),
             payload: json!({"text": input.body, "mediaIds": input.media_ids.unwrap_or_default()}),
         },
-    )
+    ))
     .await?;
     let id: Uuid =
         sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
@@ -260,6 +262,99 @@ async fn follow(state: &AppState, grant: &Grant, args: &Value, on: bool) -> AppR
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddParticipant {
+    thread_id: Uuid,
+    member_id: Uuid,
+    operation_id: String,
+}
+
+/// Puts a teammate who can already read the thread on its people list, by someone who manages
+/// access to it. It grants nothing: unlike Studio's Add person, which gives a participant role,
+/// a teammate who cannot read the thread is refused with the way to get them access. They are
+/// told through `thread.activity` and follow the thread.
+async fn add_participant(
+    state: &AppState,
+    grant: &Grant,
+    input: AddParticipant,
+) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            thread,
+            "manage_access",
+        )
+        .await?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(&mut tx, grant.org_id, thread, vec![input.member_id], "read")
+        .await?;
+    if readers.is_empty() {
+        return Err(AppError::Invalid(
+            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the project in Settings > Access (or create grants?role=<roleId>&member=<memberId>&resource=<projectId>); then add them again.".into(),
+        ));
+    }
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    let added = sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
+        .bind(thread)
+        .bind(input.member_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if added {
+        super::record(
+            &mut tx,
+            Entry {
+                org: grant.org_id,
+                project,
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "participant_added",
+                subject: Some(Subject::Member(input.member_id)),
+                addressed: vec![input.member_id],
+                body: None,
+                data: json!({"role": "member"}),
+                operation: format!(
+                    "participant_added:{thread}:{}:{}",
+                    grant.actor_id, input.operation_id
+                ),
+            },
+        )
+        .await?;
+        super::subscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            &[input.member_id],
+            Reason::Added,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(json!({
+        "threadId": thread,
+        "added": added,
+        "involved": crate::workspace::join::involved(state, grant.org_id, thread).await?,
+        "note": if added { "They are on the thread's people list, follow it, and were told. Adding them gave no access: they could already read it." } else { "They were already on the thread's people list; nothing changed." },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RemoveParticipant {
     thread_id: Uuid,
     member_id: Uuid,
@@ -292,7 +387,7 @@ async fn remove_participant(
             "That member is not on this thread's people list. Read threads/<threadId> for involved.members.".into(),
         ));
     }
-    crate::workspace::execute_command(
+    Box::pin(crate::workspace::execute_command(
         state,
         grant.actor_id,
         thread,
@@ -302,7 +397,7 @@ async fn remove_participant(
             action: "remove_participant".into(),
             payload: json!({"userId": input.member_id}),
         },
-    )
+    ))
     .await?;
     Ok(json!({
         "threadId": thread,
