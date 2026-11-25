@@ -4228,6 +4228,106 @@
           "on": "test instance",
           "build": "oss-system 7232c886"
         }
+      },
+      {
+        "step": "the-thread-opens-at-the-latest",
+        "title": "A 40-comment thread opens at its newest comment at 1440 px and at 390 px, with no Jump to latest button",
+        "who": "Lena",
+        "given": "A thread in the knowledge project with 40 comments from two members, the founder signed in at 1440 by 900",
+        "when": "The founder opens the thread, then opens it again at 390 by 844 and closes the side panel drawer",
+        "then": "both times the conversation sat 0 px from its bottom, the newest comment just above the comment box, the button hidden, and no sideways scroll at 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Teammate 40: How many retries before we tell the customer?",
+                "Leave a comment"
+              ],
+              "actions": [
+                "open #thread=<threadId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "jump-back-to-the-latest",
+        "title": "Scrolling up shows Jump to latest; pressing it returns to the newest comment and hides it",
+        "who": "Lena",
+        "given": "The founder at the newest comment of the 40-comment thread",
+        "when": "The founder scrolls up 2,000 px with the mouse wheel, then presses the button",
+        "then": "the button appeared centred above the comment box as soon as the view left the bottom; pressing it scrolled back to 0 px from the bottom and the button hid",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Jump to latest (round button, centred above the comment box)"
+              ],
+              "actions": [
+                "wheel up",
+                "Jump to latest"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "new-activity-never-pulls-you-down",
+        "title": "A teammate's comment over MCP leaves a reader further up in place and turns the button into New activity; at the bottom it stays pinned",
+        "who": "Lena",
+        "given": "The founder scrolled up in the thread in Studio while the teammate comments through MCP",
+        "when": "The teammate posts create threads/<threadId>/comments while the founder reads further up, again after she jumped back, and the founder sends her own comment while scrolled up; then the same at 390 px",
+        "then": "while she read further up her scroll offset did not move (2248 px before and after) and the button read \"New activity. Jump to latest\"; at the bottom the next comment showed and she stayed 0 px from the bottom; her own comment took her to the latest; at 390 px the button showed New activity above the comment box and jumping returned to the bottom",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "• New activity ↓",
+                "Teammate 41: One retry, after a short wait."
+              ],
+              "actions": [
+                "create threads/<threadId>/comments?key=<key>",
+                "Jump to latest"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
       }
     ]
   }
